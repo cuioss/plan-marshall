@@ -162,6 +162,8 @@ Append no other attribution — in particular no `Generated with …` footer. Se
 
 Commit through the gate-bearing `commit` verb — ONE Bash call. It judges the STAGED commit and refuses a `6-finalize` source commit without a sanction (an open loop-back fix task, a review-rubric section-6 record, or a `--step` naming a step id of the plan's composed phase-6 manifest), exiting non-zero on a refusal:
 
+The `--step` route compares CANONICAL step keys on both sides — the marketplace's single `canonicalize_step_key`, the resolver `mark-step-done` and `assert-step-recorded` already route through — so `plan-marshall:automatic-review`, `default:automatic-review` and the bare `automatic-review` sanction identically. A refused commit carries `accepted_ids`, the canonical manifest steps the step route would have accepted, as structured data beside the three routes; a plan that resolved no manifest reports an empty list and says so in the message. Pass the owning step id from the dispatch that commits — never an invented one.
+
 ```bash
 # ONE Bash call — commit through the gate (message read from the worktree-absolute file)
 python3 .plan/execute-script.py plan-marshall:workflow-integration-git:git-workflow commit \
