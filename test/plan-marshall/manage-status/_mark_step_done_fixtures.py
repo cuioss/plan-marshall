@@ -18,6 +18,45 @@ _lifecycle = load_script_module('plan-marshall', 'manage-status', '_cmd_lifecycl
 _mark_step = load_script_module('plan-marshall', 'manage-status', '_cmd_mark_step.py', '_mark_step_cmd')
 
 
+#: The currency hash the build-verdict tests pin as the current tree. Any fixed
+#: 64-hex literal works: the handler compares it with the rows it is handed and
+#: never recomputes it, so no real worktree is involved.
+CURRENT_TREE_SHA = 'c' * 64
+
+
+def _seed_build_rows(monkeypatch, rows: list[dict]) -> None:
+    """Pin the build-verdict seam: one current-tree hash and one in-memory ledger.
+
+    Both halves are module attributes of the handler under test, so the pin is a
+    plain ``monkeypatch.setattr`` on ``_cmd_mark_step`` — the same seam the
+    freshness-gate fixtures patch its own ``compute_worktree_sha`` through. No
+    ledger file is written and no worktree is hashed, so the tests exercise the
+    verdict logic itself rather than the machine they run on.
+    """
+    monkeypatch.setattr(_mark_step, 'compute_worktree_sha', lambda _root: CURRENT_TREE_SHA)
+    monkeypatch.setattr(_mark_step, 'read_entries', lambda: [dict(row) for row in rows])
+
+
+def _build_row(plan_id: str, **overrides) -> dict:
+    """One ``kind=build`` ledger row, stamped green for the pinned current tree."""
+    row = {
+        'kind': 'build',
+        'plan_id': plan_id,
+        'notation': 'plan-marshall:build-pyproject:pyproject_build',
+        'status': 'success',
+        'worktree_sha': CURRENT_TREE_SHA,
+        'log_file': '.plan/temp/build-logs/verify.log',
+        'timestamp_iso': '2025-01-01T00:00:00+00:00',
+    }
+    row.update(overrides)
+    return row
+
+
+def _seed_green_build_row(monkeypatch, plan_id: str) -> None:
+    """Give ``plan_id`` the green build row a build-gated ``done`` now requires."""
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+
+
 _status_core = load_script_module('plan-marshall', 'manage-status', '_status_core.py', '_mark_step_core')
 
 
@@ -120,11 +159,14 @@ def _args(
     head_at_completion: str | None = None,
     loop_back_target: str | None = None,
     fact: list[str] | None = None,
+    build_verdict_override: str | None = None,
 ) -> Namespace:
     """Build the mark-step-done Namespace.
 
     ``fact`` mirrors the CLI's ``action='append'`` accumulation: a list of raw
     ``KEY=VALUE`` tokens, or ``None`` when the caller passed no ``--fact`` at all.
+    ``build_verdict_override`` mirrors ``--build-verdict-override``: the operator's
+    stated reason, or ``None`` when the caller passed no such flag.
     """
     return Namespace(
         plan_id=plan_id,
@@ -136,4 +178,5 @@ def _args(
         head_at_completion=head_at_completion,
         loop_back_target=loop_back_target,
         fact=fact,
+        build_verdict_override=build_verdict_override,
     )

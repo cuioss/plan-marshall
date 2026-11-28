@@ -3,6 +3,7 @@
 from _manage_status_mark_step_done_completion_head_and_keys_fixtures import (
     _args,
     _make_plan,
+    _seed_green_build_row,
     _tmp_repo_two_heads,
     cmd_mark_step_done,
     read_status,
@@ -19,6 +20,7 @@ def test_mark_step_head_at_completion_change_overwrites_without_force(plan_conte
     plan_id = 'mark-step-head-overwrite'
     sha_new, sha_old = _tmp_repo_two_heads(tmp_path, monkeypatch)
     _make_plan(plan_id)
+    _seed_green_build_row(monkeypatch, plan_id)
     cmd_mark_step_done(
         _args(
             plan_id,
