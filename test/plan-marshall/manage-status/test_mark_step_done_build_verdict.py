@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""The build-verdict tie on ``mark-step-done``.
+
+A ``done`` resolution on a build-gated phase-6 step is a claim that the tree
+passed its build gate, so the handler reads the change-ledger's ``kind=build``
+rows and requires the last row stamped against the plan worktree's CURRENT
+currency hash to carry ``status: success``. Every unknown — an absent row, an
+unreadable row, a row for another tree, an unresolvable tree hash — and every
+non-success status is refused, each with its own code. The operator's explicit
+``--build-verdict-override`` admits the write and is recorded on the entry.
+
+The ledger is pinned in memory and the current-tree hash is a fixed literal, so
+these tests exercise the verdict logic rather than the machine they run on.
+"""
+
+from _mark_step_done_fixtures import (
+    _args,
+    _build_row,
+    _make_plan,
+    _mark_step,
+    _real_head,
+    _seed_build_rows,
+    cmd_mark_step_done,
+    read_status,
+)
+
+_GATED_STEP = 'pre-push-quality-gate'
+_PLAN = 'mark-step-build-verdict'
+_OTHER_TREE_SHA = 'd' * 64
+
+
+def _mark(plan_id: str = _PLAN, **overrides):
+    """Mark the build-gated step ``done`` with the arguments every case shares."""
+    kwargs = {
+        'display_detail': 'gate green',
+        'head_at_completion': _real_head(),
+    }
+    kwargs.update(overrides)
+    return cmd_mark_step_done(_args(plan_id, '6-finalize', _GATED_STEP, 'done', **kwargs))
+
+
+def _persisted_step(plan_id: str = _PLAN, step: str = _GATED_STEP):
+    metadata = read_status(plan_id).get('metadata') or {}
+    phase_steps = metadata.get('phase_steps') or {}
+    return (phase_steps.get('6-finalize') or {}).get(step)
+
+
+def test_done_over_a_red_build_row_is_refused(plan_context, monkeypatch):
+    """A ``status: error`` row for the current tree refuses the completion."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN, status='error')])
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_verdict_not_success'
+    assert result['build_status'] == 'error'
+    assert result['step'] == _GATED_STEP
+    assert _persisted_step() is None
+
+
+def test_done_over_a_green_row_for_the_current_tree_succeeds(plan_context, monkeypatch):
+    """The measured ``success`` row for this tree admits the completion."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN)])
+
+    result = _mark()
+
+    assert result['status'] == 'success', result
+    assert result['changed'] is True
+    assert result['outcome'] == 'done'
+    assert 'build_verdict_override' not in result
+    assert _persisted_step()['outcome'] == 'done'
+
+
+def test_done_over_a_green_row_for_another_tree_is_refused(plan_context, monkeypatch):
+    """A green row stamped against a different tree never admits this completion."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN, worktree_sha=_OTHER_TREE_SHA)])
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_verdict_other_head'
+    assert result['recorded_worktree_sha'] == _OTHER_TREE_SHA
+    assert _persisted_step() is None
+
+
+def test_done_with_no_build_row_at_all_is_refused(plan_context, monkeypatch):
+    """An absent row is a refusal, never a pass."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [])
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_verdict_absent'
+    assert _persisted_step() is None
+
+
+def test_done_over_a_row_with_no_readable_status_is_refused(plan_context, monkeypatch):
+    """A row for this tree whose status cannot be read is not a green verdict."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN, status=None)])
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step() is None
+
+
+def test_done_with_an_unresolvable_tree_hash_is_refused(plan_context, monkeypatch):
+    """Nothing can be matched to a tree whose currency hash is undefined."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN)])
+    monkeypatch.setattr(_mark_step, 'compute_worktree_sha', lambda _root: None)
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_worktree_sha_unresolvable'
+    assert _persisted_step() is None
+
+
+def test_another_plans_green_row_does_not_admit_this_plan(plan_context, monkeypatch):
+    """The ledger is shared, so rows are attributed by plan before they are read."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row('some-other-plan')])
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_verdict_absent'
+    assert _persisted_step() is None
+
+
+def test_operator_override_admits_a_red_row_and_is_recorded(plan_context, monkeypatch):
+    """The explicit override waives the refusal and is visibly on the record."""
+    plan_id = 'mark-step-build-override'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+
+    result = _mark(plan_id, build_verdict_override='known flaky test, re-run green manually')
+
+    assert result['status'] == 'success', result
+    persisted = _persisted_step(plan_id)
+    assert persisted['outcome'] == 'done'
+    assert persisted['build_verdict_override'] == {
+        'reason': 'known flaky test, re-run green manually',
+        'refused': 'build_verdict_not_success',
+        'worktree_sha': result['build_verdict_override']['worktree_sha'],
+        'build_status': 'error',
+    }
+
+
+def test_blank_override_is_refused(plan_context, monkeypatch):
+    """An override with no stated reason records no decision and is refused."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN, status='error')])
+
+    result = _mark(build_verdict_override='   ')
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_build_verdict_override'
+    assert _persisted_step() is None
+
+
+def test_a_step_outside_the_build_gated_set_is_unchanged(plan_context, monkeypatch):
+    """A non-gated step keeps its historical behaviour with no ledger at all."""
+    plan_id = 'mark-step-not-gated'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [])
+
+    result = cmd_mark_step_done(
+        _args(
+            plan_id,
+            '6-finalize',
+            'ci-verify',
+            'done',
+            display_detail='CI green on the head',
+            head_at_completion=_real_head(),
+        )
+    )
+
+    assert result['status'] == 'success', result
+    assert result['outcome'] == 'done'
+    assert result['changed'] is True
+    assert _persisted_step(plan_id, 'ci-verify')['outcome'] == 'done'
+
+
+def test_a_loop_back_on_a_gated_step_is_not_gated_on_the_build_verdict(plan_context, monkeypatch):
+    """Only ``done`` is a completion claim; a loop-back records further trouble."""
+    plan_id = 'mark-step-build-loop-back'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [])
+
+    result = cmd_mark_step_done(
+        _args(
+            plan_id,
+            '6-finalize',
+            _GATED_STEP,
+            'loop_back',
+            display_detail='gate reports a red module-tests arm',
+            loop_back_target='6-finalize',
+        )
+    )
+
+    assert result['status'] == 'success', result
+    assert result['outcome'] == 'loop_back'
