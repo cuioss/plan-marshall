@@ -20,9 +20,11 @@ line, and it is not a re-fire.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from conftest import MARKETPLACE_ROOT
 
-_SKILL = MARKETPLACE_ROOT / 'plan-marshall' / 'skills' / 'phase-6-finalize' / 'SKILL.md'
+_SKILL = Path(MARKETPLACE_ROOT) / 'plan-marshall' / 'skills' / 'phase-6-finalize' / 'SKILL.md'
 
 #: The two re-entry branch labels that dispatch a step, in the vocabulary the
 #: re-entry check uses.
@@ -35,7 +37,8 @@ _STATEMENT_WINDOW = 2
 
 
 def _skill_lines() -> list[str]:
-    return _SKILL.read_text(encoding='utf-8').splitlines()
+    text: str = _SKILL.read_text(encoding='utf-8')
+    return text.splitlines()
 
 
 def test_every_dispatch_branch_names_the_step_start_item() -> None:

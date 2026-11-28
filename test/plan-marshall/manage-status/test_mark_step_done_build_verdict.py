@@ -13,6 +13,8 @@ The ledger is pinned in memory and the current-tree hash is a fixed literal, so
 these tests exercise the verdict logic rather than the machine they run on.
 """
 
+from typing import Any
+
 from _mark_step_done_fixtures import (
     _args,
     _build_row,
@@ -29,9 +31,9 @@ _PLAN = 'mark-step-build-verdict'
 _OTHER_TREE_SHA = 'd' * 64
 
 
-def _mark(plan_id: str = _PLAN, **overrides):
+def _mark(plan_id: str = _PLAN, **overrides: Any):
     """Mark the build-gated step ``done`` with the arguments every case shares."""
-    kwargs = {
+    kwargs: dict[str, Any] = {
         'display_detail': 'gate green',
         'head_at_completion': _real_head(),
     }
