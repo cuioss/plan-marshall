@@ -102,6 +102,8 @@ final_status: success | failure | none | timeout
 outcome: green | green_unrecorded | needs_triage
 refusal_code: <str>               # present only on a truthful-green refusal
 refusal_reason: <str>             # present only on a truthful-green refusal
+finding_write_error: <str>        # present only when a refusal finding was refused
+decision_log_error: <str>         # present only when the decision write was refused
 run_id: <str>
 head_sha: <str>
 persisted: true | false
@@ -235,13 +237,25 @@ and the gate makes that population explicit before the green early return:
   it is never reported. A repository whose CI publishes ONLY third-party status
   contexts is refused for the same reason: the gate fails closed rather than
   reading an unmarked population as green.
+- **The population is re-read before green.** The run-level verdict is threaded
+  from a precondition that may have observed an older snapshot, so the evaluated
+  population is re-read: a definitive failure rides the ordinary triage path and
+  files its findings, and a check that has not reached a passing conclusion
+  refuses as ``ci_checks_not_passing``. A green is a claim that the population
+  PASSED, never merely that a precondition once said so.
 - **A failed check-population read refuses with its own code**
   (``ci_checks_unreadable``), never as "no workflow run".
 - **The evaluated population is published beside the verdict.**
   ``evaluated_population`` (names) and ``evaluated_population_count`` ride every
-  result, with ``review_bot_population`` naming the rows set aside. One
-  decision-log entry names the same population. The persisted jobs file keeps
-  the FULL check snapshot, so the set-aside rows remain audit evidence.
+  result, with ``review_bot_population`` naming the rows set aside; a threaded
+  failing check the fresh snapshot omits is added, so the published population
+  names every row the verdict was decided over. One decision-log entry names the
+  same population. The persisted jobs file keeps the FULL check snapshot, so the
+  set-aside rows remain audit evidence.
+- **A refused write is never reported as landed.** The refusal's finding count
+  comes from the writer's own result (and ``finding_write_error`` names a
+  refused write), and a refused decision-log write rides ``decision_log_error``
+  on every verdict branch.
 - **A refusal is triaged exactly as a red check is.** It returns
   ``outcome: needs_triage`` with its own ``refusal_code`` and one taxonomy
   finding, so it reaches the same ``verification-feedback`` path.
@@ -273,6 +287,7 @@ this order per failing check.
 | m | Review-bot roster unreadable | `review_completeness roster` read failed for a reason other than an absent `automatic-review` step | `ci-verify` | `ci_roster_unreadable` | fix the `automatic-review` step-params read |
 | n | PR merge state unreadable | `ci pr view` failed, or reported `unknown` / `checking` / `unchecked` / empty | `ci-verify` | `ci_merge_state_unreadable` | re-read the PR; an unreadable state is never a pass |
 | o | Check population unreadable | `ci checks status` failed while the run-level verdict said success | `ci-verify` | `ci_checks_unreadable` | re-read the checks; an unread population is never a pass |
+| p | A check has not reached a passing conclusion | an evaluated row is still running, or its conclusion cannot be placed | `ci-verify` | `ci_checks_not_passing` | wait for the run to settle and re-fire; a non-terminal row is never a pass |
 
 ### Notes on the taxonomy
 

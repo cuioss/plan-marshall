@@ -897,22 +897,13 @@ def test_skill_md_consumes_the_derived_fact_and_drops_the_literal():
 
 def test_standards_enumerates_all_subtype_tags():
     content = _STANDARDS_PATH.read_text(encoding='utf-8')
-    expected_subtypes = (
-        'ci_build_failure',
-        'ci_policy_failure',
-        'ci_sonar_gate',
-        'ci_timeout',
-        'ci_cancelled',
-        'ci_action_required',
-        'ci_stale',
-        'ci_no_checks',
-        'ci_merge_state_dirty',
-        'ci_merge_state_unreadable',
-        'ci_no_workflow_run',
-        'ci_roster_unreadable',
-        'ci_checks_unreadable',
+    # Derived from the executor's own constants, never a second hand-kept list:
+    # a subtype added there is checked here without an edit to this test.
+    declared = sorted(
+        value for name, value in vars(_mod).items() if name.startswith('_SUBTYPE_') and isinstance(value, str)
     )
-    for subtype in expected_subtypes:
+    assert declared, 'the executor must declare at least one subtype tag constant'
+    for subtype in declared:
         assert subtype in content, f'Standards file must enumerate subtype tag {subtype}'
     assert 'ci-verify' in content, 'Standards file must name the single producer value'
 
@@ -1168,12 +1159,24 @@ class _StubPrView:
 class _StubDecision:
     """Record every decision-log call; return a success envelope."""
 
+    def __init__(self, result: dict | None = None) -> None:
+        self.result = result if result is not None else {'status': 'success'}
+        self.calls: list[dict] = []
+
+    def __call__(self, **kwargs) -> dict:
+        self.calls.append(kwargs)
+        return self.result
+
+
+class _FailingFindings:
+    """A findings writer that refuses every write."""
+
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
     def __call__(self, **kwargs) -> dict:
         self.calls.append(kwargs)
-        return {'status': 'success'}
+        return {'status': 'error', 'error': 'finding store unavailable'}
 
 
 def _roster_payload(required: tuple[str, ...] | str = (), optional: tuple[str, ...] | str = ()) -> dict:
@@ -1255,11 +1258,13 @@ def _run_with_gate(
     final_status: str = 'success',
     failing_checks: list[dict] | None = None,
     provider: str = 'github',
+    findings_runner=None,
+    decision_log_runner=None,
 ):
     """Drive ``verify`` with the gate seams stubbed; return its seam recorders."""
-    findings = _StubFindings()
+    findings = findings_runner if findings_runner is not None else _StubFindings()
     mark_done = _StubMarkDone()
-    decision = _StubDecision()
+    decision = decision_log_runner if decision_log_runner is not None else _StubDecision()
     result = verify(
         plan_id='ci-verify-gate',
         pr_number=_PR,
@@ -1420,11 +1425,11 @@ def test_a_plan_without_the_automatic_review_step_is_green(tmp_path):
         {
             'status': 'error',
             'error': 'roster_unreadable',
+            'error_code': 'step_not_found',
             'roster_read': False,
             'reason': (
                 'the configured review-bot roster could not be read from the '
-                'plan-marshall:automatic-review step params (step_not_found: no '
-                'snapshotted params)'
+                'plan-marshall:automatic-review step params (step_not_found)'
             ),
         }
     )
@@ -1435,6 +1440,125 @@ def test_a_plan_without_the_automatic_review_step_is_green(tmp_path):
     assert result['step_marked_done'] is True
     assert len(mark_done.calls) == 1
     assert 'refusal_code' not in result
+
+
+def test_a_parse_failure_mentioning_the_absent_marker_still_refuses(tmp_path):
+    """The absent-step answer is the manifest's CODE, never a word in the reason."""
+    malformed = _StubRoster(
+        {
+            'status': 'error',
+            'error': 'roster_unreadable',
+            'error_code': '',
+            'roster_read': False,
+            'reason': (
+                'the plan-marshall:automatic-review roster could not be parsed: '
+                "MalformedBotFlag: received the token 'copilot:step_not_found', which is not a pair"
+            ),
+        }
+    )
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), roster_runner=malformed)
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_roster_unreadable'
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_failing_row_beside_a_success_verdict_routes_to_triage(tmp_path):
+    """The population is re-read: a failing row cannot be marked green."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'FAILURE',
+                'result': 'fail',
+                'url': _RUN_URL,
+                'workflow': 'verify / verify',
+            }
+        ],
+    }
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, envelope)
+
+    assert result['outcome'] == 'needs_triage'
+    assert result['findings_filed'] == 1
+    assert result['producers'] == ['ci-verify']
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_pending_row_beside_a_success_verdict_is_never_green(tmp_path):
+    """A not-yet-terminal row is a refusal, not a pass."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'IN_PROGRESS',
+                'result': 'pending',
+                'url': _RUN_URL,
+                'workflow': 'verify / verify',
+            }
+        ],
+    }
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, envelope)
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_checks_not_passing'
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_refused_finding_write_is_not_counted(tmp_path):
+    """The refusal never claims a finding it did not write."""
+    result, _findings, _mark, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), merge_state='dirty', findings_runner=_FailingFindings()
+    )
+
+    assert result['findings_filed'] == 0
+    assert result['finding_write_error'] == 'finding store unavailable'
+
+
+def test_a_refused_decision_write_is_reported(tmp_path):
+    """A verdict whose decision-log write failed says so beside the verdict."""
+    failing_decision = _StubDecision({'status': 'error', 'error': 'log unavailable'})
+
+    result, _findings, mark_done, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), decision_log_runner=failing_decision
+    )
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
+    assert result['decision_log_error'] == 'log unavailable'
+
+
+def test_the_published_population_includes_a_threaded_row_the_snapshot_omits(tmp_path):
+    """The population names the evidence the verdict was decided over."""
+    threaded = [
+        {
+            'name': 'lint',
+            'conclusion': 'failure',
+            'workflow_name': 'lint',
+            'job_name': 'lint',
+            'run_url': _RUN_URL,
+        }
+    ]
+
+    result, _findings, _mark, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), final_status='failure', failing_checks=threaded
+    )
+
+    assert result['evaluated_population'] == ['verify', 'lint']
+    assert result['evaluated_population_count'] == 2
 
 
 def test_a_threaded_review_bot_failure_is_not_a_ci_failure(tmp_path):

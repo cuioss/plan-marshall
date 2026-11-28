@@ -70,6 +70,10 @@ TRUTHFUL over the population it evaluated:
   repository whose CI publishes ONLY third-party status contexts (no workflow
   marker at all) is therefore refused: the gate fails closed, loudly, rather
   than reading such a population as green.
+* The population is RE-READ before green: the run-level verdict is threaded
+  from a precondition that may have observed an older snapshot. A definitive
+  failure rides the ordinary triage path; a check that has not reached a passing
+  conclusion refuses as ``ci_checks_not_passing``.
 * A failed check-population read refuses with its own code, never as "no
   workflow run".
 
@@ -91,6 +95,8 @@ directly)::
     outcome: green | green_unrecorded | needs_triage
     refusal_code: <code>       # present only on a truthful-green refusal
     refusal_reason: <str>      # present only on a truthful-green refusal
+    finding_write_error: <str> # present only when a refusal finding was refused
+    decision_log_error: <str>  # present only when the decision write was refused
     run_id: <str>              # derived from checks[] run URLs; may be empty
     head_sha: <str>            # threaded from the precondition; may be empty
     persisted: true | false
@@ -201,6 +207,7 @@ _SUBTYPE_MERGE_STATE_UNREADABLE: str = 'ci_merge_state_unreadable'
 _SUBTYPE_NO_WORKFLOW_RUN: str = 'ci_no_workflow_run'
 _SUBTYPE_ROSTER_UNREADABLE: str = 'ci_roster_unreadable'
 _SUBTYPE_CHECKS_UNREADABLE: str = 'ci_checks_unreadable'
+_SUBTYPE_CHECKS_NOT_PASSING: str = 'ci_checks_not_passing'
 
 #: Merge states that mean a CONFLICT with the base branch. GitHub says
 #: ``dirty``; GitLab says ``cannot_be_merged`` / ``cannot_be_merged_recheck``.
@@ -451,9 +458,48 @@ def _roster_is_absent(payload: dict) -> bool:
     composer omits ``automatic-review`` for an explicit ``lane: off`` opt-out and
     for a posture that drops it, so a plan without the step has an ANSWERED
     empty roster — nobody is configured, nothing is excluded, nothing refuses.
+
+    The discriminator is the manifest's STRUCTURED error code, never the
+    human-readable reason: a parse failure quotes the rejected token, so a
+    malformed roster value containing that word would otherwise pass as an
+    answered absence and let an unreadable roster through.
     """
-    haystack = ' '.join(str(payload.get(key) or '') for key in ('error', 'reason', 'detail', 'message'))
-    return _ROSTER_ABSENT_ERROR in haystack
+    return str(payload.get('error_code') or '') == _ROSTER_ABSENT_ERROR
+
+
+def _population_verdict(evaluated_checks: list[dict]) -> str:
+    """Return ``passing`` / ``failing`` / ``pending`` for the evaluated population.
+
+    A green is a claim that the population PASSED, and the run-level verdict is
+    threaded from a precondition that may have observed an older snapshot. The
+    population is therefore re-read here: a definitive failure routes to the
+    ordinary triage path, and a check that has not reached a passing conclusion
+    (running, or a conclusion this executor cannot place) refuses.
+    """
+    failing = False
+    pending = False
+    for entry in evaluated_checks:
+        conclusion = (entry.get('conclusion') or '').strip().lower()
+        if not conclusion or conclusion in _RUNNING_CONCLUSIONS:
+            pending = True
+        elif conclusion not in _PASSING_CONCLUSIONS:
+            failing = True
+    if failing:
+        return 'failing'
+    if pending:
+        return 'pending'
+    return 'passing'
+
+
+def _decision_extra(result: dict) -> dict:
+    """Return the result fields a decision-log write establishes.
+
+    Nothing when the write landed; the writer's own error when it did not. A
+    verdict never claims a decision entry it failed to write.
+    """
+    if result.get('status') == 'success':
+        return {}
+    return {'decision_log_error': str(result.get('error') or 'decision-log write refused')}
 
 
 def _green_gate_refusal(
@@ -1051,19 +1097,28 @@ def verify(
         roster = {'status': 'success', 'roster_read': True, 'required_bots': [], 'optional_bots': []}
     bot_tokens = _configured_bot_tokens(roster) if roster.get('status') == 'success' else frozenset()
     evaluated_all, bot_rows = _split_check_population(normalized_all, bot_tokens)
-    evaluated_names = [str(entry.get('name') or 'unknown') for entry in evaluated_all]
-    bot_names = [str(entry.get('name') or 'unknown') for entry in bot_rows]
-    population = {
-        'evaluated_population': evaluated_names,
-        'evaluated_population_count': len(evaluated_names),
-        'review_bot_population': bot_names,
-    }
 
     # A threaded failing check that names a configured review bot is that bot's
     # status, not a CI failure: it is removed from the failing set for the same
     # reason it is removed from the population.
     threaded_failing = [_normalize_check_entry(c) for c in (failing_checks or [])]
     threaded_failing = [entry for entry in threaded_failing if not _is_review_bot_check(entry, bot_tokens)]
+
+    # The published population is the evidence the verdict was actually decided
+    # over: the evaluated snapshot PLUS any threaded failing check it does not
+    # carry (the precondition can observe a row the fresh snapshot omits, and
+    # that row may be the one that decided the verdict).
+    evaluated_names = [str(entry.get('name') or 'unknown') for entry in evaluated_all]
+    for entry in threaded_failing:
+        name = str(entry.get('name') or 'unknown')
+        if name not in evaluated_names:
+            evaluated_names.append(name)
+    bot_names = [str(entry.get('name') or 'unknown') for entry in bot_rows]
+    population = {
+        'evaluated_population': evaluated_names,
+        'evaluated_population_count': len(evaluated_names),
+        'review_bot_population': bot_names,
+    }
 
     # Resolve run_id from the evaluated population (first non-empty run URL).
     run_id = _derive_run_id(evaluated_all)
@@ -1106,37 +1161,42 @@ def verify(
 
     # ----- Truthful-green gate -------------------------------------------
     # Evaluated only where the run would otherwise go green: a red CI already
-    # refuses, and its triage path must not be traded for a gate read. An
-    # unreadable roster, an unreadable or `unknown` merge state, a DIRTY merge
+    # refuses, and its triage path must not be traded for a gate read. The
+    # population is re-read first — a definitive failure routes to the ordinary
+    # triage path, and a non-terminal conclusion refuses — then an unreadable
+    # checks read, an unreadable roster, an unreadable or conflicting merge
     # state, and a population carrying no workflow-run check each refuse.
+    population_verdict = _population_verdict(evaluated_all)
+    would_be_green = final_status == 'success' and not threaded_failing
     refusal: tuple[str, str] | None = None
-    checks_readable = envelope.get('status') != 'error'
-    if final_status == 'success' and not threaded_failing:
+    if would_be_green and population_verdict == 'pending':
+        refusal = (
+            _SUBTYPE_CHECKS_NOT_PASSING,
+            'the evaluated population holds a check that has not reached a passing conclusion',
+        )
+    elif would_be_green and population_verdict == 'passing':
         refusal = _green_gate_refusal(
             roster,
             pr_view_fn(plan_id, pr_number, worktree_path),
             evaluated_all,
-            checks_readable=checks_readable,
+            checks_readable=envelope.get('status') != 'error',
         )
     if refusal is not None:
         code, reason = refusal
-        findings_fn(
+        finding_result = findings_fn(
             plan_id=plan_id,
             title=f'[{code}] ci-verify refused to report green',
             detail=f'[{code}] {reason} (PR {pr_number} at HEAD {head_sha or "unknown"})',
             file_path=f'artifacts/ci-runs/{run_id or "no-run-id"}/manifest.toon',
             worktree_path=worktree_path,
         )
-        decision_fn(
-            plan_id=plan_id,
-            message=_decision_message(
-                pr_number=pr_number,
-                head_sha=head_sha,
-                evaluated_names=evaluated_names,
-                bot_names=bot_names,
-                outcome=code,
-            ),
-            worktree_path=worktree_path,
+        # The write decides the count: a refused finding leaves triage an empty
+        # store, so the verdict never claims a filed finding it did not write.
+        finding_filed = finding_result.get('status') == 'success'
+        finding_write_extra = (
+            {}
+            if finding_filed
+            else {'finding_write_error': str(finding_result.get('error') or 'finding write refused')}
         )
         return {
             'status': 'success',
@@ -1149,14 +1209,28 @@ def verify(
             'head_sha': head_sha,
             'persisted': persisted,
             **({'persist_skipped_reason': persist_skipped_reason} if persist_skipped_reason else {}),
-            'findings_filed': 1,
+            'findings_filed': 1 if finding_filed else 0,
+            **finding_write_extra,
             'producers': [PRODUCER],
             'step_marked_done': False,
             **population,
+            **_decision_extra(
+                decision_fn(
+                    plan_id=plan_id,
+                    message=_decision_message(
+                        pr_number=pr_number,
+                        head_sha=head_sha,
+                        evaluated_names=evaluated_names,
+                        bot_names=bot_names,
+                        outcome=code,
+                    ),
+                    worktree_path=worktree_path,
+                )
+            ),
         }
 
     # ----- Green early return -------------------------------------------
-    if final_status == 'success' and not threaded_failing:
+    if would_be_green and population_verdict == 'passing':
         sha = head_fn(worktree_path)
         mark_result = mark_done_fn(
             plan_id=plan_id,
@@ -1169,16 +1243,18 @@ def verify(
         # contractually-dict _run_proxy boundary, so no isinstance guard.
         step_marked_done = mark_result.get('status') == 'success'
         green_outcome = 'green' if step_marked_done else 'green_unrecorded'
-        decision_fn(
-            plan_id=plan_id,
-            message=_decision_message(
-                pr_number=pr_number,
-                head_sha=head_sha,
-                evaluated_names=evaluated_names,
-                bot_names=bot_names,
-                outcome=green_outcome,
-            ),
-            worktree_path=worktree_path,
+        decision_extra = _decision_extra(
+            decision_fn(
+                plan_id=plan_id,
+                message=_decision_message(
+                    pr_number=pr_number,
+                    head_sha=head_sha,
+                    evaluated_names=evaluated_names,
+                    bot_names=bot_names,
+                    outcome=green_outcome,
+                ),
+                worktree_path=worktree_path,
+            )
         )
         green_result = {
             'status': 'success',
@@ -1192,6 +1268,7 @@ def verify(
             'findings_filed': 0,
             'step_marked_done': step_marked_done,
             **population,
+            **decision_extra,
         }
         if not step_marked_done:
             green_result['step_mark_error'] = str(mark_result.get('error') or '')
@@ -1211,16 +1288,18 @@ def verify(
         )
         findings_filed = 1
         producers = [PRODUCER]
-        decision_fn(
-            plan_id=plan_id,
-            message=_decision_message(
-                pr_number=pr_number,
-                head_sha=head_sha,
-                evaluated_names=evaluated_names,
-                bot_names=bot_names,
-                outcome='needs_triage',
-            ),
-            worktree_path=worktree_path,
+        decision_extra = _decision_extra(
+            decision_fn(
+                plan_id=plan_id,
+                message=_decision_message(
+                    pr_number=pr_number,
+                    head_sha=head_sha,
+                    evaluated_names=evaluated_names,
+                    bot_names=bot_names,
+                    outcome='needs_triage',
+                ),
+                worktree_path=worktree_path,
+            )
         )
         return {
             'status': 'success',
@@ -1235,6 +1314,7 @@ def verify(
             'producers': producers,
             'step_marked_done': False,
             **population,
+            **decision_extra,
         }
 
     # ----- Failing / timeout partition ----------------------------------
@@ -1280,16 +1360,18 @@ def verify(
         if producer not in seen_producers:
             seen_producers.append(producer)
 
-    decision_fn(
-        plan_id=plan_id,
-        message=_decision_message(
-            pr_number=pr_number,
-            head_sha=head_sha,
-            evaluated_names=evaluated_names,
-            bot_names=bot_names,
-            outcome='needs_triage',
-        ),
-        worktree_path=worktree_path,
+    decision_extra = _decision_extra(
+        decision_fn(
+            plan_id=plan_id,
+            message=_decision_message(
+                pr_number=pr_number,
+                head_sha=head_sha,
+                evaluated_names=evaluated_names,
+                bot_names=bot_names,
+                outcome='needs_triage',
+            ),
+            worktree_path=worktree_path,
+        )
     )
     return {
         'status': 'success',
@@ -1304,6 +1386,7 @@ def verify(
         'producers': seen_producers,
         'step_marked_done': False,
         **population,
+        **decision_extra,
     }
 
 
