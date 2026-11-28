@@ -1247,7 +1247,9 @@ def test_a_prose_only_refusal_is_not_what_the_gate_returns(tmp_path: Path) -> No
 
 
 def _read_doc(bundle: str, skill: str, *parts: str) -> str:
-    return (get_skill_dir(bundle, skill) / Path(*parts)).read_text(encoding='utf-8')
+    path = get_skill_dir(bundle, skill) / Path(*parts)
+    text: str = path.read_text(encoding='utf-8')
+    return text
 
 
 def test_the_unified_triage_commit_forwards_the_producer_step_id() -> None:
