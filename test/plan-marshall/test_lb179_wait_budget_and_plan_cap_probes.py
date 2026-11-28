@@ -27,6 +27,7 @@ import _github_pr
 import bot_registry
 import github_re_review
 import pytest
+
 from conftest import load_script_module
 
 _loop_back = load_script_module('plan-marshall', 'manage-status', '_cmd_loop_back.py', 'lb179_probe_loop_back')
@@ -51,9 +52,7 @@ def _make_plan(plan_id: str) -> None:
 
 
 def _admit(plan_id: str, source: str = _STEP, ceiling: int = _MAX_ITERATIONS, cause: str | None = 'fix') -> dict:
-    result = _loop_back.cmd_loop_back_admit(
-        Namespace(plan_id=plan_id, source=source, ceiling=ceiling, cause=cause)
-    )
+    result = _loop_back.cmd_loop_back_admit(Namespace(plan_id=plan_id, source=source, ceiling=ceiling, cause=cause))
     assert result is not None
     return result
 
