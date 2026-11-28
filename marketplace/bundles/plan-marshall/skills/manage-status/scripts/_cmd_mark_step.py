@@ -79,6 +79,15 @@ list, so a typo'd or invented step name is refused with
 real can never enter the record. Phases without a centrally composed step
 list are recorded without a membership check, stated rather than hidden.
 
+A ``done`` resolution of a phase-6 step in the build-evidence set is REFUSED
+unless the change-ledger's last ``kind=build`` row for the current tree carries
+``status: success`` (see :func:`_build_verdict_at_head`); an underivable
+build-evidence set refuses the same way, so no path records a completion nobody
+could check. ``--build-verdict-override`` is the operator's recorded way past
+that refusal. Because the check runs BEFORE the idempotency comparison, an
+identical re-call whose tree has since recorded a red build is refused rather
+than reported as an unchanged re-stamp — the record on disk is untouched.
+
 A ``done`` or ``skipped`` RESOLUTION is additionally refused with
 ``error: escalation_unanswered`` when the step carries a halt that raised an
 operator escalation and no operator answer is logged against it (see
@@ -131,17 +140,19 @@ byte-identical historical record. An unchanged re-call still reports
 A ``done`` resolution on a build-gated phase-6 step is tied to the change-ledger's
 build verdict for the CURRENT tree. When the step is a member of the phase-6
 build-evidence set (the set :mod:`_manifest_validation` already declares, never a
-second copy here) and the outcome is ``done``, the handler reads the plan's
-``kind=build`` ledger rows through the shared :func:`_ledger_core.read_entries`
-reader and requires the LAST row stamped against the plan worktree's current
-currency hash (``worktree_sha.compute_worktree_sha``) to carry ``status: success``.
-An absent row, a row whose status cannot be read, a row for another tree and a
-non-success status are each refused fail-closed with their own error code, so an
-unknown verdict can never be read as a pass. ``--build-verdict-override REASON``
-is the explicit operator override: it admits the write and is recorded on the
-step entry as the sibling key ``build_verdict_override`` (the refusal it waived,
-the tree it was waived for and the status it overrode). It is never the default,
-and a blank reason is refused.
+second copy here) and the outcome is ``done``, the handler reads the ledger's
+``kind=build`` rows through the shared :func:`_ledger_core.read_entries` reader and
+requires the LAST row stamped against the plan worktree's current currency hash
+(``worktree_sha.compute_worktree_sha``) to carry ``status: success``. The row is
+selected by the tree it observed, never by the plan that ran the build — one
+shared ledger, and a build row is evidence about a tree. An absent row, a row
+whose status cannot be read, a row for another tree and a non-success status are
+each refused fail-closed with their own error code, so an unknown verdict can
+never be read as a pass. ``--build-verdict-override REASON`` is the explicit
+operator override: it admits the write and is recorded on the step entry as the
+sibling key ``build_verdict_override`` (the refusal it waived, the tree it was
+waived for and the status it overrode). It is never the default, and a blank
+reason is refused.
 
 One further sibling key is written by a different verb. ``refire_waiver``
 (``{head, basis}``) is stamped onto an existing ``done`` record by
@@ -396,9 +407,10 @@ def _build_gated_step_set() -> tuple[frozenset[str] | None, str | None]:
     Returns:
         ``(members, None)`` when the set resolved, or ``(None, reason)`` when
         the declaration could not be imported. ``None`` is a failed derivation,
-        never an empty set: the caller writes the record and carries the reason
-        as a warning, following this module's diagnosable-WARNING idiom — an
-        unreadable declaration must not manufacture a refusal for every step.
+        never an empty set — and the caller FAILS CLOSED on it, unlike the roster
+        and head-dependence derivations: their absence only withholds an extra
+        check, while this one's absence would let every build-gated step be
+        recorded ``done`` unexamined.
     """
     try:
         from _manifest_validation import _BUILD_EVIDENCE_PHASE_6_STEPS
@@ -427,23 +439,35 @@ def _build_current_tree_sha(plan_id: str) -> str | None:
 def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     """Judge the ledger's build verdict for the plan's current tree.
 
-    Reads the plan's ``kind=build`` rows through the shared ledger reader and
+    Reads the change-ledger's ``kind=build`` rows through the shared reader and
     takes the LAST row stamped against the current worktree currency hash — the
-    row the freshness gate itself credits. File order is write order (the ledger
-    is pure-append), so "last" needs no timestamp comparison.
+    row the push freshness gate itself credits. File order is write order (the
+    ledger is pure-append), so "last" needs no timestamp comparison.
+
+    The row is selected by the TREE it observed, never by the plan that ran the
+    build: the ledger is one shared file per repository and a build row is
+    evidence about a tree, which is why the freshness gate's own predicate is
+    tree-scoped too. ``plan_id`` names the plan only to resolve the worktree that
+    is hashed; a row written under another plan for this same tree is still an
+    observation of this tree.
 
     Every outcome that is not an observed ``success`` for this tree is a
     refusal, each with its own code and an actionable message:
 
-    * ``build_verdict_absent`` — the plan has no ``kind=build`` row at all.
+    * ``build_verdict_absent`` — the ledger holds no ``kind=build`` row at all.
     * ``build_worktree_sha_unresolvable`` — the current tree hash could not be
       computed, so no row can be matched to it.
-    * ``build_verdict_other_head`` — the plan has rows, but none for this tree.
+    * ``build_verdict_other_head`` — the ledger holds build rows, but none for
+      this tree.
     * ``build_verdict_unreadable`` — a row for this tree carries no readable
       ``status``.
     * ``build_verdict_not_success`` — a row for this tree carries a readable
       status that is not ``success`` (a red, timed-out, killed or undetermined
       build).
+
+    The caller adds two refusals of its own around this function: an
+    underivable build-gated step set (``build_gate_set_unreadable``) and a blank
+    ``--build-verdict-override`` (``invalid_build_verdict_override``).
 
     Returns:
         A flat verdict dict: ``ok`` plus ``code``/``message`` on a refusal, and
@@ -462,17 +486,15 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     }
     entries = read_entries()
     rows = [
-        entry
-        for entry in entries
-        if isinstance(entry, dict) and entry.get('kind') == KIND_BUILD and entry.get('plan_id') == plan_id
+        entry for entry in entries if isinstance(entry, dict) and entry.get('kind') == KIND_BUILD
     ]
     if not rows:
         return {
             **default,
             'code': 'build_verdict_absent',
             'message': (
-                f'Step {step!r} is build-gated and the plan records no kind=build change-ledger '
-                f'row, so the build verdict for the tree being marked done is unknown. Nothing '
+                f'Step {step!r} is build-gated and the change-ledger records no kind=build row, '
+                'so the build verdict for the tree being marked done is unknown. Nothing '
                 "was written. Run the step's build gate and record its row, or pass "
                 "--build-verdict-override with the operator's stated reason."
             ),
@@ -493,16 +515,19 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
 
     matching = [row for row in rows if row.get('worktree_sha') == current_sha]
     if not matching:
-        newest_sha = rows[-1].get('worktree_sha')
+        # The routing seam's own aux rows carry no tree hash, so the diagnostic
+        # names the newest row that INTENDED to carry one where such a row exists.
+        newest = next((row for row in reversed(rows) if isinstance(row.get('worktree_sha'), str)), rows[-1])
+        newest_sha = newest.get('worktree_sha')
         return {
             **default,
             'code': 'build_verdict_other_head',
             'worktree_sha': current_sha,
             'recorded_worktree_sha': newest_sha if isinstance(newest_sha, str) else None,
-            'build_status': rows[-1].get('status') if isinstance(rows[-1].get('status'), str) else None,
+            'build_status': newest.get('status') if isinstance(newest.get('status'), str) else None,
             'message': (
-                f"Step {step!r} is build-gated and the plan's newest kind=build row was stamped "
-                f'against the tree {newest_sha!r}, not the current tree {current_sha!r} — the '
+                f"Step {step!r} is build-gated and the newest kind=build row that names a tree was "
+                f'stamped against {newest_sha!r}, not the current tree {current_sha!r} — the '
                 'recorded build never observed the code being marked done. Nothing was written. '
                 'Build the current tree and record its row, or pass --build-verdict-override with '
                 "the operator's stated reason."
@@ -956,15 +981,36 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # tree passed its build gate, so it is refused unless the change-ledger's LAST
     # build row for the CURRENT tree says ``success``. The set is the manifest
     # validation's own declaration, reused rather than restated. Every unknown —
-    # no row, an unreadable row, a row for another tree, a non-success status — is
-    # a refusal with its own code, never a pass. ``--build-verdict-override`` is
-    # the operator's explicit override: it admits the write and is recorded on the
-    # entry, so a waived refusal is visible on the record that claims completion.
+    # no row, an unreadable row, a row for another tree, a non-success status, and
+    # an UNDERIVABLE gated set (which would let no step be shown to be outside the
+    # gate) — is a refusal with its own code, never a pass.
+    # ``--build-verdict-override`` is the operator's explicit override: it admits
+    # the write and is recorded on the entry, so a waived refusal is visible on the
+    # record that claims completion.
     build_verdict_override: dict[str, Any] | None = None
-    gate_set_warning: str | None = None
     if phase == _BUILD_GATE_PHASE and outcome == 'done':
         gated_steps, gate_set_warning = _build_gated_step_set()
-        if gated_steps is not None and step in gated_steps:
+        if gated_steps is None:
+            # Fail CLOSED, unlike the roster and head-dependence derivations: their
+            # absence only withholds an extra check, while this one's absence
+            # DISABLES the check the standing constraint says no path may skip.
+            return {
+                'status': 'error',
+                'plan_id': args.plan_id,
+                'error': 'build_gate_set_unreadable',
+                'phase': phase,
+                'step': step,
+                'requested_outcome': outcome,
+                'message': (
+                    f'{gate_set_warning}. Nothing was written: without the phase-6 build-evidence '
+                    'step set no step can be shown to be outside the build gate, so a done '
+                    'resolution would claim a completion nobody could check. Repair the '
+                    'manage-execution-manifest install, or pass --build-verdict-override with the '
+                    "operator's stated reason."
+                ),
+            }
+        gate_set_warning = None
+        if step in gated_steps:
             override_reason = getattr(args, 'build_verdict_override', None)
             if override_reason is not None and not str(override_reason).strip():
                 return {
@@ -1003,12 +1049,13 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                 }
 
     # Merge the derivation warnings: the yield-name roster check above may
-    # have declined (unresolvable roster for a 6-finalize step), the
-    # head-dependence check may have declined too, and the build-gated step set
-    # may have been unimportable. Every warning rides the success record;
-    # none of them blocks the write.
+    # have declined (unresolvable roster for a 6-finalize step) and the
+    # head-dependence check may have declined too. Every warning rides the
+    # success record; neither blocks the write. The build-gated step set is NOT
+    # in this join: its underivable state refused above, because there the
+    # absence would disable a check rather than withhold an extra one.
     combined_warning = (
-        '; '.join(warning for warning in (roster_warning, head_derivation_warning, gate_set_warning) if warning) or None
+        '; '.join(warning for warning in (roster_warning, head_derivation_warning) if warning) or None
     )
 
     metadata: dict[str, Any] = status.setdefault('metadata', {})

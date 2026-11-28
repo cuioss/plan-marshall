@@ -809,7 +809,7 @@ FOR each step_id in manifest.phase_6.steps:
                logged, then proceed to dispatch as a fresh run)
              - IF outcome == "loop_back": RE-FIRE (treat as no record — continue at item 2, whose
                `Executing step` line is logged, then dispatch as a fresh run)
-             - IF no record OR any other value: dispatch normally
+             - IF no record OR any other value: continue to item 2 (normal dispatch)
        - ELSE IF step_id == "push" (parity-driven barrier re-entry):
            - IF outcome == "done": invoke the remote-parity probe
              `git-workflow branch-sync-state --plan-id {plan_id}`
@@ -834,24 +834,24 @@ FOR each step_id in manifest.phase_6.steps:
              logged, then proceed to dispatch as a fresh run)
            - IF outcome == "loop_back": RE-FIRE (treat as no record — continue at item 2, whose
              `Executing step` line is logged, then dispatch as a fresh run)
-           - IF no record OR any other value: dispatch normally
+           - IF no record OR any other value: continue to item 2 (normal dispatch)
        - ELSE (every other step keeps the general rule):
            - IF outcome == "done": SKIP this step (continue to next iteration)
            - IF outcome == "failed": RETRY (continue at item 2, whose `Executing step` line is
              logged, then proceed to dispatch as a fresh run)
            - IF outcome == "loop_back": RE-FIRE (treat as no record — continue at item 2, whose
              `Executing step` line is logged, then dispatch as a fresh run)
-           - IF no record OR any other value: dispatch normally
+           - IF no record OR any other value: continue to item 2 (normal dispatch)
      Log skip/retry/re-fire decisions at INFO level so the work.log reflects the re-entry path.
 
      **Every RE-FIRE and RETRY continues at item 2; item 1 never dispatches a step itself.**
-     Item 1 only DECIDES whether the step runs; the run itself starts at item 2, whose
-     `Executing step` line is emitted for every dispatch — first-time, retried and re-fired
-     alike. Only a SKIP branch omits that line, because a SKIP performs no dispatch (it pays
-     with its own `record-step` row instead). That asymmetry is what makes a step closed
-     without executing distinguishable in the log: a step with a `[STEP] … Completed step:`
-     line and no preceding `Executing step` line for the same firing was closed by a path that
-     did not run it.
+     Item 1 only DECIDES whether the step runs; every branch that dispatches — a first-time run
+     included — continues at item 2, whose `Executing step` line is emitted for every dispatch:
+     first-time, retried and re-fired alike. Only a SKIP branch omits that line, because a SKIP
+     performs no dispatch (it pays with its own `record-step` row instead). That asymmetry is
+     what makes a step closed without executing distinguishable in the log: a step with a
+     `[STEP] … Completed step:` line and no preceding `Executing step` line for the same firing
+     was closed by a path that did not run it.
 
      **Every SKIP branch above ALSO records its item-5e `record-step` row** with
      `--outcome skipped` and a zero token triple, then continues to the next iteration

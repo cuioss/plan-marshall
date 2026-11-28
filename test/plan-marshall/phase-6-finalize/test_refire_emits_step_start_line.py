@@ -20,11 +20,18 @@ line, and it is not a re-fire.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from conftest import MARKETPLACE_ROOT
 
 _SKILL = Path(MARKETPLACE_ROOT) / 'plan-marshall' / 'skills' / 'phase-6-finalize' / 'SKILL.md'
+
+#: A dispatch of a fresh run, however the branch words it: the step is named
+#: ("dispatch the push step as a fresh run") or omitted ("dispatch as a fresh
+#: run"). Matching the shape rather than one literal keeps the push branch and
+#: the general re-entry branches under the same obligation.
+_FRESH_RUN_RE = re.compile(r'dispatch (?:the [\w:-]+ step )?as a fresh run')
 
 #: The two re-entry branch labels that dispatch a step, in the vocabulary the
 #: re-entry check uses.
@@ -42,12 +49,12 @@ def _skill_lines() -> list[str]:
 
 
 def test_every_dispatch_branch_names_the_step_start_item() -> None:
-    """Each RE-FIRE/RETRY branch that says "dispatch as fresh run" names item 2."""
+    """Each RE-FIRE/RETRY branch that dispatches a fresh run names item 2."""
     lines = _skill_lines()
     unbound = [
         (number, line.strip())
         for number, line in enumerate(lines, start=1)
-        if 'dispatch as fresh run' in line
+        if _FRESH_RUN_RE.search(line)
         and any(
             marker in ' '.join(lines[max(0, number - 1 - _STATEMENT_WINDOW) : number])
             for marker in _DISPATCH_CONTINUATIONS

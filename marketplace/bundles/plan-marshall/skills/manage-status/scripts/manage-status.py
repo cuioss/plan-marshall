@@ -537,13 +537,16 @@ def main() -> int:
         metavar='REASON',
         help=(
             'Explicit operator override of a refused build verdict. A done resolution on a '
-            'build-gated phase-6 step is refused unless the change-ledger kind=build row for '
-            'the current tree carries status: success (see _cmd_mark_step.py); an absent, '
-            'unreadable or other-tree row and a non-success status are each refused with '
-            'their own error code. This flag admits the write and records the override on '
-            'the step entry as build_verdict_override {reason, refused, worktree_sha, '
-            'build_status}. The reason is required and must be non-empty: an override is the '
-            "operator's stated decision, never a default path around the check."
+            'build-gated phase-6 step is refused unless the change-ledger build row for the '
+            'current tree carries status: success (see _cmd_mark_step.py); an absent, '
+            'unreadable or other-tree row, an underivable build-evidence set and a non-success '
+            'status are each refused with their own error code. This flag admits the write and '
+            'records the override on the step entry as build_verdict_override {reason, refused, '
+            'worktree_sha, build_status}. It is recorded only when it actually waived a '
+            'refusal — over a green verdict there is nothing to override and nothing is '
+            'recorded. The reason is required and must be non-empty whenever the flag is '
+            "passed: an override is the operator's stated decision, never a default path "
+            'around the check.'
         ),
     )
     mark_step_parser.set_defaults(func=cmd_mark_step_done)

@@ -4,7 +4,8 @@
 A ``done`` resolution on a build-gated phase-6 step is a claim that the tree
 passed its build gate, so the handler reads the change-ledger's ``kind=build``
 rows and requires the last row stamped against the plan worktree's CURRENT
-currency hash to carry ``status: success``. Every unknown — an absent row, an
+currency hash to carry ``status: success``. The row is selected by the tree it
+observed, never by the plan that ran the build. Every unknown — an absent row, an
 unreadable row, a row for another tree, an unresolvable tree hash — and every
 non-success status is refused, each with its own code. The operator's explicit
 ``--build-verdict-override`` admits the write and is recorded on the entry.
@@ -125,16 +126,20 @@ def test_done_with_an_unresolvable_tree_hash_is_refused(plan_context, monkeypatc
     assert _persisted_step() is None
 
 
-def test_another_plans_green_row_does_not_admit_this_plan(plan_context, monkeypatch):
-    """The ledger is shared, so rows are attributed by plan before they are read."""
+def test_a_green_row_for_this_tree_admits_it_whatever_plan_ran_the_build(plan_context, monkeypatch):
+    """One shared ledger: a build row is evidence about the tree it observed.
+
+    Selection is by ``worktree_sha`` — the same predicate the push freshness gate
+    applies — so a green build of this exact tree recorded under another plan is
+    still an observation of this tree, not a foreign fact.
+    """
     _make_plan(_PLAN)
     _seed_build_rows(monkeypatch, [_build_row('some-other-plan')])
 
     result = _mark()
 
-    assert result['status'] == 'error'
-    assert result['error'] == 'build_verdict_absent'
-    assert _persisted_step() is None
+    assert result['status'] == 'success', result
+    assert _persisted_step()['outcome'] == 'done'
 
 
 def test_operator_override_admits_a_red_row_and_is_recorded(plan_context, monkeypatch):
@@ -189,6 +194,49 @@ def test_a_step_outside_the_build_gated_set_is_unchanged(plan_context, monkeypat
     assert result['outcome'] == 'done'
     assert result['changed'] is True
     assert _persisted_step(plan_id, 'ci-verify')['outcome'] == 'done'
+
+
+def test_the_last_row_for_the_tree_decides_not_the_first(plan_context, monkeypatch):
+    """File order is write order, so a later red build re-stales an earlier green one."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN), _build_row(_PLAN, status='error')])
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_verdict_not_success'
+    assert result['build_status'] == 'error'
+
+
+def test_a_treeless_routing_row_never_matches_and_never_aborts_the_read(plan_context, monkeypatch):
+    """The routing seam's aux rows carry no tree hash; the tree-scoped row still decides."""
+    _make_plan(_PLAN)
+    _seed_build_rows(
+        monkeypatch,
+        [_build_row(_PLAN), _build_row(_PLAN, worktree_sha=None, status='error')],
+    )
+
+    result = _mark()
+
+    assert result['status'] == 'success', result
+
+
+def test_an_underivable_gate_set_is_refused_rather_than_skipped(plan_context, monkeypatch):
+    """No step can be shown to be outside the gate, so the completion is refused."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN)])
+    monkeypatch.setattr(
+        _mark_step,
+        '_build_gated_step_set',
+        lambda: (None, 'the phase-6 build-evidence step set could not be read (boom)'),
+    )
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_gate_set_unreadable'
+    assert 'boom' in result['message']
+    assert _persisted_step() is None
 
 
 def test_a_loop_back_on_a_gated_step_is_not_gated_on_the_build_verdict(plan_context, monkeypatch):
