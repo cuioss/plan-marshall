@@ -527,11 +527,17 @@ def evaluate_source_commit_gate(
 
     ``step`` sanctions only when its CANONICAL id is present in
     ``manifest_steps``, the step-id set of the plan's composed phase-6 manifest.
-    Both sides are canonicalised by the marketplace's one step-key resolver, so
-    ``bundle:step`` and the bare id sanction identically. An unknown step id —
-    or a caller that resolved no manifest — sanctions nothing, and the refusal
-    carries ``accepted_ids``, the canonical manifest steps, as structured data
-    beside the three routes rather than only in prose.
+    Both sides pass through the marketplace's one step-key resolver, so the
+    resolver's own equivalences hold on either side: a ``default:`` prefix
+    reconciles (``default:push`` matches ``push``), and a promoted built-in's
+    ``bundle:skill`` id matches its bare key (``plan-marshall:automatic-review``
+    matches ``automatic-review``). A genuinely opt-in ``bundle:skill`` step keeps
+    its prefix verbatim, as it does everywhere else — so its prefixed and bare
+    spellings are two different keys, exactly as
+    :func:`canonicalize_step_key` defines them. An unknown step id — or a caller
+    that resolved no manifest — sanctions nothing, and the refusal carries
+    ``accepted_ids``, the canonical manifest steps, as structured data beside the
+    three routes rather than only in prose.
     """
     paths = list(changed_paths or [])
     source_paths = [path for path in paths if not is_plan_only_path(path)]
@@ -1118,7 +1124,8 @@ def _record_commit_change(worktree: Path, commit_sha: str, step: str | None, *, 
     one row. So no commit ever gets two.
 
     ``deliverable_id`` is the composed manifest step id when the caller names one
-    (item 5f(b) relays its ``{step_id}``); otherwise
+    (item 5f(b) relays its ``{step_id}``, normalised to the canonical manifest key
+    the gate sanctioned on); otherwise
     :data:`_FINALIZE_COMMIT_DELIVERABLE_ID` in ``6-finalize`` and
     :data:`_HAND_BACK_COMMIT_DELIVERABLE_ID`` outside it — neither is mistakable
     for an outline deliverable, and neither needs an attribution decision when

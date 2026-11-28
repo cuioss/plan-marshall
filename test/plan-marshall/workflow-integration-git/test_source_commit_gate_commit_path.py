@@ -485,6 +485,12 @@ def test_the_architecture_refresh_commit_leaves_a_row(tmp_path: Path) -> None:
     assert result['ledger_recorded'] is True
     rows = _tree_ledger_rows(worktree)
     assert [row['changed_paths'] for row in rows] == [['.plan/project-architecture/derived.json']]
+    assert [row['deliverable_id'] for row in rows] == ['finalize-commit'], (
+        'a step-less finalize commit falls back to the documented constant, not to an empty id'
+    )
+    assert git_workflow._FINALIZE_COMMIT_DELIVERABLE_ID == 'finalize-commit', (
+        'the constant the fallback writes is the documented value'
+    )
 
 
 def test_a_main_checkout_commit_reads_its_phase_through_the_named_plan(tmp_path: Path, monkeypatch) -> None:
@@ -1151,8 +1157,8 @@ def test_the_refusal_carries_the_accepted_ids_as_structured_data(tmp_path: Path)
     assert _commit_count(tmp_path) == 1, 'the refused commit must not have been created'
 
 
-def test_the_three_routes_still_sanction_a_finalize_source_commit(tmp_path: Path) -> None:
-    """Widening the step route leaves the other two sanctions behaving as before."""
+def test_the_other_two_routes_still_sanction_a_finalize_source_commit(tmp_path: Path) -> None:
+    """Widening the step route leaves the fix-task and section-6 routes behaving as before."""
     _init_repo(tmp_path)
     plan_dir = _write_plan(tmp_path, 'plan-a', phase='6-finalize', steps=['push'])
     tasks = plan_dir / 'tasks'
@@ -1162,10 +1168,27 @@ def test_the_three_routes_still_sanction_a_finalize_source_commit(tmp_path: Path
     )
     _stage(tmp_path, 'src/a.py')
 
-    result, code = _run_commit(tmp_path, _worktree(tmp_path, 'plan-a'))
+    by_task, task_code = _run_commit(tmp_path, _worktree(tmp_path, 'plan-a'))
 
-    assert code == 0, f'{result!r}'
-    assert result['reason'] == 'open_fix_task'
+    assert task_code == 0, f'{by_task!r}'
+    assert by_task['reason'] == 'open_fix_task'
+
+    # Close the task so the next commit is judged on the section-6 route alone.
+    (tasks / 'TASK-1.json').write_text(
+        json.dumps({'task_number': 1, 'status': 'done', 'origin': 'fix'}), encoding='utf-8'
+    )
+    findings = plan_dir / 'artifacts' / 'findings'
+    findings.mkdir(parents=True, exist_ok=True)
+    (findings / 'qgate-6-finalize.jsonl').write_text(
+        json.dumps({'title': 'per review-rubric section 6', 'detail': 'inline-correction applied'}) + '\n',
+        encoding='utf-8',
+    )
+    _stage(tmp_path, 'src/b.py')
+
+    by_record, record_code = _run_commit(tmp_path, _worktree(tmp_path, 'plan-a'))
+
+    assert record_code == 0, f'{by_record!r}'
+    assert by_record['reason'] == 'section6_record'
 
 
 def test_pure_gate_canonicalises_both_sides_of_the_membership_test() -> None:
