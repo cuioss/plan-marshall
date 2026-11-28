@@ -9,6 +9,8 @@ Tests for the mark-step-done subcommand of manage-status.
 """
 
 from argparse import Namespace
+import os
+import sys
 
 from conftest import load_script_module
 
@@ -24,17 +26,37 @@ _mark_step = load_script_module('plan-marshall', 'manage-status', '_cmd_mark_ste
 CURRENT_TREE_SHA = 'c' * 64
 
 
+def _handler_modules() -> list:
+    """Every loaded copy of the ``_cmd_mark_step`` handler.
+
+    The suite loads that file more than once — this fixture under an explicit
+    module name, and a plain ``import _cmd_mark_step`` for the callers that bind
+    its ``cmd_mark_step_done`` themselves (``_cmd_loop_back``). A pin applied to
+    one copy is invisible to a handler reached through the other, so the seam is
+    patched on every copy the process holds, matched by file path rather than by
+    module name.
+    """
+    suffix = os.path.join('manage-status', 'scripts', '_cmd_mark_step.py')
+    modules = {id(_mark_step): _mark_step}
+    for module in list(sys.modules.values()):
+        path = getattr(module, '__file__', None)
+        if isinstance(path, str) and path.endswith(suffix):
+            modules.setdefault(id(module), module)
+    return list(modules.values())
+
+
 def _seed_build_rows(monkeypatch, rows: list[dict]) -> None:
     """Pin the build-verdict seam: one current-tree hash and one in-memory ledger.
 
     Both halves are module attributes of the handler under test, so the pin is a
-    plain ``monkeypatch.setattr`` on ``_cmd_mark_step`` — the same seam the
-    freshness-gate fixtures patch its own ``compute_worktree_sha`` through. No
-    ledger file is written and no worktree is hashed, so the tests exercise the
-    verdict logic itself rather than the machine they run on.
+    plain ``monkeypatch.setattr`` on every loaded copy of ``_cmd_mark_step`` — the
+    same seam the freshness-gate fixtures patch its own ``compute_worktree_sha``
+    through. No ledger file is written and no worktree is hashed, so the tests
+    exercise the verdict logic itself rather than the machine they run on.
     """
-    monkeypatch.setattr(_mark_step, 'compute_worktree_sha', lambda _root: CURRENT_TREE_SHA)
-    monkeypatch.setattr(_mark_step, 'read_entries', lambda: [dict(row) for row in rows])
+    for module in _handler_modules():
+        monkeypatch.setattr(module, 'compute_worktree_sha', lambda _root: CURRENT_TREE_SHA)
+        monkeypatch.setattr(module, 'read_entries', lambda: [dict(row) for row in rows])
 
 
 def _build_row(plan_id: str, **overrides) -> dict:
