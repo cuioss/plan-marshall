@@ -442,37 +442,26 @@ def test_a_step_commit_leaves_exactly_one_change_row(tmp_path: Path) -> None:
     assert row['deliverable_id'] == 'pre-push-quality-gate'
 
 
-def test_the_inline_triage_commit_leaves_a_row_under_the_fixed_prefix(tmp_path: Path) -> None:
-    """Item 7c(4a) passes no step; its commit is still recorded.
+def test_the_inline_triage_commit_is_keyed_under_the_forwarded_producer_step(tmp_path: Path) -> None:
+    """Item 7c(4a) forwards the wait-region producer's id, so the row names that step.
 
-    The triage is not a manifest step, so the row's id is the constant
-    `finalize-commit`. That id ends in no digit, which is what stops a reader
-    that maps ids onto outline deliverables from reading a finalize commit as
-    deliverable work.
+    The triage is not a manifest step, so the owning id is the producer whose
+    completion fired the hook (`sonar-roundtrip` here, like `automatic-review`
+    when that producer completes later). Handing it over is what both sanctions
+    the `6-finalize` source commit and keys its `kind=change` row under the step
+    that owns the fix.
     """
     _init_repo(tmp_path)
-    plan_dir = _write_plan(tmp_path, 'plan-a', phase='6-finalize', steps=['pre-push-quality-gate'])
-    findings = plan_dir / 'artifacts' / 'findings'
-    findings.mkdir(parents=True, exist_ok=True)
-    (findings / 'qgate-6-finalize.jsonl').write_text(
-        json.dumps(
-            {
-                'title': 'Code review finding per review-rubric section 6',
-                'detail': 'inline-correction applied for the section-6 loop-back',
-            }
-        )
-        + '\n',
-        encoding='utf-8',
-    )
+    _write_plan(tmp_path, 'plan-a', phase='6-finalize', steps=['sonar-roundtrip'])
     _stage(tmp_path, 'src/a.py')
     worktree = _worktree(tmp_path, 'plan-a')
 
-    result, code = _run_commit(tmp_path, worktree)
+    result, code = _run_commit(tmp_path, worktree, '--step', 'sonar-roundtrip')
 
     assert code == 0, f'{result!r}'
-    assert result['reason'] == 'section6_record'
+    assert result['reason'] == 'settle_band_step'
     rows = _tree_ledger_rows(worktree)
-    assert [row['deliverable_id'] for row in rows] == ['finalize-commit']
+    assert [row['deliverable_id'] for row in rows] == ['sonar-roundtrip']
     assert rows[0]['commit_sha'] == result['commit_hash']
 
 
@@ -1091,3 +1080,181 @@ def test_plan_id_from_worktree_path_names_the_plan() -> None:
     assert git_workflow._plan_id_from_worktree_path(nested) == 'plan-b'
     assert git_workflow._plan_id_from_worktree_path('/repo/src') is None
     assert git_workflow._plan_id_from_worktree_path(None) is None
+
+
+# =============================================================================
+# One sanction, one spelling: the composed-manifest step id is canonicalised,
+# and a refusal names the ids it accepts
+#
+# The gate compared the caller's `--step` verbatim against the manifest's own
+# spellings, so `plan-marshall:automatic-review` — the id a dispatch actually
+# holds — never matched the bare manifest key `automatic-review`. Both sides now
+# pass through the marketplace's single `canonicalize_step_key`, and the
+# `no_sanction` refusal carries the canonical accepted ids as `accepted_ids`
+# beside the three routes, so a caller never has to guess what it may pass.
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    'step',
+    ['automatic-review', 'default:automatic-review', 'plan-marshall:automatic-review'],
+    ids=['bare', 'default-prefixed', 'bundle-prefixed'],
+)
+def test_every_spelling_of_a_composed_step_sanctions_the_commit(tmp_path: Path, step: str) -> None:
+    """The bare, ``default:``-prefixed and bundle-prefixed ids are one sanction."""
+    _init_repo(tmp_path)
+    _write_plan(tmp_path, 'plan-a', phase='6-finalize', steps=['automatic-review', 'push'])
+    _stage(tmp_path, 'src/a.py')
+
+    result, code = _run_commit(tmp_path, _worktree(tmp_path, 'plan-a'), '--step', step)
+
+    assert code == 0, f'{result!r}'
+    assert result['status'] == 'success'
+    assert result['reason'] == 'settle_band_step'
+    assert result['step'] == 'automatic-review', 'the sanction reports the canonical manifest key'
+    assert _commit_count(tmp_path) == 2, 'the sanctioned commit must have been created'
+
+
+def test_a_bundle_prefixed_manifest_step_is_matched_by_its_bare_spelling(tmp_path: Path) -> None:
+    """The manifest may carry the prefixed id and the caller the bare one."""
+    _init_repo(tmp_path)
+    _write_plan(tmp_path, 'plan-a', phase='6-finalize', steps=['default:sonar-roundtrip'])
+    _stage(tmp_path, 'src/a.py')
+
+    result, code = _run_commit(tmp_path, _worktree(tmp_path, 'plan-a'), '--step', 'sonar-roundtrip')
+
+    assert code == 0, f'{result!r}'
+    assert result['reason'] == 'settle_band_step'
+    assert result['step'] == 'sonar-roundtrip'
+
+
+def test_the_refusal_carries_the_accepted_ids_as_structured_data(tmp_path: Path) -> None:
+    """An unknown step is still refused, and the refusal names every id it accepts."""
+    _init_repo(tmp_path)
+    _write_plan(
+        tmp_path,
+        'plan-a',
+        phase='6-finalize',
+        steps=['default:sonar-roundtrip', 'plan-marshall:automatic-review', 'push'],
+    )
+    _stage(tmp_path, 'src/a.py')
+
+    result, code = _run_commit(tmp_path, _worktree(tmp_path, 'plan-a'), '--step', 'not-a-step')
+
+    assert code == 1, f'{result!r}'
+    assert result['refused'] is True
+    assert result['reason'] == 'no_sanction'
+    assert result['accepted_ids'] == ['automatic-review', 'push', 'sonar-roundtrip']
+    for accepted in result['accepted_ids']:
+        assert accepted in result['error'], f'the refusal must name {accepted}: {result["error"]!r}'
+    assert 'loop-back' in result['error'], 'the three routes stay beside the ids'
+    assert _commit_count(tmp_path) == 1, 'the refused commit must not have been created'
+
+
+def test_the_three_routes_still_sanction_a_finalize_source_commit(tmp_path: Path) -> None:
+    """Widening the step route leaves the other two sanctions behaving as before."""
+    _init_repo(tmp_path)
+    plan_dir = _write_plan(tmp_path, 'plan-a', phase='6-finalize', steps=['push'])
+    tasks = plan_dir / 'tasks'
+    tasks.mkdir(parents=True, exist_ok=True)
+    (tasks / 'TASK-1.json').write_text(
+        json.dumps({'task_number': 1, 'status': 'pending', 'origin': 'fix'}), encoding='utf-8'
+    )
+    _stage(tmp_path, 'src/a.py')
+
+    result, code = _run_commit(tmp_path, _worktree(tmp_path, 'plan-a'))
+
+    assert code == 0, f'{result!r}'
+    assert result['reason'] == 'open_fix_task'
+
+
+def test_pure_gate_canonicalises_both_sides_of_the_membership_test() -> None:
+    """A prefixed caller id and a bare manifest id are the same sanction."""
+    verdict = git_workflow.evaluate_source_commit_gate(
+        '6-finalize',
+        ['src/a.py'],
+        [],
+        [],
+        step='plan-marshall:automatic-review',
+        manifest_steps={'automatic-review'},
+    )
+    assert verdict['allowed'] is True
+    assert verdict['reason'] == 'settle_band_step'
+    assert verdict['step'] == 'automatic-review'
+    assert verdict['accepted_ids'] == ['automatic-review']
+
+
+def test_pure_gate_refusal_lists_the_canonical_accepted_ids() -> None:
+    """The pure predicate answers the same structured ids the verb relays."""
+    verdict = git_workflow.evaluate_source_commit_gate(
+        '6-finalize',
+        ['src/a.py'],
+        [],
+        [],
+        step='nope',
+        manifest_steps={'default:push', 'plan-marshall:automatic-review'},
+    )
+    assert verdict['allowed'] is False
+    assert verdict['reason'] == 'no_sanction'
+    assert verdict['accepted_ids'] == ['automatic-review', 'push']
+
+
+def test_a_prose_only_refusal_is_not_what_the_gate_returns(tmp_path: Path) -> None:
+    """The ids travel as data, not only inside the message."""
+    _init_repo(tmp_path)
+    _write_plan(tmp_path, 'plan-a', phase='6-finalize', steps=['push'])
+    _stage(tmp_path, 'src/a.py')
+
+    result, _code = _run_commit(tmp_path, _worktree(tmp_path, 'plan-a'), '--step', 'not-a-step')
+
+    assert isinstance(result['accepted_ids'], list), result
+    assert result['accepted_ids'] == ['push']
+
+
+# =============================================================================
+# Every inline-fix dispatch forwards the manifest step id that owns its commit
+#
+# A finalize source commit is sanctioned by a composed-manifest step id, a fix
+# task, or a section-6 record. The dispatches that commit an inline fix are not
+# manifest steps themselves, so each names the manifest step that owns the work:
+# the unified triage names the wait-region producer whose completion fired it,
+# and the review-correction replay names the reviewing step. `triage.md` and
+# `verification-feedback.md` state the sanction where the caller commits.
+# =============================================================================
+
+
+def _read_doc(bundle: str, skill: str, *parts: str) -> str:
+    return (get_skill_dir(bundle, skill) / Path(*parts)).read_text(encoding='utf-8')
+
+
+def test_the_unified_triage_commit_forwards_the_producer_step_id() -> None:
+    """Item 7c(4a) hands the wait-region producer's id to the commit call."""
+    skill = _read_doc('plan-marshall', 'phase-6-finalize', 'SKILL.md')
+    assert 'and forward `step: {step_id}`' in skill, (
+        'the unified-triage commit must forward the producer step id as its --step'
+    )
+    assert '**no** `step`' not in skill, 'the triage is no longer committed without an owning step id'
+
+
+def test_the_functional_review_correction_names_its_owning_step_id() -> None:
+    """A correction-only round commits under the reviewing step's manifest id."""
+    doc = _read_doc('plan-marshall', 'phase-6-finalize', 'workflow', 'functional-review.md')
+    assert '--step default:functional-review' in doc, (
+        'the functional-review correction path must name its owning manifest step id'
+    )
+
+
+def test_triage_documents_the_sanction_before_the_commit_call() -> None:
+    """The shared triage core states the sanction its caller's commit relies on."""
+    doc = _read_doc('plan-marshall', 'plan-marshall', 'workflow', 'triage.md')
+    assert 'owning phase-6 manifest step id as `--step`' in doc, (
+        'triage.md must state the sanction before it says the caller commits the inline edit'
+    )
+
+
+def test_verification_feedback_documents_the_sanction_before_the_commit_call() -> None:
+    """The envelope states the sanction on the path a finalize caller commits."""
+    doc = _read_doc('plan-marshall', 'plan-marshall', 'workflow', 'verification-feedback.md')
+    assert 'owning phase-6 manifest step id as `--step`' in doc, (
+        'verification-feedback.md must state the sanction the finalize caller commits under'
+    )
