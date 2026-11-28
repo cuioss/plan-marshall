@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-180",
+  "slug": "close-and-reopen-orphaned-findings",
+  "workstream": "WS-05",
+  "status": "staged",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "",
+  "pr": "",
+  "landing": "",
+  "seq": 180
+}
