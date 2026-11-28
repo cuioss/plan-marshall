@@ -906,6 +906,10 @@ def test_standards_enumerates_all_subtype_tags():
         'ci_action_required',
         'ci_stale',
         'ci_no_checks',
+        'ci_merge_state_dirty',
+        'ci_merge_state_unreadable',
+        'ci_no_workflow_run',
+        'ci_roster_unreadable',
     )
     for subtype in expected_subtypes:
         assert subtype in content, f'Standards file must enumerate subtype tag {subtype}'
@@ -1125,3 +1129,283 @@ def test_refused_real_mark_leaves_the_stored_record_untouched(tmp_path):
     assert result['step_mark_error'] == 'conflict'
     assert 'already marked as' in result['step_mark_message']
     assert json.dumps(_stored_ci_verify_entry(plan_id), sort_keys=True) == stored_before
+
+
+# ---------------------------------------------------------------------------
+# Population and merge-state rules (D1) and the completion trail (D2).
+#
+# Every other test in this module predates the gate reads, so a module-level
+# autouse fixture neutralises them with clean answers. A test that needs a
+# specific roster, merge state or decision log injects its own runner.
+# ---------------------------------------------------------------------------
+
+
+class _StubRoster:
+    """Return a canned ``review_completeness roster`` payload; record calls."""
+
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+        self.calls: list[tuple] = []
+
+    def __call__(self, plan_id: str, worktree_path: str) -> dict:
+        self.calls.append((plan_id, worktree_path))
+        return self.payload
+
+
+class _StubPrView:
+    """Return a canned ``ci pr view`` payload; record calls."""
+
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+        self.calls: list[tuple] = []
+
+    def __call__(self, plan_id: str, pr_number: int, worktree_path: str) -> dict:
+        self.calls.append((plan_id, pr_number, worktree_path))
+        return self.payload
+
+
+class _StubDecision:
+    """Record every decision-log call; return a success envelope."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def __call__(self, **kwargs) -> dict:
+        self.calls.append(kwargs)
+        return {'status': 'success'}
+
+
+def _roster_payload(required: tuple[str, ...] | str = (), optional: tuple[str, ...] | str = ()) -> dict:
+    def _kinds(value) -> list[str]:
+        return value.split(',') if isinstance(value, str) else list(value)
+
+    return {
+        'status': 'success',
+        'roster_read': True,
+        'required_bots': _kinds(required),
+        'optional_bots': _kinds(optional),
+    }
+
+
+def _pr_view_payload(merge_state: str = 'clean') -> dict:
+    return {'status': 'success', 'operation': 'pr_view', 'pr_number': _PR, 'merge_state': merge_state}
+
+
+def _bot_context_envelope() -> dict:
+    """A check population made only of review-bot status contexts."""
+    return {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 2,
+        'checks': [
+            {
+                'name': 'CodeRabbit',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': 'https://github.com/o/r/checks/1',
+                'workflow': '-',
+            },
+            {
+                'name': 'Sourcery',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': 'https://sourcery.example/review',
+                'workflow': '-',
+            },
+        ],
+    }
+
+
+def _gate_envelope_with_bots() -> dict:
+    """The green workflow check beside the two bot status contexts."""
+    envelope = _green_envelope()
+    envelope['check_count'] = 3
+    envelope['checks'] = list(envelope['checks']) + list(_bot_context_envelope()['checks'])
+    return envelope
+
+
+def _status_context_envelope() -> dict:
+    """One non-bot status context that belongs to no workflow run."""
+    return {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'some-external-check',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': 'https://checks.example/1',
+                'workflow': '-',
+            }
+        ],
+    }
+
+
+def _run_with_gate(
+    tmp_path,
+    envelope: dict,
+    *,
+    roster: dict | None = None,
+    roster_runner=None,
+    merge_state: str = 'clean',
+    pr_view_runner=None,
+    final_status: str = 'success',
+    failing_checks: list[dict] | None = None,
+):
+    """Drive ``verify`` with the gate seams stubbed; return its seam recorders."""
+    findings = _StubFindings()
+    mark_done = _StubMarkDone()
+    decision = _StubDecision()
+    roster_stub = _StubRoster(roster if roster is not None else _roster_payload('coderabbit', 'sourcery'))
+    result = verify(
+        plan_id='ci-verify-gate',
+        pr_number=_PR,
+        worktree_path=str(tmp_path),
+        provider='github',
+        final_status=final_status,
+        wait_outcome='completed',
+        head_sha=_HEAD_SHA,
+        failing_checks=failing_checks,
+        ci_status_runner=_StubCiStatus(envelope),
+        persist_runner=_StubPersist(),
+        findings_runner=findings,
+        mark_done_runner=mark_done,
+        git_head_resolver=_StubGitHead('deadbeef'),
+        roster_runner=roster_runner or roster_stub,
+        pr_view_runner=pr_view_runner or _StubPrView(_pr_view_payload(merge_state)),
+        decision_log_runner=decision,
+    )
+    return result, findings, mark_done, decision
+
+
+@pytest.fixture(autouse=True)
+def _neutralize_gate_reads(monkeypatch):
+    """Give every test clean gate reads unless it injects its own runner."""
+    monkeypatch.setattr(_mod, '_run_review_roster', _StubRoster(_roster_payload()), raising=False)
+    monkeypatch.setattr(_mod, '_run_ci_pr_view', _StubPrView(_pr_view_payload('clean')), raising=False)
+    monkeypatch.setattr(_mod, '_run_log_decision', _StubDecision(), raising=False)
+
+
+def test_a_dirty_merge_state_is_never_green(tmp_path):
+    """A DIRTY PR blocks green even when every check passed."""
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), merge_state='dirty')
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_merge_state_dirty'
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_head_with_no_workflow_run_is_never_green(tmp_path):
+    """A status context is not a workflow run: green needs a workflow check."""
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _status_context_envelope())
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_no_workflow_run'
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_review_bot_contexts_alone_are_never_green(tmp_path):
+    """The incident shape: only review-bot statuses exist, so the population is empty."""
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _bot_context_envelope())
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_no_workflow_run'
+    assert result['evaluated_population_count'] == 0
+    assert result['evaluated_population'] == []
+    assert result['review_bot_population'] == ['CodeRabbit', 'Sourcery']
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_real_workflow_check_beside_bot_contexts_is_green_and_omits_the_bots(tmp_path):
+    """A genuine workflow check beside bot contexts is green over the CI population."""
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _gate_envelope_with_bots())
+
+    assert result['outcome'] == 'green'
+    assert result['step_marked_done'] is True
+    assert len(mark_done.calls) == 1
+    assert len(findings.calls) == 0
+    assert result['evaluated_population'] == ['verify']
+    assert result['evaluated_population_count'] == 1
+    assert result['review_bot_population'] == ['CodeRabbit', 'Sourcery']
+
+
+def test_an_unreadable_roster_refuses(tmp_path):
+    """An unreadable roster refuses; it never degrades to an empty roster."""
+    unreadable = _StubRoster(
+        {'status': 'error', 'error': 'roster_unreadable', 'roster_read': False, 'reason': 'step params unreadable'}
+    )
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), roster_runner=unreadable)
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_roster_unreadable'
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+@pytest.mark.parametrize(
+    'pr_view',
+    [
+        {'status': 'error', 'error': 'pr read failed'},
+        {'status': 'success', 'merge_state': 'unknown'},
+    ],
+)
+def test_an_unreadable_merge_state_refuses(tmp_path, pr_view):
+    """A failed or unknown merge-state read refuses exactly as a dirty one does."""
+    result, findings, mark_done, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), pr_view_runner=_StubPrView(pr_view)
+    )
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_merge_state_unreadable'
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_red_run_publishes_the_population_it_evaluated(tmp_path):
+    """The evaluated population rides every verdict, not only the green one."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'failure',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'FAILURE',
+                'result': 'fail',
+                'url': _RUN_URL,
+                'workflow': 'verify / verify',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(tmp_path, envelope, final_status='failure')
+
+    assert result['outcome'] == 'needs_triage'
+    assert result['evaluated_population'] == ['verify']
+    assert result['evaluated_population_count'] == 1
+    assert 'refusal_code' not in result
+    assert len(mark_done.calls) == 0
+
+
+def test_the_completion_records_the_evaluated_population_in_the_decision_log(tmp_path):
+    """A completion leaves a decision entry naming what it evaluated."""
+    _result, _findings, _mark, decision = _run_with_gate(tmp_path, _gate_envelope_with_bots())
+
+    assert len(decision.calls) == 1
+    message = decision.calls[0]['message']
+    assert 'evaluated 1 check(s)' in message
+    assert 'verify' in message
+    assert 'review bots set aside: CodeRabbit, Sourcery' in message
