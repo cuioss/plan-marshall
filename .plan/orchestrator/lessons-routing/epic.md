@@ -699,6 +699,24 @@ Operator rulings this run: the commit-sanction cluster, the merge-gate cluster a
 
 Open points this drain leaves: `PLAN-LR-09` carries an Inbound Routing check owed at outline (the request is mainly `plan-orchestrator` analyze behaviour), and both new specs declare `Skills: none` because `corpus spec-skills` was not run on them; run it before either is emitted. `PLAN-LR-08` overlaps the parked `PLAN-LR-02` / `PLAN-LR-03` and `PLAN-LR-09` on `analyze.md` and `orchestrator.py`. `pm-mcp-core-m2-m4-v2-034` and `libraries-initial-implementation-075` report the same `review-gate` picture-heading read on 0.1.2184 although the fixtures shipped in it; reproduce against `-089`. Two new low leads sit in the INDEX (`api-sheriff-kidicap-gateway-requirements-023`), and a manage-logging empty-output lead (`libraries-initial-implementation-075` item 5) was not verified because running it writes. Not landed by this run.
 
+### 2026-11-28 — inbox drain (24 messages, the `drain` action)
+
+Machine: Linux (`/home/oliver/git`). The ledger worktree was level with `origin/main` (0 behind, 0 ahead) first, per Multi-Machine Operation rules 3 and 4; `live-blockers` was open (`phase: orchestrating`) before routing. Input: 24 live, valid `candidate-lesson` messages from `pm-mcp-core-m2-m4-v2`, `-057` to `-080` (2026-11-22 to 2026-11-28), none a landing. Graded in the orchestrator session under RULING 2026-10-09 with ground-truth checks at `bb32dd156`; Sonar items were ignored (Sonar is not enabled). Per-message record: `lessons-archive/INDEX.md` § Sweep 2026-11-28.
+
+| Disposition | Messages | Where |
+|---|---|---|
+| high, filed to `live-blockers` | 5 in 5 filings: `lessons-routing-101` (ci-verify false green on a DIRTY PR), `-102` (`phase-4-plan` Step 8 `--type warning`, reproduced; evidence for the discarded `-100`), `-103` (quota waits charged to the loop-back budget), `-104` (close-and-reopen orphans findings), `-105` (180 s waits auto-backgrounded) | `live-blockers/inbox/` |
+| domain content, filed | 1: `-106` (`pm-documents` `asciidoc validate` misses stray tool-call markup), medium | same |
+| medium, archived | 7 | `inbox/archive/pm-mcp-core-m2-m4-v2/` |
+| low, archived | 7 | same |
+| already covered, archived | 4 | same |
+
+Operator rulings this run: `-074`, `-075` and `-076` were put as borderline medium/high and graded **high**. `-075` and `-076` are the two items whose subject `PLAN-LB-18` / `PLAN-LB-132` may already own; both filings ask the destination to read those first. `-102` carries a note that `lessons-routing-100` was discarded as not reproduced: this is a reproduction.
+
+Not re-verified: `-074`, `-075`, `-076` rest on the sender's chat and status evidence; the budget increment and the respond-pass code were not re-read.
+
+**Late arrivals.** 26 further messages from `pm-mcp-core-m2-m4-v2` (`-081` to `-106`, plans plan-v2-190 and plan-v2-199, written 2026-11-28T13:01Z) landed in the shared worktree while the drain ran, and were graded in the same run: covered 7, medium 11, low 7, and one (`-103`, the account-scoped CodeRabbit quota with three close-and-reopen cycles) added to the still-queued `live-blockers` message `lessons-routing-103` with `inbox amend` (revision 1) rather than refiled. Nothing else was filed. Checked at `bb32dd156`: the comma grammar for `-Dtest` is already at `build-maven/SKILL.md:82`, `get-deliverable ... --number` appears in no document (so the `lessons-routing-100` drift is not reproduced by `-095`), and `cmd_trigger_bot` has no top-level exception handler. The whole run consumed 50 messages: 6 filings, 1 amend, 43 archived without filing. Not landed by this run.
+
 ## START HERE
 
 ### Annotations

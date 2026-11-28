@@ -4,10 +4,11 @@
 
 ## START HERE
 
-**Resume anchor**: RESTART POINT (2026-11-21, PLAN-LB-174 SHIPPED and analyzed; nothing running, nothing staged; /apply-changes RAN on the operator's command, bundles 0.1.2183 synced and the registry pinned, a session restart is what loads it). PLAN-LB-174 landed as PR #2042 (merge 6a2dbf90b, 6 of 6 deliverables); row shipped with pr, landing landings/PLAN-LB-174.md and plan id rb-lb-174-lb172-landing-defects; message archived. PLAN-LB-172 closed (shipped), PLAN-LB-173 superseded. OWED TO THE OPERATOR, reported not staged: layer-3 of the 174 landing - two narrow-reach majors in runbook_lane.py (a symlinked .github/workflows DIRECTORY is followed, :1322-1364; an unreadable workflows directory reads as no workflow, :1323-1361), a minor on the status-line supplement (:4386-4396), and the undeclared phase-4-plan/SKILL.md edit the PR body does not name (the landing message says it does); minors in Open Defects 'from PLAN-LB-174's landing'. Stage them only on the operator's word, one plan, lane=runbook, grouped by module. NEXT ACTION: wait for the operator. Land the ledger when asked (the 174 landing record, row 174 shipped, epic.md edits, anchor, view, logs and the lessons-routing inbox messages are NOT landed; use --slot land). /apply-changes is owed again only after the next bundle change. Only on the operator's word: correct the PR #2036 and #2033 bodies; re-stage the delegating-consumer case.
+**Resume anchor**: Inbox drained (lessons-routing-096..100). PLAN-LB-175 (finalize inline-fix commit sanction) and PLAN-LB-176 (mark-step-done build verdict) staged on the runbook lane; next action is to launch both, then analyze their landings. lessons-routing-100 (-044 recurrence) discarded as not reproduced; operator may stage it.
 **Phase**: orchestrating
 **Queue** (staged, in order):
-- (empty)
+1. PLAN-LB-175 (WS-01)
+2. PLAN-LB-176 (WS-01)
 - PLAN-LB-14 (WS-03) — plan=lb-14-launch-gate-scope — PR 1715 — landing=landings/PLAN-LB-14.md — status: shipped
 - PLAN-LB-01 (WS-01) — status: superseded
 - PLAN-LB-04 (WS-01) — status: superseded
@@ -187,4 +188,5 @@
 
 | # | Plan | Workstream | Status | Surface (expected) | Lane |
 |---|------|------------|--------|--------------------|------|
-| — | (empty) | — | — | — | — |
+| 1 | PLAN-LB-175 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/triage.md; marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/verification-feedback.md; marketplace/bundles/plan-marshall/skills/workflow-integration-git/scripts/git-workflow.py; test/plan-marshall/workflow-integration-git/test_source_commit_gate_commit_path.py | runbook |
+| 2 | PLAN-LB-176 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_mark_step.py; marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_verify.py; test/plan-marshall/manage-status/test_mark_step_done.py | runbook |
