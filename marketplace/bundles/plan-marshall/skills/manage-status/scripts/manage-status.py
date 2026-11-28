@@ -872,7 +872,7 @@ def main() -> int:
     loop_back_parser = subparsers.add_parser(
         'loop-back',
         help=(
-            'Budget finalize loop-back rounds per requesting source in '
+            'Budget finalize loop-back rounds per requesting source and cause in '
             'status.metadata.loop_back_budgets, or close a step on named findings'
         ),
         description=(

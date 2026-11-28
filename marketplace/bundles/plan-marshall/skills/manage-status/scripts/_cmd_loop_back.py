@@ -15,7 +15,7 @@ A round also carries a CAUSE, and the cause selects the budget it is spent from:
 rounds a source holds for fixing and re-checking what it fixed, and a wait budget
 exhausts on its own count instead of borrowing the fix budget's headroom.
 
-The store lives in ``status.metadata.loop_back_budgets``, keyed by source, beside
+The store lives in ``status.metadata.loop_back_budgets``, keyed by budget key, beside
 the ``phase_steps`` and ``merge_authorizations`` maps the same skill already
 owns::
 
@@ -25,9 +25,9 @@ owns::
         "grants": [{rounds, reason, granted_by, granted_at, spent_at_grant}, ...]
     }
 
-``spent`` is how many rounds the source has been admitted for; ``granted`` is how
-many rounds beyond the configured ceiling it has been given. A source with no
-entry has spent nothing and been granted nothing. ``grants`` is present only once
+``spent`` is how many rounds the budget key has been admitted for; ``granted`` is
+how many rounds beyond the configured ceiling it has been given. A budget key with
+no entry has spent nothing and been granted nothing. ``grants`` is present only once
 a round has been granted, and holds one record per grant, oldest first.
 
 ``admit`` is the admission gate. It takes the plan, a source and the configured

@@ -584,7 +584,9 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 #### Branch 1 — `hard_quota` or `unknown` (and `cause` is not `size`): escalate, do not await, do not generate
 
 Nothing reopens on a useful timescale (`hard_quota`), or the refusal shape has never been observed for
-that bot (`unknown`, the fail-closed value). Do NOT claim a window, do NOT await, and do NOT generate
+that bot (`unknown`, the fail-closed value) — or the observed `quota_scope` is `account`, in which case
+no PR-level move resets the limit and close-and-reopen is not a remedy either. Do NOT claim a window,
+do NOT await, and do NOT generate
 an event: awaiting would burn the full `review_rate_window_timeout_seconds` budget and still time out,
 and generating an event would re-trigger a bot that cannot answer. Decision-log, then return
 `status: escalate_ask` with `reason: rate_window_not_awaitable` (see "Output" below). Whether the
@@ -594,7 +596,7 @@ question — so it belongs with the operator, not in a loop here.
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO \
-  --message "(plan-marshall:automatic-review) refusal recovery SKIPPED — bot {bot_kind} rate_limit_class={rate_limit_class} is not awaitable; returning escalate_ask{reason: rate_window_not_awaitable} rather than awaiting a limit that does not reopen"
+  --message "(plan-marshall:automatic-review) refusal recovery SKIPPED — bot {bot_kind} rate_limit_class={rate_limit_class} quota_scope={quota_scope} is not recoverable by waiting or by a PR-level move; returning escalate_ask{reason: rate_window_not_awaitable} rather than awaiting a limit that does not reopen or re-opening the pull request for a limit a new PR number cannot reset"
 ```
 
 #### Branch 2 — `awaitable_window` (and `cause` is not `size`): claim the window
@@ -719,8 +721,9 @@ python3 .plan/execute-script.py plan-marshall:manage-locks:merge_lock rate-windo
 
 Branch on the returned `status`:
 
-- **`status: refused`, `reason: recovery_cap_exhausted`** — this PR has already spent its
-  `attempt_cap` recovery events for this bot. Recursion is capped, and exhaustion is an explicit
+- **`status: refused`, `reason: recovery_cap_exhausted`** — this PLAN has already spent its
+  `attempt_cap` recovery events for this bot, across every PR number the recovery has used.
+  Recursion is capped, and exhaustion is an explicit
   escalation, never a silent give-up. Decision-log, then return `status: escalate_ask` with
   `reason: rate_window_exhausted` (see "Output"). Do NOT await and do NOT generate an event.
 

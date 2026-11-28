@@ -227,8 +227,8 @@ detector_answerable: true
 unanswerable_reason: ""
 
 rate_limited_bots[2]{bot_kind,rate_limit_class,condition,eta,eta_seconds,eta_extracted,written_at,stale,cause,quota_scope,cap,layer,body}:
-coderabbit	awaitable_window	rate_limited	18 minutes	1080	true	2025-01-15T10:30:00Z	false	quota		structural_fallback	> [!WARNING] > ## Rate limit exceeded > Please wait 18 minutes before requesting another review.
-sourcery	hard_quota	rate_limited		null	false	2025-01-15T10:31:00Z	false	size	150000 diff characters	registry_refusal_patterns	Your pull request is larger than the review limit of 150000 diff characters.
+coderabbit	awaitable_window	rate_limited	18 minutes	1080	true	2025-01-15T10:30:00Z	false	quota	per_pr		structural_fallback	> [!WARNING] > ## Rate limit exceeded > Please wait 18 minutes before requesting another review.
+sourcery	hard_quota	rate_limited		null	false	2025-01-15T10:31:00Z	false	size	per_pr	150000 diff characters	registry_refusal_patterns	Your pull request is larger than the review limit of 150000 diff characters.
 
 movement_matched_bots[0]:
 ```

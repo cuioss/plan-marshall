@@ -817,12 +817,14 @@ python3 .plan/execute-script.py plan-marshall:manage-locks:merge_lock rate-windo
 
 Drops this plan's claim (`action: released`), or is a benign no-op when the window
 is unclaimed or held by another plan (`action: noop`). The record is RETAINED with
-its `attempts` counter intact — the recursion cap counts recovery events per bot per
-PR across the whole sequence, which releases the window between attempts.
+its `plan_id` and `attempts` counter intact — the recursion cap counts recovery
+events per bot per PLAN across the whole sequence, which releases the window between
+attempts, and a released record that dropped its `plan_id` would leave the next
+claim with no plan to charge the retained count to.
 
 Unlike `claim` and `check`, `release` takes no `--pr-number` and refuses nothing when
-it is absent: it drops the holder without consulting the per-PR counter, so it has no
-PR to count against.
+it is absent: it drops the holder without consulting the attempt counter, so it has
+no window to identify.
 
 ### merge_lock — poll-delay
 

@@ -807,6 +807,36 @@ class TestCapExtraction:
         body = 'you have reached your weekly rate limit of 500000 diff characters.'
         assert seam.refusal_size_cap(body, 'sourcery') == ''
 
+    def test_every_declared_cap_wording_is_read(self):
+        """Each *size* cause has its cap extractor, and none is orphaned.
+
+        A cap pattern that fails to sit beside its cause silently downgrades a known
+        ceiling to `unknown`, which is the figure an accepted coverage gap is audited
+        against — so every declared size marker must yield a non-empty cap for SOME
+        synthetic notice, not only the one wording the cases above happen to use.
+        A bot that declares no size cause is out of this sweep's subject and is
+        skipped, not asserted against.
+        """
+        seam = self._seam()
+        swept = 0
+
+        for bot in bot_registry.bot_kinds():
+            size_markers = bot_registry.refusal_size_patterns(bot)
+            if not size_markers:
+                continue
+            swept += 1
+            leads = [pattern.split('(')[0] for pattern in bot_registry.refusal_size_cap_patterns(bot)]
+            assert leads, f'{bot} declares a size cause but no cap extractor'
+
+            extracted = {
+                seam.refusal_size_cap(f'{marker} … {lead}4242 things.', bot)
+                for marker in size_markers
+                for lead in leads
+            }
+            assert extracted - {''}, f'{bot}: no size notice yielded a cap — a pattern is orphaned from its cause'
+
+        assert swept, 'no registered bot declares a size cause — this sweep would cover nothing'
+
     def test_a_bot_declaring_no_cap_pattern_yields_unknown(self):
         """Fail-closed: no declared pattern can never produce a confident figure."""
         seam = self._seam()

@@ -271,7 +271,7 @@ class TestPreLedgerRecordMigration:
 
     @pytest.mark.parametrize(
         'junk',
-        ['not-a-mapping', 42, ['plan-a'], {'': 3}, {'plan-a': -1}],
+        ['not-a-mapping', 42, ['plan-a'], {'': 3}, {'plan-a': -1}, {'plan-a': 'not-an-int'}],
     )
     def test_a_malformed_plan_ledger_degrades_to_no_entry_rather_than_crashing(
         self, isolated_base: dict, junk: object
