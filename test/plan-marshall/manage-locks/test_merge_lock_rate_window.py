@@ -112,7 +112,12 @@ class TestRecursionCap:
         assert refused['status'] == 'refused', refused
         assert refused['reason'] == 'recovery_cap_exhausted'
 
-    def test_cap_is_scoped_per_pr(self, isolated_base: dict) -> None:
+    def test_cap_is_scoped_per_plan_not_per_pr(self, isolated_base: dict) -> None:
+        """A replacement PR inside the same plan spends the same budget.
+
+        The cap is deliberately keyed on the PLAN: a close-and-reopen cycle changes
+        the PR number, and a per-PR key let the recovery recurse by re-opening.
+        """
         _make_live_plan(isolated_base['base'], 'plan-a')
         cap = _claim('plan-a', pr_number=42)['attempt_cap']
         for _ in range(cap - 1):
@@ -121,8 +126,22 @@ class TestRecursionCap:
 
         other_pr = _claim('plan-a', pr_number=43)
 
-        assert other_pr['status'] == 'success', other_pr
-        assert other_pr['attempts'] == 1
+        assert other_pr['status'] == 'refused', other_pr
+        assert other_pr['reason'] == 'recovery_cap_exhausted'
+
+    def test_another_plan_still_gets_its_own_budget(self, isolated_base: dict) -> None:
+        """Matched control for the plan keying: the isolation is per PLAN, not global."""
+        _make_live_plan(isolated_base['base'], 'plan-a')
+        cap = _claim('plan-a', pr_number=42)['attempt_cap']
+        for _ in range(cap - 1):
+            _claim('plan-a', pr_number=42)
+        _release('plan-a')
+        _make_live_plan(isolated_base['base'], 'plan-b')
+
+        fresh = _claim('plan-b', pr_number=42)
+
+        assert fresh['status'] == 'success', fresh
+        assert fresh['attempts'] == 1
 
 
 # =============================================================================
@@ -367,9 +386,9 @@ class TestRateWindowCli:
     def test_release_still_accepts_an_absent_pr_number(self, isolated_base: dict) -> None:
         """Matched negative control for the two refusals above.
 
-        The guard must be scoped to the verbs that consult the per-PR counter. A
+        The guard must be scoped to the verbs that address a window record. A
         blanket requirement would break ``release``, which drops the holder while
-        RETAINING whatever count is stored and so has no PR to count against.
+        RETAINING whatever count is stored and so has no window to identify.
         """
         result = run_script(
             SCRIPT_PATH,
@@ -814,7 +833,7 @@ class TestReEntryCheckOnAnElapsedOwnClaim:
         assert result['holder'] == 'plan-a', result
         assert result['pr_number'] == 42, result
         assert result['expired'] is True, result
-        assert result['attempts_for_pr'] == claimed['attempts'] == 1, result
+        assert result['attempts_for_plan'] == claimed['attempts'] == 1, result
         assert result['attempts_remaining'] == claimed['attempts_remaining'], result
         assert isolated_base['queue_path'].read_bytes() == before
 

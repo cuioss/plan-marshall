@@ -125,9 +125,10 @@ co-tenants the same store, and the storeless ``poll-delay`` computation:
     :func:`_locks_core.rmw_json` critical section. ``claim`` is idempotent for the
     self-holder (it renews rather than contending) and enforces a recursion cap —
     ``--attempt-cap``, defaulting to :data:`_DEFAULT_RECOVERY_ATTEMPT_CAP` — of
-    recovery events per bot per PR, returning an explicit ``exhausted`` verdict on
-    the attempt past the cap; ``check`` is a pure read that reports the SAME per-PR
-    budget ``claim`` would apply; ``wait`` is the bounded read-only poll of that
+    recovery events per bot per PLAN, returning an explicit ``exhausted`` verdict on
+    the attempt past the cap; ``check`` is a pure read that reports the SAME per-plan
+    budget ``claim`` would apply — the cap is keyed on the plan and not the PR, so a
+    close-and-reopen cycle inside one plan spends from one budget; ``wait`` is the bounded read-only poll of that
     same read, returning once the window plus a wake margin has elapsed — the margin
     defaults to :data:`_RATE_WINDOW_WAKE_MARGIN_SECONDS` and ``--grace-seconds``
     replaces it — or its per-call bound lapses; ``release`` drops the holder while
@@ -354,7 +355,7 @@ _QUEUE_FILENAME = 'merge-queue.json'
 _RATE_WINDOWS_KEY = 'rate_windows'
 
 # Recursion cap DEFAULT: a plan may generate at most this many recovery events
-# per bot per PR before the next attempt returns the explicit `exhausted` verdict
+# per bot per PLAN before the next attempt returns the explicit `exhausted` verdict
 # for the orchestrator to escalate, rather than looping a bot into its own rate
 # limit. It is the `--attempt-cap` default, not a fixed bound — the resolved cap
 # is threaded through every rate-window verb as a parameter, so a caller whose
@@ -660,25 +661,22 @@ def _read_store() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _attempts_ledger(raw: Any) -> dict[int, int]:
-    """Normalize a stored ``attempts_by_pr`` mapping to ``{pr_number: attempts}``.
+def _attempts_ledger(raw: Any) -> dict[str, int]:
+    """Normalize a stored per-plan attempt ledger to ``{plan_id: attempts}``.
 
-    JSON object keys are always strings, so a ledger written as ``{101: 6}`` reads
-    back as ``{"101": 6}`` and is restored to int keys here. Anything unreadable — a
-    non-mapping, a non-numeric key, a non-integer or negative count — degrades to
-    "no entry" rather than raising, the same hand-edited-store tolerance every other
-    field in :func:`_rate_windows` gets.
+    Anything unreadable — a non-mapping, a non-string key, a non-integer or
+    negative count — degrades to "no entry" rather than raising, the same
+    hand-edited-store tolerance every other field in :func:`_rate_windows` gets.
     """
     if not isinstance(raw, dict):
         return {}
-    ledger: dict[int, int] = {}
+    ledger: dict[str, int] = {}
     for key, value in raw.items():
+        if not isinstance(key, str) or not key:
+            continue
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             continue
-        try:
-            ledger[int(key)] = value
-        except (TypeError, ValueError):
-            continue
+        ledger[key] = value
     return ledger
 
 
@@ -689,29 +687,41 @@ def _rate_windows(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     ``waiting``: a missing, non-dict, or malformed ``rate_windows`` value degrades
     to an empty mapping and is rebuilt from scratch, so a hand-edited store can
     never crash the merge path that shares this file. Each retained record is
-    normalized to the five fields the claim contract defines:
+    normalized to the six fields the claim contract defines:
 
       * ``holder`` — the claiming ``plan_id``, or ``''`` once released (a released
-        record is RETAINED so its ``attempts`` counter survives; see
+        record is RETAINED so its attempt counters survive; see
         :func:`_release_rate_window`).
+      * ``plan_id`` — the plan the attempt counters belong to. It SURVIVES a
+        release, which is what lets the cap outlive the ownership change: the
+        recovery releases the window between attempts, and the next claim must find
+        the count the released record was holding.
       * ``pr_number`` — the PR that most recently claimed this bot's window, or None.
       * ``expires_at`` — epoch seconds at which the bot's rate window elapses.
-      * ``attempts_by_pr`` — the AUTHORITATIVE per-PR attempt ledger,
-        ``{pr_number: attempts}``. The cap is per ``(bot_kind, pr_number)`` while
-        this store is keyed by ``bot_kind`` ALONE, so a single stored counter is
-        lost the moment a second PR claims the same bot's window — after which the
-        first PR's next claim starts from zero and walks straight past a cap it had
-        already spent. The ledger is what makes a prior PR's count SURVIVE the
+      * ``attempts_by_plan`` — the AUTHORITATIVE per-plan attempt ledger,
+        ``{plan_id: attempts}``. The cap is per ``(bot_kind, plan_id)`` while this
+        store is keyed by ``bot_kind`` ALONE, so a single stored counter is lost the
+        moment a second plan claims the same bot's window — after which the first
+        plan's next claim starts from zero and walks straight past a cap it had
+        already spent. The ledger is what makes a prior plan's count SURVIVE the
         ownership change.
-      * ``attempts`` — the ledger entry for this record's own ``pr_number``, kept as
-        a top-level field because ``claim`` / ``check`` / ``release`` all publish it.
+      * ``attempts`` — the ledger entry for this record's own ``plan_id``, kept as a
+        top-level field because ``claim`` / ``check`` / ``release`` all publish it.
 
-    **Migration.** A record written before the ledger existed carries its count only
-    in ``attempts``, and those attempts belong to the record's own ``pr_number`` — so
-    they are seeded into the ledger under that key rather than dropped. Discarding
-    them would hand an already-exhausted PR a fresh budget on the first read after an
-    upgrade. A record carrying no ``pr_number`` has no PR to attribute them to and
-    keeps its raw ``attempts`` unattributed.
+    **The cap is keyed on the PLAN, not the PR.** A close-and-reopen cycle produces
+    a new PR number inside ONE plan, so a per-PR cap restarted at one on every
+    replacement PR and the recovery could recurse indefinitely by re-opening.
+    Keying on the plan is what makes the cap bound the whole recovery of a plan.
+
+    **Migration.** Two earlier shapes are read rather than dropped. A record
+    written before THIS ledger existed carries ``attempts_by_pr``: the count for the
+    record's own ``pr_number`` belongs to the plan that claimed it, so it is seeded
+    into the ledger under that plan rather than discarded. A record written before
+    ``plan_id`` existed carries only ``holder``, which names the same plan while a
+    claim is held; a record with no readable plan identity has no plan to attribute
+    its count to and keeps the raw ``attempts`` unattributed (no plan is charged).
+    Discarding either would hand an already-exhausted plan a fresh budget on the
+    first read after an upgrade.
     """
     raw = state.get(_RATE_WINDOWS_KEY)
     if not isinstance(raw, dict):
@@ -732,44 +742,58 @@ def _rate_windows(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
         pr_number = entry.get('pr_number')
         if not isinstance(pr_number, int) or isinstance(pr_number, bool):
             pr_number = None
-        attempts_by_pr = _attempts_ledger(entry.get('attempts_by_pr'))
-        if pr_number is not None and pr_number not in attempts_by_pr and attempts > 0:
-            attempts_by_pr[pr_number] = attempts
+        plan_id = entry.get('plan_id')
+        if not isinstance(plan_id, str) or not plan_id:
+            plan_id = holder or None
+        legacy_ledger = _attempts_ledger(entry.get('attempts_by_pr'))
+        stored_ledger = entry.get('attempts_by_plan')
+        if isinstance(stored_ledger, dict):
+            attempts_by_plan = _attempts_ledger(stored_ledger)
+        else:
+            # Pre-ledger record: its own count belongs to its own plan. The
+            # legacy per-PR entry for that PR is preferred when present, because it
+            # is the count that PR actually spent.
+            attempts_by_plan = {}
+            if plan_id is not None and pr_number is not None and str(pr_number) in legacy_ledger:
+                spent = legacy_ledger[str(pr_number)]
+            else:
+                spent = attempts
+            if plan_id is not None and spent > 0:
+                attempts_by_plan[plan_id] = spent
         windows[bot_kind] = {
             'holder': holder,
+            'plan_id': plan_id,
             'pr_number': pr_number,
             'expires_at': float(expires_at),
             # The ledger is authoritative; `attempts` is its entry for the record's
-            # own PR. A count no PR can be named for keeps its raw stored value.
-            'attempts': attempts if pr_number is None else attempts_by_pr.get(pr_number, 0),
-            'attempts_by_pr': attempts_by_pr,
+            # own plan. A count no plan can be named for keeps its raw stored value.
+            'attempts': attempts if plan_id is None else attempts_by_plan.get(plan_id, 0),
+            'attempts_by_plan': attempts_by_plan,
         }
     return windows
 
 
-def _attempts_for_pr(record: dict[str, Any] | None, pr_number: int) -> int:
-    """Return the attempts already spent against ``pr_number``, read from the ledger.
+def _attempts_for_plan(record: dict[str, Any] | None, plan_id: str) -> int:
+    """Return the attempts already spent by ``plan_id``, read from the ledger.
 
     The store is keyed by ``bot_kind`` ALONE, so the record a caller reads may
-    belong to a different PR — and the cap is per ``(bot_kind, pr_number)``. The
-    spent count is therefore read from the record's ``attempts_by_pr`` ledger, never
-    from its top-level ``attempts``, which names only whichever PR most recently
-    claimed the window. A PR with no ledger entry has spent nothing; a PR that spent
-    its cap keeps that count even after a DIFFERENT PR takes the window over, which
-    is the whole reason the ledger exists. Reading the single stored counter instead
-    made the cap bypassable: PR 101 spends its budget, PR 202 claims once and
-    replaces the record, and PR 101's next claim restarts at zero.
+    belong to a different plan — and the cap is per ``(bot_kind, plan_id)``. The
+    spent count is therefore read from the record's ``attempts_by_plan`` ledger,
+    never from its top-level ``attempts``, which names only whichever plan most
+    recently claimed the window. A plan with no ledger entry has spent nothing; a
+    plan that spent its cap keeps that count even after a DIFFERENT plan takes the
+    window over, which is the whole reason the ledger exists. A plan that
+    close-and-reopened keeps ITS count too, because the PR number is not part of the
+    key — that is what makes the cap hold across replacement PRs.
 
     This is the single arithmetic both ``claim`` and ``check`` read. Keeping it in
-    one place is the point: when ``check`` computed the budget off the raw stored
-    ``attempts`` while ``claim`` reset per PR, ``check`` reported a fresh PR's
-    budget as exhausted while the ``claim`` that followed would have succeeded —
-    so a read-before-act caller skipped a recovery that was still allowed.
+    one place is the point: when the two computed the budget differently, a
+    read-before-act caller skipped a recovery that was still allowed.
     """
     if record is None:
         return 0
-    ledger: dict[int, int] = record['attempts_by_pr']
-    return ledger.get(pr_number, 0)
+    ledger: dict[str, int] = record['attempts_by_plan']
+    return ledger.get(plan_id, 0)
 
 
 def _claim_rate_window(
@@ -795,7 +819,7 @@ def _claim_rate_window(
         committed values.
       * ``blocked`` — a DIFFERENT, live plan holds an unexpired window. No mutation.
       * ``exhausted`` — the recursion cap (``attempt_cap`` recovery events per bot
-        per PR) is already spent. No mutation; the caller escalates.
+        per PLAN) is already spent. No mutation; the caller escalates.
 
     ``attempt_cap`` is the caller-resolved budget, passed in rather than read from
     module state, and the ``next_attempts > attempt_cap`` comparison lives INSIDE
@@ -803,12 +827,14 @@ def _claim_rate_window(
     the critical section and handing in a verdict would reintroduce the TOCTOU
     window the serialized read-modify-write exists to close.
 
-    The attempt counter is scoped to ``(bot_kind, pr_number)`` and survives both a
-    release and a takeover, by two distinct mechanisms. A RELEASE retains the record
-    (resetting on release would make the cap vacuous, since the recovery sequence
-    releases the window between attempts). A TAKEOVER — by another plan, or by
-    another PR — carries the whole ``attempts_by_pr`` ledger forward, so the
-    displaced PR's spent count is still there when it claims again.
+    The attempt counter is scoped to ``(bot_kind, plan_id)`` — deliberately not to the
+    PR, so a close-and-reopen cycle inside one plan cannot restart it — and it
+    survives both a release and a takeover, by two distinct mechanisms. A RELEASE
+    retains the record and its ``plan_id`` (resetting on release would make the cap
+    vacuous, since the recovery sequence releases the window between attempts). A
+    TAKEOVER — by another plan, or by another PR — carries the whole
+    ``attempts_by_plan`` ledger forward, so the displaced plan's spent count is still
+    there when it claims again.
     """
     queue_path = _resolve_merge_queue_path()
     outcome: dict[str, Any] = {}
@@ -834,8 +860,9 @@ def _claim_rate_window(
             return state
 
         reclaimed_from = record['holder'] if record is not None and record['holder'] not in ('', plan_id) else None
-        # The cap is per (bot_kind, PR): a record for a DIFFERENT PR starts fresh.
-        attempts_before = _attempts_for_pr(record, pr_number)
+        # The cap is per PLAN (and bot): a record for a DIFFERENT plan starts fresh,
+        # and a record for a DIFFERENT PR of the SAME plan does not.
+        attempts_before = _attempts_for_plan(record, plan_id)
         next_attempts = attempts_before + 1
         if next_attempts > attempt_cap:
             outcome.update(
@@ -848,17 +875,19 @@ def _claim_rate_window(
             return state
 
         expires_at = now + window_seconds
-        # Carry the WHOLE per-PR ledger forward. A takeover by another PR replaces
-        # `holder` / `pr_number` / `attempts`, and if it replaced the counts too the
-        # displaced PR's next claim would restart at zero past a cap it had spent.
-        attempts_by_pr = dict(record['attempts_by_pr']) if record is not None else {}
-        attempts_by_pr[pr_number] = next_attempts
+        # Carry the WHOLE per-plan ledger forward. A takeover by another plan
+        # replaces `holder` / `plan_id` / `pr_number` / `attempts`, and if it
+        # replaced the counts too the displaced plan's next claim would restart at
+        # zero past a cap it had spent.
+        attempts_by_plan = dict(record['attempts_by_plan']) if record is not None else {}
+        attempts_by_plan[plan_id] = next_attempts
         windows[bot_kind] = {
             'holder': plan_id,
+            'plan_id': plan_id,
             'pr_number': pr_number,
             'expires_at': expires_at,
             'attempts': next_attempts,
-            'attempts_by_pr': attempts_by_pr,
+            'attempts_by_plan': attempts_by_plan,
         }
         if reclaimed_from is not None:
             verdict = 'reclaimed'
@@ -883,12 +912,14 @@ def _claim_rate_window(
 def _release_rate_window(plan_id: str, bot_kind: str) -> dict[str, Any]:
     """Release ``plan_id``'s claim on ``bot_kind``'s rate window (idempotent).
 
-    Clears the holder and the expiry but RETAINS the record — both its ``attempts``
-    field and the ``attempts_by_pr`` ledger behind it — so the counters survive: the
-    recursion cap counts recovery events per bot per PR across the whole recovery
-    sequence, which releases the window between attempts. Releasing a window held by
-    another plan, or one that was never claimed, is a benign no-op. Touches only the
-    ``rate_windows`` key.
+    Clears the holder and the expiry but RETAINS the record — its ``plan_id``, its
+    ``attempts`` field and the ``attempts_by_plan`` ledger behind it — so the counters
+    survive: the recursion cap counts recovery events per bot per plan across the
+    whole recovery sequence, which releases the window between attempts. Keeping
+    ``plan_id`` is what makes the count findable after the release: a released record
+    otherwise names no plan, and the next claim would seed nothing. Releasing a window
+    held by another plan, or one that was never claimed, is a benign no-op. Touches
+    only the ``rate_windows`` key.
 
     Returns an outcome dict carrying ``action`` (``released`` / ``noop``), the
     observed ``holder``, and the retained ``attempts``.
@@ -908,10 +939,11 @@ def _release_rate_window(plan_id: str, bot_kind: str) -> dict[str, Any]:
             return state
         windows[bot_kind] = {
             'holder': '',
+            'plan_id': record['plan_id'],
             'pr_number': record['pr_number'],
             'expires_at': 0.0,
             'attempts': record['attempts'],
-            'attempts_by_pr': record['attempts_by_pr'],
+            'attempts_by_plan': record['attempts_by_plan'],
         }
         outcome.update(action='released', holder=plan_id, attempts=record['attempts'])
         return {**state, _RATE_WINDOWS_KEY: windows}
@@ -2274,17 +2306,21 @@ def run_budget_reclaim(args: Namespace) -> dict[str, Any]:
 def _missing_pr_number(args: Namespace) -> dict[str, Any] | None:
     """Return the refusal payload when ``--pr-number`` is absent, else ``None``.
 
-    ``claim`` and ``check`` both count attempts against ``(bot_kind, pr_number)``,
-    so neither has a meaningful answer without the PR. The guard runs BEFORE the
-    store is touched: an absent PR previously read as a sentinel that matched no
-    stored record, which silently reported (and granted) a full fresh budget
-    instead of refusing. ``release`` is unaffected — it drops the holder without
-    consulting the counter, so it neither takes nor needs the flag.
+    ``claim`` and ``check`` both address ONE window record, and the record is
+    identified by its PR, so neither has a meaningful answer without it. The guard
+    runs BEFORE the store is touched: an absent PR previously read as a sentinel
+    that matched no stored record, which silently reported (and granted) a full
+    fresh budget instead of refusing. ``release`` is unaffected — it drops the
+    holder without consulting the window, so it neither takes nor needs the flag.
+
+    The flag identifies the WINDOW; it is deliberately not part of the attempt
+    counter's key, which is the plan (see :func:`_attempts_for_plan`).
     """
     if args.pr_number is not None:
         return None
     return make_error(
-        f'rate-window {args.action} requires --pr-number: recovery attempts are counted per (bot_kind, pr_number)',
+        f'rate-window {args.action} requires --pr-number: it identifies the window record '
+        '(the attempt cap itself is keyed on the plan, not the PR)',
         code=ErrorCode.INVALID_INPUT,
         plan_id=args.plan_id,
         bot_kind=args.bot_kind,
@@ -2384,12 +2420,13 @@ def _run_rate_window_check(args: Namespace) -> dict[str, Any]:
     """``rate-window check`` — non-mutating read of one bot's rate-window state.
 
     The budget this reports is the budget the ``claim`` that follows would apply:
-    both derive the spent count through :func:`_attempts_for_pr`, so a ``check``
-    for a PR the stored record does not belong to reports a fresh budget rather
-    than the previous PR's spent one. Two counts are published because they answer
-    different questions — ``attempts`` is the raw stored count (whatever PR it
-    belongs to) and ``attempts_for_pr`` is what counts against THIS caller — and
-    ``attempts_remaining`` is derived from the latter.
+    both derive the spent count through :func:`_attempts_for_plan`, so a ``check``
+    for a plan the stored record does not belong to reports a fresh budget rather
+    than the previous plan's spent one. Two counts are published because they answer
+    different questions — ``attempts`` is the raw stored count (whatever plan it
+    belongs to) and ``attempts_for_plan`` is what counts against THIS caller — and
+    ``attempts_remaining`` is derived from the latter. Neither count is keyed on the
+    PR: a close-and-reopen inside one plan spends from the same budget.
     """
     refusal = _missing_pr_number(args)
     if refusal is not None:
@@ -2408,15 +2445,14 @@ def _rate_window_state(args: Namespace, now: float) -> dict[str, Any]:
     """
     plan_id: str = args.plan_id
     bot_kind: str = args.bot_kind
-    pr_number: int = args.pr_number
     attempt_cap: int = args.attempt_cap
 
     record = _rate_windows(_read_store()).get(bot_kind)
-    attempts_for_pr = _attempts_for_pr(record, pr_number)
-    attempts_remaining = max(0, attempt_cap - attempts_for_pr)
+    attempts_for_plan = _attempts_for_plan(record, plan_id)
+    attempts_remaining = max(0, attempt_cap - attempts_for_plan)
     if record is None:
         # An unclaimed window carries the SAME field set as a claimed one — a
-        # consumer polling `expired` / `seconds_remaining` / `attempts_for_pr`
+        # consumer polling `expired` / `seconds_remaining` / `attempts_for_plan`
         # must not have to branch on whether the record exists yet. `expires_at`
         # is None (no window), matching the sibling absent-value fields above it.
         return {
@@ -2429,7 +2465,7 @@ def _rate_window_state(args: Namespace, now: float) -> dict[str, Any]:
             'seconds_remaining': 0.0,
             'expired': True,
             'attempts': 0,
-            'attempts_for_pr': attempts_for_pr,
+            'attempts_for_plan': attempts_for_plan,
             'attempt_cap': attempt_cap,
             'attempts_remaining': attempts_remaining,
         }
@@ -2445,7 +2481,7 @@ def _rate_window_state(args: Namespace, now: float) -> dict[str, Any]:
         'seconds_remaining': max(0.0, record['expires_at'] - now),
         'expired': not held,
         'attempts': record['attempts'],
-        'attempts_for_pr': attempts_for_pr,
+        'attempts_for_plan': attempts_for_plan,
         'attempt_cap': attempt_cap,
         'attempts_remaining': attempts_remaining,
     }
@@ -2455,9 +2491,9 @@ def _run_rate_window_release(args: Namespace) -> dict[str, Any]:
     """``rate-window release`` — drop this plan's claim, retaining the attempt count.
 
     Deliberately takes no ``--pr-number``: the release drops the holder without
-    consulting the per-PR counter (it RETAINS whatever is stored), so unlike
-    ``claim`` and ``check`` it has nothing to count against a PR and refuses
-    nothing when the flag is absent.
+    consulting the attempt counter (it RETAINS whatever is stored), so unlike
+    ``claim`` and ``check`` it has no window to identify and refuses nothing when
+    the flag is absent.
     """
     plan_id: str = args.plan_id
     bot_kind: str = args.bot_kind
@@ -2942,7 +2978,7 @@ Examples:
                         'dest': 'attempt_cap',
                         'type': int,
                         'default': _DEFAULT_RECOVERY_ATTEMPT_CAP,
-                        'help': f'Recovery attempts allowed per (bot_kind, pr_number) before claim refuses (default: {_DEFAULT_RECOVERY_ATTEMPT_CAP})',
+                        'help': f'Recovery attempts allowed per (bot_kind, plan) before claim refuses (default: {_DEFAULT_RECOVERY_ATTEMPT_CAP})',
                     },
                 ],
             },
