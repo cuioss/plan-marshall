@@ -251,6 +251,11 @@ _DEFINITIVE_FAILING_CONCLUSIONS: frozenset[str] = frozenset(
 #: Run-URL segment that precedes the numeric run id in a GitHub check link.
 _RUN_ID_MARKER: str = '/actions/runs/'
 
+#: Run-URL segment that identifies a GitLab CI job link. A GitLab job row
+#: normally also carries its ``stage``; this predicate keeps the URL arm truthful
+#: for a row that does not.
+_GITLAB_JOB_MARKER: str = '/-/jobs/'
+
 
 # ---------------------------------------------------------------------------
 # Pure helpers (side-effect-free — the classification core)
@@ -412,6 +417,8 @@ def _is_workflow_check(entry: dict) -> bool:
     if workflow and workflow != _NO_WORKFLOW_SENTINEL:
         return True
     if str(entry.get('stage') or '').strip():
+        return True
+    if _GITLAB_JOB_MARKER in str(entry.get('run_url') or ''):
         return True
     if str(entry.get('run_id') or '').strip():
         return True
@@ -1429,7 +1436,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             'Deterministic ci-verify finalize-step executor. Classifies CI '
             'run failures into the multi-failure-mode taxonomy, persists CI '
-            'run artifacts, marks the step done on green, and returns the '
+            'run artifacts, marks the step done on a gated green, and returns the '
             'single `ci-verify` producer needs-triage signal on red CI.'
         ),
         allow_abbrev=False,

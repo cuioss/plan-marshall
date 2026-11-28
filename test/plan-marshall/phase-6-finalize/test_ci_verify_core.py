@@ -1255,10 +1255,9 @@ def _run_with_gate(
     final_status: str = 'success',
     failing_checks: list[dict] | None = None,
     provider: str = 'github',
-    findings_runner=None,
 ):
     """Drive ``verify`` with the gate seams stubbed; return its seam recorders."""
-    findings = findings_runner or _StubFindings()
+    findings = _StubFindings()
     mark_done = _StubMarkDone()
     decision = _StubDecision()
     result = verify(
@@ -1518,6 +1517,31 @@ def test_a_gitlab_conflict_is_never_green(tmp_path):
     assert result['refusal_code'] == 'ci_merge_state_dirty'
     assert len(mark_done.calls) == 0
     assert len(findings.calls) == 1
+
+
+def test_a_gitlab_job_link_alone_marks_a_workflow_row(tmp_path):
+    """A stage-less GitLab row is still a workflow row through its job link."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': 'https://gitlab.example/o/r/-/jobs/42',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(
+        tmp_path, envelope, provider='gitlab', merge_state='can_be_merged'
+    )
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
 
 
 def test_an_unreadable_check_population_refuses(tmp_path):
