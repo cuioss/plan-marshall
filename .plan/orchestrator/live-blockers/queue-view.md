@@ -4,17 +4,17 @@
 
 ## START HERE
 
-**Resume anchor**: Inbox drained (lessons-routing-101..106). PLAN-LB-175 and PLAN-LB-176 are running (operator-launched). Staged on the runbook lane: PLAN-LB-177 (ci-verify truthful green) and PLAN-LB-179 (review quota wait budget) are emitted; PLAN-LB-178 (phase-4 qgate type drift), PLAN-LB-180 (orphaned findings on close-and-reopen, after 179) and PLAN-LB-181 (review wait verbs Bash timeout) stay staged. Next action: the operator launches 177 and 179 and records the launch, then analyze the landings of 175 and 176. lessons-routing-100 stays discarded for its broad claim (the qgate add instance is PLAN-LB-178); -106 discarded as medium domain content.
+**Resume anchor**: Running, operator-launched, all four slots in use: PLAN-LB-175, PLAN-LB-176, PLAN-LB-177 and PLAN-LB-179. Held on the runbook lane: PLAN-LB-178 (phase-4 qgate type drift, takes the next free slot), PLAN-LB-180 (orphaned findings on close-and-reopen, after the quota plan lands) and PLAN-LB-181 (review wait verbs Bash timeout, shares automatic-review/SKILL.md with the quota plan). Next action: wait for a landing, analyze it, then emit 178. Inbox drained through lessons-routing-106.
 **Phase**: orchestrating
 **Running**:
 - PLAN-LB-175 (WS-01)
 - PLAN-LB-176 (WS-01)
+- PLAN-LB-177 (WS-01)
+- PLAN-LB-179 (WS-05)
 **Queue** (staged, in order):
-1. PLAN-LB-177 (WS-01)
-2. PLAN-LB-178 (WS-01)
-3. PLAN-LB-179 (WS-05)
-4. PLAN-LB-180 (WS-05)
-5. PLAN-LB-181 (WS-05)
+1. PLAN-LB-178 (WS-01)
+2. PLAN-LB-180 (WS-05)
+3. PLAN-LB-181 (WS-05)
 - PLAN-LB-14 (WS-03) — plan=lb-14-launch-gate-scope — PR 1715 — landing=landings/PLAN-LB-14.md — status: shipped
 - PLAN-LB-01 (WS-01) — status: superseded
 - PLAN-LB-04 (WS-01) — status: superseded
@@ -196,8 +196,8 @@
 |---|------|------------|--------|--------------------|------|
 | 1 | PLAN-LB-175 | WS-01 | running | marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/triage.md; marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/verification-feedback.md; marketplace/bundles/plan-marshall/skills/workflow-integration-git/scripts/git-workflow.py; test/plan-marshall/workflow-integration-git/test_source_commit_gate_commit_path.py | runbook |
 | 2 | PLAN-LB-176 | WS-01 | running | marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_mark_step.py; marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_verify.py; test/plan-marshall/manage-status/test_mark_step_done.py | runbook |
-| 3 | PLAN-LB-177 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_complete_precondition.py; marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_verify.py; test/plan-marshall/phase-6-finalize/ | runbook |
+| 3 | PLAN-LB-177 | WS-01 | running | marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_complete_precondition.py; marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_verify.py; test/plan-marshall/phase-6-finalize/ | runbook |
 | 4 | PLAN-LB-178 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/phase-4-plan/SKILL.md; test/plan-marshall/manage-findings/ | runbook |
-| 5 | PLAN-LB-179 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md; marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_loop_back.py; marketplace/bundles/plan-marshall/skills/workflow-integration-github/scripts/github_re_review.py | runbook |
+| 5 | PLAN-LB-179 | WS-05 | running | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md; marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_loop_back.py; marketplace/bundles/plan-marshall/skills/workflow-integration-github/scripts/github_re_review.py | runbook |
 | 6 | PLAN-LB-180 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md | runbook |
 | 7 | PLAN-LB-181 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md; marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/branch-cleanup-rereview.md | runbook |
