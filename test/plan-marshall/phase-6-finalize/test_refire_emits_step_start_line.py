@@ -45,7 +45,10 @@ def test_every_dispatch_branch_names_the_step_start_item() -> None:
         (number, line.strip())
         for number, line in enumerate(lines, start=1)
         if 'dispatch as fresh run' in line
-        and any(marker in ' '.join(lines[max(0, number - 1 - _STATEMENT_WINDOW) : number]) for marker in _DISPATCH_CONTINUATIONS)
+        and any(
+            marker in ' '.join(lines[max(0, number - 1 - _STATEMENT_WINDOW) : number])
+            for marker in _DISPATCH_CONTINUATIONS
+        )
         and 'item 2' not in ' '.join(lines[max(0, number - 1 - _STATEMENT_WINDOW) : number])
     ]
 
