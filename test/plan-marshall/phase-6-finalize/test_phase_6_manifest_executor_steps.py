@@ -528,8 +528,13 @@ class TestLoopBackWithoutAskingContract:
             'The admission call must spend from the budget of the step_ref that '
             'recorded the loop_back outcome, so each source has its own count'
         )
-        assert '--ceiling {max_iterations}' in call_block, (
-            'The admission call must pass the configured max_iterations as the per-source ceiling'
+        assert '--ceiling {max_iterations|max_wait_iterations}' in call_block, (
+            'The admission call must pass the cause-specific ceiling: max_iterations for a fix '
+            'round, max_wait_iterations for a wait round'
+        )
+        assert '--cause {fix|await}' in call_block, (
+            'The admission call must name the cause it spends from, so a wait round cannot '
+            'consume the fix-and-recheck budget'
         )
         # The dispatcher-owned unified triage is not a manifest step, so it
         # spends from a fixed source name of its own.

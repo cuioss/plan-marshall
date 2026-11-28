@@ -59,7 +59,13 @@ from _cmd_lifecycle import (
     cmd_transition,
     verify_blocks_transition,
 )
-from _cmd_loop_back import cmd_loop_back_admit, cmd_loop_back_close, cmd_loop_back_grant
+from _cmd_loop_back import (
+    FIX_CAUSE,
+    LOOP_BACK_CAUSES,
+    cmd_loop_back_admit,
+    cmd_loop_back_close,
+    cmd_loop_back_grant,
+)
 from _cmd_mark_step import VALID_LOOP_BACK_TARGETS, cmd_mark_step_done
 from _cmd_merge_authorization import (
     cmd_merge_authorization_check,
@@ -501,6 +507,22 @@ def main() -> int:
         ),
     )
     mark_step_parser.add_argument(
+        '--loop-back-cause',
+        dest='loop_back_cause',
+        default=None,
+        choices=LOOP_BACK_CAUSES,
+        help=(
+            'What the round is FOR: fix (the default when omitted) is an ordinary '
+            "fix-and-recheck round and is spent from the source's own loop-back "
+            'budget; await is a round that only waits on an external quota (a '
+            'refused-awaitable bot return, or a rate-window loop-back) and is spent '
+            "from the source's separate wait budget. Persisted beside "
+            'loop_back_target; the phase-6-finalize loop-back continuation hook reads '
+            'it to select the budget and its ceiling. Forbidden when '
+            '--outcome != loop_back.'
+        ),
+    )
+    mark_step_parser.add_argument(
         '--fact',
         action='append',
         default=None,
@@ -854,19 +876,23 @@ def main() -> int:
             'status.metadata.loop_back_budgets, or close a step on named findings'
         ),
         description=(
-            'Budget finalize loop-back rounds PER REQUESTING SOURCE, so one source '
-            'cannot spend the rounds another never used. The store is '
-            'loop_back_budgets[source] = {spent, granted}; a source with no entry '
-            "has spent and been granted nothing. 'admit' is the admission gate: it "
+            'Budget finalize loop-back rounds PER REQUESTING SOURCE AND CAUSE, so one '
+            'source cannot spend the rounds another never used, and waiting on an '
+            'external quota cannot spend the rounds a source holds for fixing. The '
+            'store is loop_back_budgets[budget_key] = {spent, granted}, where '
+            'budget_key is the source for a fix round and {source}#await for a wait '
+            'round; a budget key with no entry has spent and been granted nothing. '
+            "'admit' is the admission gate: it "
             'admits the next round when spent + 1 <= ceiling + granted, persists '
-            'the increment in the same call, and returns admitted, source, '
+            'the increment in the same call, and returns admitted, source, cause, '
             'iteration and effective_ceiling. A refusal returns admitted: false '
             'with the same fields and writes nothing. The retired scalar '
             'loop_back_iteration is never read: a status still carrying it is '
             "attributed to no source, and every source starts at zero. 'grant' is "
-            'the one way past a refusal: it adds rounds to a named source and '
+            'the one way past a refusal: it adds rounds to a named source budget '
+            'and '
             'appends a grant record (rounds, reason, granted_by, granted_at, '
-            'spent_at_grant) to that source; a blank reason or fewer than one '
+            'spent_at_grant) to that budget; a blank reason or fewer than one '
             "round is refused and writes nothing. 'close' is the other way forward: "
             'it ends the loop instead of extending it, recording a finalize step '
             'done on named residual findings as an operator override '
@@ -901,8 +927,24 @@ def main() -> int:
         type=int,
         help=(
             'The configured number of loop-back rounds each requesting source may '
-            'spend (plan.phase-6-finalize.max_iterations). The effective ceiling '
-            'is this value plus the rounds already granted to the source.'
+            'spend for this cause: plan.phase-6-finalize.max_iterations for a fix '
+            'round, plan.phase-6-finalize.max_wait_iterations for a wait round. The '
+            'effective ceiling is this value plus the rounds already granted to the '
+            'source.'
+        ),
+    )
+    loop_back_admit_parser.add_argument(
+        '--cause',
+        default=FIX_CAUSE,
+        choices=LOOP_BACK_CAUSES,
+        help=(
+            'What the round is FOR, which selects the budget it is spent from: fix '
+            "(default) is an ordinary fix-and-recheck round and spends the source's "
+            'own count; await is a round that only waits on an external quota (a '
+            'refused-awaitable return, or a rate-window loop-back) and spends the '
+            "source's separate wait count, stored at '{source}#await'. An omitted "
+            'cause reads as fix, so every caller that predates causes keeps its '
+            'budget.'
         ),
     )
     loop_back_admit_parser.set_defaults(func=cmd_loop_back_admit)
@@ -940,6 +982,17 @@ def main() -> int:
         dest='granted_by',
         default='operator',
         help='Who granted the rounds. Persisted on the grant record; defaults to operator.',
+    )
+    loop_back_grant_parser.add_argument(
+        '--cause',
+        default=FIX_CAUSE,
+        choices=LOOP_BACK_CAUSES,
+        help=(
+            "Which of the source's two budgets the grant extends: fix (default) is "
+            "the fix-and-recheck count, await is the wait count at '{source}#await'. "
+            'A grant must name the same cause the refused admit named, or it extends '
+            'a budget that was not the one refused.'
+        ),
     )
     loop_back_grant_parser.set_defaults(func=cmd_loop_back_grant)
 

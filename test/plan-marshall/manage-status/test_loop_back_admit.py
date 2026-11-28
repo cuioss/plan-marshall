@@ -46,8 +46,8 @@ def _make_plan(plan_id: str) -> None:
     )
 
 
-def _admit(plan_id: str, source: str, ceiling: int = _MAX_ITERATIONS) -> dict[str, Any]:
-    result = cmd_loop_back_admit(Namespace(plan_id=plan_id, source=source, ceiling=ceiling))
+def _admit(plan_id: str, source: str, ceiling: int = _MAX_ITERATIONS, cause: str | None = None) -> dict[str, Any]:
+    result = cmd_loop_back_admit(Namespace(plan_id=plan_id, source=source, ceiling=ceiling, cause=cause))
     assert result is not None
     return cast(dict[str, Any], result)
 
@@ -197,3 +197,110 @@ def test_a_negative_ceiling_is_rejected_before_any_write(plan_context):
     assert result['status'] == 'error'
     assert result['error'] == 'invalid_argument'
     assert read_status(plan_id) == before
+
+
+def test_a_wait_round_does_not_spend_the_fix_and_recheck_budget(plan_context):
+    """The regression this separation exists for.
+
+    Four wait rounds spent a source's fix budget in the observed incident, so the
+    run halted with its last round's fixes unreviewed. A wait round now spends its
+    own count, and the fix count is still at round one afterwards.
+    """
+    plan_id = 'loop-back-admit-wait-is-separate'
+    _make_plan(plan_id)
+
+    for expected in range(1, _MAX_ITERATIONS + 1):
+        wait = _admit(plan_id, _AUTOMATIC_REVIEW, cause='await')
+        assert wait['admitted'] is True
+        assert wait['iteration'] == expected
+        assert wait['source'] == f'{_AUTOMATIC_REVIEW}#await'
+        assert wait['cause'] == 'await'
+
+    budgets = read_status(plan_id)['metadata']['loop_back_budgets']
+    assert budgets == {f'{_AUTOMATIC_REVIEW}#await': {'spent': _MAX_ITERATIONS, 'granted': 0}}, (
+        'the wait rounds were charged to the wait key, and the fix key was never created'
+    )
+
+    fix = _admit(plan_id, _AUTOMATIC_REVIEW, cause='fix')
+
+    assert fix['admitted'] is True
+    assert fix['iteration'] == 1
+    assert fix['source'] == _AUTOMATIC_REVIEW
+    assert fix['cause'] == 'fix'
+
+
+def test_a_fix_round_still_spends_the_fix_and_recheck_budget(plan_context):
+    """The matched control: a fix round is admitted against, and exhausts, its own key."""
+    plan_id = 'loop-back-admit-fix-still-spends'
+    _make_plan(plan_id)
+
+    for expected in range(1, _MAX_ITERATIONS + 1):
+        round_ = _admit(plan_id, _AUTOMATIC_REVIEW, cause='fix')
+        assert round_['admitted'] is True
+        assert round_['iteration'] == expected
+
+    refused = _admit(plan_id, _AUTOMATIC_REVIEW, cause='fix')
+
+    assert refused['admitted'] is False
+    assert refused['iteration'] == _MAX_ITERATIONS + 1
+    assert refused['source'] == _AUTOMATIC_REVIEW
+    # The wait budget was never touched by any of the fix rounds.
+    assert read_status(plan_id)['metadata']['loop_back_budgets'] == {
+        _AUTOMATIC_REVIEW: {'spent': _MAX_ITERATIONS, 'granted': 0}
+    }
+
+
+def test_an_omitted_cause_spends_the_fix_budget(plan_context):
+    """Every caller that predates causes keeps its budget: omitted reads as fix."""
+    plan_id = 'loop-back-admit-cause-default'
+    _make_plan(plan_id)
+
+    result = _admit(plan_id, _FUNCTIONAL_REVIEW, cause=None)
+
+    assert result['admitted'] is True
+    assert result['cause'] == 'fix'
+    assert result['source'] == _FUNCTIONAL_REVIEW
+
+
+def test_an_unknown_cause_is_refused_and_writes_nothing(plan_context):
+    """A cause outside the closed set names no budget, so it admits nothing."""
+    plan_id = 'loop-back-admit-invalid-cause'
+    _make_plan(plan_id)
+    before = read_status(plan_id)
+
+    result = _admit(plan_id, _FUNCTIONAL_REVIEW, cause='someday')
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_cause'
+    assert 'admitted' not in result
+    assert read_status(plan_id) == before
+
+
+def test_a_grant_on_the_wait_budget_leaves_the_fix_ceiling_unchanged(plan_context):
+    """The wait budget escalates on its own track: its grant extends only its own key."""
+    plan_id = 'loop-back-admit-grant-wait'
+    _make_plan(plan_id)
+    for _ in range(_MAX_ITERATIONS):
+        assert _admit(plan_id, _AUTOMATIC_REVIEW, cause='await')['admitted'] is True
+    assert _admit(plan_id, _AUTOMATIC_REVIEW, cause='await')['admitted'] is False
+
+    granted = _loop_back.cmd_loop_back_grant(
+        Namespace(
+            plan_id=plan_id,
+            source=_AUTOMATIC_REVIEW,
+            cause='await',
+            rounds=1,
+            reason='waiting out a quota the operator chose to keep waiting on',
+            granted_by='operator',
+        )
+    )
+
+    assert granted is not None and granted['status'] == 'success'
+    assert granted['source'] == f'{_AUTOMATIC_REVIEW}#await'
+    admitted = _admit(plan_id, _AUTOMATIC_REVIEW, cause='await')
+    assert admitted['admitted'] is True
+    assert admitted['effective_ceiling'] == _MAX_ITERATIONS + 1
+    # ...and the fix budget is still at its first round.
+    fix = _admit(plan_id, _AUTOMATIC_REVIEW, cause='fix')
+    assert fix['admitted'] is True
+    assert fix['iteration'] == 1

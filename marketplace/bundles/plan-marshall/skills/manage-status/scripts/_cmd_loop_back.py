@@ -3,10 +3,17 @@
 """
 loop-back command handlers for manage-status.
 
-Budgets finalize loop-back rounds PER REQUESTING SOURCE. Every source that can
-request a loop-back — a finalize step, or the dispatcher-owned unified triage —
-spends rounds from its own count, so one source exhausting its rounds cannot
-starve another of the rounds it never used.
+Budgets finalize loop-back rounds PER REQUESTING SOURCE AND CAUSE. Every source
+that can request a loop-back — a finalize step, or the dispatcher-owned unified
+triage — spends rounds from its own count, so one source exhausting its rounds
+cannot starve another of the rounds it never used.
+
+A round also carries a CAUSE, and the cause selects the budget it is spent from:
+``fix`` (the default) spends the source's own fix-and-recheck budget, while
+``await`` spends the source's WAIT budget, stored under the same map at the
+``{source}#await`` key. Waiting on an external quota therefore cannot consume the
+rounds a source holds for fixing and re-checking what it fixed, and a wait budget
+exhausts on its own count instead of borrowing the fix budget's headroom.
 
 The store lives in ``status.metadata.loop_back_budgets``, keyed by source, beside
 the ``phase_steps`` and ``merge_authorizations`` maps the same skill already
@@ -64,7 +71,13 @@ import argparse
 import re
 from typing import Any
 
-from _cmd_mark_step import cmd_mark_step_done, find_step_record, write_refire_waiver
+from _cmd_mark_step import (
+    FIX_CAUSE,
+    LOOP_BACK_CAUSES,
+    cmd_mark_step_done,
+    find_step_record,
+    write_refire_waiver,
+)
 from _criteria_snapshot import OVERRIDE_HEADS_KEY, record_accepted_removals
 from _locks_core import rmw_json
 from _status_core import get_status_path, require_status, write_status
@@ -76,6 +89,29 @@ BUDGETS_KEY = 'loop_back_budgets'
 SPENT_KEY = 'spent'
 GRANTED_KEY = 'granted'
 GRANTS_KEY = 'grants'
+
+#: The suffix that turns a source name into its wait-budget key. The two budgets
+#: live in the one ``loop_back_budgets`` map so a grant, a read and a migration
+#: all address one store; the key is what keeps the counts apart.
+WAIT_SOURCE_SUFFIX = '#await'
+
+
+def effective_source(source: str, cause: str | None) -> str:
+    """Return the budget key one loop-back round is admitted against.
+
+    A ``fix`` round (the default, and the reading for an omitted cause) spends the
+    source's own budget, so its key is the source unchanged — every pre-existing
+    record and every caller that never learned about causes keeps working.
+
+    An ``await`` round spends the source's WAIT budget, keyed ``{source}#await``.
+    The suffix is a reserved part of a budget key: a source name is a step id or
+    the triage's fixed name, neither of which carries ``#``, so the two keyspaces
+    cannot collide.
+    """
+    if cause is None or cause == FIX_CAUSE:
+        return source
+    return f'{source}{WAIT_SOURCE_SUFFIX}'
+
 
 #: The one step whose operator close is appended to ``OVERRIDE_HEADS_KEY``: a close
 #: of any other step says nothing about the functional review. The key's name and
@@ -170,12 +206,13 @@ def _store_entry(status: dict[str, Any], plan_id: str, source: str, entry: dict[
 
 
 def cmd_loop_back_admit(args: argparse.Namespace) -> dict | None:
-    """Admit or refuse the next loop-back round for one requesting source."""
+    """Admit or refuse the next loop-back round for one requesting source and cause."""
     status = require_status(args)
     if status is None:
         return None
 
     source = args.source
+    cause = getattr(args, 'cause', None) or FIX_CAUSE
     ceiling = args.ceiling
     if not source or not _is_count(ceiling):
         return {
@@ -184,8 +221,17 @@ def cmd_loop_back_admit(args: argparse.Namespace) -> dict | None:
             'error': 'invalid_argument',
             'message': '--source must be non-empty and --ceiling must be a non-negative integer',
         }
+    if cause not in LOOP_BACK_CAUSES:
+        return {
+            'status': 'error',
+            'plan_id': args.plan_id,
+            'error': 'invalid_cause',
+            'source': source,
+            'message': f'--cause must be one of {list(LOOP_BACK_CAUSES)}, got: {cause!r}. Nothing was written.',
+        }
 
-    entry, error = _load_entry(status, args.plan_id, source)
+    budget_source = effective_source(source, cause)
+    entry, error = _load_entry(status, args.plan_id, budget_source)
     if error is not None:
         return error
 
@@ -197,13 +243,14 @@ def cmd_loop_back_admit(args: argparse.Namespace) -> dict | None:
     if admitted:
         entry[SPENT_KEY] = iteration
         entry[GRANTED_KEY] = granted
-        _store_entry(status, args.plan_id, source, entry)
+        _store_entry(status, args.plan_id, budget_source, entry)
 
     return {
         'status': 'success',
         'plan_id': args.plan_id,
         'admitted': admitted,
-        'source': source,
+        'source': budget_source,
+        'cause': cause,
         'iteration': iteration,
         'effective_ceiling': effective_ceiling,
         'ceiling': ceiling,
@@ -218,6 +265,7 @@ def cmd_loop_back_grant(args: argparse.Namespace) -> dict | None:
         return None
 
     source = args.source
+    cause = getattr(args, 'cause', None) or FIX_CAUSE
     rounds = args.rounds
     reason = (args.reason or '').strip()
     granted_by = (args.granted_by or '').strip()
@@ -227,6 +275,14 @@ def cmd_loop_back_grant(args: argparse.Namespace) -> dict | None:
             'plan_id': args.plan_id,
             'error': 'invalid_argument',
             'message': '--source and --granted-by must be non-empty',
+        }
+    if cause not in LOOP_BACK_CAUSES:
+        return {
+            'status': 'error',
+            'plan_id': args.plan_id,
+            'error': 'invalid_cause',
+            'source': source,
+            'message': f'--cause must be one of {list(LOOP_BACK_CAUSES)}, got: {cause!r}. Nothing was written.',
         }
     if not reason:
         return _error(
@@ -238,7 +294,8 @@ def cmd_loop_back_grant(args: argparse.Namespace) -> dict | None:
     if not _is_count(rounds) or rounds < 1:
         return _error(args.plan_id, 'invalid_rounds', source, '--rounds must be an integer of at least one.')
 
-    entry, error = _load_entry(status, args.plan_id, source)
+    budget_source = effective_source(source, cause)
+    entry, error = _load_entry(status, args.plan_id, budget_source)
     if error is not None:
         return error
 
@@ -255,16 +312,17 @@ def cmd_loop_back_grant(args: argparse.Namespace) -> dict | None:
     entry[SPENT_KEY] = spent
     entry[GRANTED_KEY] = granted
     entry[GRANTS_KEY] = grants
-    _store_entry(status, args.plan_id, source, entry)
+    _store_entry(status, args.plan_id, budget_source, entry)
 
     # The grant is persisted above. The decision line is written after it and
     # cannot undo it: a line that did not land is reported, never raised.
-    log_error = _log_grant_decision(args.plan_id, source, rounds, reason, granted_by)
+    log_error = _log_grant_decision(args.plan_id, budget_source, rounds, reason, granted_by)
 
     result: dict[str, Any] = {
         'status': 'success',
         'plan_id': args.plan_id,
-        'source': source,
+        'source': budget_source,
+        'cause': cause,
         'rounds': rounds,
         'granted': granted,
         'spent': spent,
