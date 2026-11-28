@@ -165,7 +165,7 @@ def test_dispatcher_re_fires_on_loop_back(plan_context):
     1. Writing a ``loop_back`` record via cmd_mark_step_done.
     2. Re-reading the persisted record and confirming ``outcome == 'loop_back'``.
     3. Asserting the SKILL.md Resumability table contains the row that maps
-       ``loop_back`` to "Re-fire (treat as no record — dispatch as fresh run)".
+       ``loop_back`` to a re-fire continuing at item 2 of the Step 3 loop.
 
     The combination of (2) and (3) pins the end-to-end contract: any future
     edit that drops the ``loop_back`` row from the table, or any future change
@@ -195,9 +195,11 @@ def test_dispatcher_re_fires_on_loop_back(plan_context):
     # accidental rewordings that break the contract are caught.
     skill_text = _PHASE_6_SKILL_MD.read_text(encoding='utf-8')
     assert '`loop_back`' in skill_text, 'Resumability table must list `loop_back` outcome — re-fire row missing.'
-    # The documented action wording from SKILL.md.
-    assert 'Re-fire (treat as no record — dispatch as fresh run)' in skill_text, (
-        'Resumability table action text for loop_back must read "Re-fire (treat as no record — dispatch as fresh run)".'
+    # The documented action wording from SKILL.md. The row names the step-start
+    # item a re-fire continues at, so the re-fired step's `Executing step` line is
+    # emitted rather than skipped.
+    assert 'Re-fire (treat as no record — continue at item 2 of the Step 3 loop' in skill_text, (
+        'Resumability table action text for loop_back must name the item-2 step start it continues at.'
     )
 
 
