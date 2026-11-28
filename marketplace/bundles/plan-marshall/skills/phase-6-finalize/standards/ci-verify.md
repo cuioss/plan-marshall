@@ -73,10 +73,13 @@ The executor's steps:
    `.plan/temp/{plan_id}-ci-jobs-{run_id}.json`; an empty array writes
    `[]` (a deliberate `jobs_source: empty` manifest).
 3. **Persist artifacts** behind the required-field guard (below).
-4. **Green early return** (`final_status == success` AND no failing
-   checks): mark the step `done` with `--head-at-completion`, ZERO
-   dispatch, and return `outcome: green` — or `outcome: green_unrecorded`
-   when that mark was refused (see "Return shape" below).
+4. **Truthful-green gate**, then **green early return** (`final_status == success`
+   AND no failing checks): the gate above must admit the population — a
+   readable roster, a readable non-`dirty` merge state, and at least one
+   workflow-run check. Once it does, mark the step `done` with
+   `--head-at-completion`, ZERO dispatch, and return `outcome: green` — or
+   `outcome: green_unrecorded` when that mark was refused (see "Return shape"
+   below).
 5. **Red CI**: file exactly one taxonomy finding per failing check (plus
    the `ci_no_checks` finding on `final_status == none`) and return
    `outcome: needs_triage` carrying the single producer value
@@ -97,6 +100,8 @@ status: success | error
 plan_id: <str>
 final_status: success | failure | none | timeout
 outcome: green | green_unrecorded | needs_triage
+refusal_code: <str>               # present only on a truthful-green refusal
+refusal_reason: <str>             # present only on a truthful-green refusal
 run_id: <str>
 head_sha: <str>
 persisted: true | false
@@ -106,6 +111,9 @@ producers: [ci-verify]           # present only when outcome == needs_triage
 step_marked_done: true | false    # true only when the mark returned success
 step_mark_error: <str>            # present only when outcome == green_unrecorded
 step_mark_message: <str>          # present only when outcome == green_unrecorded
+evaluated_population[N]: <str>    # the CI rows the verdict was decided over
+evaluated_population_count: <int>
+review_bot_population[N]: <str>   # the review-bot rows set aside
 ```
 
 `green_unrecorded` is a green CI verdict whose `mark-step-done` write was
@@ -199,6 +207,37 @@ python3 .plan/execute-script.py plan-marshall:phase-6-finalize:ci_complete_preco
   --pr-number {pr_number} --mode consume-failures
 ```
 
+## Truthful-green gate
+
+A green verdict is a statement about the CI population the executor evaluated,
+and the gate makes that population explicit before the green early return:
+
+- **The population excludes the configured review bots.** The
+  ``required_bots`` / ``optional_bots`` of the ``automatic-review`` step are
+  read through the fail-closed ``review_completeness roster`` read — the
+  marketplace's one roster source, never re-derived here — and every check row
+  whose name carries a configured bot kind is set aside. A review bot's commit
+  status is the review gate's concern; counting it as CI is what turned the
+  incident's green into a count of review-bot contexts.
+- **The PR merge state is read through `ci pr view`.** The verb's
+  ``merge_state`` field carries GitHub's ``mergeStateStatus``. A ``dirty``
+  state refuses, and so does an unreadable or ``unknown`` one.
+- **A workflow run must exist for the head.** At least one evaluated check must
+  belong to a CI workflow run (a workflow name, or an ``/actions/runs/{id}``
+  URL). A population of commit-status contexts has no workflow run, so a green
+  over it is never reported.
+- **The evaluated population is published beside the verdict.**
+  ``evaluated_population`` (names) and ``evaluated_population_count`` ride every
+  result, with ``review_bot_population`` naming the rows set aside. One
+  decision-log entry names the same population.
+- **A refusal is triaged exactly as a red check is.** It returns
+  ``outcome: needs_triage`` with its own ``refusal_code`` and one taxonomy
+  finding, so it reaches the same ``verification-feedback`` path.
+
+The gate is evaluated only where the run would otherwise go green. A red CI
+does not pay for a gate read, and an unreadable roster degrades to "no bot
+excluded" on that path rather than removing a finding from a genuine failure.
+
 ## Failure-mode taxonomy
 
 This table is the executor's deterministic classification contract. The
@@ -217,6 +256,10 @@ this order per failing check.
 | h | Timeout (`conclusion=timed_out`, OR a run still not terminal) | per-check conclusion / `wait_outcome=deadline_exceeded` with no definitively failed check | `ci-verify` | `ci_timeout` | retry / accept (flaky infra) |
 | i | No checks reported (`final_status=none`) | zero checks across PR | `ci-verify` | `ci_no_checks` | confirm CI is configured; accept if intentional |
 | j | CI never ran vs CI ran red | distinguished by (i) vs (b..h) | n/a — handled by row choice | n/a | covered by the per-row subtype tag |
+| k | PR merge state is DIRTY | `ci pr view` → `merge_state: dirty` | `ci-verify` | `ci_merge_state_dirty` | resolve the conflict with the base and push |
+| l | No workflow run exists for the head | no evaluated check belongs to a CI workflow run | `ci-verify` | `ci_no_workflow_run` | trigger the workflow; confirm CI is configured for the head |
+| m | Review-bot roster unreadable | `review_completeness roster` read failed | `ci-verify` | `ci_roster_unreadable` | fix the `automatic-review` step-params read |
+| n | PR merge state unreadable | `ci pr view` failed, or reported `unknown` | `ci-verify` | `ci_merge_state_unreadable` | re-read the PR; an unreadable state is never a pass |
 
 ### Notes on the taxonomy
 
