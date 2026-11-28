@@ -4,11 +4,17 @@
 
 ## START HERE
 
-**Resume anchor**: Inbox drained (lessons-routing-096..100). PLAN-LB-175 (finalize inline-fix commit sanction) and PLAN-LB-176 (mark-step-done build verdict) staged on the runbook lane; next action is to launch both, then analyze their landings. lessons-routing-100 (-044 recurrence) discarded as not reproduced; operator may stage it.
+**Resume anchor**: Inbox drained (lessons-routing-101..106). PLAN-LB-175 and PLAN-LB-176 are running (operator-launched). Staged on the runbook lane: PLAN-LB-177 (ci-verify truthful green) and PLAN-LB-179 (review quota wait budget) are emitted; PLAN-LB-178 (phase-4 qgate type drift), PLAN-LB-180 (orphaned findings on close-and-reopen, after 179) and PLAN-LB-181 (review wait verbs Bash timeout) stay staged. Next action: the operator launches 177 and 179 and records the launch, then analyze the landings of 175 and 176. lessons-routing-100 stays discarded for its broad claim (the qgate add instance is PLAN-LB-178); -106 discarded as medium domain content.
 **Phase**: orchestrating
+**Running**:
+- PLAN-LB-175 (WS-01)
+- PLAN-LB-176 (WS-01)
 **Queue** (staged, in order):
-1. PLAN-LB-175 (WS-01)
-2. PLAN-LB-176 (WS-01)
+1. PLAN-LB-177 (WS-01)
+2. PLAN-LB-178 (WS-01)
+3. PLAN-LB-179 (WS-05)
+4. PLAN-LB-180 (WS-05)
+5. PLAN-LB-181 (WS-05)
 - PLAN-LB-14 (WS-03) — plan=lb-14-launch-gate-scope — PR 1715 — landing=landings/PLAN-LB-14.md — status: shipped
 - PLAN-LB-01 (WS-01) — status: superseded
 - PLAN-LB-04 (WS-01) — status: superseded
@@ -188,5 +194,10 @@
 
 | # | Plan | Workstream | Status | Surface (expected) | Lane |
 |---|------|------------|--------|--------------------|------|
-| 1 | PLAN-LB-175 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/triage.md; marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/verification-feedback.md; marketplace/bundles/plan-marshall/skills/workflow-integration-git/scripts/git-workflow.py; test/plan-marshall/workflow-integration-git/test_source_commit_gate_commit_path.py | runbook |
-| 2 | PLAN-LB-176 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_mark_step.py; marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_verify.py; test/plan-marshall/manage-status/test_mark_step_done.py | runbook |
+| 1 | PLAN-LB-175 | WS-01 | running | marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/triage.md; marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/verification-feedback.md; marketplace/bundles/plan-marshall/skills/workflow-integration-git/scripts/git-workflow.py; test/plan-marshall/workflow-integration-git/test_source_commit_gate_commit_path.py | runbook |
+| 2 | PLAN-LB-176 | WS-01 | running | marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_mark_step.py; marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_verify.py; test/plan-marshall/manage-status/test_mark_step_done.py | runbook |
+| 3 | PLAN-LB-177 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_complete_precondition.py; marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_verify.py; test/plan-marshall/phase-6-finalize/ | runbook |
+| 4 | PLAN-LB-178 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/phase-4-plan/SKILL.md; test/plan-marshall/manage-findings/ | runbook |
+| 5 | PLAN-LB-179 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md; marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_loop_back.py; marketplace/bundles/plan-marshall/skills/workflow-integration-github/scripts/github_re_review.py | runbook |
+| 6 | PLAN-LB-180 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md | runbook |
+| 7 | PLAN-LB-181 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md; marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/branch-cleanup-rereview.md | runbook |
