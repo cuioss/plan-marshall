@@ -2510,6 +2510,13 @@ derive, for rows still live.
   - Which plans go to Muse is chosen when the round starts, not now.
 > ↪ Relocated to `settled.md` § "Decisions: landings, stagings, emits and starts of 2026-10-17 to 2026-10-24 (PLAN-LB-52 to PLAN-LB-92)" — the PLAN-LB-71 and PLAN-LB-67 landings, the PLAN-LB-66 main-checkout incident and the PLAN-LB-52 quota block, all closed with their plans.
 
+- 2026-11-28 — **Inbox drain of `lessons-routing-096` to `-100`** (five `finding` messages, drained after the ledger worktree was rebased onto `origin/main` bb32dd156). Every queue row was shipped, so no staged spec existed to fold into; each message was staged or discarded against `main`.
+  - `-096` (high, commit gate `no_sanction`): **staged as PLAN-LB-175** (runbook lane). Re-read at `main`: `git-workflow.py:533` is an exact membership test with no canonicalisation; no staged or shipped spec owns it.
+  - `-097` (high, optional-bot refusal at merge): **discarded, contradicted at `main`.** `review_completeness.py` states the quorum is over `required_bots` only, and `pre_merge_gate.py` reads `participation_complete` from that same predicate rather than computing its own, so `unproven_bots=sourcery` for an optional bot cannot arise there. The accepted option label is printed by the grant verb (`_cmd_merge_authorization.py`). Not executed against a live PR; if the symptom recurs at a version after 0.1.2185, file it with the head and roster.
+  - `-098` (high, `pre-push-quality-gate` done over a red build): **staged as PLAN-LB-176** (runbook lane). `_cmd_mark_step.py` carries no build-row read; the sender's gate trace is not independent evidence, so the plan reproduces first.
+  - `-099` (medium, `pm-dev-java` guidance for `S1130`, `S4144`, `S6539`): **discarded.** Domain-content gap graded medium, outside the high-and-blocking-only focus; consistent with the `-095` disposition.
+  - `-100` (high, recurrence of `-044`, documented script surfaces the scripts do not declare): **discarded, residue not reproduced at `main`.** No doc call site passes `get-deliverable --number` or `manage-findings list --limit`; the one surviving wording is the descriptive shorthand "qgate add/query/resolve" at `phase-2-refine/SKILL.md:366`, `phase-3-outline/SKILL.md:785` and `phase-4-plan/SKILL.md:1245`, which is a component description, not a call. The eight-source recurrence is model-composed invocations in the sender repositories, which the ask's executor-side diagnosis would address; the operator may stage it on that basis.
+
 
 ## Open Defects
 

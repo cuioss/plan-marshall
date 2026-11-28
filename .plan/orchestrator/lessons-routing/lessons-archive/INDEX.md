@@ -1445,3 +1445,79 @@ Levels: `stale` fixed or refuted by ground truth; `medium` and `low` as graded; 
 | stale | 4 |
 | covered | 56 |
 | **total** | **123** |
+
+## Sweep 2026-11-28 (inbox drain, 24 messages)
+
+Machine: Linux (`/home/oliver/git`). The ledger worktree was level with `origin/main` (0 behind, 0 ahead) before the drain. Input: 24 live, valid `candidate-lesson` messages from the `pm-mcp-core-m2-m4-v2` orchestrator, `-057` to `-080`, none a landing. Graded in the orchestrator session under RULING 2026-10-09, with Sonar items ignored (Sonar is not enabled) and the `live-blockers` FOCUS RULE applied (high and blocking only; token and measurement work out of scope). Ground truth checked at `bb32dd156`. Message bodies stay verbatim in `inbox/archive/pm-mcp-core-m2-m4-v2/`; no second copy was made.
+
+### Filed to `live-blockers` (6 filings, 6 messages)
+
+| Filing | Grade | Sources | Subject |
+|---|---|---|---|
+| `lessons-routing-101` | high | `pm-mcp-core-m2-m4-v2-057` | ci-verify reports green while the PR is DIRTY and no workflow ran, counting review-bot status contexts as CI; `ci_verify.py` and `ci_complete_precondition.py` carry no merge-state check and no bot exclusion |
+| `lessons-routing-102` | high | `-078` | `phase-4-plan/SKILL.md:919` documents `qgate add --type warning`; `warning` is a severity, not one of the 14 `FINDING_TYPES`, so the call exits 2. Reproduced, and filed as evidence for the discarded `lessons-routing-100` |
+| `lessons-routing-103` | high (operator) | `-075` | Required-bot quota waits are charged to the fix-and-recheck loop-back budget (granted 1, spent 4) |
+| `lessons-routing-104` | high (operator) | `-076` | Findings filed on a PR that close-and-reopen replaced are skipped by the respond pass, so no reply reaches GitHub |
+| `lessons-routing-105` | high (operator) | `-074` | Wait verbs at 180 s are auto-backgrounded by the host, which the leaf contract forbids; recurrence of `pm-mcp-core-m2-m4-v2-054` (medium) and of the leaf-stall `-090` |
+| `lessons-routing-106` | medium, domain content | `-080` | `pm-documents:ref-asciidoc:asciidoc validate` has no rule for stray tool-call markup in `.adoc` files |
+
+### Archived (18 messages, not filed)
+
+| Message | Level | Reason |
+|---|---|---|
+| `pm-mcp-core-m2-m4-v2-058` | low | Loop-back re-entries not attributed in metrics and boundary ledgers; measurement, FOCUS RULE |
+| `-059` | medium | The `3-outline` phase row stays `in_progress` after an outline re-entry that skips the re-transition; a status-record mismatch, the run continued |
+| `-060` | covered | `chat extract-signal` counts subagent hand-backs as operator turns; the hand-back-frame cluster `pm-mcp-core-m2-m4-v2-027` / `-033` (medium), also the 2026-11-24 row `-060` |
+| `-061` | medium | An operator override at functional review is not carried to code-review's may-close check; the operator answered twice, the run continued |
+| `-062` | medium | `pre-push-quality-gate` re-runs whole-tree builds on an already-verified tree (28 minutes); cost, FOCUS RULE |
+| `-063` | medium | A removal deliverable does not enumerate the tests it deletes, so both reviews block until an operator override |
+| `-064` | medium | `check-artifact-consistency` counts a multiset of declarations and reports realized files as declared-but-unrealized (recall 80.8%, M6 warning); a false warning in a retrospective check |
+| `-065` | covered | The queue-merge squash message carries the PR page body with the CodeRabbit summary; the 2026-11-24 row `-044` (medium, live at `c35f23c12`) |
+| `-066` | medium | `resolve-by-rule` was denied by the auto-mode classifier on a no-op call; one occurrence |
+| `-067` | covered | Duplicate of `-060` for a second session; the same hand-back-frame cluster |
+| `-068` | low | A docs-only criterion phrased as "fails at {sha}" needs the failing check cited; authoring practice, the review resolved it |
+| `-069` | low | `automatic-review:review_completeness` script-failure cluster; no content, classification deferred; the 2026-11-24 drain refuted the `review_completeness roster` lead at HEAD |
+| `-070` | low | `manage-architecture:architecture` script-failure cluster; no content |
+| `-071` | low | `manage-findings:manage-findings` script-failure cluster; no content. `-078` names the one failing `qgate add` call among these |
+| `-072` | medium | Post-push review findings arrive one per round and each replays the finalize pipeline (78% of tokens); cost, FOCUS RULE |
+| `-073` | low | Dispatch boundaries recorded without measured tokens; measurement, FOCUS RULE, same cause as `-058` |
+| `-077` | low | Sonar analysis of a new PR head is not awaited; Sonar is not enabled; `PLAN-LB-167` already shipped the neighbouring read fix |
+| `-079` | covered | `sonar-roundtrip` fails closed on a docs-only PR; `pm-mcp-core-m2-m4-v2-039` (medium); Sonar is not enabled |
+
+Operator rulings this run: `-074`, `-075` and `-076` were offered as borderline medium/high and graded **high**. `-078` was graded high by the orchestrator after reproducing the defect in `phase-4-plan/SKILL.md:919` and `constants.py:96-126`. `-057` was graded high because a green ci-verify that counts no workflow is a false pass on the merge signal; `ci_verify.py` carries no `mergeStateStatus` reference. Nothing was re-run: the filed items `-074`, `-075`, `-076` rest on the sender's chat and status evidence.
+
+### Dispositions
+
+| Disposition | Count |
+|---|---|
+| filed (6 filings) | 6 |
+| medium | 7 |
+| low | 7 |
+| covered | 4 |
+| **total** | **24** |
+
+### Late arrivals graded in the same run (26 messages, `-081` to `-106`)
+
+26 further `candidate-lesson` messages from `pm-mcp-core-m2-m4-v2` (plans plan-v2-190 and plan-v2-199, written 2026-11-28T13:01Z) arrived in the shared ledger worktree while this drain ran, and were graded in the same run. One subject is a recurrence of a filing still queued and unconsumed in `live-blockers`, so it was added with `inbox amend` rather than refiled.
+
+| Message | Level | Reason |
+|---|---|---|
+| `pm-mcp-core-m2-m4-v2-081` to `-085` | covered | Five `weakened_test` findings for deliberately removed behaviour or components, each accepted by the operator; recurrence of `pm-mcp-core-m2-m4-v2-063` (medium: a removal deliverable should declare the tests it deletes) |
+| `-086` | medium | The `weakened_test` detector keys on test method names, so a rename plus extension reads as a vanished test (a false-positive class) |
+| `-087` to `-092` | medium | Six outline misses of the same shape: removing a record component breaks every positional `new Record(...)` call, and the outline's consumer sweep did not enumerate test-side call sites. The Q-Gate caught each and the outline was fixed (`taken_into_account`); `-092` adds a consumer coupled to two deliverables |
+| `-093` | low | `scope_criterion_validator` warns on `doc/Traceability.adoc`, a bookkeeping file that the pm-mcp-core repository's own `CLAUDE.md` requires every plan to update; project-specific |
+| `-094` | low | `manage-findings` script-failure cluster; classified by `-102` (one argparse refusal on a `--component` value) |
+| `-095` | low | `manage-solution-outline` script-failure cluster; classified by `-102` (one `get-deliverable` argparse refusal). `get-deliverable ... --number` is no longer in any document at `bb32dd156`, so the `lessons-routing-100` drift is not reproduced by this one |
+| `-096` | low | `manage-status` script-failure cluster; `transition` exit 1, `script_internal_error`, no stderr; unreproducible |
+| `-097` | low | `phase_handshake` script-failure cluster; a detected `main_sha` / `task_state_hash` drift at 3-outline, not a script defect |
+| `-098` | covered | Keyless `record-dispatch-boundary` rows; measurement, FOCUS RULE; the 2026-11-24 row `-055` (`libraries-initial-implementation-007`) |
+| `-099` | medium | The orchestrator-tier `verify:quality-gate` after a verification hand-back leaves no `record-step` row, so the manifest no longer records which composed verification steps ran; the freshness gate accepted the ledger-verified build and nothing failed |
+| `-100` | medium | `architecture search --content` and `find` do not reach `*.pmwf` fixtures or JSON schemas under `src/`, and Grep is denied to dispatched leaves; same family as the earlier leaf search-coverage cluster |
+| `-101` | low | Post-resume finalize boundary rows record zero tokens, tool uses and duration where the dispatch was unmeasured; measurement, FOCUS RULE, same cause as `-058` and `-073` |
+| `-102` | low | The retrospective's classification of the four deferred script-failure clusters (`-094` to `-097`); no new defect beyond the leads above |
+| `-103` | amended into `lessons-routing-103` | Account-scoped CodeRabbit quota: close-and-reopen took PR 639 to 643, 646 and 648 over about five hours, three operator escalations, attempt counter keyed per PR number; recurrence of `pm-mcp-core-m2-m4-v2-075` (high, operator). Added to the queued `live-blockers` message with `inbox amend` (revision 1) |
+| `-104` | medium | Maven `-Dtest=A+B+C` selects no test in Surefire; the outline's verification commands ran nothing (run `9ea71659` indeterminate). The comma grammar is already documented at `build-maven/SKILL.md:82`, and no outline or plan document in `phase-3-outline`, `phase-4-plan` or `manage-solution-outline` mentions `-Dtest`, so the gap is a missing lint, not a wrong instruction |
+| `-105` | medium | `review_completeness trigger-bot` exited 1 with an uncaught traceback twice (0.1.2184, module level); `cmd_trigger_bot` (`review_completeness.py:2406`) has no top-level exception handler, but the cause was not reproduced and the step recovered |
+| `-106` | covered | Same as `-098` for a second plan |
+
+Dispositions of the late arrivals: covered 7, medium 11, low 7, amended into an open filing 1 (total 26). The run therefore consumed 50 messages: 6 filed, 1 amended into a filing, 43 archived (medium 18, low 14, covered 11).
