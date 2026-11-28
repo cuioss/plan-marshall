@@ -910,6 +910,7 @@ def test_standards_enumerates_all_subtype_tags():
         'ci_merge_state_unreadable',
         'ci_no_workflow_run',
         'ci_roster_unreadable',
+        'ci_checks_unreadable',
     )
     for subtype in expected_subtypes:
         assert subtype in content, f'Standards file must enumerate subtype tag {subtype}'
@@ -1248,23 +1249,23 @@ def _run_with_gate(
     tmp_path,
     envelope: dict,
     *,
-    roster: dict | None = None,
     roster_runner=None,
     merge_state: str = 'clean',
     pr_view_runner=None,
     final_status: str = 'success',
     failing_checks: list[dict] | None = None,
+    provider: str = 'github',
+    findings_runner=None,
 ):
     """Drive ``verify`` with the gate seams stubbed; return its seam recorders."""
-    findings = _StubFindings()
+    findings = findings_runner or _StubFindings()
     mark_done = _StubMarkDone()
     decision = _StubDecision()
-    roster_stub = _StubRoster(roster if roster is not None else _roster_payload('coderabbit', 'sourcery'))
     result = verify(
         plan_id='ci-verify-gate',
         pr_number=_PR,
         worktree_path=str(tmp_path),
-        provider='github',
+        provider=provider,
         final_status=final_status,
         wait_outcome='completed',
         head_sha=_HEAD_SHA,
@@ -1274,7 +1275,7 @@ def _run_with_gate(
         findings_runner=findings,
         mark_done_runner=mark_done,
         git_head_resolver=_StubGitHead('deadbeef'),
-        roster_runner=roster_runner or roster_stub,
+        roster_runner=roster_runner or _StubRoster(_roster_payload('coderabbit', 'sourcery')),
         pr_view_runner=pr_view_runner or _StubPrView(_pr_view_payload(merge_state)),
         decision_log_runner=decision,
     )
@@ -1358,10 +1359,13 @@ def test_an_unreadable_roster_refuses(tmp_path):
     [
         {'status': 'error', 'error': 'pr read failed'},
         {'status': 'success', 'merge_state': 'unknown'},
+        {'status': 'success', 'merge_state': ''},
+        {'status': 'success', 'merge_state': 'checking'},
+        {'status': 'success', 'merge_state': 'unchecked'},
     ],
 )
 def test_an_unreadable_merge_state_refuses(tmp_path, pr_view):
-    """A failed or unknown merge-state read refuses exactly as a dirty one does."""
+    """A failed or not-yet-computed merge-state read refuses exactly as a dirty one does."""
     result, findings, mark_done, _decision = _run_with_gate(
         tmp_path, _green_envelope(), pr_view_runner=_StubPrView(pr_view)
     )
@@ -1409,3 +1413,146 @@ def test_the_completion_records_the_evaluated_population_in_the_decision_log(tmp
     assert 'evaluated 1 check(s)' in message
     assert 'verify' in message
     assert 'review bots set aside: CodeRabbit, Sourcery' in message
+
+
+def test_a_plan_without_the_automatic_review_step_is_green(tmp_path):
+    """An absent automatic-review step is an ANSWERED empty roster, not a refusal."""
+    absent = _StubRoster(
+        {
+            'status': 'error',
+            'error': 'roster_unreadable',
+            'roster_read': False,
+            'reason': (
+                'the configured review-bot roster could not be read from the '
+                'plan-marshall:automatic-review step params (step_not_found: no '
+                'snapshotted params)'
+            ),
+        }
+    )
+
+    result, _findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), roster_runner=absent)
+
+    assert result['outcome'] == 'green'
+    assert result['step_marked_done'] is True
+    assert len(mark_done.calls) == 1
+    assert 'refusal_code' not in result
+
+
+def test_a_threaded_review_bot_failure_is_not_a_ci_failure(tmp_path):
+    """A bot status threaded as a failing check is set aside, not triaged."""
+    threaded = [
+        {
+            'name': 'CodeRabbit',
+            'conclusion': 'failure',
+            'workflow_name': '-',
+            'job_name': 'CodeRabbit',
+            'run_url': 'https://github.com/o/r/checks/1',
+        }
+    ]
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), failing_checks=threaded)
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
+    assert len(findings.calls) == 0
+
+
+def test_a_workflow_row_named_after_a_bot_is_still_ci(tmp_path):
+    """A CI job named after a vendor carries a workflow marker and is never set aside."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'sourcery-validate',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': _RUN_URL,
+                'workflow': 'sourcery-validate',
+            }
+        ],
+    }
+
+    result, _findings, _mark, _decision = _run_with_gate(tmp_path, envelope)
+
+    assert result['outcome'] == 'green'
+    assert result['evaluated_population'] == ['sourcery-validate']
+    assert result['review_bot_population'] == []
+
+
+def test_a_gitlab_workflow_row_and_merge_state_are_understood(tmp_path):
+    """GitLab job rows carry a stage and a job link; can_be_merged is a pass."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': 'https://gitlab.example/o/r/-/jobs/42',
+                'stage': 'test',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(
+        tmp_path, envelope, provider='gitlab', merge_state='can_be_merged'
+    )
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
+
+
+def test_a_gitlab_conflict_is_never_green(tmp_path):
+    """GitLab spells a conflict cannot_be_merged; it refuses like GitHub's dirty."""
+    result, findings, mark_done, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), provider='gitlab', merge_state='cannot_be_merged'
+    )
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_merge_state_dirty'
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_an_unreadable_check_population_refuses(tmp_path):
+    """A failed checks read is its own refusal, not 'no workflow run'."""
+    ci = _StubCiStatus({'status': 'error', 'error': 'subprocess failed: boom'})
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, ci.envelope)
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_checks_unreadable'
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_the_refusal_path_also_records_the_population(tmp_path):
+    """A refusal names the population it evaluated in the decision log too."""
+    _result, _findings, _mark, decision = _run_with_gate(tmp_path, _green_envelope(), merge_state='dirty')
+
+    assert len(decision.calls) == 1
+    assert 'evaluated 1 check(s)' in decision.calls[0]['message']
+    assert 'outcome=ci_merge_state_dirty' in decision.calls[0]['message']
+
+
+def test_a_comma_separated_roster_value_is_folded():
+    """The roster read's payload may carry a comma string; kinds fold either way."""
+    folded = _mod._configured_bot_tokens({'required_bots': 'coderabbit,sourcery', 'optional_bots': ''})
+
+    assert folded == frozenset({'coderabbit', 'sourcery'})
+
+
+def test_the_jobs_file_keeps_the_full_check_snapshot(tmp_path):
+    """The persisted jobs file keeps the bot rows the verdict set aside."""
+    _run_with_gate(tmp_path, _gate_envelope_with_bots())
+
+    jobs_files = list((tmp_path / '.plan' / 'temp').glob('*-ci-jobs-*.json'))
+    assert len(jobs_files) == 1
+    rows = json.loads(jobs_files[0].read_text(encoding='utf-8'))
+    assert [row['name'] for row in rows] == ['verify', 'CodeRabbit', 'Sourcery']

@@ -74,12 +74,12 @@ The executor's steps:
    `[]` (a deliberate `jobs_source: empty` manifest).
 3. **Persist artifacts** behind the required-field guard (below).
 4. **Truthful-green gate**, then **green early return** (`final_status == success`
-   AND no failing checks): the gate above must admit the population — a
-   readable roster, a readable non-`dirty` merge state, and at least one
-   workflow-run check. Once it does, mark the step `done` with
-   `--head-at-completion`, ZERO dispatch, and return `outcome: green` — or
-   `outcome: green_unrecorded` when that mark was refused (see "Return shape"
-   below).
+   AND no failing checks): the gate below must admit the population — a readable
+   check population, a readable roster (or an answered empty one), a readable
+   non-conflicting merge state, and at least one workflow-run check. Once it
+   does, mark the step `done` with `--head-at-completion`, ZERO dispatch, and
+   return `outcome: green` — or `outcome: green_unrecorded` when that mark was
+   refused (see "Return shape" below).
 5. **Red CI**: file exactly one taxonomy finding per failing check (plus
    the `ci_no_checks` finding on `final_status == none`) and return
    `outcome: needs_triage` carrying the single producer value
@@ -218,18 +218,30 @@ and the gate makes that population explicit before the green early return:
   marketplace's one roster source, never re-derived here — and every check row
   whose name carries a configured bot kind is set aside. A review bot's commit
   status is the review gate's concern; counting it as CI is what turned the
-  incident's green into a count of review-bot contexts.
-- **The PR merge state is read through `ci pr view`.** The verb's
-  ``merge_state`` field carries GitHub's ``mergeStateStatus``. A ``dirty``
-  state refuses, and so does an unreadable or ``unknown`` one.
+  incident's green into a count of review-bot contexts. A row carrying a
+  workflow marker is never set aside: a CI job may legitimately be named after
+  a vendor. A plan that does not carry the ``automatic-review`` step at all
+  (``lane: off``, or a posture that drops it) answers ``step_not_found``, which
+  is an ANSWERED empty roster — nobody is configured, so nothing refuses.
+- **The PR merge state is read through `ci pr view`.** Its ``merge_state`` field
+  carries GitHub's ``mergeStateStatus`` and GitLab's ``merge_status``, and both
+  providers' shapes are handled: ``dirty`` / ``cannot_be_merged`` /
+  ``cannot_be_merged_recheck`` refuse as conflicts, while ``unknown`` /
+  ``checking`` / ``unchecked`` / empty refuse as unreadable.
 - **A workflow run must exist for the head.** At least one evaluated check must
-  belong to a CI workflow run (a workflow name, or an ``/actions/runs/{id}``
-  URL). A population of commit-status contexts has no workflow run, so a green
-  over it is never reported.
+  belong to a CI workflow run — GitHub's workflow name or an
+  ``/actions/runs/{id}`` link, GitLab's ``stage`` or a ``/-/jobs/{id}`` link. A
+  population of commit-status contexts has no workflow marker, so a green over
+  it is never reported. A repository whose CI publishes ONLY third-party status
+  contexts is refused for the same reason: the gate fails closed rather than
+  reading an unmarked population as green.
+- **A failed check-population read refuses with its own code**
+  (``ci_checks_unreadable``), never as "no workflow run".
 - **The evaluated population is published beside the verdict.**
   ``evaluated_population`` (names) and ``evaluated_population_count`` ride every
   result, with ``review_bot_population`` naming the rows set aside. One
-  decision-log entry names the same population.
+  decision-log entry names the same population. The persisted jobs file keeps
+  the FULL check snapshot, so the set-aside rows remain audit evidence.
 - **A refusal is triaged exactly as a red check is.** It returns
   ``outcome: needs_triage`` with its own ``refusal_code`` and one taxonomy
   finding, so it reaches the same ``verification-feedback`` path.
@@ -256,10 +268,11 @@ this order per failing check.
 | h | Timeout (`conclusion=timed_out`, OR a run still not terminal) | per-check conclusion / `wait_outcome=deadline_exceeded` with no definitively failed check | `ci-verify` | `ci_timeout` | retry / accept (flaky infra) |
 | i | No checks reported (`final_status=none`) | zero checks across PR | `ci-verify` | `ci_no_checks` | confirm CI is configured; accept if intentional |
 | j | CI never ran vs CI ran red | distinguished by (i) vs (b..h) | n/a — handled by row choice | n/a | covered by the per-row subtype tag |
-| k | PR merge state is DIRTY | `ci pr view` → `merge_state: dirty` | `ci-verify` | `ci_merge_state_dirty` | resolve the conflict with the base and push |
-| l | No workflow run exists for the head | no evaluated check belongs to a CI workflow run | `ci-verify` | `ci_no_workflow_run` | trigger the workflow; confirm CI is configured for the head |
-| m | Review-bot roster unreadable | `review_completeness roster` read failed | `ci-verify` | `ci_roster_unreadable` | fix the `automatic-review` step-params read |
-| n | PR merge state unreadable | `ci pr view` failed, or reported `unknown` | `ci-verify` | `ci_merge_state_unreadable` | re-read the PR; an unreadable state is never a pass |
+| k | PR merge state is a conflict | `ci pr view` → `merge_state` ∈ {`dirty`, `cannot_be_merged`, `cannot_be_merged_recheck`} | `ci-verify` | `ci_merge_state_dirty` | resolve the conflict with the base and push |
+| l | No workflow-run check in the population | no evaluated check carries a workflow marker (GitHub workflow name / `/actions/runs/{id}`; GitLab `stage` / `/-/jobs/{id}`) | `ci-verify` | `ci_no_workflow_run` | trigger the workflow; confirm CI is configured for the head |
+| m | Review-bot roster unreadable | `review_completeness roster` read failed for a reason other than an absent `automatic-review` step | `ci-verify` | `ci_roster_unreadable` | fix the `automatic-review` step-params read |
+| n | PR merge state unreadable | `ci pr view` failed, or reported `unknown` / `checking` / `unchecked` / empty | `ci-verify` | `ci_merge_state_unreadable` | re-read the PR; an unreadable state is never a pass |
+| o | Check population unreadable | `ci checks status` failed while the run-level verdict said success | `ci-verify` | `ci_checks_unreadable` | re-read the checks; an unread population is never a pass |
 
 ### Notes on the taxonomy
 

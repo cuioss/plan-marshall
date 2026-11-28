@@ -26,7 +26,8 @@ Responsibilities (all deterministic Python — no dispatch here):
   value. This structurally eliminates the recurring
   ``manage-ci-artifacts persist`` argparse-drift class by moving the call to a
   validated Python site.
-* Green (``final_status == success`` AND no failing checks) →
+* Green (``final_status == success`` AND no failing checks) AFTER the
+  truthful-green gate below →
   ``mark-step-done --outcome done`` with ``--head-at-completion``, zero
   dispatch. The mark's own result decides what is reported: ``green`` when it
   returned success, ``green_unrecorded`` when it was refused.
@@ -53,13 +54,24 @@ TRUTHFUL over the population it evaluated:
   ``automatic-review`` step, read through the fail-closed
   ``review_completeness roster`` read — are set aside from the check
   population. Their status contexts are the review gate's concern, not CI's.
+  A plan that does not carry the step at all has an ANSWERED empty roster
+  (``step_not_found``), not an unreadable one: nothing is configured, so nothing
+  is excluded and nothing refuses.
 * The pull request's merge state is read through ``ci pr view`` (the CI
-  abstraction's own PR read; its ``merge_state`` field carries GitHub's
-  ``mergeStateStatus``). A ``dirty`` state, and an unreadable or ``unknown``
-  one, refuse.
-* At least one evaluated check must belong to a CI workflow run. A population
-  made only of commit-status contexts has no workflow run for the head, so a
-  green over it would be a count of zero workflows.
+  abstraction's own PR read). GitHub's ``mergeStateStatus`` and GitLab's
+  ``merge_status`` both arrive on its ``merge_state`` field: a conflicting state
+  (``dirty`` / ``cannot_be_merged`` / ``cannot_be_merged_recheck``) refuses, and
+  a not-yet-computed one (``unknown`` / ``checking`` / ``unchecked`` / empty)
+  refuses.
+* At least one evaluated check must belong to a CI workflow run — GitHub's
+  workflow name or ``/actions/runs/{id}`` link, GitLab's ``stage`` or
+  ``/-/jobs/{id}`` link. A population made only of commit-status contexts has no
+  workflow run, so a green over it would be a count of zero workflows. A
+  repository whose CI publishes ONLY third-party status contexts (no workflow
+  marker at all) is therefore refused: the gate fails closed, loudly, rather
+  than reading such a population as green.
+* A failed check-population read refuses with its own code, never as "no
+  workflow run".
 
 An unreadable roster refuses on the green path and degrades to "no bot
 excluded" elsewhere, so a failed read can never excuse a green. A refusal is
@@ -188,15 +200,26 @@ _SUBTYPE_MERGE_STATE_DIRTY: str = 'ci_merge_state_dirty'
 _SUBTYPE_MERGE_STATE_UNREADABLE: str = 'ci_merge_state_unreadable'
 _SUBTYPE_NO_WORKFLOW_RUN: str = 'ci_no_workflow_run'
 _SUBTYPE_ROSTER_UNREADABLE: str = 'ci_roster_unreadable'
+_SUBTYPE_CHECKS_UNREADABLE: str = 'ci_checks_unreadable'
 
-#: Merge states that are NOT ``dirty``. A ``clean`` PR is the ordinary pass;
-#: ``blocked`` / ``unstable`` / ``behind`` / ``has_hooks`` describe the base
-#: branch or the required-check set, never a conflict, so they do not refuse on
-#: their own. ``''`` and ``unknown`` are UNREADABLE, never a pass.
-_MERGE_STATE_DIRTY: str = 'dirty'
+#: Merge states that mean a CONFLICT with the base branch. GitHub says
+#: ``dirty``; GitLab says ``cannot_be_merged`` / ``cannot_be_merged_recheck``.
+#: The set is provider-shaped on purpose: the executor serves both providers.
+_MERGE_STATE_DIRTY: frozenset[str] = frozenset({'dirty', 'cannot_be_merged', 'cannot_be_merged_recheck'})
 
-#: The sentinel a check row carries when GitHub reports no workflow name.
+#: Merge states that are UNREADABLE — no verdict has been computed yet.
+#: ``unknown`` is GitHub's placeholder, ``checking`` / ``unchecked`` are
+#: GitLab's two not-yet-computed states.
+_MERGE_STATE_UNREADABLE: frozenset[str] = frozenset({'', 'unknown', 'checking', 'unchecked'})
+
+#: The sentinel a check row carries when the provider reports no workflow name.
 _NO_WORKFLOW_SENTINEL: str = '-'
+
+#: The manifest error that means "this plan has no ``automatic-review`` step".
+#: The composer omits the step for an explicit ``lane: off`` opt-out and for a
+#: posture that drops it, so the absence is an ANSWERED empty roster — not an
+#: unreadable one — and must not refuse a green.
+_ROSTER_ABSENT_ERROR: str = 'step_not_found'
 
 #: The required-field set for the ``manage-ci-artifacts persist`` guard.
 _REQUIRED_PERSIST_FIELDS: tuple[str, ...] = (
@@ -362,7 +385,13 @@ def _is_review_bot_check(entry: dict, bot_tokens: frozenset[str]) -> bool:
     folded kind. A name that matches no configured bot is a CI row, whatever it
     looks like: the exclusion is closed over the configured roster, never a
     hard-coded bot list.
+
+    A row that carries a WORKFLOW marker is never a bot status: a CI job may
+    legitimately be named after a vendor (``sourcery-validate``), and excluding
+    it would drop a real failure.
     """
+    if not bot_tokens or _is_workflow_check(entry):
+        return False
     token = _normalize_bot_token(entry.get('name') or entry.get('job_name') or '')
     if not token:
         return False
@@ -372,14 +401,17 @@ def _is_review_bot_check(entry: dict, bot_tokens: frozenset[str]) -> bool:
 def _is_workflow_check(entry: dict) -> bool:
     """Return True when a check row belongs to a CI workflow run.
 
-    A workflow check carries its workflow name (``gh pr checks --json
+    A GitHub workflow check carries its workflow name (``gh pr checks --json
     workflow``) and, on GitHub, a run URL with an ``/actions/runs/{id}``
-    segment. A commit STATUS context — everything a review bot publishes —
-    carries neither. Requiring one workflow row is what stops a green being a
-    count of zero workflows.
+    segment. A GitLab job row carries its ``stage`` and a ``/-/jobs/{id}`` URL.
+    A commit STATUS context — everything a review bot publishes — carries none
+    of these. Requiring one workflow row is what stops a green being a count of
+    zero workflows.
     """
     workflow = str(entry.get('workflow_name') or '').strip()
     if workflow and workflow != _NO_WORKFLOW_SENTINEL:
+        return True
+    if str(entry.get('stage') or '').strip():
         return True
     if str(entry.get('run_id') or '').strip():
         return True
@@ -403,18 +435,37 @@ def _split_check_population(
     return evaluated, bots
 
 
+def _roster_is_absent(payload: dict) -> bool:
+    """Return True when the roster read answered "this plan has no such step".
+
+    ``review_completeness roster`` folds EVERY failed step-params read into the
+    one ``roster_unreadable`` error, including the manifest's
+    ``step_not_found``. That particular answer is not a failed read: the
+    composer omits ``automatic-review`` for an explicit ``lane: off`` opt-out and
+    for a posture that drops it, so a plan without the step has an ANSWERED
+    empty roster — nobody is configured, nothing is excluded, nothing refuses.
+    """
+    haystack = ' '.join(str(payload.get(key) or '') for key in ('error', 'reason', 'detail', 'message'))
+    return _ROSTER_ABSENT_ERROR in haystack
+
+
 def _green_gate_refusal(
     roster: dict,
     merge_payload: dict,
     evaluated_checks: list[dict],
+    *,
+    checks_readable: bool,
 ) -> tuple[str, str] | None:
     """Return ``(subtype, reason)`` when a would-be green is not truthful.
 
-    Evaluated only where the run would otherwise go green. An unreadable roster,
-    an unreadable or ``unknown`` merge state, a ``dirty`` merge state, and a
-    population with no workflow-run check each refuse: they are never read as a
-    pass.
+    Evaluated only where the run would otherwise go green. An unreadable
+    checks read, an unreadable roster, an unreadable merge state, a conflicting
+    merge state, and a population with no workflow-run check each refuse: they
+    are never read as a pass.
     """
+    if not checks_readable:
+        return _SUBTYPE_CHECKS_UNREADABLE, 'the check population could not be read from the CI provider'
+
     if roster.get('status') != 'success':
         detail = roster.get('reason') or roster.get('error') or 'unknown'
         return _SUBTYPE_ROSTER_UNREADABLE, f'the configured review-bot roster could not be read ({detail})'
@@ -424,18 +475,23 @@ def _green_gate_refusal(
         return _SUBTYPE_MERGE_STATE_UNREADABLE, f'the pull request merge state could not be read ({detail})'
 
     merge_state = str(merge_payload.get('merge_state') or '').strip().lower()
-    if merge_state in ('', 'unknown'):
-        return _SUBTYPE_MERGE_STATE_UNREADABLE, 'the pull request reported no readable merge state'
-    if merge_state == _MERGE_STATE_DIRTY:
-        return _SUBTYPE_MERGE_STATE_DIRTY, 'the pull request merge state is DIRTY — it conflicts with its base branch'
+    if merge_state in _MERGE_STATE_UNREADABLE:
+        return _SUBTYPE_MERGE_STATE_UNREADABLE, (
+            f'the pull request reported no readable merge state ({merge_state or "empty"})'
+        )
+    if merge_state in _MERGE_STATE_DIRTY:
+        return _SUBTYPE_MERGE_STATE_DIRTY, (
+            f'the pull request merge state is {merge_state.upper()} — it conflicts with its base branch'
+        )
 
     if not evaluated_checks:
         return _SUBTYPE_NO_WORKFLOW_RUN, (
-            'no workflow run exists for the head: every check in the population is a review-bot status context'
+            'no evaluated check belongs to a CI workflow run: the population holds only review-bot status contexts'
         )
     if not any(_is_workflow_check(entry) for entry in evaluated_checks):
         return _SUBTYPE_NO_WORKFLOW_RUN, (
-            'no workflow run exists for the head: no evaluated check belongs to a CI workflow run'
+            'no evaluated check belongs to a CI workflow run, so a green over this population '
+            'would be a count of zero workflows'
         )
     return None
 
@@ -487,6 +543,7 @@ def _normalize_check_entry(check: dict) -> dict:
         'job_name': check.get('job_name') or name,
         'started_at': check.get('started_at') or check.get('startedAt') or '',
         'completed_at': check.get('completed_at') or check.get('completedAt') or '',
+        'stage': check.get('stage') or '',
         'run_url': run_url,
         'run_id': run_id,
         'log_file': check.get('log_file') or '',
@@ -982,6 +1039,9 @@ def verify(
     # bot excluded" everywhere else, so a failed read can never excuse a green
     # and cannot remove a finding from a red.
     roster = roster_fn(plan_id, worktree_path)
+    if roster.get('status') != 'success' and _roster_is_absent(roster):
+        # A plan without the automatic-review step has an ANSWERED empty roster.
+        roster = {'status': 'success', 'roster_read': True, 'required_bots': [], 'optional_bots': []}
     bot_tokens = _configured_bot_tokens(roster) if roster.get('status') == 'success' else frozenset()
     evaluated_all, bot_rows = _split_check_population(normalized_all, bot_tokens)
     evaluated_names = [str(entry.get('name') or 'unknown') for entry in evaluated_all]
@@ -1002,7 +1062,10 @@ def verify(
     run_id = _derive_run_id(evaluated_all)
 
     # Capture the jobs file (always — including green, for retrospective audit).
-    jobs_file = _write_jobs_file(plan_id, run_id, evaluated_all, worktree_path)
+    # It holds the FULL check snapshot: the set-aside review rows are evidence
+    # too, and dropping them would silently shrink the per-job trail. The
+    # verdict is decided over the evaluated population, not this file.
+    jobs_file = _write_jobs_file(plan_id, run_id, normalized_all, worktree_path)
 
     # Persist artifacts behind the required-field guard.
     persisted = False
@@ -1040,8 +1103,14 @@ def verify(
     # unreadable roster, an unreadable or `unknown` merge state, a DIRTY merge
     # state, and a population carrying no workflow-run check each refuse.
     refusal: tuple[str, str] | None = None
+    checks_readable = envelope.get('status') != 'error'
     if final_status == 'success' and not threaded_failing:
-        refusal = _green_gate_refusal(roster, pr_view_fn(plan_id, pr_number, worktree_path), evaluated_all)
+        refusal = _green_gate_refusal(
+            roster,
+            pr_view_fn(plan_id, pr_number, worktree_path),
+            evaluated_all,
+            checks_readable=checks_readable,
+        )
     if refusal is not None:
         code, reason = refusal
         findings_fn(
