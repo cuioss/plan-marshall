@@ -645,6 +645,32 @@ class BotRegistry:
         refusal = set(self.refusal_patterns(bot_kind))
         return [marker for marker in declared if marker in refusal]
 
+    def refusal_quota_scope_patterns(self, bot_kind: str) -> list[str]:
+        """Return the refusal markers whose QUOTA is ACCOUNT-scoped (``[]`` if absent).
+
+        A **subset overlay** on :meth:`refusal_patterns`, on the same footing as
+        :meth:`refusal_size_patterns`: ``refusal_patterns`` answers *"did the bot
+        refuse?"*, and this field answers *"which of those refusals names a limit
+        that lives on the ACCOUNT rather than on the pull request?"*.
+
+        The distinction decides one remedy. Re-delivering a dropped request by
+        closing and re-opening the pull request gives the bot a new PR identity; that
+        resets a limit counted per PR, and it resets nothing at all on a limit counted
+        against the account. So a refusal matching an entry here is not recoverable by
+        close-and-reopen and is escalated to the operator instead, while a refusal the
+        bot counts per PR keeps that recovery.
+
+        Every returned entry ALSO appears in ``refusal_patterns`` — the subset
+        invariant is enforced here exactly as it is for the size overlay, so a stray
+        marker cannot scope a refusal the detection layer does not recognize. An empty
+        list is the default, and it means the per-PR reading: nothing observed says the
+        limit survives a PR move, so the existing recovery is kept.
+        """
+        value = self._by_kind.get(bot_kind, {}).get('refusal_quota_scope_patterns', [])
+        declared = list(value) if isinstance(value, list) else []
+        refusal = set(self.refusal_patterns(bot_kind))
+        return [marker for marker in declared if marker in refusal]
+
     def no_unreviewed_commit_patterns(self, bot_kind: str) -> list[str]:
         """Return the refusal markers that say NOTHING NEW is left to review (``[]`` if absent).
 
@@ -1132,6 +1158,11 @@ def refusal_patterns(bot_kind: str) -> list[str]:
 def refusal_size_patterns(bot_kind: str) -> list[str]:
     """The refusal markers whose cause is a diff-SIZE ceiling for ``bot_kind`` (``[]`` if absent)."""
     return REGISTRY.refusal_size_patterns(bot_kind)
+
+
+def refusal_quota_scope_patterns(bot_kind: str) -> list[str]:
+    """The refusal markers whose quota is ACCOUNT-scoped for ``bot_kind`` (``[]`` if absent)."""
+    return REGISTRY.refusal_quota_scope_patterns(bot_kind)
 
 
 def no_unreviewed_commit_patterns(bot_kind: str) -> list[str]:

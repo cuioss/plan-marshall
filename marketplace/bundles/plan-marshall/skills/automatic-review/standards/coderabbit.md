@@ -16,7 +16,7 @@ The fenced-YAML block below is the machine-readable per-bot record. It is data, 
 a fenced code block that plugin-doctor treats as an example, not an executable directive. Consumers
 read `bot_kind`, `author_login`, `trigger_comment`, `escalated_trigger_comment`, `quota_limited`, `review_complete_after_handling`, `completion_check_name`, `honors_skip_label`,
 `participation_evidence`, `participation_evidence_markers`, `participation_requires_update`, `ignore_patterns`,
-`acknowledgment_patterns`, `review_body_summary_patterns`, `refusal_patterns`, `no_unreviewed_commit_patterns`, `contentless_review_markers`,
+`acknowledgment_patterns`, `review_body_summary_patterns`, `refusal_patterns`, `refusal_size_patterns`, `refusal_quota_scope_patterns`, `no_unreviewed_commit_patterns`, `contentless_review_markers`,
 `contentless_review_headings`, `actionable_content_markers`, `concern_section_headings`, `clean_section_verdicts`, `rate_limit_class`, `rate_limit_eta_patterns`, and `severity_map` from
 it; the prose sections that follow carry the rationale.
 
@@ -101,6 +101,9 @@ no_unreviewed_commit_patterns:                                                # 
 refusal_size_patterns:                                                        # the CAUSE overlay: which refusal above is diff-SIZE (needs a smaller diff), not a rate-limit window (needs backoff)
   - "Too many files!"                                                         # cause=size, resolving refused_structural — the two rate-limit notices above are NOT here, so both keep cause=quota and the awaitable_window awaitability below. A file count does not fall on its own, so offering a wait for it would be an option guaranteed not to work
   - "files exceed the limit of"                                               # the same ceiling, same cause — both wordings of the one skip notice
+refusal_quota_scope_patterns:                                                 # the SCOPE overlay: which refusal above names a limit on the ACCOUNT rather than on the pull request. A PR-level move (close-and-reopen) resets a per-PR limit and resets nothing here, so these are escalated to the operator instead of re-delivered
+  - "Review limit reached"                                                    # the rolling review-limit window is CodeRabbit's free-tier allowance for the ACCOUNT — a new PR number spends from the same allowance
+  - "Review rate limited"                                                     # the same allowance, stated in the command-invocation reply
 refusal_size_cap_patterns:                                                    # extraction regexes reading the CAP the skip notice itself states
   - "over the limit of ([0-9][0-9,]*)"                                        # captures the configured plan ceiling ("100") from "… 98 over the limit of 100"; number-free in the DETECTION list above so the ceiling is READ here rather than encoded, and a plan upgrade that raises it needs no pattern change
   - "exceed the limit of ([0-9][0-9,]*)"                                      # the same figure in the other wording ("198 files exceed the limit of 100")

@@ -277,6 +277,8 @@ from _github_pr import (
     REFUSAL_CONDITIONS,
     REFUSAL_LAYER_ENUMERATIVE,
     REFUSAL_LAYERS,
+    REFUSAL_QUOTA_SCOPE_ACCOUNT,
+    REFUSAL_QUOTA_SCOPES,
     _extract_rate_limit_eta,
     _is_unrecognised_refusal,
     commit_tokens,
@@ -285,6 +287,7 @@ from _github_pr import (
     refusal_cause,
     refusal_condition,
     refusal_layers,
+    refusal_quota_scope,
     refusal_size_cap,
     review_coverage_is_finished,
     review_coverage_marker_present,
@@ -795,6 +798,7 @@ def resolve_recovery_action(
     *,
     cause: str = '',
     condition: str = '',
+    quota_scope: str = '',
     review_on_record: str = '',
     pending_findings: int | None = None,
     window_expired: bool | None = None,
@@ -953,6 +957,16 @@ def resolve_recovery_action(
        touches it. It is therefore worth nothing before the window is up, which is
        precisely why this arm is unreachable until then.
 
+    **The ACCOUNT-SCOPE exception sits inside that arm, last.** A quota whose
+    observed ``quota_scope`` is ``account`` cannot be reset by a new PR number, so
+    the close-and-reopen the arm would otherwise choose is replaced by
+    ``escalate_not_awaitable`` with reason ``account_scoped_quota`` — the operator
+    decides. The per-PR default is unchanged: an unobserved scope, or a limit the bot
+    counts per PR, keeps close-and-reopen exactly as before. Only the
+    ``close_and_reopen`` return is displaced — an ``auto_on_push`` bot's
+    ``generate_trigger`` and every arm above are untouched, because none of them
+    moves the PR.
+
     ⛔ **The elapsed arm is named ``claim_window_elapsed``, never
     ``bot_window_reopened``.** What elapsed is the CLAIM clock this pipeline set,
     not the bot's real window: a stated ETA is an estimate (observed wrong by
@@ -978,6 +992,9 @@ def resolve_recovery_action(
         # names what it was computed FROM rather than only what it concluded.
         'rate_limit_class': rate_class,
         'trigger_semantics': semantics,
+        # Which limit the refusal names — ``account`` or ``per_pr`` — published as
+        # received with the empty string for an observation nobody made.
+        'quota_scope': quota_scope if quota_scope in REFUSAL_QUOTA_SCOPES else '',
         # The command `post_escalated_command` would send. Empty when the bot
         # declares none — the `re-review --escalated` call then posts nothing and
         # says so.
@@ -1090,6 +1107,17 @@ def resolve_recovery_action(
                 **verdict,
                 'action': RECOVERY_ACTION_GENERATE_TRIGGER,
                 'reason': 'claim_window_elapsed_review_on_record',
+            }
+        # An ACCOUNT-scoped quota outranks close-and-reopen. A new PR number resets
+        # a per-PR limit and resets nothing on a limit counted against the account,
+        # so re-delivering the request would spend a PR number on a move that cannot
+        # help — the observed cycle of four PR numbers and three escalations. The
+        # operator decides instead, through the ordinary not-awaitable escalation.
+        if quota_scope == REFUSAL_QUOTA_SCOPE_ACCOUNT:
+            return {
+                **verdict,
+                'action': RECOVERY_ACTION_ESCALATE_NOT_AWAITABLE,
+                'reason': 'account_scoped_quota',
             }
         return {**verdict, 'action': RECOVERY_ACTION_CLOSE_AND_REOPEN, 'reason': 'claim_window_elapsed'}
     return {**verdict, 'action': RECOVERY_ACTION_GENERATE_TRIGGER, 'reason': 'claim_window_elapsed'}
@@ -1610,6 +1638,7 @@ class _ReReviewStrategy:
             'eta_seconds': eta_seconds,
             'eta_extracted': eta_seconds is not None,
             'cause': refusal_cause(body, bot_kind),
+            'quota_scope': refusal_quota_scope(body, bot_kind),
             'cap': refusal_size_cap(body, bot_kind),
             'condition': refusal_condition(body, bot_kind),
             'body': _body_excerpt(body),
@@ -2081,6 +2110,7 @@ def cmd_recovery_action(args: argparse.Namespace) -> dict:
         args.bot_kind,
         cause=args.cause or '',
         condition=getattr(args, 'condition', None) or '',
+        quota_scope=getattr(args, 'quota_scope', None) or '',
         review_on_record=getattr(args, 'review_on_record', None) or '',
         pending_findings=getattr(args, 'pending_findings', None),
         window_expired=window_expired,
@@ -2212,6 +2242,18 @@ def main() -> int:
             "The refusal's observed cause; 'size' resolves escalate_structural and dominates "
             'the class. OMIT it when unobserved (reads as an empty cause) — a refusal no arm '
             'of the recognition stack could read is a modelled state, not a hypothetical'
+        ),
+    )
+    recovery.add_argument(
+        '--quota-scope',
+        dest='quota_scope',
+        # The accepted set IS `refusal_quota_scope()`'s codomain.
+        choices=REFUSAL_QUOTA_SCOPES,
+        help=(
+            "Which limit the refusal names, from the producer's `quota_scope` field; 'account' "
+            'resolves escalate_not_awaitable where close-and-reopen would otherwise be chosen, '
+            'because a new PR number cannot reset an account-wide allowance. OMIT it when '
+            'unobserved (reads as the per-PR default, which keeps the existing recovery)'
         ),
     )
     recovery.add_argument(

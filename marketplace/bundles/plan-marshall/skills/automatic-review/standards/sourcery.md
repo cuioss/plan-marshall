@@ -15,7 +15,7 @@ The fenced-YAML block below is the machine-readable per-bot record. It is data, 
 Consumers read `bot_kind`, `author_login`, `trigger_comment`, `completion_check_name`,
 `honors_skip_label`, `quota_limited`, `participation_evidence`, `participation_requires_update`, `ignore_patterns`,
 `footer_patterns`, `review_body_summary_patterns`, `refusal_patterns`, `refusal_size_patterns`,
-`refusal_size_cap_patterns`, `contentless_review_markers`, `actionable_content_markers`,
+`refusal_quota_scope_patterns`, `refusal_size_cap_patterns`, `contentless_review_markers`, `actionable_content_markers`,
 `rate_limit_class`, `rate_limit_eta_patterns`, and `severity_map`
 from it; the prose sections carry the rationale. This bot declares no
 `review_body_summary_patterns` — the empty default keeps every one of its `review_body`
@@ -52,6 +52,9 @@ refusal_size_patterns:                                             # the CAUSE o
   - "does not allow us to fetch diffs exceeding"                   # the per-PR file-count ceiling — also cause=size. Waiting cannot cure it: the file count is the same an hour later, so it must resolve refused_structural rather than the awaitable refused_hard the rate_limit_class alone would give it
 refusal_size_cap_patterns:                                         # extraction regexes reading the CAP the size notice itself states — the structural mirror of rate_limit_eta_patterns
   - "review limit of ([0-9][0-9,]*(?: [A-Za-z]+){0,2})"            # captures the stated budget with up to two trailing unit words ("150000 diff characters"); number-free in the DETECTION list above on purpose, so the budget is READ here rather than encoded anywhere
+refusal_quota_scope_patterns:                                      # the SCOPE overlay: which refusal above names a limit on the ACCOUNT rather than on the pull request. Close-and-reopen resets a per-PR limit and resets nothing here, so these escalate to the operator instead of re-delivering
+  - "reached your weekly rate limit of"                            # the account-level weekly diff-character quota
+  - "used your own review budget of"                               # the same account-level quota, phrased as a used statement over the rolling window
   - "fetch diffs exceeding ([0-9][0-9,]*(?: [A-Za-z]+){0,2})"      # captures the file-count ceiling the same way ("300 files"), so the accept-the-gap escalation can quantify what was not reviewed
 rate_limit_class: hard_quota   # the AWAITABILITY of the weekly quota; the size ceiling no longer relies on this field, since cause=size resolves refused_structural on its own
 rate_limit_eta_patterns:                                           # extraction regexes reading the reset time the notice states — only the #1391 budget phrasing states one; the other two refusals state none, so a miss here is expected, not a drift signal
