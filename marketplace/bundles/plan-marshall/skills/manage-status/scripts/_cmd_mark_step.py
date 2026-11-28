@@ -485,9 +485,7 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         'log_file': None,
     }
     entries = read_entries()
-    rows = [
-        entry for entry in entries if isinstance(entry, dict) and entry.get('kind') == KIND_BUILD
-    ]
+    rows = [entry for entry in entries if isinstance(entry, dict) and entry.get('kind') == KIND_BUILD]
     if not rows:
         return {
             **default,
@@ -526,7 +524,7 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             'recorded_worktree_sha': newest_sha if isinstance(newest_sha, str) else None,
             'build_status': newest.get('status') if isinstance(newest.get('status'), str) else None,
             'message': (
-                f"Step {step!r} is build-gated and the newest kind=build row that names a tree was "
+                f'Step {step!r} is build-gated and the newest kind=build row that names a tree was '
                 f'stamped against {newest_sha!r}, not the current tree {current_sha!r} — the '
                 'recorded build never observed the code being marked done. Nothing was written. '
                 'Build the current tree and record its row, or pass --build-verdict-override with '
@@ -1054,9 +1052,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # success record; neither blocks the write. The build-gated step set is NOT
     # in this join: its underivable state refused above, because there the
     # absence would disable a check rather than withhold an extra one.
-    combined_warning = (
-        '; '.join(warning for warning in (roster_warning, head_derivation_warning) if warning) or None
-    )
+    combined_warning = '; '.join(warning for warning in (roster_warning, head_derivation_warning) if warning) or None
 
     metadata: dict[str, Any] = status.setdefault('metadata', {})
     phase_steps: dict[str, Any] = metadata.setdefault('phase_steps', {})
