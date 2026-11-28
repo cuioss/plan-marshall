@@ -1234,6 +1234,55 @@ def test_a_prose_only_refusal_is_not_what_the_gate_returns(tmp_path: Path) -> No
     assert result['accepted_ids'] == ['push']
 
 
+def test_the_diagnostic_reports_the_ids_a_manifest_actually_offers(tmp_path: Path) -> None:
+    """The diagnostic reads the composed manifest, so its refusal names real ids.
+
+    It passes no step of its own — it diagnoses a change, it does not claim one —
+    so the refusal stands, but with the accepted set the plan can actually offer
+    rather than an empty list that reads as "no manifest".
+    """
+    _init_repo(tmp_path)
+    _write_plan(
+        tmp_path, 'plan-a', phase='6-finalize', steps=['default:sonar-roundtrip', 'plan-marshall:automatic-review']
+    )
+    _stage(tmp_path, 'src/a.py')
+
+    result = run_script(
+        SCRIPT_PATH,
+        'source-commit-gate',
+        '--project-dir',
+        str(_worktree(tmp_path, 'plan-a')),
+        env_overrides=_env(tmp_path),
+    )
+    payload = parse_toon(result.stdout)
+
+    assert payload['allowed'] is False, payload
+    assert payload['reason'] == 'no_sanction', payload
+    assert payload['accepted_ids'] == ['automatic-review', 'sonar-roundtrip'], payload
+
+
+def test_a_plan_only_commit_records_the_canonical_owner(tmp_path: Path) -> None:
+    """One owner never records under two spellings.
+
+    A plan-only commit is allowed without a step route, but a caller that names
+    its owning id still records it — canonicalised, so the same step does not key
+    one row as ``automatic-review`` and the next as
+    ``plan-marshall:automatic-review``.
+    """
+    _init_repo(tmp_path)
+    _write_plan(tmp_path, 'plan-a', phase='6-finalize', steps=['automatic-review'])
+    worktree = _worktree(tmp_path, 'plan-a')
+    _stage(tmp_path, '.plan/local/plans/plan-a/notes.txt', 'plan state\n')
+
+    result, code = _run_commit(tmp_path, worktree, '--step', 'plan-marshall:automatic-review')
+
+    assert code == 0, f'{result!r}'
+    assert result['reason'] == 'plan_only'
+    assert result['step'] == 'automatic-review'
+    rows = _tree_ledger_rows(worktree)
+    assert [row['deliverable_id'] for row in rows] == ['automatic-review'], rows
+
+
 # =============================================================================
 # Every inline-fix dispatch forwards the manifest step id that owns its commit
 #

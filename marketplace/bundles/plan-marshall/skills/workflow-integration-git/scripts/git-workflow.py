@@ -893,7 +893,12 @@ def cmd_source_commit_gate(args):
     tasks, tasks_scanned = _source_gate_tasks(plan_dir)
     finding_texts, findings_scanned = _source_gate_finding_texts(plan_dir)
 
-    verdict = evaluate_source_commit_gate(phase, changed, tasks, finding_texts)
+    # The diagnostic names the ids the step route would accept, so it resolves the
+    # same composed manifest the commit verb does. The verb passes no step itself —
+    # it diagnoses the change, it does not claim one — so the refusal stays a
+    # refusal while reporting the real accepted set.
+    manifest_steps = _plan_phase_6_steps(plan_dir)
+    verdict = evaluate_source_commit_gate(phase, changed, tasks, finding_texts, manifest_steps=manifest_steps)
     verdict['plan_id'] = plan_id
     verdict['tasks_scanned'] = tasks_scanned
     verdict['findings_scanned'] = findings_scanned
@@ -1294,8 +1299,11 @@ def cmd_commit(args):
     # so no commit is ever recorded twice.
     record_change = bool(getattr(args, 'record_change', False))
     # The gate reports the CANONICAL step key it sanctioned on, so the row and the
-    # result name the manifest's own spelling whatever the caller passed.
-    sanctioned_step = verdict.get('step', step)
+    # result name the manifest's own spelling whatever the caller passed. A verdict
+    # that carries no step (plan-only, outside the guarded phase) still records the
+    # caller's owning id — canonicalised too, so one owner never records under two
+    # spellings — and a caller that passed none keeps it step-less.
+    sanctioned_step = verdict.get('step') or (canonicalize_step_key(step) if step is not None else None)
     ledger: dict[str, Any] = {}
     if commit_hash and (phase == _SOURCE_COMMIT_GATE_PHASE or record_change):
         ledger = _record_commit_change(
