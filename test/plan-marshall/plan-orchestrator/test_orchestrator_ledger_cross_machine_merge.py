@@ -293,7 +293,12 @@ def _assembled_rows(root: Path) -> dict[str, dict[str, Any]]:
 def _fresh_render(root: Path) -> str:
     """A fresh render of the ledger at ``root`` through the production renderer."""
     view = ledger.assemble_view(root).document
-    rendered: str = render_queue_view(view, _orch._resolve_row_surfaces(view, root), slug=SLUG)
+    rendered: str = render_queue_view(
+        view,
+        _orch._resolve_row_surfaces(view, root),
+        slug=SLUG,
+        archived=_orch._archived_counts(root),
+    )
     return rendered
 
 
