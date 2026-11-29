@@ -1078,11 +1078,14 @@ therefore makes every finding filed for the closed PR foreign to every later pas
 reports it as `skipped` with `belongs_to_pr_{n}` — so a disposition already recorded for it reaches
 nobody. Re-homing is NOT this lane's choice: rewriting that `pr_number` line would erase which pull
 request a comment came from and turn the deliberate PR-scoped join into exactly the silent cross-PR
-delivery it exists to stop. The step's own return names the set instead of only counting it
-(`foreign_stored_findings` counts, `foreign_stored_finding_ids` names every row, and
-`foreign_unanswered_findings` names the subset holding a disposed answer no provider received, each
-with its PR in `foreign_unanswered_finding_rows`), and a non-empty unanswered subset holds
-`participation_complete: false` — so it is never reported as handled.
+delivery it exists to stop. The step's own return names the set instead of only counting it:
+`foreign_stored_findings` counts the rows, `foreign_stored_finding_ids` names every one, and
+`foreign_unanswered_findings` counts the subset that holds a rationale no provider received — with
+`foreign_unanswered_finding_ids` and `foreign_unanswered_finding_rows{hash_id,pr_number}` naming each
+and the PR it must be answered on. A non-empty unanswered subset holds
+`participation_complete: false`, so it is never reported as handled. A foreign row with NO rationale
+is named by the id list but does not hold the verdict: no respond pass can deliver an answer nobody
+wrote, so the operator records the rationale and the next pass transmits it.
 
 Answer that subset on the PR it was filed against, taking the PR number from
 `foreign_unanswered_finding_rows`:
@@ -1094,9 +1097,10 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github
 
 That pass reaches the original threads by their global node ids and posts the threadless dispositions
 on the closed PR — no new CI verb, and the ordinary join stays PR-scoped. A row it still cannot
-transmit (a `fixed` row whose fix commit is not on the closed PR's head, say) stays in the unanswered
-set and keeps holding the verdict, with its id and PR in the step's return: that is the answered
-outcome, never a silent pass.
+deliver (a missing `thread_id` on a thread-bearing row, or a `fixed` row whose fix commit is not on
+the closed PR's head) stays in the unanswered set and keeps holding the verdict, with its id and PR in
+the step's return — released only by a recorded HEAD-bound merge authorization, which names the ids it
+covers. That is the answered outcome, never a silent pass.
 
 #### Branch 6 — `no_unreviewed_commit`: accept the review on record, or post the escalated command once
 
@@ -1432,9 +1436,10 @@ alone to make an empty list safe.**
 Read `participation_complete`, `pending_bots`, `unproven_bots`, `bot_states`, `known_bot_kinds`, `review_state_summary`, and the foreign-finding fields (`foreign_stored_findings` / `foreign_stored_finding_ids` / `foreign_unanswered_findings` / `foreign_unanswered_finding_ids` / `foreign_unanswered_finding_rows`) from the returned TOON. `bot_states` carries one `{bot_kind, state}` row per classified bot, each resolving to exactly one state: a member of the closed non-participation taxonomy (`absent`, `not_triggered`, `in_progress`, `refused_awaitable`, `refused_hard`, `refused_unknown`, `refused_structural`, `participated_but_empty`, `participated_stale`, `declined`, `unregistered_kind`) or `participated`. The taxonomy's SIZE is deliberately not stated here — the members are enumerated instead, so a reader who wants a total counts the enumeration and a member added later cannot leave a stale numeral behind it. `known_bot_kinds` is the live registry kind set every configured token was checked against — the ADR-019 coverage discriminator for that membership test, and the remedy an `unregistered_kind` verdict is unreadable without. A refusal takes its DEFAULT member from the refusing bot's three-valued registry `rate_limit_class` — `awaitable_window` → `refused_awaitable`, `hard_quota` → `refused_hard`, `unknown` → `refused_unknown`, so a declared *we-do-not-know* reaches the reader as ignorance rather than as a positive hard-quota finding — and TWO per-refusal observations displace that default: an observed `cause: size` gives `refused_structural` (the ceiling is on the diff rather than on a window), and a refusal no arm of the recognition stack could read gives `refused_unknown` whatever the class says (nothing was read, so nothing is known). Both outrank the class because the class is declared per BOT while each observation is made per REFUSAL. `review_state_summary` is the compact one-line distribution of those states (e.g. `"3 refused"`, `"1 reviewed, 2 empty"`, or `""` for an empty roster); Branch A interpolates it into `display_detail` so a reader can tell *reviewed-and-clean* from *nobody-reviewed*. `pending_bots` is reported for visibility but does NOT gate the mark-done at this FIND step (the `--triage-ran` flag is omitted). The predicate is fail-closed over the required set — a plan with no observations reports every required bot as `absent` (or `not_triggered`, when no `pull_request` run exists at all) and `participation_complete: false`, and a bot whose registry record declares no `participation_evidence` can never be proven a participant.
 
 - **`participation_complete: true`** — every REQUIRED bot resolved to `participated` or `participated_but_empty`. An unproven OPTIONAL bot never blocks. Pending-but-fetched findings do NOT block here; they await the downstream dispatcher-owned unified triage. Proceed to Branch A and mark the step `done` — recording participation, never a quality claim.
-- **`participation_complete: false`** — one of exactly two observations: at least one REQUIRED bot is in `unproven_bots` (`absent`, `not_triggered`, `in_progress`, any of the four refusal members, `participated_stale`, `declined`, or `unregistered_kind`), OR `foreign_unanswered_findings` is non-zero. The second is a finding filed for a pull request this run no longer responds to — after a close-and-reopen, the replaced PR's — that holds a disposed answer no provider received: every bot can be a proofed participant and every finding of the current PR triaged, and the step still must not report handled, because nobody was answered. Answer that set on the PR each row names (§ Branch 5 — "The replaced PR's findings are answered on the replaced PR") and re-read. A pending-but-fetched bot, an optional bot, or a bot that participated-but-empty does NOT cause `false` at this FIND step. The step is **NOT markable done** on this pass.
+- **`participation_complete: false`** — one of exactly two observations: at least one REQUIRED bot is in `unproven_bots` (`absent`, `not_triggered`, `in_progress`, any of the four refusal members, `participated_stale`, `declined`, or `unregistered_kind`), OR `foreign_unanswered_findings` is non-zero — a finding filed for a pull request this run no longer responds to (after a close-and-reopen, the replaced PR's) whose decided answer carried a rationale that reached no provider. Every bot can be a proofed participant and every finding of the current PR triaged, and the step still must not report handled, because nobody was answered. Answer that set on the PR each row names — `foreign_unanswered_finding_rows` binds each id to its PR — and re-read; § Branch 5 — "The replaced PR's findings are answered on the replaced PR" is the one place that states the rule and its residual cases. A pending-but-fetched bot, an optional bot, or a bot that participated-but-empty does NOT cause `false` at this FIND step. The step is **NOT markable done** on this pass.
 
-  ⛔ **Read `guard_action` from the return FIRST, and take it as the decision.** The predicate decides what this verdict DOES, from the states it has just classified, so no reader re-derives it: `guard_action: loop_back` (the ordinary case) falls through to path 1 below; `guard_action: escalate_ask` with `guard_reason: refused_structural` is the STRUCTURAL exception and takes path 1a.
+  ⛔ **Read `guard_action` from the return FIRST, and take it as the decision — with ONE arm it does not cover.** The predicate decides what this verdict DOES, from the states it has just classified, so no reader re-derives it: `guard_action: loop_back` (the ordinary case) falls through to path 1 below; `guard_action: escalate_ask` with `guard_reason: refused_structural` is the STRUCTURAL exception and takes path 1a. ⛔ **`guard_action` is computed from `bot_states` alone, so it cannot see the foreign cause.** When `foreign_unanswered_findings` is non-zero and `unproven_bots` is EMPTY, `loop_back` is wrong: path 1 awaits a bot, and no bot can deliver a written answer to another pull request. That case takes the answer-on-the-filed-PR path in the bullet above, never path 1 and never a wait.
+
 
   **1a. Escalate a STRUCTURAL refusal — do NOT record a loop-back.** When `guard_action` is `escalate_ask` with `refused_structural`, a REQUIRED bot refused because the DIFF is over a ceiling its notice stated, so no loop-back and no wait can change its answer. Decision-log, then return `status: escalate_ask` with `reason: refusal_structural` — **Branch 0's envelope**, whose field set is defined once in "Output" below and is NOT restated here. Render `prompt_options[]` from the return's `guard_prompt_options` verbatim, which is **exactly TWO options — "Split the PR into diffs under the cap" and "Accept the coverage gap (record reason)", the dispatcher's own labels — and NEVER a wait and never a demotion** (Branch 0 states why, and `phase-6-finalize` item 7a branches on those exact strings). Carry the return's `guard_bot_kind`, `guard_refusal_class`, `guard_refusal_cause`, `guard_cap` and `guard_refused_diff_size` as the envelope's `{bot_kind}`, `refusal_class`, `refusal_cause`, `cap` and `measured_diff_size`; each is the literal `unknown` when unmeasured, never a default. Set `timed_out: false` (nothing was awaited) and compose `display_detail` from the same fields, exactly as the variant's shape in "Output" below prescribes. ⛔ **Name EVERY unproven required bot, not only the one that refused**: carry the return's `guard_unproven_bots` as the envelope's `{unproven_bots}` set and put that whole list in `display_detail`. Accepting the gap authorizes past all of them, so a prompt naming one would let an operator accept an absence they were never shown — the rule the pre-merge barrier's structural prompt states in the same words.
 
@@ -1813,12 +1818,12 @@ observation: the store is PLAN-scoped, so a different PR's findings join this PR
 read is scoped. Omitting it is legal and reported (`store_scope: unscoped`), and a PENDING row whose
 PR could not be placed travels in `unscoped_stored_findings` rather than being joined on a plan that
 spans more than one PR; a legacy row already resolved or rejected is excluded too but is NOT reported.
-A row whose PR IS recorded but is not this one is excluded from the join too — and NAMED, not merely
-counted: `foreign_stored_findings` counts them, `foreign_stored_finding_ids` names every one, and
-`foreign_unanswered_findings` names the subset holding a disposed answer no provider received
-(`foreign_unanswered_finding_rows` binds each to the PR it must be answered on). A non-empty
-unanswered subset holds `participation_complete: false`, because an answer nobody received is not a
-handled finding — see § Branch 5.
+A row whose PR IS recorded but is not this one is excluded from the join too, and reported as
+`foreign_stored_findings` (count) / `foreign_stored_finding_ids`, with the subset that still holds a
+deliverable answer in `foreign_unanswered_findings` / `foreign_unanswered_finding_ids` /
+`foreign_unanswered_finding_rows{hash_id,pr_number}`. A non-empty unanswered subset holds
+`participation_complete: false`; § Branch 5 — "The replaced PR's findings are answered on the replaced
+PR" states the rule, its remedy and its residual cases, and is not restated here.
 
 `--measured-diff-size` is **not** a list flag: it is a single scalar, because it measures the PR rather
 than a bot. Its value is nonetheless OPTIONAL, for the same transport reason every list flag's is —

@@ -1314,6 +1314,8 @@ When it is `false` — the documented way a project turns the loop off — the r
 
 A refusal from a bot outside `required_bots` never arms either step: an optional bot's silence is not a failure, so waiting on its window burns budget to ask a question the operator does not need in front of them.
 
+⛔ **A verdict whose ONLY cause is `foreign_unanswered` carves out both steps and both `{barrier_mode}` branches.** When the predicate answers `participation_complete: false` with an EMPTY `{unproven_bots}` and a non-zero foreign-unanswered count, no trigger, wait or re-fire can help: the missing answer belongs to another pull request, and no bot can deliver it. Run the respond pass scoped to the PR each `foreign_unanswered_finding_rows` entry names — [`../../automatic-review/SKILL.md`](../../automatic-review/SKILL.md) § Branch 5 — then re-read the predicate. A row that pass still cannot deliver is what a recorded `review-barrier-gap` authorization covers, and the prompt must name its ids.
+
 Branch on `{barrier_mode}` using the SAME two branches as the unhandled-comment block below — **unless a required bot resolved `refused_structural`, which carves out both branches; read § "Structural refusal — RE-TRIAGE is not a remedy" below FIRST** — `fail_into_loopback` (default) loops back into `6-finalize` so `automatic-review` re-fires and re-awaits the unproven bot, and `ask` prompts the operator. Both branches carry the same merge-mutex release obligations documented there; only the recorded message differs:
 
 ```bash

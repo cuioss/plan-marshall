@@ -167,8 +167,20 @@ def _undeclared_shape_pairs() -> list[tuple[str, str]]:
     ]
 
 
-def _seed(plan_id: str, bot_kind: str, resolution: str = 'pending', detail: str | None = None) -> str:
+def _seed(
+    plan_id: str,
+    bot_kind: str,
+    resolution: str = 'pending',
+    detail: str | None = None,
+    resolution_detail: str | None = None,
+) -> str:
     """File one pr-comment finding for ``bot_kind`` and optionally resolve it.
+
+    ``resolution_detail`` is the disposition's rationale — the text the RESPOND pass
+    transmits. Defaulted here to a non-empty rationale whenever the row is resolved,
+    because a disposed answer with nothing to say is a different population: the
+    respond pass reports it ``no_resolution_detail`` and never marks it. A case that
+    is ABOUT the missing rationale passes ``resolution_detail=''``.
 
     Returns the finding's hash_id. When ``resolution`` is not ``pending`` the
     finding is immediately resolved to that value so it counts as handled.
@@ -184,7 +196,8 @@ def _seed(plan_id: str, bot_kind: str, resolution: str = 'pending', detail: str 
     assert result['status'] == 'success', result
     hash_id: str = result['hash_id']
     if resolution != 'pending':
-        resolved = fc.resolve_finding(plan_id, hash_id, resolution)
+        rationale = f'{resolution} rationale for {hash_id}' if resolution_detail is None else resolution_detail
+        resolved = fc.resolve_finding(plan_id, hash_id, resolution, detail=rationale or None)
         assert resolved['status'] == 'success', resolved
     return hash_id
 
@@ -782,6 +795,34 @@ class TestTheReplacedPullRequestsOrphans:
 
         assert result['participation_complete'] is True
         assert result['foreign_stored_finding_ids'] == [pending]
+        assert result['foreign_unanswered_finding_ids'] == []
+
+    def test_a_foreign_row_with_no_rationale_is_named_but_does_not_gate(self, plan_context):
+        """Matched control: no respond pass can transmit an answer nobody wrote.
+
+        The row is still NAMED by the id field — an unanswered finding is never silently
+        dropped — but it cannot hold the verdict on a remedy no pass can perform.
+        """
+        plan_id = 'rc-foreign-replaced-no-rationale'
+        plan_context.plan_dir_for(plan_id)
+        _seed(plan_id, 'coderabbit', 'accepted', detail=self._detail(self.CURRENT_PR))
+        orphan = _seed(
+            plan_id,
+            'sourcery',
+            'rejected',
+            detail=self._detail(self.REPLACED_PR),
+            resolution_detail='',
+        )
+
+        result = rc.check_completeness(
+            plan_id,
+            ['coderabbit'],
+            participated_bots={'coderabbit': 'inline'},
+            pr_number=self.CURRENT_PR,
+        )
+
+        assert result['participation_complete'] is True
+        assert result['foreign_stored_finding_ids'] == [orphan]
         assert result['foreign_unanswered_finding_ids'] == []
 
     def test_the_serialized_check_response_carries_the_orphan_ids(self, plan_context, capsys):

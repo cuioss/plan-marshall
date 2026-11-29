@@ -351,8 +351,13 @@ def _stage_respondable(plan_id, *, pr_number, comment_id, thread_id, resolution_
 
 
 def _run_post_responses(pr_number, plan_id):
-    args = argparse.Namespace(pr_number=pr_number, plan_id=plan_id)
-    return github_pr.cmd_post_responses(args)
+    """Run the RESPOND verb through its own parser — see :func:`_post_responses`.
+
+    Every respond case in this module goes through one helper, so a renamed flag or a
+    changed parser default is exercised by the whole family rather than by the newest
+    test alone.
+    """
+    return _post_responses(pr_number, plan_id)
 
 
 class _PostSpy:
@@ -790,6 +795,10 @@ def test_a_replaced_prs_rows_are_skipped_by_id_and_answerable_on_that_pr(monkeyp
     that PR answers them: the thread-bearing row through its global thread id, the
     threadless one in that PR's own batched comment. Neither is re-homed onto the
     replacement, and the replacement PR's own row is transmitted exactly as before.
+
+    This is a REGRESSION PIN on behaviour the join already had — the new surfacing that
+    holds the verdict is pinned by ``test_review_completeness_cli`` — so it passes both
+    before and after the change and is not the failing evidence for that deliverable.
     """
     # Arrange — one row for the replacement PR, two decided for the PR it replaced.
     findings = [

@@ -1781,6 +1781,17 @@ def _participation_refusal(plan_id: str, head: str | None, verdict: dict[str, An
             'reported), but it leaves the finding unplaced for this PR; stamp it when the finding '
             'must stay pending. '
         )
+    elif verdict.get('foreign_unanswered_finding_ids') and not unproven:
+        # No reviewer is involved: the dispositions are decided and the rows belong to a
+        # pull request this run no longer responds to. A trigger, a wait and a re-fire are
+        # all no-ops here, so the remedy names the one pass that can deliver them.
+        remedy = (
+            'No reviewer is at fault and no trigger changes this: the dispositions are already '
+            'decided, so answer them on the pull requests they were filed against — '
+            '`python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github_pr '
+            'post_responses --pr-number {replaced_pr_number} --plan-id {plan_id}` — or record a '
+            f'HEAD-bound merge authorization over {REVIEW_BARRIER_GAP_CLASS} naming those ids.'
+        )
     elif authorizable:
         remedy = (
             f'A required reviewer is never demoted, and the only ruling that covers its silence is a '
@@ -1805,6 +1816,7 @@ def _participation_refusal(plan_id: str, head: str | None, verdict: dict[str, An
         'unproven_bots': unproven,
         'bot_states': verdict['bot_states'],
         'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
+        'foreign_unanswered_finding_ids': list(verdict.get('foreign_unanswered_finding_ids') or []),
         'dispatched': False,
         'message': (
             'Required review-bot participation is not proven on the merge candidate'

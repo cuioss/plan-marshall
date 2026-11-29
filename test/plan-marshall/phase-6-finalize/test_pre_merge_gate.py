@@ -946,6 +946,67 @@ def test_the_complete_participation_verdict_carries_the_foreign_disclosure(monke
     assert normalised['foreign_stored_findings'] == 3
 
 
+def test_the_participation_verdict_names_the_unanswered_findings_of_another_pr(monkeypatch):
+    """A decided answer that never reached its PR refuses the merge, and names the rows."""
+    predicate = dict(
+        _PREDICATE_PAYLOAD,
+        participation_complete=False,
+        foreign_stored_findings=2,
+        foreign_stored_finding_ids=['aaa', 'bbb'],
+        foreign_unanswered_findings=2,
+        foreign_unanswered_finding_ids=['aaa', 'bbb'],
+        foreign_unanswered_finding_rows=[
+            {'hash_id': 'aaa', 'pr_number': '101'},
+            {'hash_id': 'bbb', 'pr_number': '101'},
+        ],
+        store_scope='pr',
+        unscoped_stored_findings=0,
+        unscoped_stored_finding_ids=[],
+    )
+
+    verdict, _calls = _participation_chain(
+        monkeypatch, _full_chain_responses(**{gate._COMPLETENESS_NOTATION: predicate})
+    )
+
+    assert verdict['status'] == 'success', verdict
+    assert verdict['participation_complete'] is False
+    assert verdict['foreign_unanswered_finding_ids'] == ['aaa', 'bbb']
+    # The reason names the rows and the PR they belong to, so the refusal is actionable.
+    assert 'aaa' in verdict['reason'] and 'PR 101' in verdict['reason']
+
+
+def test_an_unanswered_foreign_refusal_names_the_scoped_respond_pass():
+    """The remedy is the pass that can deliver the answer, never a demoted reviewer."""
+    verdict = {
+        'code': gate.MERGE_PARTICIPATION_UNPROVEN,
+        'detail': 'one finding filed for another pull request never reached it',
+        'authorizable': True,
+        'roster_read': True,
+        'required_bots': ['coderabbit'],
+        'unproven_bots': [],
+        'bot_states': [],
+        'foreign_stored_findings': 1,
+        'foreign_unanswered_finding_ids': ['abc123'],
+    }
+
+    payload = gate._participation_refusal(_PLAN_ID, None, verdict)
+
+    assert payload['status'] == 'error'
+    assert payload['foreign_unanswered_finding_ids'] == ['abc123']
+    assert 'post_responses --pr-number' in payload['message']
+    assert 'A required reviewer is never demoted' not in payload['message']
+
+
+def test_a_merge_authorized_past_an_unanswered_foreign_row_records_the_ids():
+    """The authorization's record names what it covered — the ids, not only the count."""
+    runner = _Runner({'status': 'success', 'merged': True})
+    participation = dict(_PARTICIPATION_COMPLETE, foreign_unanswered_finding_ids=['abc123'])
+
+    result = _merge(_CLEAN_VERDICT, runner, participation=participation)
+
+    assert result['foreign_unanswered_finding_ids'] == ['abc123']
+
+
 def test_the_participation_verdict_normalises_the_scope_cause_to_code(monkeypatch):
     """The refusal keys on ``code``, so the normaliser must put the cause there.
 

@@ -275,8 +275,8 @@ Return TOON shape (check):
     foreign_stored_finding_ids[N]:       # emitted only when non-empty — every such row's
       - hash_id                          # hash id, so the set is named and not only counted
     foreign_unanswered_findings: <n>     # emitted only when non-zero — the subset of those
-                                         # rows carrying a disposed answer that never reached
-                                         # a provider (a close-and-reopen leaves them behind)
+                                         # rows carrying a rationale that never reached a
+                                         # provider (a close-and-reopen leaves them behind)
     foreign_unanswered_finding_ids[N]:   # emitted only when non-empty — the ids of that subset
       - hash_id                          # a non-empty set holds `participation_complete: false`
     foreign_unanswered_finding_rows[N]{hash_id,pr_number}: ...  # emitted only when non-empty —
@@ -1221,16 +1221,28 @@ def _is_unanswered(row: dict) -> bool:
 
     A finding is ANSWERED once its disposition has been transmitted, and the RESPOND
     pass records that with the ``responded`` marker in the same unit of work as the
-    send. So a row that is no longer ``pending`` but carries no marker holds a decided
-    answer nobody posted: the reviewer is still looking at an unanswered comment. It
-    is not a failure of THIS read — it is the set a close-and-reopen leaves behind,
-    because the PR it must be answered on is no longer the PR the run responds to.
+    send. So a row that is no longer ``pending``, carries a rationale, and holds no
+    marker holds a decided answer nobody posted: the reviewer is still looking at an
+    unanswered comment. It is not a failure of THIS read — it is the set a
+    close-and-reopen leaves behind, because the PR it must be answered on is no longer
+    the PR the run responds to.
 
-    A ``pending`` row is NOT unanswered: no disposition exists yet, so there is
-    nothing that could have been transmitted.
+    Two populations are deliberately NOT counted, because neither can be delivered by
+    the one path that answers this set:
+
+    - a ``pending`` row — no disposition exists yet, so nothing could have been
+      transmitted;
+    - a terminal row with no ``resolution_detail`` — there is nothing to say, so the
+      respond pass would report ``no_resolution_detail`` on every attempt and never
+      stamp the marker. Counting it would hold the verdict on a remedy no pass can
+      perform, and an unfixable block is how a gate stops being trusted. Such a row is
+      still NAMED by ``foreign_stored_finding_ids``; it is the operator who records a
+      rationale, after which the next pass transmits it.
     """
     resolution = str(row.get('resolution') or '')
     if not resolution or resolution == 'pending':
+        return False
+    if not str(row.get('resolution_detail') or '').strip():
         return False
     return not row.get('responded')
 
@@ -1602,9 +1614,11 @@ def check_completeness(
         ``foreign_unanswered_finding_ids`` (with ``foreign_unanswered_finding_rows``,
         each naming the PR the row must be answered on) is the second thing that gates
         ``participation_complete``: a finding filed for ANOTHER pull request that holds
-        a disposed answer no provider received is unhandled wherever it came from, so a
-        run that closed and re-opened its PR cannot report a handled step over one.
-        ``foreign_stored_finding_ids`` names every such foreign row, answered or not.
+        a decided answer with a rationale that no provider received is unhandled
+        wherever it came from, so a run that closed and re-opened its PR cannot report a
+        handled step over one. A foreign row with no rationale is NAMED (by
+        ``foreign_stored_finding_ids``) but does not gate, because no respond pass can
+        deliver an answer nobody wrote — see :func:`_is_unanswered`.
 
         ``guard_action`` is what the guard DOES with that verdict, decided here so no
         document has to re-derive it: ``{'action': 'loop_back'}`` for the ordinary
