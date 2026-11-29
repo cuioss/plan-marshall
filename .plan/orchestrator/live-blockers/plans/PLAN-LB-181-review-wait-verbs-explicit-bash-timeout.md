@@ -33,7 +33,9 @@ The documented wait invocations in `automatic-review/SKILL.md` (the `pr wait-for
 ## Claim Labels
 
 - OBSERVED (re-read at `main` 940ec4b71 on 2026-11-28): `automatic-review/SKILL.md` invokes `ci pr wait-for-comments --timeout {review_bot_buffer_seconds}` (around line 378) and `github_re_review re-review ... --timeout {re_review_await_timeout_seconds}` (lines around 295, 672, 936, 1188, 1429) with no accompanying Bash timeout statement (confidence 80; the surrounding prose of each site was not read in full).
+  - verdict: corroborated | checked_at: 7c5cb1bd0cafbcb76679a2c10113733a8b016d34 | by: live-blockers/analyze | rescoped: n/a | evidence: automatic-review/SKILL.md:292 (re-review --timeout) and :378 (pr wait-for-comments) still carry no Bash timeout statement; a search for 'Bash timeout' in the file returns nothing; line numbers moved with PLAN-LB-179 but the sites are the same
 - OBSERVED: the document states that the wrapper is the only timeout authority (around line 196).
+  - verdict: corroborated | checked_at: 7c5cb1bd0cafbcb76679a2c10113733a8b016d34 | by: live-blockers/analyze | rescoped: n/a | evidence: automatic-review/SKILL.md:196 still says the wrapper is the only timeout authority
 - HYPOTHESIS: the host's auto-background limit (180 s in the report) is below the configured waits (verify-at-outline against the defaults of `review_bot_buffer_seconds` and `re_review_await_timeout_seconds`).
 - HYPOTHESIS: `lessons-routing-090` and this plan share one fix at the leaf-dispatch layer (verify-at-outline).
 - Verify-first clause: the outline settles (a) the exact Bash timeout formula; (b) whether the leaf-dispatch contract already carries the rule so the change is a pointer; (c) the documents that issue these calls beyond `automatic-review/SKILL.md`.

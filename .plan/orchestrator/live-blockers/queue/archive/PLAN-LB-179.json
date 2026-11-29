@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-179",
+  "slug": "review-quota-wait-budget",
+  "workstream": "WS-05",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "rb-lb-179-review-quota-wait-budget",
+  "pr": "2055",
+  "landing": "landings/PLAN-LB-179.md",
+  "seq": 179
+}
