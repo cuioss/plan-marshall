@@ -608,11 +608,11 @@ The version-skew failure mode this contract closes is behavioural: between sessi
 |-----------------|--------------------|--------|
 | `outcome == done` AND `head_at_completion == HEAD` | matches | SKIP (steady-state — gate already validated this exact tree) |
 | `outcome == done` AND `head_at_completion != HEAD` AND `refire_waiver.head == HEAD` | differs, re-fire waived at this HEAD | SKIP on the **operator's re-fire waiver** (below). Log the skip at INFO with the waiver's `basis`, record the `skipped` execution-log row for it, and leave the record `done` at its original `head_at_completion`. The classifier is not consulted |
-| `outcome == done` AND `head_at_completion != HEAD`, with no `refire_waiver` for this HEAD | differs | **Consult the verdict-currency classifier** (below). `verdict: invalidated` → RE-FIRE (treat as no record). `verdict: preserved` → SKIP, leaving `head_at_completion` at its original SHA |
-| `outcome == done` AND `head_at_completion` absent | n/a | RE-FIRE **and report the prior verdict UNVERIFIED** (see below) — a record with no SHA was never anchored to a tree |
-| `outcome == failed` | n/a | RETRY (unchanged — same as the general rule) |
-| `outcome == loop_back` | n/a | RE-FIRE (treat as no record — same as the general rule for loop_back) |
-| no record OR any other value | n/a | DISPATCH (unchanged — same as the general rule) |
+| `outcome == done` AND `head_at_completion != HEAD`, with no `refire_waiver` for this HEAD | differs | **Consult the verdict-currency classifier** (below). `verdict: invalidated` → RE-FIRE (treat as no record — continue at item 2, whose `Executing step` line is logged). `verdict: preserved` → SKIP, leaving `head_at_completion` at its original SHA |
+| `outcome == done` AND `head_at_completion` absent | n/a | RE-FIRE **and report the prior verdict UNVERIFIED** (see below) — a record with no SHA was never anchored to a tree. The re-fire continues at item 2, whose `Executing step` line is logged |
+| `outcome == failed` | n/a | RETRY (same as the general rule — continue at item 2, whose `Executing step` line is logged, then dispatch as a fresh run) |
+| `outcome == loop_back` | n/a | RE-FIRE (treat as no record — continue at item 2, whose `Executing step` line is logged, then dispatch as a fresh run) |
+| no record OR any other value | n/a | continue to item 2 (normal dispatch) |
 
 **A head-dependent verdict is never left standing as green for a HEAD it was not computed against.** That is the governing rule the table encodes — the operator's re-fire waiver row is its one recorded exception — and the two RE-FIRE rows are its two halves: a superseded SHA re-fires, and an absent SHA re-fires AND is reported UNVERIFIED. On the absent-SHA row the dispatcher MUST log the prior verdict as unverified rather than discarding it silently, so a `done` record that was never anchored to a SHA stays visibly distinguishable from one that was genuinely validated and later superseded — the two are different facts, and collapsing them hides which gate never ran at all.
 
@@ -798,23 +798,29 @@ FOR each step_id in manifest.phase_6.steps:
                  Consult the verdict-currency classifier (see "Special case — HEAD-dependent steps"):
                    verdict_currency classify --step {step_id} --worktree-path {worktree_path}
                      --head-at-completion {head_at_completion}
-                 - IF verdict == "invalidated": RE-FIRE (treat as no record — dispatch as fresh run)
+                 - IF verdict == "invalidated": RE-FIRE (treat as no record — continue at item 2, whose
+                   `Executing step` line is logged, then dispatch as a fresh run)
                  - IF verdict == "preserved": SKIP this step, log the returned reason/detail at INFO,
                    and leave head_at_completion at its recorded SHA (never re-stamp it to live HEAD)
              - IF outcome == "done" AND head_at_completion is absent: RE-FIRE and report the prior
-               verdict UNVERIFIED (a record with no SHA was never anchored to a tree; dispatch as fresh run)
-             - IF outcome == "failed": RETRY (proceed to dispatch as fresh run)
-             - IF outcome == "loop_back": RE-FIRE (treat as no record — dispatch as fresh run)
-             - IF no record OR any other value: dispatch normally
+               verdict UNVERIFIED (a record with no SHA was never anchored to a tree; continue at
+               item 2, whose `Executing step` line is logged, then dispatch as a fresh run)
+             - IF outcome == "failed": RETRY (continue at item 2, whose `Executing step` line is
+               logged, then proceed to dispatch as a fresh run)
+             - IF outcome == "loop_back": RE-FIRE (treat as no record — continue at item 2, whose
+               `Executing step` line is logged, then dispatch as a fresh run)
+             - IF no record OR any other value: continue to item 2 (normal dispatch)
        - ELSE IF step_id == "push" (parity-driven barrier re-entry):
            - IF outcome == "done": invoke the remote-parity probe
              `git-workflow branch-sync-state --plan-id {plan_id}`
              (see `workflow-integration-git` Canonical invocations → `branch-sync-state`) and branch on
              the payload's `barrier_action` field — the verb computes the state→action mapping itself
              (`push_barrier_action`), so this consumer does NOT re-derive it from the `state` token:
-               - `barrier_action == "re-fire"`: RE-FIRE (dispatch the push step as a fresh run)
+               - `barrier_action == "re-fire"`: RE-FIRE (continue at item 2, whose `Executing step`
+                 line is logged, then dispatch the push step as a fresh run)
                - `barrier_action == "skip"`: SKIP this step
-               - `status: error`: RE-FIRE (fail toward pushing — the push step's own freshness
+               - `status: error`: RE-FIRE (continue at item 2, whose `Executing step` line is
+                 logged, then fail toward pushing — the push step's own freshness
                  precondition still guards the actual push). An error payload carries no
                  `barrier_action`, because an unresolvable state is not a verdict to map.
 
@@ -824,15 +830,28 @@ FOR each step_id in manifest.phase_6.steps:
              acts on an under-determined verdict (`remote_absent_unverified`), while an over-broad skip
              leaves a genuinely-unpushed branch for the operator to notice. Log the resolved `state`
              alongside the action so an ambiguity-driven skip stays visible.
-           - IF outcome == "failed": RETRY (proceed to dispatch as fresh run)
-           - IF outcome == "loop_back": RE-FIRE (treat as no record — dispatch as fresh run)
-           - IF no record OR any other value: dispatch normally
+           - IF outcome == "failed": RETRY (continue at item 2, whose `Executing step` line is
+             logged, then proceed to dispatch as a fresh run)
+           - IF outcome == "loop_back": RE-FIRE (treat as no record — continue at item 2, whose
+             `Executing step` line is logged, then dispatch as a fresh run)
+           - IF no record OR any other value: continue to item 2 (normal dispatch)
        - ELSE (every other step keeps the general rule):
            - IF outcome == "done": SKIP this step (continue to next iteration)
-           - IF outcome == "failed": RETRY (proceed to dispatch as fresh run)
-           - IF outcome == "loop_back": RE-FIRE (treat as no record — dispatch as fresh run)
-           - IF no record OR any other value: dispatch normally
+           - IF outcome == "failed": RETRY (continue at item 2, whose `Executing step` line is
+             logged, then proceed to dispatch as a fresh run)
+           - IF outcome == "loop_back": RE-FIRE (treat as no record — continue at item 2, whose
+             `Executing step` line is logged, then dispatch as a fresh run)
+           - IF no record OR any other value: continue to item 2 (normal dispatch)
      Log skip/retry/re-fire decisions at INFO level so the work.log reflects the re-entry path.
+
+     **Every RE-FIRE and RETRY continues at item 2; item 1 never dispatches a step itself.**
+     Item 1 only DECIDES whether the step runs; every branch that dispatches — a first-time run
+     included — continues at item 2, whose `Executing step` line is emitted for every dispatch:
+     first-time, retried and re-fired alike. Only a SKIP branch omits that line, because a SKIP
+     performs no dispatch (it pays with its own `record-step` row instead). That asymmetry is
+     what makes a step closed without executing distinguishable in the log: a step with a
+     `[STEP] … Completed step:` line and no preceding `Executing step` line for the same firing
+     was closed by a path that did not run it.
 
      **Every SKIP branch above ALSO records its item-5e `record-step` row** with
      `--outcome skipped` and a zero token triple, then continues to the next iteration
@@ -2278,8 +2297,8 @@ The Step 3 dispatch loop is fully resumable across re-entries: each step's `stat
 | Outcome on re-entry | Action |
 |---------------------|--------|
 | `done` | Skip dispatch entirely. The step ran successfully on a previous invocation; do not re-execute. |
-| `failed` | Retry from scratch. The previous run produced a `failed` record (typically a timeout or step-internal abort); the new invocation gets exactly one fresh attempt. |
-| `loop_back` | Re-fire (treat as no record — dispatch as fresh run). The previous run recorded a deliberate loop-back iteration and signalled that the dispatcher should re-execute the step on next phase entry. |
+| `failed` | Retry from scratch — continue at item 2 of the Step 3 loop, whose `Executing step` line is logged, then dispatch as a fresh run. The previous run produced a `failed` record (typically a timeout or step-internal abort); the new invocation gets exactly one fresh attempt. |
+| `loop_back` | Re-fire (treat as no record — continue at item 2 of the Step 3 loop, whose `Executing step` line is logged, then dispatch as a fresh run). The previous run recorded a deliberate loop-back iteration and signalled that the dispatcher should re-execute the step on next phase entry. |
 | (no record) | Dispatch as a first-time run. |
 | any other value | Dispatch as a first-time run (treat as a degraded record). |
 
@@ -2289,8 +2308,8 @@ The Step 3 dispatch loop is fully resumable across re-entries: each step's `stat
 |---------------------|-----------------------------------|--------|
 | `done` | matches live `git -C {worktree_path} rev-parse HEAD` | Skip dispatch entirely (steady-state — gate already validated this exact tree). |
 | `done` | differs from live HEAD | **Consult the verdict-currency classifier — see Step 3's table, which owns this decision.** The action is NOT an unconditional re-fire: a step that declares a `verdict_inputs` surface the tree difference does not touch resolves `preserved` and SKIPs. |
-| `done` | `head_at_completion` field absent | Re-fire AND report the prior verdict UNVERIFIED — a record with no SHA was never anchored to a tree, so it is never left standing as green. |
-| `failed` | n/a | Retry from scratch (unchanged). |
+| `done` | `head_at_completion` field absent | Re-fire AND report the prior verdict UNVERIFIED — a record with no SHA was never anchored to a tree, so it is never left standing as green. The re-fire continues at item 2 of the Step 3 loop, whose `Executing step` line is logged. |
+| `failed` | n/a | Retry from scratch — continue at item 2, whose `Executing step` line is logged, then dispatch as a fresh run. |
 | (no record) | n/a | Dispatch as a first-time run (unchanged). |
 | any other value | n/a | Dispatch as a first-time run (unchanged). |
 

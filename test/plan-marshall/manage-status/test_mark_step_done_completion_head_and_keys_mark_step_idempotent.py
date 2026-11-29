@@ -4,16 +4,18 @@ from _manage_status_mark_step_done_completion_head_and_keys_fixtures import (
     _args,
     _make_plan,
     _real_head,
+    _seed_green_build_row,
     cmd_mark_step_done,
     read_status,
 )
 
 
-def test_mark_step_idempotent_when_head_at_completion_matches(plan_context):
+def test_mark_step_idempotent_when_head_at_completion_matches(plan_context, monkeypatch):
     """Re-call with same outcome+display_detail+head_at_completion is a no-op."""
     plan_id = 'mark-step-head-idempotent'
     sha = _real_head()
     _make_plan(plan_id)
+    _seed_green_build_row(monkeypatch, plan_id)
     cmd_mark_step_done(
         _args(
             plan_id,
