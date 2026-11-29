@@ -807,7 +807,7 @@ class TestCapExtraction:
         body = 'you have reached your weekly rate limit of 500000 diff characters.'
         assert seam.refusal_size_cap(body, 'sourcery') == ''
 
-    def test_every_declared_cap_wording_is_read(self):
+    def test_every_declared_cap_wording_is_read(self, monkeypatch):
         """Each declared *cap pattern* can read a figure from its own notice lead.
 
         A cap pattern that fails to sit beside its cause silently downgrades a known
@@ -821,6 +821,12 @@ class TestCapExtraction:
           ``refusal_size_cap_patterns`` and therefore undetectable from the extracted
           values, so :meth:`test_no_literal_overlay_carries_a_pattern_regex` reads the
           raw registry record instead.
+
+        ⛔ **Each pattern is exercised ALONE.** ``refusal_size_cap`` returns the first
+        declared pattern that matches, so a sibling whose lead is a prefix of this
+        one's would answer for it — a pattern that cannot match would then pass on a
+        notice built for it. Patching the accessor to expose one pattern at a time is
+        what makes each iteration prove its OWN pattern.
 
         What this does NOT prove is that every size MARKER has an extractor: the
         declared cap patterns are its population, and a marker whose notice states no
@@ -841,12 +847,14 @@ class TestCapExtraction:
                 lead = pattern.split('(')[0]
                 assert lead, (bot, pattern)
                 figure = str(4000 + index)
+                monkeypatch.setattr(seam.bot_registry, 'refusal_size_cap_patterns', lambda _bot, _p=pattern: [_p])
                 caps = {seam.refusal_size_cap(f'{marker} … {lead}{figure} things.', bot) for marker in size_markers}
                 caps.discard('')
                 assert any(cap.startswith(figure) for cap in caps), (
                     f'{bot}: the declared cap pattern {pattern!r} read {sorted(caps) or "nothing"} '
                     f'instead of a figure led by {figure!r} — it is orphaned from the notice it reads'
                 )
+            monkeypatch.undo()
 
         assert swept, 'no registered bot declares a size cause — this sweep would cover nothing'
 

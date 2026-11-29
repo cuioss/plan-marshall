@@ -1732,7 +1732,7 @@ FOR each step_id in manifest.phase_6.steps:
                To give the WAIT budget another round, grant it one and say why — the reason is kept on the plan's record:
                'python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back grant --plan-id {plan_id} --source {step_ref} --cause await --reason "{reason}"'.
                To stop waiting and ship with what the review found so far, close {step_ref} on the open findings — each one you accept is named, and your reason is kept. Take the full commit id from 'git -C {worktree_path} rev-parse HEAD', then:
-               'python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back close --plan-id {plan_id} --step {step_ref} --head {full_sha} --rationale "{rationale}" --accept {hash_id}'.
+               'python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back close --plan-id {plan_id} --step {step_ref} --head {full_sha} --rationale "{rationale}"'. Add '--accept {hash_id}' once for each finding you accept, and OMIT it when the wait produced none — a quota wait can end with no finding to accept, and a placeholder id would be refused as `finding_not_pending`.
                Either way, then re-run finalize."
 
              STOP.

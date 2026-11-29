@@ -146,3 +146,27 @@ def test_a_changed_cause_is_a_recorded_change_not_an_unchanged_re_call(plan_cont
     assert result['previous_loop_back_cause'] == 'fix'
     entry = _persisted(plan_id)
     assert entry['loop_back_cause'] == 'await'
+
+
+def test_a_legacy_record_without_a_cause_is_still_idempotent(plan_context):
+    """A record written before the field existed must not read as changed.
+
+    The request normalizes an omitted cause to ``fix``; the stored record carries no
+    cause at all. Comparing the two raw would manufacture a re-fire — a second
+    firing appended and a second completion marker emitted for a record nothing
+    about which moved.
+    """
+    plan_id = 'loop-back-cause-legacy-idempotent'
+    _make_plan(plan_id)
+    _record(plan_id, loop_back_cause='fix', display_detail='one round')
+
+    # Rewrite the stored row into the pre-field shape.
+    status = read_status(plan_id)
+    status['metadata']['phase_steps']['6-finalize'][_STEP].pop('loop_back_cause')
+    _status_core.write_status(plan_id, status)
+
+    again = _record(plan_id, loop_back_cause='fix', display_detail='one round')
+
+    assert again['status'] == 'success'
+    assert again['changed'] is False
+    assert 'firing_count' not in _persisted(plan_id)

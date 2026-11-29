@@ -1215,6 +1215,14 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
         existing_head = existing.get('head_at_completion')
         existing_loop_back_target = existing.get('loop_back_target')
         existing_loop_back_cause = existing.get('loop_back_cause')
+        # A record written before the cause existed carries none, and the request
+        # normalizes an omitted cause to `fix`. Read the stored absence AS `fix` on
+        # a loop_back row, or an unchanged re-call would look like a change: it
+        # would append a firing, bump `firing_count` and emit a second completion
+        # marker for a record nothing about which moved. An explicit stored `await`
+        # still differs from `fix`, so a real change is still detected.
+        if existing_outcome == 'loop_back' and existing_loop_back_cause is None:
+            existing_loop_back_cause = FIX_CAUSE
         existing_facts = existing.get('facts')
         existing_build_verdict_override = existing.get(BUILD_VERDICT_OVERRIDE_KEY)
         if (
