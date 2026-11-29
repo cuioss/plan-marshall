@@ -54,11 +54,11 @@ def _make_plan(plan_id: str) -> None:
 def _admit(plan_id: str, source: str = _STEP, ceiling: int = _MAX_ITERATIONS, cause: str | None = 'fix') -> dict:
     result = _loop_back.cmd_loop_back_admit(Namespace(plan_id=plan_id, source=source, ceiling=ceiling, cause=cause))
     assert result is not None
-    return result
+    return dict(result)
 
 
 def _budgets(plan_id: str) -> dict:
-    return _status_core.read_status(plan_id)['metadata']['loop_back_budgets']
+    return dict(_status_core.read_status(plan_id)['metadata']['loop_back_budgets'])
 
 
 # --- 1: a wait loop-back does not spend the fix-and-recheck budget ----------

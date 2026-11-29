@@ -26,11 +26,11 @@ _AUTOMATIC_REVIEW_SKILL_MD = get_skill_dir('plan-marshall', 'automatic-review') 
 
 
 def _phase_6_text() -> str:
-    return _PHASE_6_SKILL_MD.read_text(encoding='utf-8')
+    return str(_PHASE_6_SKILL_MD.read_text(encoding='utf-8'))
 
 
 def _automatic_review_text() -> str:
-    return _AUTOMATIC_REVIEW_SKILL_MD.read_text(encoding='utf-8')
+    return str(_AUTOMATIC_REVIEW_SKILL_MD.read_text(encoding='utf-8'))
 
 
 def _section_between(text: str, start: str, end: str) -> str:

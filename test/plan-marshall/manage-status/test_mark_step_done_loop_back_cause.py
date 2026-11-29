@@ -68,11 +68,11 @@ def _record(
         )
     )
     assert result is not None
-    return result
+    return dict(result)
 
 
 def _persisted(plan_id: str) -> dict:
-    return read_status(plan_id)['metadata']['phase_steps']['6-finalize'][_STEP]
+    return dict(read_status(plan_id)['metadata']['phase_steps']['6-finalize'][_STEP])
 
 
 def test_an_await_cause_is_persisted_beside_the_target(plan_context):
