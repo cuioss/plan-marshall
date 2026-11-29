@@ -104,18 +104,20 @@ result links — it never had a PR or a landing record — so it is not a precon
    `history.md` does not exist. When it already exists (an epic that closed once and was reopened, or
    one that ran `cleanup` Phase B), APPEND instead: `condense` never overwrites a verbatim record.
    The move stages as a rename, so the full narrative reaches the index as a relocation rather than
-   as a deletion beside an addition.
+   as a deletion beside an addition. Either arm opens a GENERATION block (item 3's recovery rules use
+   its two markers), so an interrupted snapshot is repairable by the next run.
    ⛔ **A second condense must not append a digest to the verbatim record.** Before this step, test
    `{epic_dir}/epic.md` for the marker written by item 5 (`<!-- condensed: history.md -->`). The
    marker's presence means Phase A already ran for this narrative: report `snapshot: none`, skip
    Step 3's writes entirely, and continue at Phase B. The marker is what makes the verb idempotent —
    without it, a rerun appends the digest-form `epic.md` to `history.md`, which is the one thing the
    snapshot exists to prevent.
-   **A partially completed snapshot is recoverable, and the check is the tree itself.** If the session
-   stopped AFTER the move and BEFORE item 5, `epic.md` is absent while `history.md` holds the
-   narrative: the snapshot HAS been taken, so report `snapshot: none` and continue at item 3 to write
-   the digest file — never move `epic.md` a second time. If `epic.md` is still present and carries no
-   marker, the move has not landed and the step runs normally.
+   **A partially completed snapshot is recoverable, and the completion signal lives in `history.md`, not in `epic.md`'s absence.** Every snapshot is written as a GENERATION block: the first line appended is `<!-- condense-generation: {N} -->` (N = one more than the highest generation marker present) and the last is `<!-- end-condense-generation: {N} -->`. A rerun reads `history.md` and acts on what it finds:
+   - **a generation whose end marker is missing** — the append was interrupted: truncate `history.md` at that generation's start marker (the partial block is discarded, nothing before it is touched) and snapshot again as the same N;
+   - **every generation closed and `epic.md` carrying the snapshot marker** — Phase A is complete: report `snapshot: none` and continue at Phase B;
+   - **every generation closed and `epic.md` present WITHOUT the snapshot marker** — item 5 was interrupted: the snapshot IS complete, so do not append again; apply item 2's header if the file's first line is still the epic title, then continue at item 3 with the digest write;
+   - **every generation closed, `epic.md` absent** — the MOVE path's `git mv` landed and item 5 has not run: the snapshot is complete; apply the header to `history.md`, then continue at item 3.
+   Never move or append `epic.md` a second time on the strength of its mere presence.
    **The reset is an explicit operator act, and it is deliberately not automatic.** An epic that keeps
    growing after a condense needs a second pass: the operator removes the marker line from
    `{epic_dir}/epic.md` first, and the next run snapshots the current file as a NEW generation appended
@@ -123,13 +125,13 @@ result links — it never had a PR or a landing record — so it is not a precon
    "narrative that accrued after the snapshot" from "the digest this verb wrote" — and guessing wrong
    re-pollutes the record it exists to keep clean. Report `snapshot: none` with the reset named when the
    marker is present, so the operator is never left guessing why nothing moved.
-2. **Replace line 1 with a one-line header, and only line 1.** `{epic_dir}/epic.md`'s first line is the epic
+2. **Replace line 1 with a one-line header, and only line 1 — after the generation is closed.** `{epic_dir}/epic.md`'s first line is the epic
    title; `{epic_dir}/history.md` carries a line that says what the file is (the verbatim record of the epic's
    narrative, kept append-only, cited by `history.md:START-END`) while occupying the SAME line
    position. On the MOVE path that is `history.md`'s line 1; on the APPEND path the appended generation
    carries its own title line where the snapshot begins, and the previous generation's header stays
    where it is — the new generation is never inserted above it. No cited line moves, so a digest's
-   `history.md:{start}-{end}` cited before the snapshot still names the same text.
+   `history.md:{start}-{end}` cited before the snapshot still names the same text. ⛔ **This step runs in the recovery path too** — an interrupted item 5 leaves `epic.md` absent and `history.md`'s first line still the epic title, so the header is applied before classification resumes.
 3. **Classify and digest.** Dispatch the Phase A envelope (see [Dispatch](#dispatch)) or, for a small
    `epic.md`, classify inline. For each of the four narrative sections it returns a digest plus, per
    entry, the line range in `history.md` the digest stands in for; the `## Decisions` draft is
@@ -153,8 +155,8 @@ result links — it never had a PR or a landing record — so it is not a precon
    into the new `epic.md`, citing its `history.md` range. A section outside the four is never dropped —
    the snapshot is the permanent record, but the forward-facing file still has to hold the section a
    reader works from.
-   Finish the file with the snapshot marker line `<!-- condensed: history.md -->`, which is what a
-   rerun checks before it touches `history.md` again.
+   **Close the generation in `history.md` BEFORE writing the digest file**: append `<!-- end-condense-generation: {N} -->` as its last line, then write `{epic_dir}/epic.md`. The order is what makes an interruption decidable — an unclosed generation means "the append was interrupted", a closed one with no `epic.md` marker means "item 5 was interrupted", and a rerun can tell them apart.
+   Finish the digest file with the snapshot marker line `<!-- condensed: history.md -->`, which is what a rerun checks before it touches `history.md` again.
 
 ### Step 4 (Phase B): Sweep the terminal plans no landing reached
 

@@ -450,6 +450,17 @@ def read_anchor(root: Path) -> tuple[str, str]:
     return (text[:-1] if text.endswith('\n') else text), ''
 
 
+def read_row_file(path: Path) -> tuple[dict[str, Any] | None, str]:
+    """Read ONE queue row file, returning ``(row, reason)``; ``row`` is ``None`` when unreadable.
+
+    The public single-row read every caller outside this module uses, so no
+    reader outside the layout module decodes a row file itself: a row the live
+    queue would reject is rejected the same way here. ``reason`` is the empty
+    string on success.
+    """
+    return _read_row_file(path)
+
+
 def _read_row_file(path: Path) -> tuple[dict[str, Any] | None, str]:
     """Read one row file, returning ``(row, reason)``; ``row`` is ``None`` when unreadable."""
     try:

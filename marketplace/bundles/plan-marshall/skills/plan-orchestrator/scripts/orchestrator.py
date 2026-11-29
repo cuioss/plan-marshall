@@ -226,6 +226,7 @@ from _orchestrator_ledger import (
     queue_order_key,
     read_archived_rows,
     read_header,
+    read_row_file,
     read_rows,
     row_path,
     view_path,
@@ -468,6 +469,7 @@ WORKSTREAM_GLOB = 'WS-*.md'
 ARCHIVE_SKIP_LIVE_ROW = 'live_row'
 ARCHIVE_SKIP_AMBIGUOUS_SPEC = 'ambiguous_spec'
 ARCHIVE_SKIP_MOVE_FAILED = 'move_failed'
+ARCHIVE_SKIP_ARCHIVE_UNLISTABLE = 'archive_unlistable'
 ARCHIVE_SKIP_SHIPPED_UNSTAMPED = 'shipped_unstamped'
 ARCHIVE_SKIP_LANDING_MESSAGE_PENDING = 'landing_message_pending'
 ARCHIVE_SKIP_HALF_ARCHIVED = 'half_archived'
@@ -2513,6 +2515,24 @@ def _spec_paths(root: Path) -> list[Path]:
     return sorted(path for path in plans_dir.glob(SPEC_GLOB) if path.is_file())
 
 
+def _archived_specs(root: Path) -> tuple[list[Path], str]:
+    """List ``plans/archive/`` ONCE, returning ``(paths, state)``.
+
+    ``state`` is ``present`` / ``missing`` / ``unlistable``. The paths and the
+    state come from the SAME listing call, so a cross-check cannot pair an empty
+    path list with ``present`` — the shape that made a failed listing look like a
+    checked-and-empty archive.
+    """
+    directory = root / PLANS_SUBDIR / PLANS_ARCHIVE_SUBDIR
+    try:
+        entries = sorted(directory.iterdir())
+    except FileNotFoundError:
+        return [], 'missing'
+    except OSError:
+        return [], 'unlistable'
+    return [path for path in entries if path.match(SPEC_GLOB) and path.is_file()], 'present'
+
+
 def _archived_spec_paths(root: Path) -> list[Path]:
     """Enumerate the epic's archived spec files, sorted for determinism.
 
@@ -2520,29 +2540,10 @@ def _archived_spec_paths(root: Path) -> list[Path]:
     corpus is read FLAT, so an archived spec is invisible to every live-side
     reader by construction. The one reader that needs it is the duplicate-work
     read, which must compare a new spec against what the epic already shipped.
+    A listing failure is reported by :func:`_archived_specs`, whose state this
+    discards; callers that publish a count or a population use that state too.
     """
-    plans_dir = root / PLANS_SUBDIR / PLANS_ARCHIVE_SUBDIR
-    if not plans_dir.is_dir():
-        return []
-    return sorted(path for path in plans_dir.glob(SPEC_GLOB) if path.is_file())
-
-
-def _archive_dir_state(directory: Path) -> str:
-    """Name which zero an archive directory is: ``present`` / ``missing`` / ``unlistable``.
-
-    The same three states the layout module publishes for ``queue/``: an absent
-    directory is a measured empty archive, an unlistable one establishes nothing,
-    and the two are never reported as one.
-    """
-    try:
-        next(directory.iterdir())
-    except FileNotFoundError:
-        return 'missing'
-    except OSError:
-        return 'unlistable'
-    except StopIteration:
-        return 'present'
-    return 'present'
+    return _archived_specs(root)[0]
 
 
 def _archived_row_total(root: Path) -> int | None:
@@ -2565,13 +2566,10 @@ def _archived_spec_count(root: Path) -> int | None:
     raises and the two zeros are held apart — the same rule the layout module
     applies to ``queue/`` and ``queue/archive/``.
     """
-    directory = root / PLANS_SUBDIR / PLANS_ARCHIVE_SUBDIR
-    try:
-        return sum(1 for path in directory.iterdir() if path.match(SPEC_GLOB) and path.is_file())
-    except FileNotFoundError:
-        return 0
-    except OSError:
+    paths, state = _archived_specs(root)
+    if state == 'unlistable':
         return None
+    return len(paths)
 
 
 def _resolve_spec(paths: list[Path], plan_id: str) -> tuple[Path | None, str]:
@@ -2707,9 +2705,26 @@ def _move_ledger_file(source: Path, dest: Path) -> str:
             except OSError:
                 pass
             raise
-        os.unlink(str(source))
+        try:
+            os.unlink(str(source))
+        except OSError:
+            # Both paths exist now. Remove the destination THIS attempt published
+            # so the state is the pre-move one, then report the failure — a move
+            # that leaves two copies is worse than one that did not happen.
+            try:
+                os.unlink(str(dest))
+            except OSError:
+                pass
+            raise
         return ''
-    os.unlink(str(source))
+    try:
+        os.unlink(str(source))
+    except OSError:
+        try:
+            os.unlink(str(dest))
+        except OSError:
+            pass
+        raise
     return ''
 
 
@@ -2738,6 +2753,8 @@ def _charter_after_move(root: Path, workstream: str, live_rows: list[dict[str, A
             'source': str(charter),
             'destination': str(dest),
         }
+    # A DECISION only: the caller performs the move, so a preview can report the
+    # same decision without writing.
     return {
         'kind': 'charter',
         'plan': '',
@@ -2805,7 +2822,17 @@ def _archive_one_plan(
             'reason': ARCHIVE_SKIP_AMBIGUOUS_SPEC,
             'detail': f'more than one staged spec matches {plan_id}; the pair cannot be moved unambiguously',
         }
-    archived_spec, archived_state = _archived_spec_for_row(root, plan_id)
+    archived_paths, archived_listing = _archived_specs(root)
+    if archived_listing == 'unlistable':
+        # An archive that cannot be listed may already hold this plan's spec, so a
+        # move could create a duplicate pair. The move is refused rather than
+        # guessed; a MISSING archive is a measured empty one and moves normally.
+        return [], {
+            'plan': plan_id,
+            'reason': ARCHIVE_SKIP_ARCHIVE_UNLISTABLE,
+            'detail': 'the archive directory could not be listed; the pair cannot be proven absent from it',
+        }
+    archived_spec, archived_state = _resolve_spec(archived_paths, plan_id)
     if spec is None or archived_spec is not None or archived_state == 'ambiguous':
         return [], {
             'plan': plan_id,
@@ -2869,9 +2896,18 @@ def _archive_one_plan(
             if dry_run:
                 charter = {**charter, 'outcome': 'would_move'}
             else:
-                target = Path(charter['destination'])
-                if _move_ledger_file(Path(charter['source']), target):
-                    charter = {**charter, 'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT}
+                try:
+                    if _move_ledger_file(Path(charter['source']), Path(charter['destination'])):
+                        charter = {**charter, 'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT}
+                except OSError as exc:
+                    # The pair has already moved; report the charter failure
+                    # beside it rather than raising, so a sweep keeps the
+                    # completed pair and continues with its remaining candidates.
+                    charter = {
+                        **charter,
+                        'outcome': ARCHIVE_SKIP_MOVE_FAILED,
+                        'detail': f'{exc.__class__.__name__}: {exc}',
+                    }
         moved.append(charter)
     return moved, None
 
@@ -2906,14 +2942,13 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
     if archived_row.exists() and not live_row.exists():
         # A row that cannot be read would be published into the live queue and
         # then fail on the first reader, so the source row is validated BEFORE
-        # either half moves.
-        try:
-            json.loads(archived_row.read_text(encoding='utf-8'))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        # either half moves — through the ledger module's own reader.
+        parsed, reason = read_row_file(archived_row)
+        if not isinstance(parsed, dict):
             return [], {
                 'plan': plan_id,
                 'reason': 'row_unreadable',
-                'detail': f'{archived_row.name} cannot be read ({exc.__class__.__name__}); nothing was moved',
+                'detail': f'{archived_row.name} cannot be read ({reason}); nothing was moved',
             }
     moved: list[dict[str, Any]] = []
     if live_row.exists() and live_spec is None:
@@ -3008,10 +3043,7 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
             'detail': f'nothing to restore: found {found}',
         }
     restored_row = live_row if live_row.exists() else (root / 'queue' / archived_row.name)
-    try:
-        row = json.loads(restored_row.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
-        row = {}
+    row, _reason = read_row_file(restored_row)
     workstream = str(row.get('workstream', '')) if isinstance(row, dict) else ''
     archived_charter = _archived_charter_path(root, workstream)
     if archived_charter is not None:
@@ -3146,15 +3178,12 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
             # NOT in `skipped[]`, whose rows all mean "this plan did not get what
             # the call asked for".
             already.append({'plan': plan_id, 'reason': 'already_live'})
-            _retry_charter(root, row_path(root, str(plan_id)), live_rows, moved)
+            if not dry_run:
+                _retry_charter(root, row_path(root, str(plan_id)), live_rows, moved, direction='restore')
         elif skip is not None:
             skipped.append(skip)
     else:
         pending_senders, inbox_reason = _pending_landing_senders(args.slug)
-        # An unreadable row file is omitted from `plans`, so a workstream can look
-        # empty while a row of it is merely unreadable. The charter move is
-        # therefore withheld for the whole call when any row is unreadable.
-        charter_allowed = not ledger.unreadable_rows
         if sweep:
             candidates = [row for row in live_rows if str(row.get('status', '')) in TERMINAL_PLAN_STATUSES]
             for row in live_rows:
@@ -3168,7 +3197,8 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
                 archived = archived_row_path(root, str(plan_id))
                 if archived.exists():
                     already.append({'plan': plan_id, 'reason': 'already_archived'})
-                    _retry_charter(root, archived, live_rows, moved)
+                    if not dry_run:
+                        _retry_charter(root, archived, live_rows, moved, direction='archive')
                 else:
                     return _error(args.slug, 'plan_not_found', f'plan {plan_id!r} not found in the live queue')
         for row in candidates:
@@ -3178,24 +3208,28 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
             # between the assembled view and this point would otherwise be moved
             # on a stale status.
             with held_guard(root / QUEUE_GUARD_FILE):
-                fresh: dict[str, Any] | None
-                try:
-                    fresh = json.loads(row_path(root, plan_key).read_text(encoding='utf-8'))
-                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                    fresh = None
+                fresh, fresh_reason = read_row_file(row_path(root, plan_key))
                 if not isinstance(fresh, dict):
                     skipped.append(
                         {
                             'plan': plan_key,
                             'reason': 'row_unreadable',
-                            'detail': 'the row file could not be re-read under the queue guard; nothing was moved',
+                            'detail': f'the row file could not be re-read under the queue guard ({fresh_reason}); '
+                            'nothing was moved',
                         }
                     )
                     continue
+                # Workstream MEMBERSHIP is re-read under the same guard: a session
+                # that staged a row of this workstream after the assembled view
+                # would otherwise be invisible, and the charter would move while
+                # that row is still waiting to run.
+                membership = read_rows(root)
+                charter_allowed = not membership.unreadable_rows
+                fresh_live = [row for row in membership.rows if isinstance(row, dict)]
                 preview_moved, skip = _archive_one_plan(
                     root,
                     fresh,
-                    live_rows,
+                    fresh_live,
                     pending_senders,
                     inbox_reason,
                     dry_run=dry_run,
@@ -3207,9 +3241,16 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
             moved.extend(preview_moved)
             live_rows = [other for other in live_rows if str(other.get('id', '')) != plan_key]
     touched_plans = {entry['plan'] for entry in moved if entry.get('plan')}
+    completed_plans = {
+        entry['plan']
+        for entry in moved
+        if entry.get('plan') and entry.get('outcome') in ('moved', 'restored', 'repaired')
+    }
+    proposed_plans = {entry['plan'] for entry in moved if entry.get('plan') and entry.get('outcome') == 'would_move'}
     population = {
         'live_rows_total': len(ledger.document.get('plans', [])),
-        'plans_moved': len(touched_plans),
+        'plans_moved': len(completed_plans),
+        'plans_proposed': len(proposed_plans),
         'files_moved': sum(1 for entry in moved if entry.get('outcome') in ('moved', 'restored', 'repaired')),
         'files_proposed': sum(1 for entry in moved if entry.get('outcome') == 'would_move'),
         'plans_skipped': len(skipped),
@@ -3228,7 +3269,12 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
     view_written = False
     view_refusal: dict[str, Any] | None = None
     completed = any(entry.get('outcome') in ('moved', 'restored', 'repaired') for entry in moved)
-    if completed and not dry_run:
+    # A retry also regenerates: a previous call may have moved the pair and then
+    # been unable to write the view (an unreadable row elsewhere), and once that
+    # row is repaired a repeat call must finish the job rather than report
+    # `already_archived` over a stale view. The writer is a no-op (`written:
+    # false`) when the view is current.
+    if not dry_run and (completed or already):
         view = _write_queue_view(args.slug, root)
         view_refusal = view.refusal
         view_written = view.written
@@ -3250,27 +3296,60 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _retry_charter(root: Path, row_source: Path, live_rows: list[dict[str, Any]], moved: list[dict[str, Any]]) -> None:
+def _retry_charter(
+    root: Path,
+    row_source: Path,
+    live_rows: list[dict[str, Any]],
+    moved: list[dict[str, Any]],
+    *,
+    direction: str,
+) -> None:
     """Finish a charter move a previous, interrupted call left behind.
 
     A call that moved the pair and stopped before the charter leaves the next call
     reporting ``already_archived`` (or ``already_live`` on restore). That branch
     used to do nothing, so the charter never moved. It is re-checked here against
-    the row's workstream and the live rows, and the move is recorded in ``moved``
-    so the report still names it.
+    the row's workstream, in the DIRECTION the call is moving: an archive moves
+    the charter into ``workstreams/archive/``, a restore brings it back. Asking a
+    restore to apply the archive rule would always find the restored row blocking
+    it and never repair anything.
     """
-    try:
-        row = json.loads(row_source.read_text(encoding='utf-8'))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return
+    row, _reason = read_row_file(row_source)
     workstream = str(row.get('workstream', '')) if isinstance(row, dict) else ''
     if not workstream:
+        return
+    if direction == 'restore':
+        archived_charter = _archived_charter_path(root, workstream)
+        if archived_charter is None:
+            return
+        dest = root / WORKSTREAMS_SUBDIR / archived_charter.name
+        if dest.exists():
+            return
+        try:
+            conflict = _move_ledger_file(archived_charter, dest)
+        except OSError:
+            return
+        if not conflict:
+            moved.append(
+                {
+                    'kind': 'charter',
+                    'plan': '',
+                    'workstream': workstream,
+                    'outcome': 'restored',
+                    'source': str(archived_charter),
+                    'destination': str(dest),
+                }
+            )
         return
     charter = _charter_after_move(root, workstream, live_rows)
     if charter is None:
         return
-    if charter['outcome'] == 'moved' and _move_ledger_file(Path(charter['source']), Path(charter['destination'])):
-        charter = {**charter, 'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT}
+    if charter['outcome'] == 'moved':
+        try:
+            if _move_ledger_file(Path(charter['source']), Path(charter['destination'])):
+                charter = {**charter, 'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT}
+        except OSError as exc:
+            charter = {**charter, 'outcome': ARCHIVE_SKIP_MOVE_FAILED, 'detail': f'{exc.__class__.__name__}: {exc}'}
     moved.append(charter)
 
 
@@ -6394,7 +6473,7 @@ def cmd_corpus_cross_check(args: argparse.Namespace) -> dict[str, Any]:
     # `plans/archive/` is by construction one whose row reached a terminal status
     # and was relocated, so it is excluded under `row_terminal` and can refuse
     # nobody.
-    archived_paths = _archived_spec_paths(root)
+    archived_paths, archived_state = _archived_specs(root)
     archived_records: list[dict[str, Any]] = []
     for path in archived_paths:
         record = _spec_record(args.slug, path, repo_root)
@@ -6406,7 +6485,11 @@ def cmd_corpus_cross_check(args: argparse.Namespace) -> dict[str, Any]:
         if record is None:
             unreadable.append({'spec': name, 'error': 'unreadable'})
         else:
-            archived_records.append(record)
+            # The record's comparison name is the archive-qualified one, matching
+            # the gate key: a bare basename would collide with a LIVE spec of the
+            # same name in another directory and make an archived match read as a
+            # match on the running plan.
+            archived_records.append({**record, 'name': name})
     candidates: list[tuple[str, dict[str, Any]]] = []
     for sibling_scope, sibling_root in sibling_roots:
         # Header and rows are read ONCE per sibling epic, through the same
@@ -6546,7 +6629,7 @@ def cmd_corpus_cross_check(args: argparse.Namespace) -> dict[str, Any]:
         # measured 0, an unlistable one is no observation at all.
         'archived_specs_total': len(archived_paths),
         'archived_specs_scanned': len(archived_records),
-        'archived_specs_state': _archive_dir_state(root / PLANS_SUBDIR / PLANS_ARCHIVE_SUBDIR),
+        'archived_specs_state': archived_state,
         'candidates_scanned': len(candidates),
         # The comparison's own population, beside the counts derived from it.
         'specs_comparable': len(comparable),

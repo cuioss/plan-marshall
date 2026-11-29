@@ -636,7 +636,7 @@ class TestReaders:
 
         assert result['archived_specs_total'] == 1
         candidates = {row['candidate'] for row in result['file_overlap_matches']}
-        assert 'PLAN-01-plan-01.md' in candidates
+        assert 'plans/archive/PLAN-01-plan-01.md' in candidates
         assert (epic / 'plans' / 'archive' / 'PLAN-01-plan-01.md').is_file()
 
 
