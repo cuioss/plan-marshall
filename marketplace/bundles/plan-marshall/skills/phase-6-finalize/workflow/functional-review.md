@@ -615,6 +615,8 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status set-ph
 
 On target `6-finalize`, make no `set-phase` call — the dispatcher replays this step inline.
 
+**A correction committed on that replay names this step.** A correction-only round — a false note, a stale document line, a one-line amendment — reaches `6-finalize`, where the correction is applied to the branch in hand ([`review-rubric.md`](../standards/review-rubric.md) § 6). Whichever party applies it commits it through the gate-bearing `git-workflow commit` verb with `--step default:functional-review`, so the `6-finalize` source-commit gate sanctions the commit under the step that owns the review. The same rule binds the code review's correction replay, which passes `--step default:code-review`. Neither id is improvised: both name a step of the plan's composed manifest, which is the only step source the gate accepts.
+
 Record the loop-back. `{acceptance}` is the validator's `verifier` value, and `--display-detail` is quoted per [§ Shell-safe free text](#shell-safe-free-text-in-command-templates):
 
 ```bash

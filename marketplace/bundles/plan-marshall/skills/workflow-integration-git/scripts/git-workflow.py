@@ -96,6 +96,14 @@ from _executor_slot import executor_landed, worktree_executor_path
 # which is precisely the comparison scan_artifacts performs below.
 from _plan_state_exemption import _observe_z
 
+# The step-key canonicalisation every write and read of a step record already
+# routes through (``mark-step-done``, ``assert-step-recorded``, ``record-step``).
+# The source-commit gate's ``--step`` membership test is one more read of that
+# same key space, so it reuses this resolver rather than spelling a second
+# normaliser that could drift from the writer's: a bundle-prefixed id and its
+# bare manifest key are one sanction here exactly as they are one record there.
+from _step_key_canonical import canonicalize_step_key
+
 # The archived-plans directory name is shared state between the archiving verb
 # (manage-status) and this guard, so it is imported from the one constants
 # module both sides already read rather than re-spelled as a third literal.
@@ -481,6 +489,19 @@ def has_section6_record(findings: list) -> bool:
     return False
 
 
+def _canonical_manifest_steps(manifest_steps: frozenset[str] | set[str] | None) -> list[str]:
+    """The canonical form of every manifest step id, sorted for a stable payload.
+
+    Both sides of the ``--step`` membership test pass through the marketplace's
+    single :func:`canonicalize_step_key`, so a bundle-prefixed id
+    (``plan-marshall:automatic-review``) and its bare manifest key
+    (``automatic-review``) are one sanction. Sorted output is what lets the
+    refusal's ``accepted_ids`` be compared and quoted without depending on set
+    iteration order.
+    """
+    return sorted({canonicalize_step_key(step) for step in (manifest_steps or set()) if step})
+
+
 def evaluate_source_commit_gate(
     phase: str | None,
     changed_paths: list[str] | None,
@@ -495,8 +516,8 @@ def evaluate_source_commit_gate(
     state, or carries a sanction signal — an open loop-back fix task, a
     review-rubric section-6 inline-correction record, or a step id belonging to
     the plan's COMPOSED phase-6 manifest. Otherwise refuse, naming the loop-back
-    route. Never touches the filesystem — the CLI wrapper resolves the inputs and
-    calls this.
+    route AND the ids the step route would have accepted. Never touches the
+    filesystem — the CLI wrapper resolves the inputs and calls this.
 
     ``phase`` is the plan's own ``current_phase``. ``None`` means no plan record
     was resolved for the worktree (a runbook-lane worktree has no plan status, so
@@ -504,9 +525,19 @@ def evaluate_source_commit_gate(
     be read, and the gate FAILS CLOSED — a source commit from a plan worktree is
     refused.
 
-    ``step`` sanctions only when its id is present in ``manifest_steps``, the
-    step-id set of the plan's composed phase-6 manifest. An unknown step id — or
-    a caller that resolved no manifest — sanctions nothing.
+    ``step`` sanctions only when its CANONICAL id is present in
+    ``manifest_steps``, the step-id set of the plan's composed phase-6 manifest.
+    Both sides pass through the marketplace's one step-key resolver, so the
+    resolver's own equivalences hold on either side: a ``default:`` prefix
+    reconciles (``default:push`` matches ``push``), and a promoted built-in's
+    ``bundle:skill`` id matches its bare key (``plan-marshall:automatic-review``
+    matches ``automatic-review``). A genuinely opt-in ``bundle:skill`` step keeps
+    its prefix verbatim, as it does everywhere else — so its prefixed and bare
+    spellings are two different keys, exactly as
+    :func:`canonicalize_step_key` defines them. An unknown step id — or a caller
+    that resolved no manifest — sanctions nothing, and the refusal carries
+    ``accepted_ids``, the canonical manifest steps, as structured data beside the
+    three routes rather than only in prose.
     """
     paths = list(changed_paths or [])
     source_paths = [path for path in paths if not is_plan_only_path(path)]
@@ -530,16 +561,19 @@ def evaluate_source_commit_gate(
             'source_paths': source_paths,
             'message': 'Plan-state-only commit — no source tree touched',
         }
-    if step and manifest_steps and step in manifest_steps:
+    accepted_ids = _canonical_manifest_steps(manifest_steps)
+    canonical_step = canonicalize_step_key(step) if step else None
+    if canonical_step and canonical_step in accepted_ids:
         return {
             'status': 'success',
             'phase': phase,
             'allowed': True,
             'reason': 'settle_band_step',
-            'step': step,
+            'step': canonical_step,
+            'accepted_ids': accepted_ids,
             'changed_paths': paths,
             'source_paths': source_paths,
-            'message': f'Source-tree commit sanctioned by the settled phase-6 manifest step {step}',
+            'message': f'Source-tree commit sanctioned by the settled phase-6 manifest step {canonical_step}',
         }
     if has_open_fix_task(tasks or []):
         return {
@@ -564,15 +598,21 @@ def evaluate_source_commit_gate(
     unknown_note = (
         'The plan phase could not be resolved (unknown), so the gate fails closed. ' if phase == _UNKNOWN_PHASE else ''
     )
+    accepted_note = (
+        'Accepted composed phase-6 manifest step ids: ' + ', '.join(accepted_ids) + '. '
+        if accepted_ids
+        else 'This plan resolved no composed phase-6 manifest step id, so the step route admits none. '
+    )
     return {
         'status': 'success',
         'phase': phase,
         'allowed': False,
         'reason': 'no_sanction',
+        'accepted_ids': accepted_ids,
         'changed_paths': paths,
         'source_paths': source_paths,
         'message': (
-            unknown_note + 'Source-tree commit refused in 6-finalize: no step id from the '
+            unknown_note + accepted_note + 'Source-tree commit refused in 6-finalize: no step id from the '
             'composed phase-6 manifest, no open loop-back fix task and no review-rubric '
             'section-6 inline-correction record. Route the fix through a loop-back to '
             '5-execute (open a fix task), pass --step with a composed phase-6 manifest step '
@@ -813,10 +853,11 @@ def cmd_source_commit_gate(args):
     """Handle source-commit-gate subcommand.
 
     Refuses a source-tree commit in ``6-finalize`` when neither sanction
-    signal is present (open loop-back fix task, rubric §6 inline-correction
-    record) and allows it when either is. Outside ``6-finalize`` — or for a
-    plan-state-only change — every commit is allowed. Reads both signals from
-    the plan directory; writes nothing, not even a finding.
+    route is present (open loop-back fix task, rubric §6 inline-correction
+    record, or a composed phase-6 manifest step id) and allows it when one is.
+    Outside ``6-finalize`` — or for a plan-state-only change — every commit is
+    allowed. Reads both signals from the plan directory; writes nothing, not
+    even a finding.
 
     An unresolvable signal reads as absent (fail closed): unreadable tasks or
     findings never sanction a source commit.
@@ -852,7 +893,12 @@ def cmd_source_commit_gate(args):
     tasks, tasks_scanned = _source_gate_tasks(plan_dir)
     finding_texts, findings_scanned = _source_gate_finding_texts(plan_dir)
 
-    verdict = evaluate_source_commit_gate(phase, changed, tasks, finding_texts)
+    # The diagnostic names the ids the step route would accept, so it resolves the
+    # same composed manifest the commit verb does. The verb passes no step itself —
+    # it diagnoses the change, it does not claim one — so the refusal stays a
+    # refusal while reporting the real accepted set.
+    manifest_steps = _plan_phase_6_steps(plan_dir)
+    verdict = evaluate_source_commit_gate(phase, changed, tasks, finding_texts, manifest_steps=manifest_steps)
     verdict['plan_id'] = plan_id
     verdict['tasks_scanned'] = tasks_scanned
     verdict['findings_scanned'] = findings_scanned
@@ -1083,7 +1129,8 @@ def _record_commit_change(worktree: Path, commit_sha: str, step: str | None, *, 
     one row. So no commit ever gets two.
 
     ``deliverable_id`` is the composed manifest step id when the caller names one
-    (item 5f(b) relays its ``{step_id}``); otherwise
+    (item 5f(b) relays its ``{step_id}``, normalised to the canonical manifest key
+    the gate sanctioned on); otherwise
     :data:`_FINALIZE_COMMIT_DELIVERABLE_ID` in ``6-finalize`` and
     :data:`_HAND_BACK_COMMIT_DELIVERABLE_ID`` outside it — neither is mistakable
     for an outline deliverable, and neither needs an attribution decision when
@@ -1215,6 +1262,7 @@ def cmd_commit(args):
             {
                 'refused': True,
                 'reason': verdict.get('reason'),
+                'accepted_ids': verdict.get('accepted_ids', []),
                 'phase': phase,
                 'step': step,
                 'changed_paths': staged,
@@ -1250,9 +1298,17 @@ def cmd_commit(args):
     # commit, and Step 10a's append is its one row (see `_record_commit_change`),
     # so no commit is ever recorded twice.
     record_change = bool(getattr(args, 'record_change', False))
+    # The gate reports the CANONICAL step key it sanctioned on, so the row and the
+    # result name the manifest's own spelling whatever the caller passed. A verdict
+    # that carries no step (plan-only, outside the guarded phase) still records the
+    # caller's owning id — canonicalised too, so one owner never records under two
+    # spellings — and a caller that passed none keeps it step-less.
+    sanctioned_step = verdict.get('step') or (canonicalize_step_key(step) if step is not None else None)
     ledger: dict[str, Any] = {}
     if commit_hash and (phase == _SOURCE_COMMIT_GATE_PHASE or record_change):
-        ledger = _record_commit_change(worktree, commit_hash, step, finalize_phase=phase == _SOURCE_COMMIT_GATE_PHASE)
+        ledger = _record_commit_change(
+            worktree, commit_hash, sanctioned_step, finalize_phase=phase == _SOURCE_COMMIT_GATE_PHASE
+        )
 
     pushed = False
     if getattr(args, 'push', False):
@@ -1306,7 +1362,7 @@ def cmd_commit(args):
         'allowed': True,
         'reason': verdict.get('reason'),
         'phase': phase,
-        'step': step,
+        'step': sanctioned_step,
         'commit_hash': commit_hash,
         'files_changed': len(staged),
         'pushed': pushed,
