@@ -16,10 +16,13 @@ form most of these calls use — is read as the one command it is. The vocabular
 are IMPORTED from ``constants`` rather than restated here, so a vocabulary change
 updates the guard with no edit.
 
-The population is asserted non-zero, and to span several documents, BEFORE any
-per-value assertion. An extractor that no longer matches a document shape finds
-nothing — or finds less — and "no violation" over a shrunken set is
-indistinguishable from a clean pass. That is how this drift family survives.
+The population is asserted non-vacuously, and one step weaker: the value test
+requires every graded flag to yield at least one checked value, so an extractor
+that stops matching cannot pass as clean; and a separate test requires the scan
+to still reach several documents that contribute graded values, so a collapse of
+ONE document shape does not hide behind the others. "No violation" over a
+shrunken set is indistinguishable from a clean pass, which is how this drift
+family survives.
 
 Three shapes are NOT claims. A bare single-token placeholder (``{severity}``,
 ``{type}``) is a TEMPLATE whose value the surrounding prose defines. An ALL-CAPS
@@ -347,6 +350,25 @@ def test_every_documented_qgate_add_value_is_in_the_script_vocabulary():
     )
 
 
+def test_the_scan_root_is_the_marketplace_corpus():
+    """The sweep clause names ``marketplace/``, not only the bundles under it."""
+    assert _DOCUMENTED_ROOT == MARKETPLACE_ROOT.parent
+
+
+def test_documents_with_graded_values_ignores_a_prose_mention():
+    """A document that only names the invocation contributes no graded value."""
+    prose = 'Use `manage-findings qgate add` for blocking findings.\n'
+    command = 'manage-findings qgate add --plan-id p --phase 4-plan --type triage\n'
+    invocations = documented_qgate_add_invocations(prose, Path('prose.md')) + documented_qgate_add_invocations(
+        command, Path('command.md')
+    )
+
+    graded = _documents_with_graded_values(invocations)
+
+    assert len(invocations) == 2
+    assert graded == {Path('command.md')}
+
+
 def test_the_multi_line_fence_form_is_extracted():
     """The form the reported drift shipped in — a call split by continuations — is read."""
     text = (
@@ -522,6 +544,17 @@ def test_an_escaped_trailing_backslash_does_not_join_the_next_line():
 def test_a_backticked_or_comma_terminated_value_is_read_as_the_same_value():
     """Wrapping and punctuation do not change which value the document names."""
     text = 'manage-findings qgate add --plan-id p --phase 4-plan --type `triage`, --severity "warning"\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert violations == []
+    assert checked['type'] == 1
+    assert checked['severity'] == 1
+
+
+def test_sentence_punctuation_and_emphasis_around_a_value_are_not_values():
+    """``**triage**.`` and ``(warning);`` name triage and warning, not themselves."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --type **triage**. --severity (warning);\n'
 
     violations, checked = _violations(documented_qgate_add_invocations(text))
 
