@@ -150,9 +150,10 @@ def read_entries_strict(path: Path | None = None) -> list[dict[str, Any]]:
 
     Same parse rules as :func:`read_entries` — blank and malformed lines are
     skipped, so one corrupt append never hides the valid rows before it — but an
-    ``OSError`` mid-read is propagated as :class:`LedgerReadError` instead of
-    returning the prefix read so far. An absent ledger is still ``[]``: absence is
-    an answer ("no rows"), while a failed read is not.
+    ``OSError`` mid-read, or a byte that is not valid UTF-8, is propagated as
+    :class:`LedgerReadError` instead of returning the prefix read so far or raising a
+    bare ``UnicodeDecodeError`` that no caller catches. An absent ledger is still
+    ``[]``: absence is an answer ("no rows"), while a failed read is not.
     """
     return _read_entries_from(path, tolerant=False)
 
@@ -174,7 +175,7 @@ def _read_entries_from(path: Path | None, *, tolerant: bool) -> list[dict[str, A
                     continue
                 if isinstance(parsed, dict):
                     entries.append(parsed)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         if tolerant:
             return entries
         raise LedgerReadError(f'change-ledger {ledger_path} could not be read whole ({exc})') from exc

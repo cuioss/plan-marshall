@@ -79,15 +79,16 @@ list, so a typo'd or invented step name is refused with
 real can never enter the record. Phases without a centrally composed step
 list are recorded without a membership check, stated rather than hidden.
 
-A ``done`` resolution of a phase-6 step in the build-evidence set is REFUSED
-unless the change-ledger's last ``kind=build`` row for the current tree carries
-``status: success`` (see :func:`_build_verdict_at_head`); an underivable
-build-evidence set refuses the same way, so no path records a completion nobody
-could check. ``--build-verdict-override`` is the operator's recorded way past
-that refusal. The tie binds the FIRST completion claim: a record that already
-holds ``done`` re-anchors without re-testing the verdict (see the sibling-key
-paragraph below), so an unchanged re-call on a step whose stored outcome is not
-``done`` is the case the check refuses before the idempotency comparison runs.
+A completion claim — ``done`` or ``skipped`` — on a phase-6 step in the
+build-evidence set is REFUSED unless the change-ledger's last ``kind=build`` row
+for the current tree carries ``status: success`` (see
+:func:`_build_verdict_at_head`); an underivable build-evidence set refuses the
+same way, so no path records a completion nobody could check.
+``--build-verdict-override`` is the operator's recorded way past that refusal, and
+it is admitted only beside the operator-answer provenance the merge-authorization
+grant requires. The tie binds the FIRST completion claim and is re-tested on a
+re-stamp: a record that already holds ``done`` re-anchors only when the ledger's
+newest row is green (see the exemption paragraph below).
 
 A ``done`` or ``skipped`` RESOLUTION is additionally refused with
 ``error: escalation_unanswered`` when the step carries a halt that raised an
@@ -138,28 +139,41 @@ they appear only from the second firing onward, so a step fired once writes the
 byte-identical historical record. An unchanged re-call still reports
 ``changed: false`` and appends nothing. See ``_extend_firing_history``.
 
-A ``done`` resolution on a build-gated phase-6 step is tied to the change-ledger's
-build verdict for the CURRENT tree. When the step is a member of the phase-6
-build-evidence set (the set :mod:`_manifest_validation` already declares, never a
-second copy here) and the outcome is ``done``, the handler reads the ledger's
-``kind=build`` rows through the shared :func:`_ledger_core.read_entries` reader and
-requires the LAST row stamped against the plan worktree's current currency hash
-(``worktree_sha.compute_worktree_sha``) to carry ``status: success``. The row is
-selected by the tree it observed, never by the plan that ran the build — one
-shared ledger, and a build row is evidence about a tree. An absent row, a row
-whose status cannot be read, a row for another tree and a non-success status are
-each refused fail-closed with their own error code, so an unknown verdict can
-never be read as a pass. ``--build-verdict-override REASON`` is the explicit
-operator override: it admits the write and is recorded on the step entry as the
-sibling key ``build_verdict_override`` (the refusal it waived, the tree it was
-waived for and the status it overrode). It is never the default, and a blank
-reason is refused. The tie binds every completion claim, including a re-fire: a
-re-fired step that ran a build leaves an observable row and is judged by it. One
-narrow exemption covers the item-5f ``head_at_completion`` re-anchor — the
-dispatcher committed that step's own auto-fixes, so the anchor moved to a commit
-no build could have observed — and it is scoped to that fact: an already-
-``done`` record is admitted over a ``build_verdict_other_head`` (no row for the
-current tree), never over a row that says the tree went red.
+A ``done`` or ``skipped`` resolution on a build-gated phase-6 step is tied to the
+change-ledger's build verdict for the CURRENT tree. When the step is a member of
+the phase-6 build-evidence set (the set :mod:`_manifest_validation` already
+declares, never a second copy here) and the outcome is in ``done``/``skipped``,
+the handler reads the ledger's ``kind=build`` rows through the STRICT reader
+:func:`_ledger_core.read_entries_strict` — not the tolerant one, whose prefix
+would retire a later red row — and requires the LAST row stamped against the plan
+worktree's current currency hash (``worktree_sha.compute_worktree_sha``) to carry
+``status: success``. The row is selected by the tree it observed, never by the
+plan that ran the build — one shared ledger, and a build row is evidence about a
+tree. Every unknown is refused fail-closed with its own error code, so an unknown
+verdict is never read as a pass: an unreadable ledger (``build_ledger_unreadable``),
+no row at all (``build_verdict_absent``), an unresolvable current tree
+(``build_worktree_sha_unresolvable``), no row for this tree
+(``build_verdict_other_head``), a newest row with no tree hash
+(``build_verdict_newest_row_unhashed``), a row for this tree with no readable
+status (``build_verdict_unreadable``) and a non-success status
+(``build_verdict_not_success``). ``--build-verdict-override REASON`` is the
+explicit operator override: it admits the write and is recorded on the step entry
+as the sibling key ``build_verdict_override`` (the refusal it waived, the tree it
+was waived for, the status it overrode, and the ``operator_answer`` /
+``override_label`` pair that proves the operator selected an option). A reason
+alone is refused (``build_verdict_override_provenance_required``) — free text is
+never a selection — and the pair is compared with the merge-authorization grant's
+own normalization (``operator_answer_incomplete`` /
+``operator_answer_not_the_override_option``). The tie binds every completion
+claim, including a re-fire: a re-fired step that ran a build leaves an observable
+row and is judged by it. One narrow exemption covers the item-5f
+``head_at_completion`` re-anchor — the dispatcher committed that step's own
+auto-fixes, so the anchor moved to a commit no build could have observed — and it
+is scoped to the newest row: an already-``done`` record is admitted over a
+``build_verdict_other_head`` only when that row carries ``status: success``, and a
+red or status-less newest row refuses with ``build_verdict_restamp_not_success`` /
+``build_verdict_restamp_unreadable``. The exemption is never "the record already
+says done".
 
 One further sibling key is written by a different verb. ``refire_waiver``
 (``{head, basis}``) is stamped onto an existing ``done`` record by
@@ -175,6 +189,11 @@ from pathlib import Path
 from typing import Any
 
 from _cmd_halt import RESOLUTION_OUTCOMES, read_halt_record, record_halt, unanswered_escalation
+
+# The operator-answer comparison is the merge-authorization grant's own, imported
+# rather than re-implemented: one normalization rule means a label/answer pair that
+# proves a selection there proves the same selection here.
+from _cmd_merge_authorization import _normalize_option
 from _ledger_core import KIND_BUILD, LedgerReadError, read_entries_strict
 from _status_core import require_status, write_status
 from _step_completion_marker import format_completion_marker
@@ -225,14 +244,22 @@ _HEAD_DEPENDENT_KEY = 'head_dependent'
 #: ``{head, basis}``. See :func:`write_refire_waiver`.
 REFIRE_WAIVER_KEY = 'refire_waiver'
 
-#: The phase whose build-gated steps tie a ``done`` resolution to the ledger's
+#: The phase whose build-gated steps tie a completion claim to the ledger's
 #: build verdict for the current tree.
 _BUILD_GATE_PHASE = '6-finalize'
 
+#: The outcomes that CLAIM the build-gated tree passed its gate. ``skipped`` is a
+#: completion claim too: the push freshness gate admits a record whatever its
+#: outcome and never reads a build verdict (``_push_gate.head_gate_refusal`` passes
+#: on an absent or matching head alone), so a ``skipped`` written over a red build
+#: would clear the gate exactly as a ``done`` would. ``loop_back`` and ``failed``
+#: record further trouble, not a completion, and stay ungated.
+_BUILD_GATED_OUTCOMES = ('done', 'skipped')
+
 #: The sibling key that records an operator's override of a refused build
-#: verdict, ``{reason, refused, worktree_sha, build_status}``. Written only when
-#: ``--build-verdict-override`` actually waived a refusal; a build-gated step
-#: recorded without one carries no such key.
+#: verdict, ``{reason, refused, worktree_sha, build_status, operator_answer,
+#: override_label}``. Written only when ``--build-verdict-override`` actually
+#: waived a refusal; a build-gated step recorded without one carries no such key.
 BUILD_VERDICT_OVERRIDE_KEY = 'build_verdict_override'
 
 
@@ -474,16 +501,26 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     * ``build_worktree_sha_unresolvable`` — the current tree hash could not be
       computed, so no row can be matched to it.
     * ``build_verdict_other_head`` — the ledger holds build rows, but none for
-      this tree.
+      this tree. The verdict carries the NEWEST row's own ``recorded_worktree_sha``,
+      ``build_status`` and ``log_file``, because that row is the one a re-stamp has
+      to consult before admitting the anchor move.
+    * ``build_verdict_newest_row_unhashed`` — no row matches this tree AND the
+      ledger's newest ``kind=build`` row carries no tree hash, so which tree it
+      observed is unknown and an earlier green row may not stand in for it.
     * ``build_verdict_unreadable`` — a row for this tree carries no readable
       ``status``.
     * ``build_verdict_not_success`` — a row for this tree carries a readable
       status that is not ``success`` (a red, timed-out, killed or undetermined
       build).
 
-    The caller adds two refusals of its own around this function: an
-    underivable build-gated step set (``build_gate_set_unreadable``) and a blank
-    ``--build-verdict-override`` (``invalid_build_verdict_override``).
+    The caller adds the refusals of its own around this function: an underivable
+    build-gated step set (``build_gate_set_unreadable``), a blank
+    ``--build-verdict-override`` (``invalid_build_verdict_override``), an override
+    with no operator-answer provenance (``build_verdict_override_provenance_required``
+    and the merge-authorization grant's own ``operator_answer_incomplete`` /
+    ``operator_answer_not_the_override_option``), and the re-stamp refusals
+    (``build_verdict_restamp_not_success`` /
+    ``build_verdict_restamp_unreadable``).
 
     Returns:
         A flat verdict dict: ``ok`` plus ``code``/``message`` on a refusal, and
@@ -541,22 +578,49 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
 
     matching = [row for row in rows if row.get('worktree_sha') == current_sha]
     if not matching:
-        # The routing seam's own aux rows carry no tree hash, so the diagnostic
-        # names the newest row that INTENDED to carry one where such a row exists.
-        newest = next((row for row in reversed(rows) if isinstance(row.get('worktree_sha'), str)), rows[-1])
+        # File order is write order, so the LAST row is the newest observation. It is
+        # taken as-is rather than skipping rows without a tree hash: an earlier green
+        # row may not stand in for a newer row whose tree is unknown, and the
+        # routing seam's aux rows (which carry no hash) are newer evidence even when
+        # they cannot be matched to a tree.
+        newest = rows[-1]
         newest_sha = newest.get('worktree_sha')
+        newest_sha = newest_sha if isinstance(newest_sha, str) and newest_sha else None
+        newest_status = newest.get('status')
+        newest_status = newest_status if isinstance(newest_status, str) and newest_status else None
+        newest_log = newest.get('log_file')
+        newest_log = newest_log if isinstance(newest_log, str) and newest_log else None
+        if newest_sha is None:
+            return {
+                **default,
+                'code': 'build_verdict_newest_row_unhashed',
+                'worktree_sha': current_sha,
+                'recorded_worktree_sha': None,
+                'build_status': newest_status,
+                'log_file': newest_log,
+                'message': (
+                    f"Step {step!r} is build-gated and the ledger's newest kind=build row carries "
+                    f'no tree hash, so which tree it observed is unknown — an earlier row cannot '
+                    f'stand in for it. Nothing was written. Re-record the build against the current '
+                    f"tree {current_sha!r}, or pass --build-verdict-override with the operator's "
+                    'stated reason and the operator-answer provenance it requires.'
+                ),
+            }
         return {
             **default,
             'code': 'build_verdict_other_head',
             'worktree_sha': current_sha,
-            'recorded_worktree_sha': newest_sha if isinstance(newest_sha, str) else None,
-            'build_status': newest.get('status') if isinstance(newest.get('status'), str) else None,
+            'recorded_worktree_sha': newest_sha,
+            'build_status': newest_status,
+            'log_file': newest_log,
             'message': (
-                f'Step {step!r} is build-gated and the newest kind=build row that names a tree was '
-                f'stamped against {newest_sha!r}, not the current tree {current_sha!r} — the '
-                'recorded build never observed the code being marked done. Nothing was written. '
-                'Build the current tree and record its row, or pass --build-verdict-override with '
-                "the operator's stated reason."
+                f'Step {step!r} is build-gated and the newest kind=build row was stamped against '
+                f'{newest_sha!r}, not the current tree {current_sha!r} — the recorded build never '
+                'observed the code being marked done'
+                + (f' (build log: {newest_log})' if newest_log else '')
+                + '. Nothing was written. Build the current tree and record its row, or pass '
+                "--build-verdict-override with the operator's stated reason and the "
+                'operator-answer provenance it requires.'
             ),
         }
 
@@ -601,6 +665,132 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         'recorded_worktree_sha': current_sha,
         'build_status': status,
         'log_file': log_file if isinstance(log_file, str) else None,
+    }
+
+
+def _recorded_override(
+    reason: Any,
+    refused: str,
+    worktree_sha: str | None,
+    build_status: str | None,
+    operator_answer: Any,
+    override_label: Any,
+) -> dict[str, Any]:
+    """The sibling record an admitted override persists on the step entry.
+
+    ``operator_answer`` / ``override_label`` are recorded beside the reason so the
+    waiver states WHICH option the operator selected, not only what the caller typed —
+    the same provenance the merge-authorization grant persists.
+    """
+    return {
+        'reason': str(reason).strip(),
+        'refused': refused,
+        'worktree_sha': worktree_sha,
+        'build_status': build_status,
+        'operator_answer': operator_answer,
+        'override_label': override_label,
+    }
+
+
+def _override_provenance_refusal(
+    plan_id: str, phase: str, step: str, operator_answer: Any, override_label: Any
+) -> dict[str, Any] | None:
+    """Refuse a ``--build-verdict-override`` that carries no operator-answer provenance.
+
+    The comparison is :func:`_cmd_merge_authorization._normalize_option`'s, imported
+    rather than copied: one normalization rule means the same label/answer pair proves
+    a selection for both overrides. Returns ``None`` when the provenance holds, so the
+    caller continues to the ordinary override path.
+    """
+    if operator_answer is None and override_label is None:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'build_verdict_override_provenance_required',
+            'phase': phase,
+            'step': step,
+            'message': (
+                '--build-verdict-override requires the operator-answer provenance the '
+                'merge-authorization override requires: pass --operator-answer with the option the '
+                'operator SELECTED and --override-label with the option label they were shown (the '
+                'two must name the same option). Free text is never a selection, so a reason alone '
+                'mints no override. Nothing was written.'
+            ),
+        }
+    if not operator_answer or not override_label:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'operator_answer_incomplete',
+            'phase': phase,
+            'step': step,
+            'message': (
+                '--operator-answer and --override-label are both required when either is supplied: '
+                'an answer with no option to compare it against proves nothing. Nothing was written.'
+            ),
+        }
+    normalized_answer = _normalize_option(str(operator_answer))
+    normalized_label = _normalize_option(str(override_label))
+    if not normalized_answer or not normalized_label or normalized_answer != normalized_label:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'operator_answer_not_the_override_option',
+            'phase': phase,
+            'step': step,
+            'operator_answer': operator_answer,
+            'override_label': override_label,
+            'message': (
+                f'The recorded answer ({operator_answer!r}) is not the override option '
+                f'({override_label!r}). An override exists only for an option the operator was '
+                'shown; free text — including text that normalises to nothing — is never a '
+                'selection. Nothing was written.'
+            ),
+        }
+    return None
+
+
+def _restamp_anchor_refusal(
+    plan_id: str,
+    phase: str,
+    step: str,
+    requested_outcome: str,
+    build_verdict: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Judge the item-5f re-anchor's newest-row condition; ``None`` admits the move.
+
+    The exemption admits an anchor move over a tree no build observed only when the
+    ledger's NEWEST row is green — the last observation the repository holds. A red or
+    status-less newest row refuses with a re-stamp code of its own, so "an older row
+    was green" can never stand in for an observation of the tree being staked.
+    """
+    newest_status = build_verdict.get('build_status')
+    if newest_status == 'success':
+        return None
+    code = 'build_verdict_restamp_not_success' if newest_status else 'build_verdict_restamp_unreadable'
+    recorded_sha = build_verdict.get('recorded_worktree_sha')
+    log_file = build_verdict.get('log_file')
+    detail = f'status {newest_status!r}' if newest_status else 'no readable status'
+    return {
+        'status': 'error',
+        'plan_id': plan_id,
+        'error': code,
+        'phase': phase,
+        'step': step,
+        'requested_outcome': requested_outcome,
+        'worktree_sha': build_verdict.get('worktree_sha'),
+        'recorded_worktree_sha': recorded_sha,
+        'build_status': newest_status,
+        'log_file': log_file,
+        'message': (
+            f"Step {step!r} is build-gated and already holds a 'done' record, but the ledger's "
+            f'newest kind=build row (stamped against {recorded_sha!r}, {detail}) is not a green '
+            'observation of a tree'
+            + (f' (build log: {log_file})' if log_file else '')
+            + '. The re-stamp anchor move is admitted only over a green newest row; nothing was '
+            'written. Re-run the build and record its row, or pass --build-verdict-override with '
+            "the operator's stated reason and the operator-answer provenance it requires."
+        ),
     }
 
 
@@ -1003,29 +1193,38 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             # under the record and break every later delta the record scopes.
             head_at_completion = resolved_head
 
-    # Build-verdict tie: a build-gated phase-6 step's ``done`` is a claim that the
-    # tree passed its build gate, so it is refused unless the change-ledger's LAST
-    # build row for the CURRENT tree says ``success``. The set is the manifest
-    # validation's own declaration, reused rather than restated. Every unknown —
-    # an unreadable ledger, no row, an unreadable row, a row for another tree, a
+    # Build-verdict tie: a completion claim (``done`` or ``skipped``) on a
+    # build-gated phase-6 step says the tree passed its build gate, so it is refused
+    # unless the change-ledger's LAST build row for the CURRENT tree says
+    # ``success``. The set is the manifest validation's own declaration, reused
+    # rather than restated. Every unknown — an unreadable ledger, no row, an
+    # unreadable row, a row for another tree, a row whose tree is unrecorded, a
     # non-success status, and an UNDERIVABLE gated set (which would let no step be
     # shown to be outside the gate) — is a refusal with its own code, never a pass.
+    # ``skipped`` is held to the same tie: the push freshness gate admits a record
+    # whatever its outcome and never reads a build verdict, so a skip written over a
+    # red build would clear the gate exactly as a ``done`` would.
+    #
     # ``--build-verdict-override`` is the operator's explicit override: it admits
     # the write and is recorded on the entry, so a waived refusal is visible on the
-    # record that claims completion.
+    # record that claims completion. It is admitted only with the same
+    # operator-answer provenance the merge-authorization grant requires — the option
+    # the operator SELECTED and the option label they were shown, matching after
+    # normalization — so a leaf's free text can never mint an override.
     #
     # ONE narrow exemption, and it is scoped to the fact that distinguishes it: a
     # re-stamp whose current tree has NO build row at all (``build_verdict_other_head``)
     # is the item-5f re-anchor — the step completed at a tree the gate vetted, the
     # dispatcher's instrumentation then committed that step's own auto-fixes, and no
-    # build ran against the commit it made, so no row can exist for it. A re-fired
-    # step that DID run a build leaves a row for the new tree, and then the ordinary
-    # last-row check applies: a red or unreadable row refuses it exactly as it would
-    # a first completion. The exemption is therefore "no build observed this tree",
+    # build ran against the commit it made, so no row can exist for it. The exemption
+    # is admitted only when the newest row is itself green: a red, status-less or
+    # hashless newest row refuses with its own code, because "an older green row
+    # exists" is not an observation of the tree being staked. The exemption is
+    # therefore "no build observed this tree AND the last observation was green",
     # never "the record already says done" — the broader reading let a re-fire record
-    # completion for an unbuilt tree.
+    # completion for a tree whose build went red.
     build_verdict_override: dict[str, Any] | None = None
-    if phase == _BUILD_GATE_PHASE and outcome == 'done':
+    if phase == _BUILD_GATE_PHASE and outcome in _BUILD_GATED_OUTCOMES:
         existing_phase_steps = ((status.get('metadata') or {}).get('phase_steps') or {}).get(phase)
         existing_record, _existing_key = (
             _locate_entry(existing_phase_steps, step) if isinstance(existing_phase_steps, dict) else (None, None)
@@ -1034,6 +1233,8 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
         anchor_move_admitted = False
         gated_steps, gate_set_warning = _build_gated_step_set()
         override_reason = getattr(args, 'build_verdict_override', None)
+        override_answer = getattr(args, 'operator_answer', None)
+        override_label = getattr(args, 'override_label', None)
         if override_reason is not None and not str(override_reason).strip():
             return {
                 'status': 'error',
@@ -1047,6 +1248,12 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     'build verdict, and an empty reason records no decision. Nothing was written.'
                 ),
             }
+        if override_reason is not None:
+            provenance_refusal = _override_provenance_refusal(
+                args.plan_id, phase, step, override_answer, override_label
+            )
+            if provenance_refusal is not None:
+                return provenance_refusal
         if gated_steps is None:
             # Fail CLOSED, unlike the roster and head-dependence derivations: their
             # absence only withholds an extra check, while this one's absence
@@ -1062,21 +1269,22 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     'message': (
                         f'{gate_set_warning}. Nothing was written: without the phase-6 '
                         'build-evidence step set no step can be shown to be outside the build '
-                        'gate, so a done resolution would claim a completion nobody could '
+                        'gate, so a completion claim would assert a verdict nobody could '
                         'check. Repair the manage-execution-manifest install, or pass '
-                        "--build-verdict-override with the operator's stated reason."
+                        "--build-verdict-override with the operator's stated reason and the "
+                        'operator-answer provenance it requires.'
                     ),
                 }
-            build_verdict_override = {
-                'reason': str(override_reason).strip(),
-                'refused': 'build_gate_set_unreadable',
-                'worktree_sha': None,
-                'build_status': None,
-            }
+            build_verdict_override = _recorded_override(
+                override_reason, 'build_gate_set_unreadable', None, None, override_answer, override_label
+            )
         elif step in gated_steps:
             build_verdict = _build_verdict_at_head(args.plan_id, step)
             if not build_verdict['ok']:
                 if is_restamp and override_reason is None and build_verdict['code'] == 'build_verdict_other_head':
+                    restamp_refusal = _restamp_anchor_refusal(args.plan_id, phase, step, outcome, build_verdict)
+                    if restamp_refusal is not None:
+                        return restamp_refusal
                     anchor_move_admitted = True
                 elif override_reason is None:
                     return {
@@ -1093,12 +1301,14 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                         'message': build_verdict['message'],
                     }
                 else:
-                    build_verdict_override = {
-                        'reason': str(override_reason).strip(),
-                        'refused': build_verdict['code'],
-                        'worktree_sha': build_verdict['worktree_sha'],
-                        'build_status': build_verdict['build_status'],
-                    }
+                    build_verdict_override = _recorded_override(
+                        override_reason,
+                        build_verdict['code'],
+                        build_verdict['worktree_sha'],
+                        build_verdict['build_status'],
+                        override_answer,
+                        override_label,
+                    )
         # A waiver the record already carries survives an anchor move that records
         # none of its own: the re-stamp admits no new decision, so it must not
         # silently drop the operator's.
