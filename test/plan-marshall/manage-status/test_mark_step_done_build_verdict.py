@@ -17,6 +17,7 @@ The ledger is pinned in memory and the current-tree hash is a fixed literal, so
 these tests exercise the verdict logic rather than the machine they run on.
 """
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -654,21 +655,32 @@ def test_the_override_waives_an_underivable_gate_set(plan_context, monkeypatch):
     }
 
 
-def test_the_documented_override_label_matches_the_accepted_population():
-    """The label the docs tell an operator to type is the one the code accepts.
+_OVERRIDE_ARGUMENT = re.compile(r'--(?:operator-answer|override-label)\s+"([^"]+)"')
 
-    The refusal payload names the population, so a drift in either direction costs a
-    written refusal rather than a wrong record — but it still costs a refused
-    completion at the gate, which is what this pin removes.
+
+def test_the_documented_override_label_matches_the_accepted_population():
+    """EVERY documented occurrence of the override option is the accepted label.
+
+    One substring is not enough: the example's two argument values are what a caller
+    copies, and the gate's own prose is what an operator reads. A drift costs a
+    refused completion at the gate, so each documented occurrence is compared with
+    `BUILD_OVERRIDE_LABELS` rather than merely being present.
     """
     repo_root = Path(__file__).parents[3]
     label = _mark_step.BUILD_OVERRIDE_LABELS[0]
-    for relative in (
-        'marketplace/bundles/plan-marshall/skills/manage-status/SKILL.md',
-        'marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/pre-push-quality-gate.md',
-    ):
-        text = (repo_root / relative).read_text(encoding='utf-8')
-        assert label in text, f'{relative} does not name the override label {label!r}'
+
+    skill = (repo_root / 'marketplace/bundles/plan-marshall/skills/manage-status/SKILL.md').read_text(encoding='utf-8')
+    block = skill.split('The override arguments:', 1)[1].split('```', 2)[1]
+    documented = _OVERRIDE_ARGUMENT.findall(block)
+    assert documented, 'the mark-step-done override example shows no provenance argument'
+    assert set(documented) == {label}, (
+        f'the override example documents {documented!r}, not the accepted label {label!r}'
+    )
+
+    gate = (
+        repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/pre-push-quality-gate.md'
+    ).read_text(encoding='utf-8')
+    assert label in gate, f'pre-push-quality-gate.md does not name the override label {label!r}'
 
 
 def test_a_loop_back_on_a_gated_step_is_not_gated_on_the_build_verdict(plan_context, monkeypatch):

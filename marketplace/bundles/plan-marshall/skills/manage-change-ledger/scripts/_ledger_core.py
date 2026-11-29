@@ -151,13 +151,14 @@ class LedgerReadError(OSError):
 def read_entries_strict(path: Path | None = None) -> list[dict[str, Any]]:
     """Read the change-ledger, RAISING when the file cannot be read whole.
 
-    Blank lines are skipped, but nothing else is: a line that is not valid JSON, an
-    ``OSError`` mid-read, and a byte that is not valid UTF-8 are each propagated as
-    :class:`LedgerReadError` instead of being answered as a shorter ledger or raising
-    a bare ``UnicodeDecodeError`` that no caller catches. A torn final line is the
-    case that matters: a partial append leaves the newest evidence unreadable, and
-    skipping it would let an older green row decide. An absent ledger is still
-    ``[]``: absence is an answer ("no rows"), while a failed read is not.
+    Blank lines are skipped, but nothing else is: a line that is not valid JSON,
+    a line that is valid JSON but not an OBJECT (a bare array or ``null`` is not a
+    row), an ``OSError`` mid-read, and a byte that is not valid UTF-8 are each
+    propagated as :class:`LedgerReadError` instead of being answered as a shorter
+    ledger or raising a bare ``UnicodeDecodeError`` that no caller catches. A torn
+    final line is the case that matters: a partial append leaves the newest evidence
+    unreadable, and skipping it would let an older green row decide. An absent ledger
+    is still ``[]``: absence is an answer ("no rows"), while a failed read is not.
     """
     return _read_entries_from(path, tolerant=False)
 
@@ -184,6 +185,11 @@ def _read_entries_from(path: Path | None, *, tolerant: bool) -> list[dict[str, A
                     ) from exc
                 if isinstance(parsed, dict):
                     entries.append(parsed)
+                elif not tolerant:
+                    raise LedgerReadError(
+                        f'change-ledger {ledger_path} line {line_number} is not a JSON object, '
+                        'so the ledger cannot be read whole'
+                    )
     except LedgerReadError:
         # The line-level refusal above is already the coded answer; re-wrapping it as
         # an I/O failure would bury the line number it names.
