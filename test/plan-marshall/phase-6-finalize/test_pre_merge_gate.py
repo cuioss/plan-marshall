@@ -976,6 +976,23 @@ def test_the_participation_verdict_names_the_unanswered_findings_of_another_pr(m
     assert 'aaa' in verdict['reason'] and 'PR 101' in verdict['reason']
 
 
+def test_an_optional_unproven_bot_is_not_named_as_a_cause():
+    """``unproven_bots`` spans required ∪ optional; only a required bot withholds the gate."""
+    checked = {
+        'participation_complete': False,
+        'required_bots': ['coderabbit'],
+        'unproven_bots': ['sourcery'],
+        'pending_bots': [],
+        'foreign_unanswered_finding_rows': [{'hash_id': 'aaa', 'pr_number': '101'}],
+    }
+
+    reason = gate._incomplete_reason(checked)
+
+    assert reason is not None
+    assert 'aaa' in reason
+    assert 'sourcery' not in reason
+
+
 def test_an_unanswered_foreign_refusal_names_the_scoped_respond_pass():
     """The remedy is the pass that can deliver the answer, never a demoted reviewer."""
     verdict = {

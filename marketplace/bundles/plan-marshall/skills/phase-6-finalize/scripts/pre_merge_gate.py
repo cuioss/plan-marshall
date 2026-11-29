@@ -1620,12 +1620,11 @@ def _incomplete_reason(checked: dict[str, Any]) -> str | None:
     if checked.get('participation_complete') is True:
         return None
     rows = [row for row in (checked.get('foreign_unanswered_finding_rows') or []) if row.get('hash_id')]
-    unproven = [str(bot) for bot in (checked.get('unproven_bots') or [])]
-    # ``pending_bots`` spans required ∪ optional; an optional bot's pending finding never
-    # contributes to the verdict, so naming it as a cause would point at a gate that is
-    # not there. Only the required population is named, and an empty required roster has
-    # no pending cause at all (its quorum is vacuously satisfied).
+    # ``unproven_bots`` spans required ∪ optional; only a REQUIRED bot withheld a review
+    # the barrier gates on, so an optional stale bot must never be reported as a cause.
     required = {str(bot) for bot in (checked.get('required_bots') or [])}
+    unproven = [str(bot) for bot in (checked.get('unproven_bots') or []) if str(bot) in required]
+    # ``pending_bots`` has the same span and the same rule.
     pending = [str(bot) for bot in (checked.get('pending_bots') or []) if str(bot) in required]
     parts: list[str] = []
     if unproven:
@@ -1730,6 +1729,7 @@ def _participation_verdict(
             'participation_complete': True,
             'unproven_bots': [],
             'bot_states': list(verdict.get('bot_states') or []),
+            'pending_bots': list(verdict.get('pending_bots') or []),
             'required_bots': list(verdict.get('required_bots') or []),
             'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
             'foreign_stored_finding_ids': list(verdict.get('foreign_stored_finding_ids') or []),
@@ -1763,6 +1763,7 @@ def _participation_verdict(
         'participation_complete': False,
         'unproven_bots': list(verdict.get('unproven_bots') or []),
         'bot_states': list(verdict.get('bot_states') or []),
+        'pending_bots': list(verdict.get('pending_bots') or []),
         'required_bots': list(verdict.get('required_bots') or []),
         'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
         'foreign_stored_finding_ids': list(verdict.get('foreign_stored_finding_ids') or []),
@@ -1803,7 +1804,11 @@ def _participation_refusal(plan_id: str, head: str | None, verdict: dict[str, An
     so a fault in that module can neither fail the module load nor break a refusal
     that never uses the labels.
     """
-    unproven = verdict['unproven_bots']
+    # ``unproven_bots`` spans required ∪ optional. Only a REQUIRED bot withholds a review
+    # the barrier gates on, so the remedy decisions and the message name the required
+    # subset — the full list stays in the payload for visibility.
+    required_set = {str(bot) for bot in (verdict.get('required_bots') or [])}
+    unproven = [str(bot) for bot in verdict['unproven_bots'] if str(bot) in required_set]
     detail = verdict.get('detail') or 'no reason was reported'
     authorizable = bool(verdict.get('authorizable'))
     if verdict.get('code') == 'participation_scope_ambiguous':
@@ -1866,8 +1871,10 @@ def _participation_refusal(plan_id: str, head: str | None, verdict: dict[str, An
         'authorizable': authorizable,
         'roster_read': verdict['roster_read'],
         'required_bots': verdict['required_bots'],
-        'unproven_bots': unproven,
+        'unproven_bots': list(verdict['unproven_bots']),
+        'required_unproven_bots': unproven,
         'bot_states': verdict['bot_states'],
+        'pending_bots': list(verdict.get('pending_bots') or []),
         'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
         'foreign_unanswered_finding_ids': list(verdict.get('foreign_unanswered_finding_ids') or []),
         'foreign_unanswered_finding_rows': list(verdict.get('foreign_unanswered_finding_rows') or []),
