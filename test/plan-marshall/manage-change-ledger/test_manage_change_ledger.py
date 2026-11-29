@@ -323,3 +323,93 @@ def test_worktree_sha_non_git_directory_errors(outside_repo_dir: Path) -> None:
     data = result.toon()
     assert data['status'] == 'error'
     assert data['error_code'] == 'head_unresolvable'
+
+
+# ---------------------------------------------------------------------------
+# The two readers over a ledger that is not valid UTF-8
+# ---------------------------------------------------------------------------
+
+
+def test_the_strict_reader_turns_a_non_utf8_byte_into_a_coded_refusal(tmp_path: Path) -> None:
+    """A byte that is not valid UTF-8 is a failed READ, not a bare decode crash."""
+    import _ledger_core
+    import pytest
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n\xff\xfe\n')
+
+    with pytest.raises(_ledger_core.LedgerReadError) as excinfo:
+        _ledger_core.read_entries_strict(ledger)
+
+    assert 'could not be read whole' in str(excinfo.value)
+
+
+def test_the_tolerant_reader_swallows_a_non_utf8_byte(tmp_path: Path) -> None:
+    """The tolerant form answers what it decoded and never raises.
+
+    A text-mode reader decodes a whole buffer before splitting lines, so a bad byte
+    in the file's first chunk loses that chunk's rows as well: the answer is empty
+    here. What the contract guarantees is that the failure is SWALLOWED — the strict
+    reader is the one that turns it into a coded refusal.
+    """
+    import _ledger_core
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n\xff\xfe\n')
+
+    entries = _ledger_core.read_entries(ledger)
+
+    assert entries == []
+
+
+def test_the_strict_reader_refuses_a_torn_final_line(tmp_path: Path) -> None:
+    """A partial append is unreadable newest evidence, not a line to skip."""
+    import _ledger_core
+    import pytest
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n{"kind": "build", "status": "er\n')
+
+    with pytest.raises(_ledger_core.LedgerReadError) as excinfo:
+        _ledger_core.read_entries_strict(ledger)
+
+    assert 'line 2' in str(excinfo.value)
+
+
+def test_the_tolerant_reader_skips_a_torn_final_line(tmp_path: Path) -> None:
+    """The tolerant form keeps the rows before the torn append (its documented contract)."""
+    import _ledger_core
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n{"kind": "build", "status": "er\n')
+
+    entries = _ledger_core.read_entries(ledger)
+
+    assert entries == [{'kind': 'build', 'status': 'success'}]
+
+
+def test_the_strict_reader_refuses_a_json_line_that_is_not_an_object(tmp_path: Path) -> None:
+    """A bare array or ``null`` is not a row, so a strict read cannot skip it."""
+    import _ledger_core
+    import pytest
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n[1, 2]\nnull\n')
+
+    with pytest.raises(_ledger_core.LedgerReadError) as excinfo:
+        _ledger_core.read_entries_strict(ledger)
+
+    assert 'line 2' in str(excinfo.value)
+    assert 'not a JSON object' in str(excinfo.value)
+
+
+def test_the_tolerant_reader_skips_a_json_line_that_is_not_an_object(tmp_path: Path) -> None:
+    """The tolerant form keeps the objects and drops the non-rows."""
+    import _ledger_core
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n[1, 2]\nnull\n{"kind": "job"}\n')
+
+    entries = _ledger_core.read_entries(ledger)
+
+    assert entries == [{'kind': 'build', 'status': 'success'}, {'kind': 'job'}]

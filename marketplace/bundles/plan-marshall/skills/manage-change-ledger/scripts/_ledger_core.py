@@ -128,10 +128,13 @@ def read_entries(path: Path | None = None) -> list[dict[str, Any]]:
     absent. This is the library reader the gates import directly rather than
     shelling out to the ``query`` verb.
 
-    **A read failure is swallowed here**, so a caller that must not accept a
-    truncated read as the whole ledger asks :func:`read_entries_strict` instead.
-    The tolerant form exists for callers (audits, remaps, inspections) whose
-    answer does not gate a verdict on the last line.
+    **A read failure is swallowed here** — an ``OSError`` mid-read, or a byte that
+    is not valid UTF-8 (the rows decoded before the failing chunk are answered; a
+    text-mode reader decodes a whole buffer before splitting it, so that chunk's
+    rows are lost too) — so a caller that must not accept a truncated read as the
+    whole ledger asks :func:`read_entries_strict` instead. The tolerant form exists
+    for callers (audits, remaps, inspections) whose answer does not gate a verdict
+    on the last line.
     """
     return _read_entries_from(path, tolerant=True)
 
@@ -148,11 +151,14 @@ class LedgerReadError(OSError):
 def read_entries_strict(path: Path | None = None) -> list[dict[str, Any]]:
     """Read the change-ledger, RAISING when the file cannot be read whole.
 
-    Same parse rules as :func:`read_entries` — blank and malformed lines are
-    skipped, so one corrupt append never hides the valid rows before it — but an
-    ``OSError`` mid-read is propagated as :class:`LedgerReadError` instead of
-    returning the prefix read so far. An absent ledger is still ``[]``: absence is
-    an answer ("no rows"), while a failed read is not.
+    Blank lines are skipped, but nothing else is: a line that is not valid JSON,
+    a line that is valid JSON but not an OBJECT (a bare array or ``null`` is not a
+    row), an ``OSError`` mid-read, and a byte that is not valid UTF-8 are each
+    propagated as :class:`LedgerReadError` instead of being answered as a shorter
+    ledger or raising a bare ``UnicodeDecodeError`` that no caller catches. A torn
+    final line is the case that matters: a partial append leaves the newest evidence
+    unreadable, and skipping it would let an older green row decide. An absent ledger
+    is still ``[]``: absence is an answer ("no rows"), while a failed read is not.
     """
     return _read_entries_from(path, tolerant=False)
 
@@ -164,17 +170,31 @@ def _read_entries_from(path: Path | None, *, tolerant: bool) -> list[dict[str, A
     entries: list[dict[str, Any]] = []
     try:
         with open(ledger_path, encoding='utf-8') as handle:
-            for line in handle:
+            for line_number, line in enumerate(handle, start=1):
                 stripped = line.strip()
                 if not stripped:
                     continue
                 try:
                     parsed = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as exc:
+                    if tolerant:
+                        continue
+                    raise LedgerReadError(
+                        f'change-ledger {ledger_path} line {line_number} is not valid JSON '
+                        f'({exc.msg}), so the ledger cannot be read whole'
+                    ) from exc
                 if isinstance(parsed, dict):
                     entries.append(parsed)
-    except OSError as exc:
+                elif not tolerant:
+                    raise LedgerReadError(
+                        f'change-ledger {ledger_path} line {line_number} is not a JSON object, '
+                        'so the ledger cannot be read whole'
+                    )
+    except LedgerReadError:
+        # The line-level refusal above is already the coded answer; re-wrapping it as
+        # an I/O failure would bury the line number it names.
+        raise
+    except (OSError, UnicodeDecodeError) as exc:
         if tolerant:
             return entries
         raise LedgerReadError(f'change-ledger {ledger_path} could not be read whole ({exc})') from exc

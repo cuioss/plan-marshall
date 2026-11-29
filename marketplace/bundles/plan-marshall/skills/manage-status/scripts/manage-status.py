@@ -558,18 +558,44 @@ def main() -> int:
         default=None,
         metavar='REASON',
         help=(
-            'Explicit operator override of a refused build verdict. A done resolution on a '
-            'build-gated phase-6 step is refused unless the change-ledger build row for the '
-            'current tree carries status: success (see _cmd_mark_step.py); an unreadable '
-            'ledger, an absent, unreadable or other-tree row, an underivable build-evidence '
-            'set and a non-success status are each refused with their own error code. This '
-            'flag admits the write and records the override on the step entry as '
-            'build_verdict_override {reason, refused, worktree_sha, build_status}. It is '
-            'recorded only when it actually waived a refusal — over a green verdict there is '
-            'nothing to override and nothing is recorded. The reason is required and must be '
-            'non-empty whenever the flag is '
-            "passed: an override is the operator's stated decision, never a default path "
-            'around the check.'
+            'Explicit operator override of a refused build verdict. A completion claim (done or '
+            'skipped) on a build-gated phase-6 step is refused unless the change-ledger build row '
+            'for the current tree carries status: success (see _cmd_mark_step.py); an unreadable '
+            'ledger, an absent row, an unreadable or hashless row, an other-tree row, an '
+            'underivable build-evidence set and a non-success status are each refused with their '
+            'own error code. This flag admits the write and records the override on the step entry '
+            'as build_verdict_override {reason, refused, worktree_sha, build_status, '
+            'operator_answer, override_label}. It is recorded only when it actually waived a '
+            'refusal — over a green verdict there is nothing to override and nothing is recorded. '
+            'The reason is required and must be non-empty, AND it is admitted only beside the same '
+            'operator-answer provenance the merge-authorization grant requires: pass '
+            '--operator-answer and --override-label together, naming the option the operator '
+            'selected (the two must match after normalization). Free text is never a selection, so '
+            'a reason alone is refused.'
+        ),
+    )
+    mark_step_parser.add_argument(
+        '--operator-answer',
+        default=None,
+        metavar='ANSWER',
+        help=(
+            'The option the operator SELECTED, verbatim, for an override that needs operator '
+            'provenance (--build-verdict-override). Required beside --override-label whenever '
+            'either is supplied; the two are compared after whitespace/case normalization, and '
+            'the answer must also BE one of the options the build gate offers '
+            '(BUILD_OVERRIDE_LABELS), so an identical free-text pair mints nothing. The same '
+            'pair, and the same comparison, that merge-authorization grant persists for '
+            'barrier-ask-override.'
+        ),
+    )
+    mark_step_parser.add_argument(
+        '--override-label',
+        default=None,
+        metavar='LABEL',
+        help=(
+            'The override option label the operator was shown, for --build-verdict-override. '
+            'Required beside --operator-answer whenever either is supplied; the recorded answer '
+            'must BE this label after normalization.'
         ),
     )
     mark_step_parser.set_defaults(func=cmd_mark_step_done)
