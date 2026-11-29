@@ -897,17 +897,13 @@ def test_skill_md_consumes_the_derived_fact_and_drops_the_literal():
 
 def test_standards_enumerates_all_subtype_tags():
     content = _STANDARDS_PATH.read_text(encoding='utf-8')
-    expected_subtypes = (
-        'ci_build_failure',
-        'ci_policy_failure',
-        'ci_sonar_gate',
-        'ci_timeout',
-        'ci_cancelled',
-        'ci_action_required',
-        'ci_stale',
-        'ci_no_checks',
+    # Derived from the executor's own constants, never a second hand-kept list:
+    # a subtype added there is checked here without an edit to this test.
+    declared = sorted(
+        value for name, value in vars(_mod).items() if name.startswith('_SUBTYPE_') and isinstance(value, str)
     )
-    for subtype in expected_subtypes:
+    assert declared, 'the executor must declare at least one subtype tag constant'
+    for subtype in declared:
         assert subtype in content, f'Standards file must enumerate subtype tag {subtype}'
     assert 'ci-verify' in content, 'Standards file must name the single producer value'
 
@@ -1125,3 +1121,667 @@ def test_refused_real_mark_leaves_the_stored_record_untouched(tmp_path):
     assert result['step_mark_error'] == 'conflict'
     assert 'already marked as' in result['step_mark_message']
     assert json.dumps(_stored_ci_verify_entry(plan_id), sort_keys=True) == stored_before
+
+
+# ---------------------------------------------------------------------------
+# Population and merge-state rules (D1) and the completion trail (D2).
+#
+# Every other test in this module predates the gate reads, so a module-level
+# autouse fixture neutralises them with clean answers. A test that needs a
+# specific roster, merge state or decision log injects its own runner.
+# ---------------------------------------------------------------------------
+
+
+class _StubRoster:
+    """Return a canned ``review_completeness roster`` payload; record calls."""
+
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+        self.calls: list[tuple] = []
+
+    def __call__(self, plan_id: str, worktree_path: str) -> dict:
+        self.calls.append((plan_id, worktree_path))
+        return self.payload
+
+
+class _StubPrView:
+    """Return a canned ``ci pr view`` payload; record calls."""
+
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+        self.calls: list[tuple] = []
+
+    def __call__(self, plan_id: str, pr_number: int, worktree_path: str) -> dict:
+        self.calls.append((plan_id, pr_number, worktree_path))
+        return self.payload
+
+
+class _StubDecision:
+    """Record every decision-log call; return a success envelope."""
+
+    def __init__(self, result: dict | None = None) -> None:
+        self.result = result if result is not None else {'status': 'success'}
+        self.calls: list[dict] = []
+
+    def __call__(self, **kwargs) -> dict:
+        self.calls.append(kwargs)
+        return self.result
+
+
+class _FailingFindings:
+    """A findings writer that refuses every write."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def __call__(self, **kwargs) -> dict:
+        self.calls.append(kwargs)
+        return {'status': 'error', 'error': 'finding store unavailable'}
+
+
+def _roster_payload(required: tuple[str, ...] | str = (), optional: tuple[str, ...] | str = ()) -> dict:
+    def _kinds(value) -> list[str]:
+        return value.split(',') if isinstance(value, str) else list(value)
+
+    return {
+        'status': 'success',
+        'roster_read': True,
+        'required_bots': _kinds(required),
+        'optional_bots': _kinds(optional),
+    }
+
+
+def _pr_view_payload(merge_state: str = 'clean') -> dict:
+    return {'status': 'success', 'operation': 'pr_view', 'pr_number': _PR, 'merge_state': merge_state}
+
+
+def _bot_context_envelope() -> dict:
+    """A check population made only of review-bot status contexts."""
+    return {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 2,
+        'checks': [
+            {
+                'name': 'CodeRabbit',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': 'https://github.com/o/r/checks/1',
+                'workflow': '-',
+            },
+            {
+                'name': 'Sourcery',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': 'https://sourcery.example/review',
+                'workflow': '-',
+            },
+        ],
+    }
+
+
+def _gate_envelope_with_bots() -> dict:
+    """The green workflow check beside the two bot status contexts."""
+    envelope = _green_envelope()
+    envelope['check_count'] = 3
+    envelope['checks'] = list(envelope['checks']) + list(_bot_context_envelope()['checks'])
+    return envelope
+
+
+def _status_context_envelope() -> dict:
+    """One non-bot status context that belongs to no workflow run."""
+    return {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'some-external-check',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': 'https://checks.example/1',
+                'workflow': '-',
+            }
+        ],
+    }
+
+
+def _run_with_gate(
+    tmp_path,
+    envelope: dict,
+    *,
+    roster_runner=None,
+    merge_state: str = 'clean',
+    pr_view_runner=None,
+    final_status: str = 'success',
+    failing_checks: list[dict] | None = None,
+    provider: str = 'github',
+    findings_runner=None,
+    decision_log_runner=None,
+):
+    """Drive ``verify`` with the gate seams stubbed; return its seam recorders."""
+    findings = findings_runner if findings_runner is not None else _StubFindings()
+    mark_done = _StubMarkDone()
+    decision = decision_log_runner if decision_log_runner is not None else _StubDecision()
+    result = verify(
+        plan_id='ci-verify-gate',
+        pr_number=_PR,
+        worktree_path=str(tmp_path),
+        provider=provider,
+        final_status=final_status,
+        wait_outcome='completed',
+        head_sha=_HEAD_SHA,
+        failing_checks=failing_checks,
+        ci_status_runner=_StubCiStatus(envelope),
+        persist_runner=_StubPersist(),
+        findings_runner=findings,
+        mark_done_runner=mark_done,
+        git_head_resolver=_StubGitHead('deadbeef'),
+        roster_runner=roster_runner or _StubRoster(_roster_payload('coderabbit', 'sourcery')),
+        pr_view_runner=pr_view_runner or _StubPrView(_pr_view_payload(merge_state)),
+        decision_log_runner=decision,
+    )
+    return result, findings, mark_done, decision
+
+
+@pytest.fixture(autouse=True)
+def _neutralize_gate_reads(monkeypatch):
+    """Give every test clean gate reads unless it injects its own runner."""
+    monkeypatch.setattr(_mod, '_run_review_roster', _StubRoster(_roster_payload()), raising=False)
+    monkeypatch.setattr(_mod, '_run_ci_pr_view', _StubPrView(_pr_view_payload('clean')), raising=False)
+    monkeypatch.setattr(_mod, '_run_log_decision', _StubDecision(), raising=False)
+
+
+def test_a_dirty_merge_state_is_never_green(tmp_path):
+    """A DIRTY PR blocks green even when every check passed."""
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), merge_state='dirty')
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_merge_state_dirty'
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_head_with_no_workflow_run_is_never_green(tmp_path):
+    """A status context is not a workflow run: green needs a workflow check."""
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _status_context_envelope())
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_no_workflow_run'
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_review_bot_contexts_alone_are_never_green(tmp_path):
+    """The incident shape: only review-bot statuses exist, so the population is empty."""
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _bot_context_envelope())
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_no_workflow_run'
+    assert result['evaluated_population_count'] == 0
+    assert result['evaluated_population'] == []
+    assert result['review_bot_population'] == ['CodeRabbit', 'Sourcery']
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_real_workflow_check_beside_bot_contexts_is_green_and_omits_the_bots(tmp_path):
+    """A genuine workflow check beside bot contexts is green over the CI population."""
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _gate_envelope_with_bots())
+
+    assert result['outcome'] == 'green'
+    assert result['step_marked_done'] is True
+    assert len(mark_done.calls) == 1
+    assert len(findings.calls) == 0
+    assert result['evaluated_population'] == ['verify']
+    assert result['evaluated_population_count'] == 1
+    assert result['review_bot_population'] == ['CodeRabbit', 'Sourcery']
+
+
+def test_an_unreadable_roster_refuses(tmp_path):
+    """An unreadable roster refuses; it never degrades to an empty roster."""
+    unreadable = _StubRoster(
+        {'status': 'error', 'error': 'roster_unreadable', 'roster_read': False, 'reason': 'step params unreadable'}
+    )
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), roster_runner=unreadable)
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_roster_unreadable'
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+@pytest.mark.parametrize(
+    'pr_view',
+    [
+        {'status': 'error', 'error': 'pr read failed'},
+        {'status': 'success', 'merge_state': 'unknown'},
+        {'status': 'success', 'merge_state': ''},
+        {'status': 'success', 'merge_state': 'checking'},
+        {'status': 'success', 'merge_state': 'unchecked'},
+    ],
+)
+def test_an_unreadable_merge_state_refuses(tmp_path, pr_view):
+    """A failed or not-yet-computed merge-state read refuses exactly as a dirty one does."""
+    result, findings, mark_done, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), pr_view_runner=_StubPrView(pr_view)
+    )
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_merge_state_unreadable'
+    assert result['step_marked_done'] is False
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_red_run_publishes_the_population_it_evaluated(tmp_path):
+    """The evaluated population rides every verdict, not only the green one."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'failure',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'FAILURE',
+                'result': 'fail',
+                'url': _RUN_URL,
+                'workflow': 'verify / verify',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(tmp_path, envelope, final_status='failure')
+
+    assert result['outcome'] == 'needs_triage'
+    assert result['evaluated_population'] == ['verify']
+    assert result['evaluated_population_count'] == 1
+    assert 'refusal_code' not in result
+    assert len(mark_done.calls) == 0
+
+
+def test_the_completion_records_the_evaluated_population_in_the_decision_log(tmp_path):
+    """A completion leaves a decision entry naming what it evaluated."""
+    _result, _findings, _mark, decision = _run_with_gate(tmp_path, _gate_envelope_with_bots())
+
+    assert len(decision.calls) == 1
+    message = decision.calls[0]['message']
+    assert 'evaluated 1 check(s)' in message
+    assert 'verify' in message
+    assert 'review bots set aside: CodeRabbit, Sourcery' in message
+
+
+def test_a_plan_without_the_automatic_review_step_is_green(tmp_path):
+    """An absent automatic-review step is an ANSWERED empty roster, not a refusal."""
+    absent = _StubRoster(
+        {
+            'status': 'error',
+            'error': 'roster_unreadable',
+            'error_code': 'step_not_found',
+            'roster_read': False,
+            'reason': (
+                'the configured review-bot roster could not be read from the '
+                'plan-marshall:automatic-review step params (step_not_found)'
+            ),
+        }
+    )
+
+    result, _findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), roster_runner=absent)
+
+    assert result['outcome'] == 'green'
+    assert result['step_marked_done'] is True
+    assert len(mark_done.calls) == 1
+    assert 'refusal_code' not in result
+
+
+def test_a_parse_failure_mentioning_the_absent_marker_still_refuses(tmp_path):
+    """The absent-step answer is the manifest's CODE, never a word in the reason."""
+    malformed = _StubRoster(
+        {
+            'status': 'error',
+            'error': 'roster_unreadable',
+            'error_code': '',
+            'roster_read': False,
+            'reason': (
+                'the plan-marshall:automatic-review roster could not be parsed: '
+                "MalformedBotFlag: received the token 'copilot:step_not_found', which is not a pair"
+            ),
+        }
+    )
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), roster_runner=malformed)
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_roster_unreadable'
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_failing_row_beside_a_success_verdict_routes_to_triage(tmp_path):
+    """The population is re-read: a failing row cannot be marked green."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'FAILURE',
+                'result': 'fail',
+                'url': _RUN_URL,
+                'workflow': 'verify / verify',
+            }
+        ],
+    }
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, envelope)
+
+    assert result['outcome'] == 'needs_triage'
+    assert result['findings_filed'] == 1
+    assert result['producers'] == ['ci-verify']
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_pending_row_beside_a_success_verdict_is_never_green(tmp_path):
+    """A not-yet-terminal row is a refusal, not a pass."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'IN_PROGRESS',
+                'result': 'pending',
+                'url': _RUN_URL,
+                'workflow': 'verify / verify',
+            }
+        ],
+    }
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, envelope)
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_checks_not_passing'
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_refused_finding_write_is_not_counted(tmp_path):
+    """The refusal never claims a finding it did not write."""
+    result, _findings, _mark, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), merge_state='dirty', findings_runner=_FailingFindings()
+    )
+
+    assert result['findings_filed'] == 0
+    assert result['finding_write_error'] == 'finding store unavailable'
+
+
+def test_a_refused_finding_write_on_the_triage_path_is_not_counted(tmp_path):
+    """The fresh-failure loop counts a finding only when the write landed."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'failure',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'FAILURE',
+                'result': 'fail',
+                'url': _RUN_URL,
+                'workflow': 'verify / verify',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(
+        tmp_path, envelope, final_status='failure', findings_runner=_FailingFindings()
+    )
+
+    assert result['outcome'] == 'needs_triage'
+    assert result['findings_filed'] == 0
+    assert result['producers'] == []
+    assert result['finding_write_error'] == 'finding store unavailable'
+    assert len(mark_done.calls) == 0
+
+
+def test_a_refused_decision_write_is_reported(tmp_path):
+    """A verdict whose decision-log write failed says so beside the verdict."""
+    failing_decision = _StubDecision({'status': 'error', 'error': 'log unavailable'})
+
+    result, _findings, mark_done, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), decision_log_runner=failing_decision
+    )
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
+    assert result['decision_log_error'] == 'log unavailable'
+
+
+def test_the_published_population_includes_a_threaded_row_the_snapshot_omits(tmp_path):
+    """The population names the evidence the verdict was decided over."""
+    threaded = [
+        {
+            'name': 'lint',
+            'conclusion': 'failure',
+            'workflow_name': 'lint',
+            'job_name': 'lint',
+            'run_url': _RUN_URL,
+        }
+    ]
+
+    result, _findings, _mark, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), final_status='failure', failing_checks=threaded
+    )
+
+    assert result['evaluated_population'] == ['verify', 'lint']
+    assert result['evaluated_population_count'] == 2
+
+
+def test_a_threaded_review_bot_failure_is_not_a_ci_failure(tmp_path):
+    """A bot status threaded as a failing check is set aside, not triaged."""
+    threaded = [
+        {
+            'name': 'CodeRabbit',
+            'conclusion': 'failure',
+            'workflow_name': '-',
+            'job_name': 'CodeRabbit',
+            'run_url': 'https://github.com/o/r/checks/1',
+        }
+    ]
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), failing_checks=threaded)
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
+    assert len(findings.calls) == 0
+
+
+def test_a_workflow_row_named_after_a_bot_is_still_ci(tmp_path):
+    """A CI job named after a vendor carries a workflow marker and is never set aside."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'sourcery-validate',
+                'status': 'SUCCESS',
+                'result': 'pass',
+                'url': _RUN_URL,
+                'workflow': 'sourcery-validate',
+            }
+        ],
+    }
+
+    result, _findings, _mark, _decision = _run_with_gate(tmp_path, envelope)
+
+    assert result['outcome'] == 'green'
+    assert result['evaluated_population'] == ['sourcery-validate']
+    assert result['review_bot_population'] == []
+
+
+def test_a_gitlab_workflow_row_and_merge_state_are_understood(tmp_path):
+    """GitLab reports a completed job as state=completed with the outcome in result."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'completed',
+                'result': 'success',
+                'url': 'https://gitlab.example/o/r/-/jobs/42',
+                'stage': 'test',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(
+        tmp_path, envelope, provider='gitlab', merge_state='can_be_merged'
+    )
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
+
+
+def test_a_completed_gitlab_job_that_failed_is_triaged(tmp_path):
+    """A finished GitLab job is read from its result, never its completed state."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'failure',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'completed',
+                'result': 'failure',
+                'url': 'https://gitlab.example/o/r/-/jobs/42',
+                'stage': 'test',
+            }
+        ],
+    }
+
+    result, findings, mark_done, _decision = _run_with_gate(
+        tmp_path, envelope, provider='gitlab', merge_state='can_be_merged', final_status='failure'
+    )
+
+    assert result['outcome'] == 'needs_triage'
+    assert result['findings_filed'] == 1
+    assert '[ci_build_failure]' in findings.calls[0]['title']
+    assert len(mark_done.calls) == 0
+
+
+def test_a_gitlab_conflict_is_never_green(tmp_path):
+    """GitLab spells a conflict cannot_be_merged; it refuses like GitHub's dirty."""
+    result, findings, mark_done, _decision = _run_with_gate(
+        tmp_path, _green_envelope(), provider='gitlab', merge_state='cannot_be_merged'
+    )
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_merge_state_dirty'
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_a_gitlab_job_link_alone_marks_a_workflow_row(tmp_path):
+    """A stage-less GitLab row is still a workflow row through its job link."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'completed',
+                'result': 'success',
+                'url': 'https://gitlab.example/o/r/-/jobs/42',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(
+        tmp_path, envelope, provider='gitlab', merge_state='can_be_merged'
+    )
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
+
+
+def test_an_unreadable_check_population_refuses(tmp_path):
+    """A failed checks read is its own refusal, not 'no workflow run'."""
+    ci = _StubCiStatus({'status': 'error', 'error': 'subprocess failed: boom'})
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, ci.envelope)
+
+    assert result['outcome'] != 'green'
+    assert result['refusal_code'] == 'ci_checks_unreadable'
+    assert len(mark_done.calls) == 0
+    assert len(findings.calls) == 1
+
+
+def test_the_refusal_path_also_records_the_population(tmp_path):
+    """A refusal names the population it evaluated in the decision log too."""
+    _result, _findings, _mark, decision = _run_with_gate(tmp_path, _green_envelope(), merge_state='dirty')
+
+    assert len(decision.calls) == 1
+    assert 'evaluated 1 check(s)' in decision.calls[0]['message']
+    assert 'outcome=ci_merge_state_dirty' in decision.calls[0]['message']
+
+
+def test_a_comma_separated_roster_value_is_folded():
+    """The roster read's payload may carry a comma string; kinds fold either way."""
+    folded = _mod._configured_bot_tokens({'required_bots': 'coderabbit,sourcery', 'optional_bots': ''})
+
+    assert folded == frozenset({'coderabbit', 'sourcery'})
+
+
+def test_a_skipped_bucket_row_with_no_state_is_passing(tmp_path):
+    """A skipped reusable workflow reports no state and a ``skipping`` bucket."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'optional / gate',
+                'status': '',
+                'result': 'skipping',
+                'url': _RUN_URL,
+                'workflow': 'Optional Gate',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(tmp_path, envelope)
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
+
+
+def test_the_jobs_file_keeps_the_full_check_snapshot(tmp_path):
+    """The persisted jobs file keeps the bot rows the verdict set aside."""
+    _run_with_gate(tmp_path, _gate_envelope_with_bots())
+
+    jobs_files = list((tmp_path / '.plan' / 'temp').glob('*-ci-jobs-*.json'))
+    assert len(jobs_files) == 1
+    rows = json.loads(jobs_files[0].read_text(encoding='utf-8'))
+    assert [row['name'] for row in rows] == ['verify', 'CodeRabbit', 'Sourcery']

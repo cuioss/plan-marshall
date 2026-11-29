@@ -73,10 +73,13 @@ The executor's steps:
    `.plan/temp/{plan_id}-ci-jobs-{run_id}.json`; an empty array writes
    `[]` (a deliberate `jobs_source: empty` manifest).
 3. **Persist artifacts** behind the required-field guard (below).
-4. **Green early return** (`final_status == success` AND no failing
-   checks): mark the step `done` with `--head-at-completion`, ZERO
-   dispatch, and return `outcome: green` — or `outcome: green_unrecorded`
-   when that mark was refused (see "Return shape" below).
+4. **Truthful-green gate**, then **green early return** (`final_status == success`
+   AND no failing checks): the gate below must admit the population — a readable
+   check population, a readable roster (or an answered empty one), a readable
+   non-conflicting merge state, and at least one workflow-run check. Once it
+   does, mark the step `done` with `--head-at-completion`, ZERO dispatch, and
+   return `outcome: green` — or `outcome: green_unrecorded` when that mark was
+   refused (see "Return shape" below).
 5. **Red CI**: file exactly one taxonomy finding per failing check (plus
    the `ci_no_checks` finding on `final_status == none`) and return
    `outcome: needs_triage` carrying the single producer value
@@ -97,6 +100,10 @@ status: success | error
 plan_id: <str>
 final_status: success | failure | none | timeout
 outcome: green | green_unrecorded | needs_triage
+refusal_code: <str>               # present only on a truthful-green refusal
+refusal_reason: <str>             # present only on a truthful-green refusal
+finding_write_error: <str>        # present only when a refusal finding was refused
+decision_log_error: <str>         # present only when the decision write was refused
 run_id: <str>
 head_sha: <str>
 persisted: true | false
@@ -106,6 +113,9 @@ producers: [ci-verify]           # present only when outcome == needs_triage
 step_marked_done: true | false    # true only when the mark returned success
 step_mark_error: <str>            # present only when outcome == green_unrecorded
 step_mark_message: <str>          # present only when outcome == green_unrecorded
+evaluated_population[N]: <str>    # the CI rows the verdict was decided over
+evaluated_population_count: <int>
+review_bot_population[N]: <str>   # the review-bot rows set aside
 ```
 
 `green_unrecorded` is a green CI verdict whose `mark-step-done` write was
@@ -199,6 +209,66 @@ python3 .plan/execute-script.py plan-marshall:phase-6-finalize:ci_complete_preco
   --pr-number {pr_number} --mode consume-failures
 ```
 
+## Truthful-green gate
+
+A green verdict is a statement about the CI population the executor evaluated,
+and the gate makes that population explicit before the green early return:
+
+- **The population excludes the configured review bots.** The
+  ``required_bots`` / ``optional_bots`` of the ``automatic-review`` step are
+  read through the fail-closed ``review_completeness roster`` read — the
+  marketplace's one roster source, never re-derived here — and every check row
+  whose name carries a configured bot kind is set aside. A review bot's commit
+  status is the review gate's concern; counting it as CI is what turned the
+  incident's green into a count of review-bot contexts. A row carrying a
+  workflow marker is never set aside: a CI job may legitimately be named after
+  a vendor. A plan that does not carry the ``automatic-review`` step at all
+  (``lane: off``, or a posture that drops it) answers ``step_not_found``, which
+  is an ANSWERED empty roster — nobody is configured, so nothing refuses.
+- **The PR merge state is read through `ci pr view`.** Its ``merge_state`` field
+  carries GitHub's ``mergeStateStatus`` and GitLab's ``merge_status``, and both
+  providers' shapes are handled: ``dirty`` / ``cannot_be_merged`` /
+  ``cannot_be_merged_recheck`` refuse as conflicts, while ``unknown`` /
+  ``checking`` / ``unchecked`` / empty refuse as unreadable.
+- **A workflow run must exist for the head.** At least one evaluated check must
+  belong to a CI workflow run — GitHub's workflow name or an
+  ``/actions/runs/{id}`` link, GitLab's ``stage`` or a ``/-/jobs/{id}`` link. A
+  population of commit-status contexts has no workflow marker, so a green over
+  it is never reported. A repository whose CI publishes ONLY third-party status
+  contexts is refused for the same reason: the gate fails closed rather than
+  reading an unmarked population as green.
+- **The population is re-read before green.** The run-level verdict is threaded
+  from a precondition that may have observed an older snapshot, so the evaluated
+  population is re-read: a definitive failure rides the ordinary triage path and
+  files its findings, and a check that has not reached a passing conclusion
+  (still running, or carrying no conclusion at all) refuses as
+  ``ci_checks_not_passing``. An unrecognised non-empty conclusion counts as a
+  failure, so it reaches triage as a build failure rather than a refusal. A
+  green is a claim that the population PASSED, never merely that a precondition
+  once said so. Provider shapes are normalised first: GitLab reports a
+  ``completed`` / ``in_progress`` pipeline state with the outcome in ``result``,
+  so a finished GitLab job is read from its ``result``, not its state.
+- **A failed check-population read refuses with its own code**
+  (``ci_checks_unreadable``), never as "no workflow run".
+- **The evaluated population is published beside the verdict.**
+  ``evaluated_population`` (names) and ``evaluated_population_count`` ride every
+  result, with ``review_bot_population`` naming the rows set aside; a threaded
+  failing check the fresh snapshot omits is added, so the published population
+  names every row the verdict was decided over. One decision-log entry names the
+  same population. The persisted jobs file keeps the FULL check snapshot, so the
+  set-aside rows remain audit evidence.
+- **A refused write is never reported as landed.** The refusal's finding count
+  comes from the writer's own result (and ``finding_write_error`` names a
+  refused write), and a refused decision-log write rides ``decision_log_error``
+  on every verdict branch.
+- **A refusal is triaged exactly as a red check is.** It returns
+  ``outcome: needs_triage`` with its own ``refusal_code`` and one taxonomy
+  finding, so it reaches the same ``verification-feedback`` path.
+
+The gate is evaluated only where the run would otherwise go green. A red CI
+does not pay for a gate read, and an unreadable roster degrades to "no bot
+excluded" on that path rather than removing a finding from a genuine failure.
+
 ## Failure-mode taxonomy
 
 This table is the executor's deterministic classification contract. The
@@ -217,6 +287,12 @@ this order per failing check.
 | h | Timeout (`conclusion=timed_out`, OR a run still not terminal) | per-check conclusion / `wait_outcome=deadline_exceeded` with no definitively failed check | `ci-verify` | `ci_timeout` | retry / accept (flaky infra) |
 | i | No checks reported (`final_status=none`) | zero checks across PR | `ci-verify` | `ci_no_checks` | confirm CI is configured; accept if intentional |
 | j | CI never ran vs CI ran red | distinguished by (i) vs (b..h) | n/a — handled by row choice | n/a | covered by the per-row subtype tag |
+| k | PR merge state is a conflict | `ci pr view` → `merge_state` ∈ {`dirty`, `cannot_be_merged`, `cannot_be_merged_recheck`} | `ci-verify` | `ci_merge_state_dirty` | resolve the conflict with the base and push |
+| l | No workflow-run check in the population | no evaluated check carries a workflow marker (GitHub workflow name / `/actions/runs/{id}`; GitLab `stage` / `/-/jobs/{id}`) | `ci-verify` | `ci_no_workflow_run` | trigger the workflow; confirm CI is configured for the head |
+| m | Review-bot roster unreadable | `review_completeness roster` read failed for a reason other than an absent `automatic-review` step | `ci-verify` | `ci_roster_unreadable` | fix the `automatic-review` step-params read |
+| n | PR merge state unreadable | `ci pr view` failed, or reported `unknown` / `checking` / `unchecked` / empty | `ci-verify` | `ci_merge_state_unreadable` | re-read the PR; an unreadable state is never a pass |
+| o | Check population unreadable | `ci checks status` failed while the run-level verdict said success | `ci-verify` | `ci_checks_unreadable` | re-read the checks; an unread population is never a pass |
+| p | A check has not reached a passing conclusion | an evaluated row is still running, or carries no conclusion at all | `ci-verify` | `ci_checks_not_passing` | wait for the run to settle and re-fire; a non-terminal row is never a pass |
 
 ### Notes on the taxonomy
 

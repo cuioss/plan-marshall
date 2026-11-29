@@ -2116,6 +2116,11 @@ def read_roster(plan_id: str, *, runner=None) -> dict:
         return {
             'status': 'error',
             'error': 'roster_unreadable',
+            # The manifest's own error code, carried STRUCTURED. A caller that
+            # must distinguish "this plan has no such step" from "the read
+            # failed" cannot do it from the human-readable reason: a parse error
+            # quotes the rejected token, which could itself contain that word.
+            'error_code': str(result.get('error') or ''),
             'roster_read': False,
             'reason': (
                 'the configured review-bot roster could not be read from the '
@@ -2157,6 +2162,10 @@ def _emit_roster_toon(payload: dict) -> None:
     emitted: dict[str, object] = {'status': payload.get('status', 'success')}
     if emitted['status'] == 'error':
         emitted['error'] = payload.get('error', 'roster_unreadable')
+        # Forwarded verbatim (empty when the manifest answered no code): the
+        # caller's only structural discriminator between an absent step and a
+        # failed read.
+        emitted['error_code'] = payload.get('error_code', '')
         emitted['roster_read'] = bool(payload.get('roster_read', False))
         emitted['reason'] = payload.get('reason', '')
         print(serialize_toon(emitted))

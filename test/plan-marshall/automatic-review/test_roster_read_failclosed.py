@@ -104,6 +104,27 @@ class TestTheReadDistinguishesUnreadableFromEmpty:
         assert payload['error'] == 'roster_unreadable'
         assert 'required_bots' not in payload
 
+    def test_the_manifest_error_code_is_carried_structured(self):
+        """A caller distinguishing an absent step from a failed read gets the CODE itself.
+
+        ``step_not_found`` is the composer's answer for a plan that dropped the
+        step; a parse failure's reason quotes the rejected token, so the code —
+        not the free text — is the only safe discriminator.
+        """
+        payload = rc.read_roster(
+            'any-plan',
+            runner=lambda _plan: {'status': 'error', 'error': 'step_not_found', 'message': 'no params'},
+        )
+
+        assert payload['error_code'] == 'step_not_found'
+
+    def test_a_parse_failure_carries_no_manifest_error_code(self):
+        """The parse branch has no manifest answer, so it carries no code."""
+        payload = rc.read_roster('any-plan', runner=_readable_runner('coderabbit:sourcery', ''))
+
+        assert payload['error'] == 'roster_unreadable'
+        assert not payload.get('error_code')
+
     def test_a_list_shaped_roster_override_is_read(self):
         """A per-plan override may carry a real list; that is a roster, not a parse failure."""
         payload = rc.read_roster(
