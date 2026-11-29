@@ -970,6 +970,7 @@ def test_the_participation_verdict_names_the_unanswered_findings_of_another_pr(m
 
     assert verdict['status'] == 'success', verdict
     assert verdict['participation_complete'] is False
+    assert verdict['foreign_stored_finding_ids'] == ['aaa', 'bbb']
     assert verdict['foreign_unanswered_finding_ids'] == ['aaa', 'bbb']
     # The reason names the rows and the PR they belong to, so the refusal is actionable.
     assert 'aaa' in verdict['reason'] and 'PR 101' in verdict['reason']
@@ -987,14 +988,32 @@ def test_an_unanswered_foreign_refusal_names_the_scoped_respond_pass():
         'bot_states': [],
         'foreign_stored_findings': 1,
         'foreign_unanswered_finding_ids': ['abc123'],
+        'foreign_unanswered_finding_rows': [{'hash_id': 'abc123', 'pr_number': '101'}],
     }
 
     payload = gate._participation_refusal(_PLAN_ID, None, verdict)
 
     assert payload['status'] == 'error'
     assert payload['foreign_unanswered_finding_ids'] == ['abc123']
+    assert payload['foreign_unanswered_finding_rows'] == [{'hash_id': 'abc123', 'pr_number': '101'}]
     assert 'post_responses --pr-number' in payload['message']
     assert 'A required reviewer is never demoted' not in payload['message']
+
+
+def test_a_refusal_with_both_causes_names_both():
+    """A verdict can hold two causes; a reason naming only one reports the other as absent."""
+    checked = {
+        'participation_complete': False,
+        'unproven_bots': [],
+        'pending_bots': ['coderabbit'],
+        'foreign_unanswered_finding_rows': [{'hash_id': 'aaa', 'pr_number': '101'}],
+    }
+
+    reason = gate._incomplete_reason(checked)
+
+    assert reason is not None
+    assert 'aaa' in reason and 'PR 101' in reason
+    assert 'coderabbit' in reason
 
 
 def test_a_merge_authorized_past_an_unanswered_foreign_row_records_the_ids():

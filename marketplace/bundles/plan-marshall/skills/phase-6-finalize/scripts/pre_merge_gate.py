@@ -1553,6 +1553,13 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
             'unscoped_stored_findings': len(unscoped_ids),
             'unscoped_stored_finding_ids': unscoped_ids,
             'foreign_stored_findings': foreign_stored,
+            # The co-occurring cause travels too: a refusal that named only the first
+            # fault would make the operator fix it and discover the second on the next
+            # attempt, with nothing on record to say it was already seen.
+            'foreign_stored_finding_ids': list(checked.get('foreign_stored_finding_ids') or []),
+            'foreign_unanswered_findings': len(foreign_unanswered),
+            'foreign_unanswered_finding_ids': [str(row.get('hash_id') or '') for row in foreign_unanswered],
+            'foreign_unanswered_finding_rows': foreign_unanswered,
             'reason': (
                 f'{len(unscoped_ids)} stored finding(s) could not be placed at any one PR '
                 f'({", ".join(unscoped_ids)}); the store spans more than one PR and these rows '
@@ -1601,12 +1608,20 @@ def _incomplete_reason(checked: dict[str, Any]) -> str | None:
     rows = [row for row in (checked.get('foreign_unanswered_finding_rows') or []) if row.get('hash_id')]
     unproven = [str(bot) for bot in (checked.get('unproven_bots') or [])]
     if rows and not unproven:
+        pending = [str(bot) for bot in (checked.get('pending_bots') or [])]
         return (
             'the predicate reports '
             + ('one finding' if len(rows) == 1 else f'{len(rows)} findings')
-            + ' filed for another pull request whose disposed answer never reached it ('
+            + ' filed for another pull request whose decided answer never reached it ('
             + ', '.join(f'{row["hash_id"]} on PR {row.get("pr_number")}' for row in rows)
             + '); answering it needs the respond pass run against that PR'
+            # A verdict can carry BOTH causes. Naming only the foreign one would report a
+            # complete reason for a refusal that also holds a required finding pending.
+            + (
+                f', and {", ".join(pending)} still carries a pending finding after triage, which needs triage'
+                if pending
+                else ''
+            )
         )
     if unproven:
         return (
@@ -1698,6 +1713,7 @@ def _participation_verdict(
             'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
             'foreign_stored_finding_ids': list(verdict.get('foreign_stored_finding_ids') or []),
             'foreign_unanswered_finding_ids': list(verdict.get('foreign_unanswered_finding_ids') or []),
+            'foreign_unanswered_finding_rows': list(verdict.get('foreign_unanswered_finding_rows') or []),
             'authorization_kind': None,
             'authorizable': False,
             'code': None,
@@ -1730,6 +1746,7 @@ def _participation_verdict(
         'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
         'foreign_stored_finding_ids': list(verdict.get('foreign_stored_finding_ids') or []),
         'foreign_unanswered_finding_ids': list(verdict.get('foreign_unanswered_finding_ids') or []),
+        'foreign_unanswered_finding_rows': list(verdict.get('foreign_unanswered_finding_rows') or []),
         'authorization_kind': authorization_kind,
         'authorizable': known_gap,
         'code': code,
@@ -1817,6 +1834,7 @@ def _participation_refusal(plan_id: str, head: str | None, verdict: dict[str, An
         'bot_states': verdict['bot_states'],
         'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
         'foreign_unanswered_finding_ids': list(verdict.get('foreign_unanswered_finding_ids') or []),
+        'foreign_unanswered_finding_rows': list(verdict.get('foreign_unanswered_finding_rows') or []),
         'dispatched': False,
         'message': (
             'Required review-bot participation is not proven on the merge candidate'

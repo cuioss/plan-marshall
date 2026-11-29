@@ -247,9 +247,12 @@ Return TOON shape (check):
                                          # without it. Always present in the payload.
     measured_diff_size: <how big the refused diff was>   # emitted only alongside a non-empty refusal_causes
     refusal_causes[N]{bot_kind,cause,cap}: ...  # emitted only when non-empty — the size/quota CAUSE axis per refusing bot, with the ceiling its notice stated (``unknown`` when it stated none)
-    guard_action: loop_back|escalate_ask    # what the guard DOES with this verdict.
-                                         # ``loop_back`` needs no further field; the
-                                         # escalation names the fields below.
+    guard_action: loop_back|escalate_ask    # what the guard DOES with the BOT states it
+                                         # classified. ``loop_back`` needs no further
+                                         # field; the escalation names the fields below.
+                                         # It never covers the foreign-unanswered cause,
+                                         # which is not a bot state: that verdict carries
+                                         # its own fields, and a consumer acts on them.
     guard_reason: refused_structural     # escalation only — the member that selected it
     guard_bot_kind: bot                  # escalation only — the REQUIRED bot that refused
     guard_refusal_cause: size            # escalation only
@@ -1361,8 +1364,8 @@ def _read_pr_comment_findings(plan_id: str, pr_number: int | None = None) -> dic
     belong to any of several PRs) and ``unscoped_stored_finding_ids``. It also names
     the rows it EXCLUDED rather than only counting them: ``foreign_stored_findings``
     (the count), ``foreign_stored_finding_ids`` (every excluded row) and
-    ``foreign_unanswered_findings`` (the excluded rows that hold a disposed answer
-    which never reached a provider, each as ``{hash_id, pr_number, unanswered}``).
+    ``foreign_unanswered_rows`` (the excluded rows that carry a rationale no provider
+    received, each as ``{hash_id, pr_number}``).
     Omitted, every row joins and the scope says so — see :func:`_scope_findings` for
     the partition and for why an unplaceable row is reported rather than assigned.
 
@@ -1406,7 +1409,7 @@ def _read_pr_comment_findings(plan_id: str, pr_number: int | None = None) -> dic
         'store_scope': scoped['scope'],
         'foreign_stored_findings': scoped['foreign_count'],
         'foreign_stored_finding_ids': [row['hash_id'] for row in scoped['foreign']],
-        'foreign_unanswered_findings': [row for row in scoped['foreign'] if row['unanswered']],
+        'foreign_unanswered_rows': [row for row in scoped['foreign'] if row['unanswered']],
         'unscoped_stored_findings': len(scoped['unscoped']),
         'unscoped_stored_finding_ids': scoped['unscoped'],
         'known_stored_prs': scoped['known_prs'],
@@ -1620,11 +1623,14 @@ def check_completeness(
         ``foreign_stored_finding_ids``) but does not gate, because no respond pass can
         deliver an answer nobody wrote — see :func:`_is_unanswered`.
 
-        ``guard_action`` is what the guard DOES with that verdict, decided here so no
-        document has to re-derive it: ``{'action': 'loop_back'}`` for the ordinary
-        unproven verdict, or the ``refused_structural`` escalation record when a
+        ``guard_action`` is what the guard DOES with the bot states it classified, decided
+        here so no document has to re-derive it: ``{'action': 'loop_back'}`` for the
+        ordinary unproven verdict, or the ``refused_structural`` escalation record when a
         REQUIRED bot refused because the diff is over a ceiling — see
-        :func:`guard_disposition`.
+        :func:`guard_disposition`. It is derived from ``bot_states`` ALONE, so it says
+        nothing about the second cause of a ``false`` verdict: a foreign-unanswered
+        finding is not a bot state, and ``loop_back`` beside one means "await the bot",
+        which cannot deliver it. The foreign fields below are that cause's own signal.
 
         On an unreadable findings store returns the ``_emit_toon`` error-branch
         payload ``{'status': 'error', 'error': 'load_failure', 'detail': ...}``,
@@ -1699,7 +1705,7 @@ def check_completeness(
     # verdict of "handled" over it is the report the incident produced: a non-zero count
     # beside a step that blocked nothing. A non-empty unanswered set therefore holds the
     # verdict, whatever the bot states were, so it cannot be read as handled.
-    foreign_unanswered = list(read.get('foreign_unanswered_findings') or [])
+    foreign_unanswered = list(read.get('foreign_unanswered_rows') or [])
     if foreign_unanswered:
         participation_complete = False
 
