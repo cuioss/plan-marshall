@@ -102,6 +102,8 @@ The drain semantics — enumeration order, the report-never-skip rule for a malf
 
    A `live` lifecycle falls through to the routing table. Both rules above still **archive**, so both dispositions count inside `messages_archived` and the closure equation in § Output holds unchanged.
 
+   **A `stream-end` closure unblocks the archive the sender's own queue deferred.** When a plan's landing was refused as `landing_message_pending` on the strength of a message still queued from that sender, consuming the sender's `stream-end` marker here is the event that clears it. Retry `archive-plan --slug {slug} --plan-id {plan_id}` for every reconciled plan whose earlier attempt carried that refusal from this sender, then regenerate the view; report an Open Defect only if the refusal survives the retry, and never leave the plan's pair live merely because the first attempt was refused.
+
    Then, for each remaining (`lifecycle: live`) message **in the returned order**, map its `kind` to a branch. The three `kind` values are exhaustively routed — no kind is left unhandled:
 
    | `kind` | Branch |
@@ -244,7 +246,7 @@ The report's `## Three-Layer Analysis` verdict line names every layer that carri
      --slug {slug} --plan-id PLAN-NN
    ```
 
-   It moves `queue/PLAN-NN.json` and the matching `plans/PLAN-NN-*.md` into `queue/archive/` and `plans/archive/` as ONE unit, and moves the workstream charter once the workstream has no live row left. Read its report; a refusal (`live_row`, `shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`, `inbox_unreadable`) is SURFACED as an Open Defect and never worked around by hand. ⛔ **The ordering is load-bearing, and under inbox scan this call is deferred to Step 3 item 4.** A mutation of an archived row is refused, so the archive must follow BOTH the item 1–3 writes and the message's archival: when the drain loop consumes this landing's message, it runs this call immediately AFTER `inbox archive` and before moving to the next message. In the three single-item modes there is no inbox message, so item 8 runs here, last.
+   It moves `queue/PLAN-NN.json` and the matching `plans/PLAN-NN-*.md` into `queue/archive/` and `plans/archive/` as ONE unit, and moves the workstream charter once the workstream has no live row left. Read its report; a refusal (`live_row`, `shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`, `inbox_unreadable`) is SURFACED as an Open Defect and never worked around by hand. **Regenerate the view after a successful move** (the Step 4 item 6 `regenerate-view` call, or one call after all deferred archive calls of an inbox drain), because the move changes the archived counts and the START-HERE block and `archive-plan` writes no view: without it the workflow can finish with `view_current: false`. ⛔ **The ordering is load-bearing, and under inbox scan this call is deferred to Step 3 item 4.** A mutation of an archived row is refused, so the archive must follow BOTH the item 1–3 writes and the message's archival: when the drain loop consumes this landing's message, it runs this call immediately AFTER `inbox archive` and before moving to the next message. In the three single-item modes there is no inbox message, so item 8 runs here, last.
 
 ### Step 5: Mid-flight observation — minimal reconciliation
 

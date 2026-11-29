@@ -62,12 +62,14 @@ plan's row and spec, and an emptied workstream's charter, live under `archive/` 
 landing that ended them is reconciled (`analyze`'s last step) or the catch-up sweep reaches them
 (`archive-plan --sweep`). Every live-side reader lists `queue/`, `plans/` and `workstreams/` FLAT —
 non-recursively — so an archived entry is invisible to the live view BY CONSTRUCTION, which is
-exactly the property the live view wants. The three readers that must see the archive are named where
-they live: the duplicate-work read of `corpus cross-check` includes `plans/archive/` (and only that
-read), `archive-plan --restore` moves a pair back, and the `create_row` / `mutate_row` seams read it
-so a re-staged archived id or slug is refused and a mutation of an archived row answers
-`plan_archived`. None of the three archive directories is scaffolded: each is created on first use,
-as `inbox/archive/` is.
+exactly the property the live view wants. The readers that must see the archive are named where they
+live: the duplicate-work read of `corpus cross-check` includes the queried epic's `plans/archive/` and
+each sibling's (and only that read), `archive-plan --restore` moves a pair back, and the
+`create_row` / `mutate_row` seams read it so a re-staged archived id or slug is refused and a mutation
+of an archived row answers `plan_archived`. START HERE and `queue-view.md` report the archived
+populations as aggregate counts while the Ordered Queue stays live-only — so changing which inputs the
+generated view is stale against must account for those counts. None of the three archive directories is
+scaffolded: each is created on first use, as `inbox/archive/` is.
 
 The store root resolves through `get_store_dir('orchestrator', slug)` (`plan-marshall:tools-file-ops`) — composed onto `get_tracked_config_dir()`, the git-tracked, cwd-relative config tier, when `orchestrator.use_worktree` is off, and onto the shared ledger worktree when it is on (see [§ Shared ledger worktree](#shared-ledger-worktree)). Either way the tree is versioned with the repository and travels with a clone rather than with the machine. The orchestrator store is a sibling of `.plan/local/plans/`, never inside it: plan discovery globs only `.plan/local/plans/`, so orchestrator epics are structurally invisible to the plan lifecycle. Epics are discovered by scanning the store roots on query — enumerating BOTH `.plan/orchestrator/` and `.plan/archived-orchestrators/` — never boot-indexed, so an archived epic stays discoverable by slug.
 

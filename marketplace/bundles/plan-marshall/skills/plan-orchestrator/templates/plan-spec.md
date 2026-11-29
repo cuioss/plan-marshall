@@ -6,9 +6,10 @@ workstream: WS-NN
 > Staged plan spec — one shippable unit of work, ready for `/plan-marshall` hand-off.
 > Lives at `plans/PLAN-NN-{plan_slug}.md` and is queued as one row file, `queue/PLAN-NN.json`,
 > in the epic ledger. Once the landing is reconciled the pair is relocated to
-> `plans/archive/` and `queue/archive/`, so any pointer to this spec names a LIVE
-> `plans/PLAN-NN-{plan_slug}.md` path — an archived spec is reachable only through
-> `orchestrator archive-plan --restore`.
+> `plans/archive/` and `queue/archive/`, so a pointer to this spec names a LIVE
+> `plans/PLAN-NN-{plan_slug}.md` path; the archived file stays in the tracked tree
+> as the audit record and is readable there, and `orchestrator archive-plan
+> --restore` is what brings it back to the live path.
 > The orchestrator EMITS the command below; it never launches the plan inline.
 > This spec is SELF-SUFFICIENT: the emitted command is a one-line pointer and carries no
 > brief, so every per-plan carry is authored here and nowhere else.

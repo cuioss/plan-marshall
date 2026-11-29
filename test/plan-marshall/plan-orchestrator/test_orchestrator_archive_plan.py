@@ -5,8 +5,9 @@
 The epic ledger keeps its LIVE surface flat — ``queue/`` and ``plans/`` are
 listed non-recursively — so a terminal plan's row and spec are relocated into
 ``queue/archive/`` and ``plans/archive/`` once its landing is reconciled. This
-module pins the whole contract of that move, written against the unfixed tree
-first:
+module pins the whole contract of that move. The failing evidence is the
+base-tree run recorded in the PR body — the module was authored alongside the
+implementation, so nothing here claims a ``test-first`` order:
 
 - the per-landing form moves the row and its spec together, and ``--dry-run``
   moves nothing while reporting exactly what the apply then moves;
@@ -210,6 +211,28 @@ class TestPerPlanForm:
 
 
 class TestPairInvariant:
+    def test_refuses_an_ambiguous_spec_rather_than_guessing(self, plan_context):
+        epic = _seed(plan_context, 'epic', [_plan('PLAN-01')])
+        # A second spec matching the same prefix: the pair cannot be resolved.
+        (epic / 'plans' / 'PLAN-01-a.md').write_text('# PLAN-01: other\n', encoding='utf-8')
+
+        result = _archive('epic', plan_id='PLAN-01')
+
+        assert [row['reason'] for row in result['skipped']] == ['ambiguous_spec']
+        assert (epic / 'queue' / 'PLAN-01.json').is_file()
+
+    def test_refuses_a_closed_epic(self, plan_context):
+        epic = _seed(plan_context, 'epic', [_plan('PLAN-01')])
+        header = json.loads((epic / 'status.json').read_text(encoding='utf-8'))
+        header['phase'] = 'closed'
+        (epic / 'status.json').write_text(json.dumps(header), encoding='utf-8')
+
+        result = _archive('epic', plan_id='PLAN-01')
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'refused_closed'
+        assert (epic / 'queue' / 'PLAN-01.json').is_file()
+
     def test_refuses_a_row_whose_spec_is_absent(self, plan_context):
         epic = _seed(plan_context, 'epic', [_plan('PLAN-01')])
         (epic / 'plans' / 'PLAN-01-plan-01.md').unlink()
@@ -457,6 +480,30 @@ class TestRestore:
         assert enumerate_result['rows_without_spec'] == []
         assert enumerate_result['specs_without_row'] == []
 
+    def test_restore_refuses_an_unreadable_archived_row_before_moving_anything(self, plan_context):
+        epic = _seed(plan_context, 'epic', [_plan('PLAN-01')])
+        _archive('epic', plan_id='PLAN-01')
+        archived_row = epic / 'queue' / 'archive' / 'PLAN-01.json'
+        archived_row.write_text('not json at all\n', encoding='utf-8')
+
+        result = _archive('epic', restore=True, plan_id='PLAN-01')
+
+        assert [row['reason'] for row in result['skipped']] == ['row_unreadable']
+        assert not (epic / 'queue' / 'PLAN-01.json').exists()
+        assert (epic / 'plans' / 'archive' / 'PLAN-01-plan-01.md').is_file()
+
+    def test_a_repeat_call_finishes_a_charter_move_the_first_left_behind(self, plan_context):
+        epic = _seed(plan_context, 'epic', [_plan('PLAN-01')])
+        _archive('epic', plan_id='PLAN-01')
+        # Simulate the interrupted call: the pair moved, the charter did not.
+        (epic / 'workstreams' / 'archive' / 'WS-01-charter.md').replace(epic / 'workstreams' / 'WS-01-charter.md')
+
+        again = _archive('epic', plan_id='PLAN-01')
+
+        assert again['already_archived'] == [{'plan': 'PLAN-01', 'reason': 'already_archived'}]
+        assert [entry['kind'] for entry in again['moved']] == ['charter']
+        assert (epic / 'workstreams' / 'archive' / 'WS-01-charter.md').is_file()
+
     def test_restore_repairs_an_interrupted_half_move(self, plan_context):
         # The forward move puts the spec before the row; an interruption leaves a
         # live row with an archived spec, which the archive verb refuses forever.
@@ -607,8 +654,12 @@ class TestArchivedCount:
         for row in result['directories']:
             assert row['moved'] + row['skipped'] + row['stayed_live'] == row['population'], row
         population = result['population']
-        # A PLAN count, not a file count: one plan's pair is two `moved[]` entries,
-        # so a file-based sum would report 2 plans for one archived plan.
+        # Counts are asserted against THIS fixture, never against each other: one
+        # plan's pair is one moved plan and two moved files.
+        assert population['plans_moved'] == 1
+        assert population['files_moved'] == 2
+        assert population['plans_skipped'] == 0
+        assert population['stayed_live'] == 0
         assert population['plans_reported'] == (
             population['plans_moved'] + population['plans_skipped'] + population['stayed_live']
         )
@@ -730,11 +781,13 @@ class TestHandleOpenLeafSplit:
         leaf = _STANDARDS_DIR / 'handle-open-leaf.md'
         assert leaf.is_file(), 'the handle-open analysis leaf has no document of its own'
         text = leaf.read_text(encoding='utf-8')
-        # A write STEP is an instruction to perform one: a file-tool call or a
-        # runnable ledger command. Naming a verb in order to PROHIBIT it is the
-        # opposite of a write step, so the scan is for executable material.
-        for forbidden in ('`Write`', '`Edit`', '```'):
-            assert forbidden not in text, f'the leaf document carries a write step: {forbidden}'
+        # The claim is about EXECUTABLE instructions the leaf could receive, not
+        # about backticks: a fenced block or a runnable executor invocation is a
+        # write step; naming a verb in order to prohibit it is the opposite.
+        assert '```' not in text, 'the leaf document carries a fenced command block'
+        assert 'execute-script.py' not in text, 'the leaf document carries a runnable executor command'
+        for forbidden in ('`Write`', '`Edit`'):
+            assert forbidden not in text, f'the leaf document carries a file-tool write step: {forbidden}'
         assert 'manage-status' in text, 'the leaf document does not state the ledger-write prohibition'
 
     def test_the_verb_document_points_to_the_leaf(self):

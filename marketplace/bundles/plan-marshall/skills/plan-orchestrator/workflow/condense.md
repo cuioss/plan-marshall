@@ -111,6 +111,11 @@ result links — it never had a PR or a landing record — so it is not a precon
    Step 3's writes entirely, and continue at Phase B. The marker is what makes the verb idempotent —
    without it, a rerun appends the digest-form `epic.md` to `history.md`, which is the one thing the
    snapshot exists to prevent.
+   **A partially completed snapshot is recoverable, and the check is the tree itself.** If the session
+   stopped AFTER the move and BEFORE item 5, `epic.md` is absent while `history.md` holds the
+   narrative: the snapshot HAS been taken, so report `snapshot: none` and continue at item 3 to write
+   the digest file — never move `epic.md` a second time. If `epic.md` is still present and carries no
+   marker, the move has not landed and the step runs normally.
    **The reset is an explicit operator act, and it is deliberately not automatic.** An epic that keeps
    growing after a condense needs a second pass: the operator removes the marker line from
    `{epic_dir}/epic.md` first, and the next run snapshots the current file as a NEW generation appended
@@ -142,6 +147,12 @@ result links — it never had a PR or a landing record — so it is not a precon
    snapshot and is NOT re-digested: its digest is discarded and the original section text is carried
    over unchanged. The annotation zone (`## Queue annotations`) is a working
    surface, not narrative: its LIVE entries stay in `{epic_dir}/epic.md`, and only the closed ones are digested.
+   **Every other `##` heading is carried too.** The four classified sections are the ones the digest
+   covers, not the whole population: enumerate the ACTUAL `##` headings of the snapshot (an
+   epic-specific `## Lesson Sweeps` is an ordinary case) and carry each unclassified section VERBATIM
+   into the new `epic.md`, citing its `history.md` range. A section outside the four is never dropped —
+   the snapshot is the permanent record, but the forward-facing file still has to hold the section a
+   reader works from.
    Finish the file with the snapshot marker line `<!-- condensed: history.md -->`, which is what a
    rerun checks before it touches `history.md` again.
 
