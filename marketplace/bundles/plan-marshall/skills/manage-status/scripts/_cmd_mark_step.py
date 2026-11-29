@@ -1524,6 +1524,12 @@ def _extend_firing_history(existing: Any, new_entry: dict[str, Any]) -> None:
     prior_target = existing.get('loop_back_target')
     if prior_target is not None:
         superseded['loop_back_target'] = prior_target
+        # The cause is part of WHAT that firing was, so it rides the trail with the
+        # target. A record written before the field existed carries none; read that
+        # absence as `fix`, the same normalization the idempotence comparison applies,
+        # or the trail would say a legacy firing had no cause at all.
+        prior_cause = existing.get('loop_back_cause')
+        superseded['loop_back_cause'] = prior_cause if prior_cause is not None else FIX_CAUSE
     trail = [*(existing.get('prior_firings') or []), superseded]
     new_entry['prior_firings'] = trail
     new_entry['firing_count'] = len(trail) + 1

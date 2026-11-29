@@ -146,6 +146,7 @@ def test_a_changed_cause_is_a_recorded_change_not_an_unchanged_re_call(plan_cont
     assert result['previous_loop_back_cause'] == 'fix'
     entry = _persisted(plan_id)
     assert entry['loop_back_cause'] == 'await'
+    assert entry['prior_firings'][-1]['loop_back_cause'] == 'fix'
 
 
 def test_a_legacy_record_without_a_cause_is_still_idempotent(plan_context):
