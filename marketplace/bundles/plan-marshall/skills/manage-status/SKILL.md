@@ -427,6 +427,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
     --plan-id {plan_id} --phase 6-finalize --step {step_id} --outcome done \
+    --head-at-completion {sha} \
     --build-verdict-override "{reason}" \
     --operator-answer "Override the build verdict (record reason)" \
     --override-label "Override the build verdict (record reason)"

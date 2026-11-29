@@ -403,10 +403,12 @@ def _job_row(job_id: str) -> dict[str, Any] | None:
     try:
         entries = read_entries()
     except (OSError, ValueError):
-        # Reading the ledger is best-effort on this path. ``ValueError`` covers a
-        # corrupt (non-UTF-8) ledger, which ``read_entries`` does not swallow: a
-        # wait must report the daemon's result with no tree fields rather than
-        # fail with ``internal_error`` and lose a finished job.
+        # Reading the ledger is best-effort on this path. ``ValueError`` guards the
+        # reader's own path resolution; a non-UTF-8 byte is swallowed INSIDE
+        # ``read_entries`` (it answers what it decoded), so a corrupt ledger reaches
+        # here as an empty or partial row list rather than as a raise. Either way a
+        # wait must report the daemon's result with no tree fields rather than fail
+        # with ``internal_error`` and lose a finished job.
         return None
     matching = [entry for entry in entries if entry.get('kind') == KIND_JOB and entry.get('job_id') == job_id]
     return matching[-1] if matching else None
@@ -457,9 +459,10 @@ def _latest_job_id_for_plan(plan_id: str) -> str | None:
         # is indistinguishable, from the caller's point of view, from one that
         # holds no matching row. Returning None falls through to run_wait's
         # existing NOT_FOUND result instead of crashing the client.
-        # ``ValueError`` covers a corrupt (non-UTF-8) ledger, which
-        # ``read_entries`` does not swallow — this is the FIRST ledger read on
-        # the re-attach path, so it must be as forgiving as ``_job_row`` is.
+        # ``ValueError`` guards the reader's own path resolution, not the decode:
+        # a non-UTF-8 byte is swallowed inside ``read_entries``, so this is the
+        # FIRST ledger read on the re-attach path and it answers a partial row
+        # list rather than a raise for that case.
         return None
     matches = [
         entry.get('job_id')
