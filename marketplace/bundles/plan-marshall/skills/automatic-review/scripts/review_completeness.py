@@ -271,7 +271,16 @@ Return TOON shape (check):
     unscoped_stored_finding_ids[N]:      # rows whose PR could not be placed (legacy rows
       - hash_id                          # on a plan that spans more than one PR)
     foreign_stored_findings: <n>         # emitted only when non-zero — rows filed for
-                                         # OTHER pull requests (a disclosure, never a gate)
+                                         # OTHER pull requests
+    foreign_stored_finding_ids[N]:       # emitted only when non-empty — every such row's
+      - hash_id                          # hash id, so the set is named and not only counted
+    foreign_unanswered_findings: <n>     # emitted only when non-zero — the subset of those
+                                         # rows carrying a disposed answer that never reached
+                                         # a provider (a close-and-reopen leaves them behind)
+    foreign_unanswered_finding_ids[N]:   # emitted only when non-empty — the ids of that subset
+      - hash_id                          # a non-empty set holds `participation_complete: false`
+    foreign_unanswered_finding_rows[N]{hash_id,pr_number}: ...  # emitted only when non-empty —
+                                         # each unanswered row with the PR it must be answered on
 
 Return TOON shape (size-caps):
     status: success
@@ -1207,6 +1216,25 @@ def finding_pr_number(finding: dict) -> str:
     return match.group('id') if match else ''
 
 
+def _is_unanswered(row: dict) -> bool:
+    """Report whether ``row`` carries a disposition that never reached its provider.
+
+    A finding is ANSWERED once its disposition has been transmitted, and the RESPOND
+    pass records that with the ``responded`` marker in the same unit of work as the
+    send. So a row that is no longer ``pending`` but carries no marker holds a decided
+    answer nobody posted: the reviewer is still looking at an unanswered comment. It
+    is not a failure of THIS read — it is the set a close-and-reopen leaves behind,
+    because the PR it must be answered on is no longer the PR the run responds to.
+
+    A ``pending`` row is NOT unanswered: no disposition exists yet, so there is
+    nothing that could have been transmitted.
+    """
+    resolution = str(row.get('resolution') or '')
+    if not resolution or resolution == 'pending':
+        return False
+    return not row.get('responded')
+
+
 def _scope_findings(findings: list[dict], pr_number: int | None) -> dict:
     """Partition a plan's ``pr-comment`` findings by the PR they belong to.
 
@@ -1247,11 +1275,21 @@ def _scope_findings(findings: list[dict], pr_number: int | None) -> dict:
     ``pr_number is None`` means the caller asked no PR-scoped question at all: every
     row joins, and the scope is reported as ``unscoped`` so a reader can see the read
     was not scoped rather than inferring that it was.
+
+    ⛔ **A foreign row is named, never only counted.** A plan that closed a pull
+    request and opened a replacement to re-request a review re-binds its PR number, so
+    every finding filed for the replaced PR becomes foreign in one step. Counting them
+    alone let the step report a non-zero figure and still read as handled while five
+    answered findings reached nobody. Each foreign row therefore travels back as
+    ``{hash_id, pr_number, unanswered}``: the id is what a later pass answers it by, the
+    PR is where it must be answered, and ``unanswered`` (see :func:`_is_unanswered`)
+    says whether a disposed answer is still waiting for a provider.
     """
     if pr_number is None:
         return {
             'joined': list(findings),
             'foreign_count': 0,
+            'foreign': [],
             'unscoped': [],
             'known_prs': sorted({finding_pr_number(row) for row in findings} - {''}),
             'scope': 'unscoped',
@@ -1259,7 +1297,7 @@ def _scope_findings(findings: list[dict], pr_number: int | None) -> dict:
     current = str(pr_number)
     joined: list[dict] = []
     legacy: list[dict] = []
-    foreign = 0
+    foreign: list[dict] = []
     for row in findings:
         row_pr = finding_pr_number(row)
         if not row_pr:
@@ -1268,7 +1306,13 @@ def _scope_findings(findings: list[dict], pr_number: int | None) -> dict:
         if row_pr == current:
             joined.append(row)
         else:
-            foreign += 1
+            foreign.append(
+                {
+                    'hash_id': str(row.get('hash_id') or ''),
+                    'pr_number': row_pr,
+                    'unanswered': _is_unanswered(row),
+                }
+            )
     known_prs = sorted({finding_pr_number(row) for row in findings} - {''} | {current})
     legacy_join = len(known_prs) <= 1
     if legacy_join:
@@ -1283,7 +1327,8 @@ def _scope_findings(findings: list[dict], pr_number: int | None) -> dict:
         unscoped = [str(row.get('hash_id') or '') for row in legacy if row.get('resolution') == 'pending']
     return {
         'joined': joined,
-        'foreign_count': foreign,
+        'foreign_count': len(foreign),
+        'foreign': foreign,
         'unscoped': unscoped,
         'known_prs': known_prs,
         'scope': 'pr',
@@ -1301,9 +1346,13 @@ def _read_pr_comment_findings(plan_id: str, pr_number: int | None = None) -> dic
     ``pr_number`` scopes the read to ONE pull request: the returned ``findings`` are
     that PR's rows, and the payload also carries ``store_scope``
     (``pr``/``unscoped``), ``unscoped_stored_findings`` (the count of rows that could
-    belong to any of several PRs) and ``unscoped_stored_finding_ids``. Omitted, every
-    row joins and the scope says so — see :func:`_scope_findings` for the partition
-    and for why an unplaceable row is reported rather than assigned.
+    belong to any of several PRs) and ``unscoped_stored_finding_ids``. It also names
+    the rows it EXCLUDED rather than only counting them: ``foreign_stored_findings``
+    (the count), ``foreign_stored_finding_ids`` (every excluded row) and
+    ``foreign_unanswered_findings`` (the excluded rows that hold a disposed answer
+    which never reached a provider, each as ``{hash_id, pr_number, unanswered}``).
+    Omitted, every row joins and the scope says so — see :func:`_scope_findings` for
+    the partition and for why an unplaceable row is reported rather than assigned.
 
     TWO failure modes, kept apart because they name different faults with
     different remedies:
@@ -1344,6 +1393,8 @@ def _read_pr_comment_findings(plan_id: str, pr_number: int | None = None) -> dic
         # answer the same question with different evidence.
         'store_scope': scoped['scope'],
         'foreign_stored_findings': scoped['foreign_count'],
+        'foreign_stored_finding_ids': [row['hash_id'] for row in scoped['foreign']],
+        'foreign_unanswered_findings': [row for row in scoped['foreign'] if row['unanswered']],
         'unscoped_stored_findings': len(scoped['unscoped']),
         'unscoped_stored_finding_ids': scoped['unscoped'],
         'known_stored_prs': scoped['known_prs'],
@@ -1548,6 +1599,13 @@ def check_completeness(
         ``participation_complete``, and only ``pending``'s contribution
         additionally depends on ``triage_ran``.
 
+        ``foreign_unanswered_finding_ids`` (with ``foreign_unanswered_finding_rows``,
+        each naming the PR the row must be answered on) is the second thing that gates
+        ``participation_complete``: a finding filed for ANOTHER pull request that holds
+        a disposed answer no provider received is unhandled wherever it came from, so a
+        run that closed and re-opened its PR cannot report a handled step over one.
+        ``foreign_stored_finding_ids`` names every such foreign row, answered or not.
+
         ``guard_action`` is what the guard DOES with that verdict, decided here so no
         document has to re-derive it: ``{'action': 'loop_back'}`` for the ordinary
         unproven verdict, or the ``refused_structural`` escalation record when a
@@ -1620,6 +1678,16 @@ def check_completeness(
         participation_complete = not required_pending and not required_unproven
     else:
         participation_complete = not required_unproven
+
+    # A close-and-reopen re-binds the run's PR number, so every finding filed for the
+    # replaced PR becomes foreign in one step and the ordinary respond pass skips it by
+    # design. A disposed answer that never reached its provider is NOT handled, and a
+    # verdict of "handled" over it is the report the incident produced: a non-zero count
+    # beside a step that blocked nothing. A non-empty unanswered set therefore holds the
+    # verdict, whatever the bot states were, so it cannot be read as handled.
+    foreign_unanswered = list(read.get('foreign_unanswered_findings') or [])
+    if foreign_unanswered:
+        participation_complete = False
 
     # The CAUSE axis, reported only for bots this pass actually classified as refused:
     # {bot_kind, cause, cap} per refusing bot whose cause the caller supplied. It names
@@ -1706,6 +1774,12 @@ def check_completeness(
         # scope travels with the verdict instead of being inferred from the caller.
         'store_scope': read.get('store_scope', 'unscoped'),
         'foreign_stored_findings': read.get('foreign_stored_findings', 0),
+        'foreign_stored_finding_ids': list(read.get('foreign_stored_finding_ids') or []),
+        'foreign_unanswered_findings': len(foreign_unanswered),
+        'foreign_unanswered_finding_ids': [row['hash_id'] for row in foreign_unanswered],
+        'foreign_unanswered_finding_rows': [
+            {'hash_id': row['hash_id'], 'pr_number': row['pr_number']} for row in foreign_unanswered
+        ],
         'unscoped_stored_findings': read.get('unscoped_stored_findings', 0),
         'unscoped_stored_finding_ids': list(read.get('unscoped_stored_finding_ids') or []),
     }
@@ -1928,9 +2002,26 @@ def _emit_toon(payload: dict) -> None:
     # OTHER pull requests. ``pre_merge_gate`` reads this SERIALIZED response through
     # the executor, so a count held only in the in-process dict would arrive as zero
     # there and the merge record could never show it.
+    #
+    # The set is NAMED, not only counted. A close-and-reopen re-binds the run's PR, so
+    # the replaced PR's findings all become foreign at once; a count alone let a step
+    # report "5" and still read as handled while five disposed answers reached nobody.
+    # The ids are what a later pass answers the rows by, so they travel beside the count.
     foreign = int(payload.get('foreign_stored_findings') or 0)
     if foreign:
         emitted['foreign_stored_findings'] = foreign
+        ids = list(payload.get('foreign_stored_finding_ids') or [])
+        if ids:
+            emitted['foreign_stored_finding_ids'] = ids
+    # The unanswered subset is the part that HOLDS the verdict — it is emitted on its own
+    # so the reader can tell "rows exist, all answered" from "rows exist, answers lost".
+    unanswered_rows = list(payload.get('foreign_unanswered_finding_rows') or [])
+    if unanswered_rows:
+        emitted['foreign_unanswered_findings'] = len(unanswered_rows)
+        emitted['foreign_unanswered_finding_ids'] = [row['hash_id'] for row in unanswered_rows]
+        emitted['foreign_unanswered_finding_rows'] = [
+            {'hash_id': row['hash_id'], 'pr_number': row['pr_number']} for row in unanswered_rows
+        ]
 
     print(serialize_toon(emitted))
 

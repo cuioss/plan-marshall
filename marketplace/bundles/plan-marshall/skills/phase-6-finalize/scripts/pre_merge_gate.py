@@ -1535,6 +1535,13 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
     # but is not named: it cannot hide a pending finding, so it decides nothing.
     unscoped_ids = list(checked.get('unscoped_stored_finding_ids') or [])
     foreign_stored = int(checked.get('foreign_stored_findings') or 0)
+    # A disabled answer that never reached a provider is UNHANDLED, wherever it was
+    # filed. A close-and-reopen re-binds the run's PR number, so the replaced PR's
+    # findings become foreign in one step; the ordinary respond pass then skips them by
+    # design. Counting them and carrying on is exactly how the merge record used to read
+    # as handled over a lost answer — so the rows are named here and the predicate has
+    # already turned them into a refusal.
+    foreign_unanswered = list(checked.get('foreign_unanswered_finding_rows') or [])
     if unscoped_ids:
         return {
             'status': 'error',
@@ -1567,6 +1574,13 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
         # decide this merge, but a reader of the verdict should see that the plan's
         # store carries rows filed for other PRs.
         'foreign_stored_findings': foreign_stored,
+        'foreign_stored_finding_ids': list(checked.get('foreign_stored_finding_ids') or []),
+        # The subset that DOES decide: a disposed answer nobody received. It is named
+        # with the PR it must be answered on, so the refusal says where to send it
+        # rather than only that something is wrong.
+        'foreign_unanswered_findings': len(foreign_unanswered),
+        'foreign_unanswered_finding_ids': [str(row.get('hash_id') or '') for row in foreign_unanswered],
+        'foreign_unanswered_finding_rows': foreign_unanswered,
         # The predicate can answer ``participation_complete: false`` with every bot a
         # proofed participant — that is a required finding still ``pending`` once triage
         # has run (see ``review_completeness``). Name it here, so a refusal built from
@@ -1579,7 +1593,21 @@ def _incomplete_reason(checked: dict[str, Any]) -> str | None:
     """Describe WHY the predicate did not prove participation, or ``None`` when it did."""
     if checked.get('participation_complete') is True:
         return None
+    # The unanswered-foreign arm is named FIRST when it is the only reason: every bot
+    # can be a proofed participant and every finding of THIS PR triaged, while a disposed
+    # answer filed for a replaced PR still reached nobody. Without this arm the refusal
+    # would fall through to the pending-finding sentence and name a cause that is not
+    # there — a reason no reader of the store could reconcile.
+    rows = [row for row in (checked.get('foreign_unanswered_finding_rows') or []) if row.get('hash_id')]
     unproven = [str(bot) for bot in (checked.get('unproven_bots') or [])]
+    if rows and not unproven:
+        return (
+            'the predicate reports '
+            + ('one finding' if len(rows) == 1 else f'{len(rows)} findings')
+            + ' filed for another pull request whose disposed answer never reached it ('
+            + ', '.join(f'{row["hash_id"]} on PR {row.get("pr_number")}' for row in rows)
+            + '); answering it needs the respond pass run against that PR'
+        )
     if unproven:
         return (
             'the predicate leaves '
@@ -1668,6 +1696,8 @@ def _participation_verdict(
             'bot_states': list(verdict.get('bot_states') or []),
             'required_bots': list(verdict.get('required_bots') or []),
             'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
+            'foreign_stored_finding_ids': list(verdict.get('foreign_stored_finding_ids') or []),
+            'foreign_unanswered_finding_ids': list(verdict.get('foreign_unanswered_finding_ids') or []),
             'authorization_kind': None,
             'authorizable': False,
             'code': None,
@@ -1698,6 +1728,8 @@ def _participation_verdict(
         'bot_states': list(verdict.get('bot_states') or []),
         'required_bots': list(verdict.get('required_bots') or []),
         'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
+        'foreign_stored_finding_ids': list(verdict.get('foreign_stored_finding_ids') or []),
+        'foreign_unanswered_finding_ids': list(verdict.get('foreign_unanswered_finding_ids') or []),
         'authorization_kind': authorization_kind,
         'authorizable': known_gap,
         'code': code,
@@ -2472,6 +2504,10 @@ def merge(
     # for earlier pull requests. It is a disclosure, never a gate input.
     if participation.get('foreign_stored_findings'):
         result['foreign_stored_findings'] = participation['foreign_stored_findings']
+    # An unanswered foreign finding is what the authorization covered, so the record
+    # names the rows rather than leaving the gap to the reader's memory of the prompt.
+    if participation.get('foreign_unanswered_finding_ids'):
+        result['foreign_unanswered_finding_ids'] = participation['foreign_unanswered_finding_ids']
     # The head binding ADMITTED this candidate; name what it did not validate, so
     # a waived step is distinguishable from a validated one at the record site.
     if head_evidence['waived_steps']:
