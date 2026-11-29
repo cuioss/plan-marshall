@@ -81,7 +81,7 @@ def test_every_dispatching_reentry_branch_names_the_step_start_item() -> None:
     # silently shrunk) population proves nothing.
     assert dispatching, 'no dispatching branch was found in the re-entry block'
     assert any(branch.startswith('- `status: error`') for branch in dispatching), (
-        'the push step\'s `status: error` RE-FIRE branch is not in the checked population'
+        "the push step's `status: error` RE-FIRE branch is not in the checked population"
     )
 
     unbound = [branch for branch in dispatching if _STEP_START not in branch]
