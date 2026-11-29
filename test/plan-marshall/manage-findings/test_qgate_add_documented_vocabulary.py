@@ -178,14 +178,17 @@ def _is_free_text_argument(command: str, index: int) -> bool:
 def _closing_quote(command: str, opener_index: int) -> int:
     """Return the index of the quote closing the one at ``opener_index``, or ``-1``.
 
-    A backslash escapes the character after it, so an embedded ``\\"`` inside a
-    double-quoted payload does not end that payload — without this, the mask
-    would stop early and the rest of a free-text explanation would be graded.
+    A backslash escapes the character after it only inside DOUBLE quotes, which is
+    how bash reads them: an embedded ``\\"`` inside a double-quoted payload does not
+    end that payload, while ``'path C:\\'`` is closed by the quote right after the
+    backslash, because bash treats a backslash inside single quotes as a literal
+    character. Honouring that asymmetry keeps the mask from running past a closed
+    single-quoted argument and hiding the flags behind it.
     """
     quote = command[opener_index]
     index = opener_index + 1
     while index < len(command):
-        if command[index] == '\\':
+        if quote == '"' and command[index] == '\\':
             index += 2
             continue
         if command[index] == quote:
@@ -223,18 +226,30 @@ def _mask_quoted_arguments(command: str) -> str:
     return ''.join(masked)
 
 
-def _flag_value_matches(invocation: Invocation, flag: str) -> list[re.Match[str]]:
-    """Return the value matches for ``--{flag}`` inside one invocation.
+def _flag_value_matches(invocation: Invocation, flag: str) -> list[tuple[str, int]]:
+    """Return ``(value, offset)`` for every ``--{flag}`` inside one invocation.
 
     Both spellings argparse accepts are read: ``--flag value`` and ``--flag=value``.
+    A QUOTED argument is taken whole — ``--severity "warning high"`` reaches the
+    parser as one value, so it is graded as one value rather than as its first
+    word, which would silently normalise to the valid ``warning``.
     """
-    pattern = re.compile(rf'(?<![\w-])--{flag}(?:\s+|=)(\S+)')
-    return list(pattern.finditer(_mask_quoted_arguments(invocation.command)))
+    pattern = re.compile(rf'(?<![\w-])--{flag}(?:\s+|=)(?:"(?P<double>[^"]*)"|\'(?P<single>[^\']*)\'|(?P<bare>\S+))')
+    masked = _mask_quoted_arguments(invocation.command)
+    found: list[tuple[str, int]] = []
+    for match in pattern.finditer(masked):
+        group = (
+            'double'
+            if match.group('double') is not None
+            else ('single' if match.group('single') is not None else 'bare')
+        )
+        found.append((match.group(group), match.start(group)))
+    return found
 
 
 def _flag_values(invocation: Invocation, flag: str) -> list[str]:
     """Return every value given to ``--{flag}`` inside one invocation."""
-    return [match.group(1) for match in _flag_value_matches(invocation, flag)]
+    return [value for value, _ in _flag_value_matches(invocation, flag)]
 
 
 def _normalise(raw: str) -> str:
@@ -275,10 +290,10 @@ def _violations(invocations: list[Invocation]) -> tuple[list[str], dict[str, int
     checked = dict.fromkeys(_VOCABULARIES, 0)
     for invocation in invocations:
         for flag, (allowed, vocabulary_name) in _VOCABULARIES.items():
-            for match in _flag_value_matches(invocation, flag):
-                candidates = _candidates(match.group(1), allowed)
+            for raw, offset in _flag_value_matches(invocation, flag):
+                candidates = _candidates(raw, allowed)
                 checked[flag] += len(candidates)
-                number = invocation.line_of_offset[match.start(1)]
+                number = invocation.line_of_offset[offset]
                 violations.extend(
                     f'{invocation.path}:{number}: documented --{flag} {value!r} is not in {vocabulary_name}'
                     for value in candidates
@@ -305,7 +320,7 @@ def _documents_with_graded_values(invocations: list[Invocation]) -> set[Path]:
     documents: set[Path] = set()
     for invocation in invocations:
         for flag, (allowed, _) in _VOCABULARIES.items():
-            if any(_candidates(match.group(1), allowed) for match in _flag_value_matches(invocation, flag)):
+            if any(_candidates(raw, allowed) for raw, _ in _flag_value_matches(invocation, flag)):
                 documents.add(invocation.path)
                 break
     return documents
@@ -516,6 +531,28 @@ def test_an_escaped_quote_inside_a_payload_does_not_end_the_payload():
 
     assert violations == []
     assert checked['type'] == 1
+
+
+def test_a_backslash_inside_single_quotes_is_a_literal_not_an_escape():
+    """``'path C:\\'`` is closed by the quote after the backslash, so the tail stays visible."""
+    text = "manage-findings qgate add --plan-id p --phase 4-plan --detail 'path C:\\' --type warning --title 't'\n"
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['type'] == 1
+    assert len(violations) == 1, violations
+    assert "'warning'" in violations[0]
+
+
+def test_a_quoted_value_is_graded_whole_not_by_its_first_word():
+    """``--severity "warning high"`` reaches argparse as one value, and that value is wrong."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --type triage --severity "warning high"\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['severity'] == 1
+    assert len(violations) == 1, violations
+    assert "'warning high'" in violations[0]
 
 
 def test_an_equals_form_value_is_read_the_way_argparse_reads_it():
