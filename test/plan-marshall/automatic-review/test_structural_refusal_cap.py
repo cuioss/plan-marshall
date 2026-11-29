@@ -807,6 +807,83 @@ class TestCapExtraction:
         body = 'you have reached your weekly rate limit of 500000 diff characters.'
         assert seam.refusal_size_cap(body, 'sourcery') == ''
 
+    def test_every_declared_cap_wording_is_read(self, monkeypatch):
+        """Each declared *cap pattern* can read a figure from its own notice lead.
+
+        A cap pattern that fails to sit beside its cause silently downgrades a known
+        ceiling to `unknown`, which is the figure an accepted coverage gap is audited
+        against. Two different failures are covered here:
+
+        * a declared pattern that cannot actually read a figure — the per-pattern loop
+          builds a notice from THAT pattern's own lead and requires its own figure back;
+        * a pattern written as a REGEX but filed in a literal overlay (the way the
+          file-count extractor was once orphaned) — it is invisible to
+          ``refusal_size_cap_patterns`` and therefore undetectable from the extracted
+          values, so :meth:`test_no_literal_overlay_carries_a_pattern_regex` reads the
+          raw registry record instead.
+
+        ⛔ **Each pattern is exercised ALONE.** ``refusal_size_cap`` returns the first
+        declared pattern that matches, so a sibling whose lead is a prefix of this
+        one's would answer for it — a pattern that cannot match would then pass on a
+        notice built for it. Patching the accessor to expose one pattern at a time is
+        what makes each iteration prove its OWN pattern.
+
+        What this does NOT prove is that every size MARKER has an extractor: the
+        declared cap patterns are its population, and a marker whose notice states no
+        ceiling legitimately has none.
+        """
+        seam = self._seam()
+        swept = 0
+
+        for bot in bot_registry.bot_kinds():
+            size_markers = bot_registry.refusal_size_patterns(bot)
+            if not size_markers:
+                continue
+            swept += 1
+            cap_patterns = bot_registry.refusal_size_cap_patterns(bot)
+            assert cap_patterns, f'{bot} declares a size cause but no cap extractor'
+
+            for index, pattern in enumerate(cap_patterns):
+                lead = pattern.split('(')[0]
+                assert lead, (bot, pattern)
+                figure = str(4000 + index)
+                monkeypatch.setattr(seam.bot_registry, 'refusal_size_cap_patterns', lambda _bot, _p=pattern: [_p])
+                caps = {seam.refusal_size_cap(f'{marker} … {lead}{figure} things.', bot) for marker in size_markers}
+                caps.discard('')
+                assert any(cap.startswith(figure) for cap in caps), (
+                    f'{bot}: the declared cap pattern {pattern!r} read {sorted(caps) or "nothing"} '
+                    f'instead of a figure led by {figure!r} — it is orphaned from the notice it reads'
+                )
+            monkeypatch.undo()
+
+        assert swept, 'no registered bot declares a size cause — this sweep would cover nothing'
+
+    def test_no_literal_overlay_carries_a_pattern_regex(self):
+        """A REGEX filed in a literal overlay is silently dead, so the record is swept.
+
+        ``refusal_patterns`` and its overlays are matched as LITERAL substrings, and the
+        overlays are filtered to members of ``refusal_patterns``. A regex that lands in
+        one of them therefore never matches a refusal and never reaches its own
+        extractor — exactly how Sourcery's file-count cap was orphaned — while every
+        extracted-value test still passes. Reading the raw record is the only way to
+        see it.
+
+        The field population is ``bot_registry.LITERAL_NOTICE_FIELDS`` — the registry's
+        own declaration — so a new overlay is swept without editing this test.
+        """
+        swept = 0
+
+        for bot, record in bot_registry.REGISTRY._by_kind.items():
+            for key in bot_registry.LITERAL_NOTICE_FIELDS:
+                for entry in record.get(key) or []:
+                    swept += 1
+                    assert isinstance(entry, str) and '(' not in entry and '[' not in entry, (
+                        f'{bot}.{key} carries {entry!r}, which reads as a regex; a literal overlay '
+                        'must hold plain notice text, and a regex here is silently dead'
+                    )
+
+        assert swept, 'no literal overlay entry was read — this sweep would cover nothing'
+
     def test_a_bot_declaring_no_cap_pattern_yields_unknown(self):
         """Fail-closed: no declared pattern can never produce a confident figure."""
         seam = self._seam()

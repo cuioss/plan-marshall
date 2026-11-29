@@ -679,16 +679,19 @@ python3 .plan/execute-script.py plan-marshall:manage-locks:merge_lock rate-windo
 ```
 
 Claims `--bot-kind`'s rate window for `--plan-id`, recording the window expiry and
-advancing the recovery-attempt counter. `--window-seconds` carries the ETA parsed
+advancing the recovery-attempt counter. The plan id is validated as kebab-case in the
+rate-window dispatcher BEFORE any store access — this CLI builds its own argument table
+and does not inherit the shared `--plan-id` validator, so without that check an empty id
+would write its count under a key the ledger reader drops. `--window-seconds` carries the ETA parsed
 from the bot's registry `rate_limit_eta_patterns` (default: the shipped one-policy-window
 length, which `rate-window --help` prints). `--attempt-cap`
-is the recovery budget per `(bot_kind, pr_number)`; omit it to take the shipped
+is the recovery budget per `(bot_kind, plan)`; omit it to take the shipped
 default, which `rate-window --help` prints — this page names the flag rather than
 restating its value, so the number cannot drift out of agreement with the code that
 defines it. Idempotent for the self-holder: a re-claim renews the same record in
-place rather than contending. `--pr-number` is REQUIRED: the counter is scoped to
-the PR, so a claim without one is refused (`status: error`) before the store is
-touched. Outcomes:
+place rather than contending. `--pr-number` is REQUIRED and identifies the window
+record; it is NOT part of the attempt counter's key, so a replacement PR inside one
+plan spends from the same budget. Outcomes:
 
 - **`status: success`** — the claim is held. `action` is `claimed` (first claim),
   `renewed` (self-holder re-claim), or `reclaimed` (the previous holder's window
@@ -699,12 +702,12 @@ touched. Outcomes:
   holds an unexpired window. No mutation. Fields: `holder`, `expires_at`,
   `seconds_remaining`.
 - **`status: refused`, `reason: recovery_cap_exhausted`** — the recursion cap
-  (`attempt_cap` recovery events per bot per PR) is spent. No mutation; the consumer
+  (`attempt_cap` recovery events per bot per PLAN) is spent. No mutation; the consumer
   escalates rather than re-triggering the bot. The attempt counter is scoped to
-  `(bot_kind, pr_number)` and survives a release, a takeover by another PLAN, and a
-  takeover by another PR — the store keeps a per-PR ledger beside the record, so the
-  cap can be reset neither by releasing and re-claiming, nor by letting a second PR
-  claim the same bot's window in between.
+  `(bot_kind, plan_id)` — never to the PR — and survives a release, a takeover by
+  another PLAN, and a takeover by another PR. Because a close-and-reopen cycle keeps
+  the plan while changing the PR, the cap cannot be reset by re-opening the pull
+  request: the replacement PR spends from the same ledger.
 
 ### merge_lock — rate-window check
 
@@ -716,34 +719,37 @@ python3 .plan/execute-script.py plan-marshall:manage-locks:merge_lock rate-windo
 A pure non-mutating read: `status: held` while a holder's window is unexpired,
 `status: free` otherwise (including a released or elapsed record). Fields: `holder`,
 `pr_number`, `expires_at`, `seconds_remaining`, `expired`, `attempts`,
-`attempts_for_pr`, `attempt_cap`, `attempts_remaining` — on BOTH branches, including
+`attempts_for_plan`, `attempt_cap`, `attempts_remaining` — on BOTH branches, including
 the one where no record exists yet, so a consumer never branches on whether the
 window has been claimed. It reads once and returns at once; the verb that waits on
 this same read is `rate-window wait` below.
 
 **Re-entry read.** A `check` by the plan whose own claim has elapsed and was never
 released reports `status: free`, `expired: true` and `holder` naming that plan — for
-this PR, with `attempts_for_pr` unchanged. That is how a re-dispatched
+this PR, with `attempts_for_plan` unchanged. That is how a re-dispatched
 `automatic-review` step recognises its own elapsed claim without issuing a second
 `claim`, which matters because a self-holder re-claim (`action: renewed`) advances
 the attempt counter exactly as a first claim does.
 
-`--pr-number` is REQUIRED here for the same reason it is on `claim`: the budget
-`check` reports is the budget the caller's PR has left, which is unanswerable
-without knowing the PR. A `check` without one is refused (`status: error`) before
+`--pr-number` is REQUIRED here for the same reason it is on `claim`: it identifies
+the window record being read. It is not part of the attempt budget, which is the
+caller's PLAN's — so the same plan reads the same remaining budget across a
+close-and-reopen cycle. A `check` without one is refused (`status: error`) before
 the store is read.
 
 Two counts are published because they answer different questions. `attempts` is the
-raw stored count for `--bot-kind`, whatever PR it belongs to. `attempts_for_pr` is
-the part of it that counts against the CALLER's PR — zero when the stored record
-belongs to a different PR, since the cap is scoped to `(bot_kind, pr_number)`.
-`attempts_remaining` is derived from `attempts_for_pr`, never from `attempts`.
+raw stored count for `--bot-kind`, whatever plan it belongs to. `attempts_for_plan` is
+the part of it that counts against the CALLER: zero exactly when the caller has no
+ledger entry, and still the caller's own spent count when the record currently
+belongs to a DIFFERENT plan — the ledger keeps a displaced plan's count, which is
+what makes it survive a takeover.
+`attempts_remaining` is derived from `attempts_for_plan`, never from `attempts`.
 
 **Invariant — `check` and `claim` agree.** A `check` immediately followed by a
-successful `claim` for the SAME PR reports exactly one more remaining attempt than
+successful `claim` by the SAME plan reports exactly one more remaining attempt than
 that claim does, because both compute the spent count the same way. This is what
 makes `check` safe to read before acting: when the two disagreed, a `check` for a
-PR the stored record did not belong to reported the budget exhausted while the
+plan the stored record did not belong to reported the budget exhausted while the
 `claim` that followed would have succeeded, so a read-before-act consumer skipped a
 recovery it was still allowed to run.
 
@@ -816,12 +822,14 @@ python3 .plan/execute-script.py plan-marshall:manage-locks:merge_lock rate-windo
 
 Drops this plan's claim (`action: released`), or is a benign no-op when the window
 is unclaimed or held by another plan (`action: noop`). The record is RETAINED with
-its `attempts` counter intact — the recursion cap counts recovery events per bot per
-PR across the whole sequence, which releases the window between attempts.
+its `plan_id` and `attempts` counter intact — the recursion cap counts recovery
+events per bot per PLAN across the whole sequence, which releases the window between
+attempts, and a released record that dropped its `plan_id` would leave the next
+claim with no plan to charge the retained count to.
 
 Unlike `claim` and `check`, `release` takes no `--pr-number` and refuses nothing when
-it is absent: it drops the holder without consulting the per-PR counter, so it has no
-PR to count against.
+it is absent: it drops the holder without consulting the attempt counter, so it has
+no window to identify.
 
 ### merge_lock — poll-delay
 

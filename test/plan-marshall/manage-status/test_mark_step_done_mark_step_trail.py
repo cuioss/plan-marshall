@@ -56,7 +56,7 @@ def test_mark_step_trail_is_append_only_across_a_fourth_firing(plan_context, tmp
     entry = read_status(plan_id)['metadata']['phase_steps']['6-finalize']['ci-verify']
 
     assert after_three == [
-        {'outcome': 'loop_back', 'loop_back_target': '5-execute'},
+        {'outcome': 'loop_back', 'loop_back_target': '5-execute', 'loop_back_cause': 'fix'},
         {'outcome': 'failed'},
     ]
     assert entry['prior_firings'][: len(after_three)] == after_three

@@ -1088,7 +1088,9 @@ def test_green_run_records_done_over_a_stored_loop_back(tmp_path):
     assert entry['outcome'] == 'done'
     assert entry['head_at_completion'] == live_head
     assert entry['firing_count'] == 2
-    assert entry['prior_firings'] == [{'outcome': 'loop_back', 'loop_back_target': '6-finalize'}]
+    assert entry['prior_firings'] == [
+        {'outcome': 'loop_back', 'loop_back_target': '6-finalize', 'loop_back_cause': 'fix'}
+    ]
 
 
 def test_refused_real_mark_leaves_the_stored_record_untouched(tmp_path):

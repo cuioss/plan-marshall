@@ -1255,6 +1255,13 @@ def _seed_finalize_steps() -> dict:
 
 DEFAULT_PLAN_FINALIZE = {
     'max_iterations': 3,
+    # The WAIT budget: rounds a requesting source may spend waiting on an external
+    # quota (a refused-awaitable bot return, or a rate-window loop-back). Separate
+    # from `max_iterations` on purpose: a wait fixes nothing, so spending fix
+    # rounds on it leaves the source with no round in which its last fixes could
+    # be reviewed. Read via `manage-config plan phase-6-finalize get --field
+    # max_wait_iterations` and admitted under the `{source}#await` budget key.
+    'max_wait_iterations': 3,
     # Automation knobs — once a finalize gate has run, proceed without asking?
     # Both default `True`: finalize_without_asking gates the auto-continue from
     # execute into the finalize pipeline; loop_back_without_asking gates the

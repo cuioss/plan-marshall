@@ -112,7 +112,12 @@ class TestRecursionCap:
         assert refused['status'] == 'refused', refused
         assert refused['reason'] == 'recovery_cap_exhausted'
 
-    def test_cap_is_scoped_per_pr(self, isolated_base: dict) -> None:
+    def test_cap_is_scoped_per_plan_not_per_pr(self, isolated_base: dict) -> None:
+        """A replacement PR inside the same plan spends the same budget.
+
+        The cap is deliberately keyed on the PLAN: a close-and-reopen cycle changes
+        the PR number, and a per-PR key let the recovery recurse by re-opening.
+        """
         _make_live_plan(isolated_base['base'], 'plan-a')
         cap = _claim('plan-a', pr_number=42)['attempt_cap']
         for _ in range(cap - 1):
@@ -121,8 +126,22 @@ class TestRecursionCap:
 
         other_pr = _claim('plan-a', pr_number=43)
 
-        assert other_pr['status'] == 'success', other_pr
-        assert other_pr['attempts'] == 1
+        assert other_pr['status'] == 'refused', other_pr
+        assert other_pr['reason'] == 'recovery_cap_exhausted'
+
+    def test_another_plan_still_gets_its_own_budget(self, isolated_base: dict) -> None:
+        """Matched control for the plan keying: the isolation is per PLAN, not global."""
+        _make_live_plan(isolated_base['base'], 'plan-a')
+        cap = _claim('plan-a', pr_number=42)['attempt_cap']
+        for _ in range(cap - 1):
+            _claim('plan-a', pr_number=42)
+        _release('plan-a')
+        _make_live_plan(isolated_base['base'], 'plan-b')
+
+        fresh = _claim('plan-b', pr_number=42)
+
+        assert fresh['status'] == 'success', fresh
+        assert fresh['attempts'] == 1
 
 
 # =============================================================================
@@ -289,6 +308,54 @@ class TestRateWindowCli:
         # The refusal precedes the store entirely — nothing was read or written.
         assert not isolated_base['queue_path'].exists()
 
+    def test_a_malformed_plan_id_is_refused_before_the_store_is_touched(self, isolated_base: dict) -> None:
+        """This CLI builds its own arg table, so it must validate the plan id itself.
+
+        The attempt ledger is keyed by the plan, and the reader drops an empty key —
+        so a claim under ``--plan-id ''`` would grant a cap that never accumulates.
+        The shared ``input_validation.add_plan_id_arg`` helper enforces kebab-case at
+        the parser, and ``merge_lock`` does not use it; the dispatcher therefore
+        applies the same predicate, ahead of any store access.
+        """
+        result = run_script(
+            SCRIPT_PATH,
+            'rate-window',
+            'claim',
+            '--plan-id',
+            '',
+            '--bot-kind',
+            'coderabbit',
+            '--pr-number',
+            '42',
+            env_overrides={'PLAN_BASE_DIR': str(isolated_base['base'])},
+        )
+
+        parsed = parse_toon(result.stdout)
+        assert parsed['status'] == 'error', parsed
+        assert parsed['error_code'] == 'INVALID_INPUT', parsed
+        assert '--plan-id' in parsed['error'], parsed
+        assert not isolated_base['queue_path'].exists()
+
+    def test_a_path_like_plan_id_is_refused_before_the_store_is_touched(self, isolated_base: dict) -> None:
+        """The same predicate also covers the traversal-shaped ids the liveness probe joins onto paths."""
+        result = run_script(
+            SCRIPT_PATH,
+            'rate-window',
+            'claim',
+            '--plan-id',
+            '../escape',
+            '--bot-kind',
+            'coderabbit',
+            '--pr-number',
+            '42',
+            env_overrides={'PLAN_BASE_DIR': str(isolated_base['base'])},
+        )
+
+        parsed = parse_toon(result.stdout)
+        assert parsed['status'] == 'error', parsed
+        assert parsed['error_code'] == 'INVALID_INPUT', parsed
+        assert not isolated_base['queue_path'].exists()
+
     def test_check_refuses_a_missing_pr_number(self, isolated_base: dict) -> None:
         """``check`` counts against the caller's PR too, so it refuses identically."""
         result = run_script(
@@ -367,9 +434,9 @@ class TestRateWindowCli:
     def test_release_still_accepts_an_absent_pr_number(self, isolated_base: dict) -> None:
         """Matched negative control for the two refusals above.
 
-        The guard must be scoped to the verbs that consult the per-PR counter. A
+        The guard must be scoped to the verbs that address a window record. A
         blanket requirement would break ``release``, which drops the holder while
-        RETAINING whatever count is stored and so has no PR to count against.
+        RETAINING whatever count is stored and so has no window to identify.
         """
         result = run_script(
             SCRIPT_PATH,
@@ -814,7 +881,7 @@ class TestReEntryCheckOnAnElapsedOwnClaim:
         assert result['holder'] == 'plan-a', result
         assert result['pr_number'] == 42, result
         assert result['expired'] is True, result
-        assert result['attempts_for_pr'] == claimed['attempts'] == 1, result
+        assert result['attempts_for_plan'] == claimed['attempts'] == 1, result
         assert result['attempts_remaining'] == claimed['attempts_remaining'], result
         assert isolated_base['queue_path'].read_bytes() == before
 

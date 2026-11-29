@@ -194,6 +194,8 @@ def test_structural_only_refusal_carries_no_registry_class_vocabulary(monkeypatc
             # No reset time was read, so nothing says the window is over.
             'stale': False,
             'cause': 'quota',
+            # No account-scope marker matches this phrasing, so the per-PR default.
+            'quota_scope': 'per_pr',
             'cap': '',
             # Sourcery declares no refusal_patterns matching this wording, so only the
             # notice SHAPE can have read this one.
@@ -227,6 +229,7 @@ def test_coderabbit_notice_yields_registry_extracted_eta(monkeypatch):
             # pass the read instant explicitly instead of relying on the clock.
             'stale': True,
             'cause': 'quota',
+            'quota_scope': 'per_pr',
             'cap': '',
             # The "## Rate limit exceeded" phrasing is not among CodeRabbit's
             # declared refusal_patterns, so only the shape arm can have read it.

@@ -284,6 +284,29 @@ def test_mark_step_force_migrates_legacy_bare_string_preserving_prior_outcome(pl
     }
 
 
+def test_mark_step_force_migration_reads_a_legacy_loop_back_string_as_fix(plan_context):
+    """A folded legacy ``loop_back`` string carries the cause every reader assumes.
+
+    A bare string has no cause field, but a legacy ``loop_back`` still had one and
+    the whole module reads an absent cause as ``fix``. The folded row therefore
+    names it, or the trail would claim a legacy firing had no cause at all — while
+    a non-loop_back string stays cause-free, since it never had one.
+    """
+    plan_id = 'mark-step-legacy-force-bare-loop-back'
+    _make_plan(plan_id)
+    status = read_status(plan_id)
+    status.setdefault('metadata', {})['phase_steps'] = {'1-init': {'step-a': 'loop_back'}}
+    write_status(plan_id, status)
+
+    result = cmd_mark_step_done(_args(plan_id, '1-init', 'step-a', 'done', force=True, display_detail='migrated'))
+
+    assert result['status'] == 'success'
+    persisted = read_status(plan_id)
+    assert persisted['metadata']['phase_steps']['1-init']['step-a']['prior_firings'] == [
+        {'outcome': 'loop_back', 'loop_back_cause': 'fix'}
+    ]
+
+
 def test_mark_step_rejects_legacy_bare_string_entry(plan_context):
     """A seeded bare-string entry must be rejected with legacy_string_entry error."""
     plan_id = 'mark-step-legacy'

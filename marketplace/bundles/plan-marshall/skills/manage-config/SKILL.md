@@ -805,7 +805,9 @@ The lane mechanism's per-element vocabulary (the closed `lane.class` enum, the c
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `finalize_without_asking` | `true` | Auto-continue into finalize after execute. |
-| `loop_back_without_asking` | `true` | Auto-re-enter on a finalize loop_back outcome, bounded by `max_iterations`. |
+| `loop_back_without_asking` | `true` | Auto-re-enter on a finalize loop_back outcome, bounded by `max_iterations` (and `max_wait_iterations` for a wait round). |
+
+`max_wait_iterations` (integer, default `3`) is the finalize WAIT budget: the number of rounds one requesting source may spend waiting on an external quota, admitted under the `{source}#await` key of `loop_back_budgets` and separate from `max_iterations`. A wait round costs no fix round, and a wait exhaustion halts on its own count with its own grant remedy.
 
 (`final_merge_without_asking` is NOT flat — it is a step-owned param nested under the `default:branch-cleanup` step; see the step-owned param tables below.)
 
