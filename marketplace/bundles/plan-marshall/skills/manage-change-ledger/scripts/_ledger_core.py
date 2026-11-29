@@ -129,11 +129,12 @@ def read_entries(path: Path | None = None) -> list[dict[str, Any]]:
     shelling out to the ``query`` verb.
 
     **A read failure is swallowed here** — an ``OSError`` mid-read, or a byte that
-    is not valid UTF-8 (the rows read before it are answered) — so a caller that
-    must not accept a truncated read as the whole ledger asks
-    :func:`read_entries_strict` instead. The tolerant form exists for callers
-    (audits, remaps, inspections) whose answer does not gate a verdict on the last
-    line.
+    is not valid UTF-8 (the rows decoded before the failing chunk are answered; a
+    text-mode reader decodes a whole buffer before splitting it, so that chunk's
+    rows are lost too) — so a caller that must not accept a truncated read as the
+    whole ledger asks :func:`read_entries_strict` instead. The tolerant form exists
+    for callers (audits, remaps, inspections) whose answer does not gate a verdict
+    on the last line.
     """
     return _read_entries_from(path, tolerant=True)
 

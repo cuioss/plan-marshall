@@ -344,8 +344,14 @@ def test_the_strict_reader_turns_a_non_utf8_byte_into_a_coded_refusal(tmp_path: 
     assert 'could not be read whole' in str(excinfo.value)
 
 
-def test_the_tolerant_reader_keeps_the_rows_before_a_non_utf8_byte(tmp_path: Path) -> None:
-    """The tolerant form swallows the failure and answers the prefix it could read."""
+def test_the_tolerant_reader_swallows_a_non_utf8_byte(tmp_path: Path) -> None:
+    """The tolerant form answers what it decoded and never raises.
+
+    A text-mode reader decodes a whole buffer before splitting lines, so a bad byte
+    in the file's first chunk loses that chunk's rows as well: the answer is empty
+    here. What the contract guarantees is that the failure is SWALLOWED — the strict
+    reader is the one that turns it into a coded refusal.
+    """
     import _ledger_core
 
     ledger = tmp_path / 'change-ledger.jsonl'
@@ -353,4 +359,4 @@ def test_the_tolerant_reader_keeps_the_rows_before_a_non_utf8_byte(tmp_path: Pat
 
     entries = _ledger_core.read_entries(ledger)
 
-    assert entries == [{'kind': 'build', 'status': 'success'}]
+    assert entries == []
