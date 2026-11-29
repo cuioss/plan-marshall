@@ -33,10 +33,13 @@ The join is scoped by PR on purpose (`automatic-review/SKILL.md` around lines 24
 ## Claim Labels
 
 - OBSERVED (sender, read at `bb32dd156`, not re-read here): Branch 5 and the sequence after it re-bind `{pr_number}` to the new PR and say nothing about findings stored for the old one.
-- HYPOTHESIS: the respond pass skips foreign-PR findings with a `belongs_to_pr_{n}` marker and returns only a count (verify-at-outline).
+  - verdict: corroborated | checked_at: 7c5cb1bd0cafbcb76679a2c10113733a8b016d34 | by: live-blockers/analyze | rescoped: n/a | evidence: Branch 5 (automatic-review/SKILL.md:1039-1072) still re-binds {pr_number} and says nothing about findings stored for the replaced PR; PLAN-LB-179 narrowed its entry to the per-PR case only
+- OBSERVED (re-read at `main` 7c5cb1bd0): the respond pass skips foreign-PR findings with a `belongs_to_pr_{n}` reason (`github_pr.py:3619-3620`) and lists each one in its own `skipped` return as `{hash_id, reason}`, so the ids exist at the pass; the count `foreign_stored_findings` is not produced anywhere under `workflow-integration-github/scripts`, so the step's return is where the ids are dropped (verify-at-outline: where the count is composed).
+  - verdict: corroborated | checked_at: 7c5cb1bd0cafbcb76679a2c10113733a8b016d34 | by: live-blockers/analyze | rescoped: n/a | evidence: github_pr.py:3613-3621 skips a finding whose pr_number differs with reason belongs_to_pr_{n} and records {hash_id, reason} in skipped; the claim was rewritten at this sha to say so
 - HYPOTHESIS: Sonar context named in the source is incidental; Sonar is not enabled and the ask does not depend on it.
 - Owner: PLAN-LB-132 (pr-scoped staleness) is shipped, so it cannot be amended.
-- Verify-first clause: the outline settles (a) whether re-homing or answering on the closed PR is feasible through the CI abstraction; (b) the respond pass's skip site; (c) how PLAN-LB-179 changes Branch 5 for account-scoped refusals.
+- OBSERVED (re-read at `main` 7c5cb1bd0): PLAN-LB-179 (#2055) landed and Branch 5 (`automatic-review/SKILL.md:1039-1072`) is now reached only for a per-PR or unobserved quota scope; an account-scoped refusal escalates at Branch 1 and never closes and reopens (`:1050`). Branch 5 still re-binds `{pr_number}` and says nothing about findings stored for the replaced PR, so the gap this spec closes stands.
+- Verify-first clause: the outline settles (a) whether re-homing or answering on the closed PR is feasible through the CI abstraction; (b) the respond pass's skip site, now known (`github_pr.py:3614-3621`), and where the step's `foreign_stored_findings` count is composed; (c) answered above: Branch 5 survives for the per-PR case only.
 
 ## Expected Surface
 
@@ -45,7 +48,7 @@ The join is scoped by PR on purpose (`automatic-review/SKILL.md` around lines 24
 
 ## Dependencies and Sequencing
 
-- Depends on: PLAN-LB-179 (both edit Branch 5 of `automatic-review/SKILL.md`; PLAN-LB-179 may remove close-and-reopen for account-scoped refusals). Launch this plan after PLAN-LB-179 lands.
+- Depends on: PLAN-LB-179, landed as #2055; it narrowed Branch 5 of `automatic-review/SKILL.md` to the per-PR case. No launch hold remains.
 - Overlaps with: PLAN-LB-181 on `automatic-review/SKILL.md`.
 - Adjacent to: the findings store and `manage-findings` (read, not edited).
 
