@@ -125,9 +125,39 @@ def read_entries(path: Path | None = None) -> list[dict[str, Any]]:
     """Read the change-ledger JSONL file, skipping malformed lines.
 
     Returns the parsed entries in file order, or ``[]`` when the ledger is
-    absent. This is the library reader the gate imports directly rather than
+    absent. This is the library reader the gates import directly rather than
     shelling out to the ``query`` verb.
+
+    **A read failure is swallowed here**, so a caller that must not accept a
+    truncated read as the whole ledger asks :func:`read_entries_strict` instead.
+    The tolerant form exists for callers (audits, remaps, inspections) whose
+    answer does not gate a verdict on the last line.
     """
+    return _read_entries_from(path, tolerant=True)
+
+
+class LedgerReadError(OSError):
+    """Raised by :func:`read_entries_strict` when the ledger cannot be read whole.
+
+    A caller that gates a verdict on the ledger's LAST matching row must not read
+    a prefix as the complete file: a failure after a green row would silently
+    retire a later red one.
+    """
+
+
+def read_entries_strict(path: Path | None = None) -> list[dict[str, Any]]:
+    """Read the change-ledger, RAISING when the file cannot be read whole.
+
+    Same parse rules as :func:`read_entries` — blank and malformed lines are
+    skipped, so one corrupt append never hides the valid rows before it — but an
+    ``OSError`` mid-read is propagated as :class:`LedgerReadError` instead of
+    returning the prefix read so far. An absent ledger is still ``[]``: absence is
+    an answer ("no rows"), while a failed read is not.
+    """
+    return _read_entries_from(path, tolerant=False)
+
+
+def _read_entries_from(path: Path | None, *, tolerant: bool) -> list[dict[str, Any]]:
     ledger_path = path if path is not None else resolve_ledger_path()
     if not ledger_path.is_file():
         return []
@@ -144,8 +174,10 @@ def read_entries(path: Path | None = None) -> list[dict[str, Any]]:
                     continue
                 if isinstance(parsed, dict):
                     entries.append(parsed)
-    except OSError:
-        pass
+    except OSError as exc:
+        if tolerant:
+            return entries
+        raise LedgerReadError(f'change-ledger {ledger_path} could not be read whole ({exc})') from exc
     return entries
 
 

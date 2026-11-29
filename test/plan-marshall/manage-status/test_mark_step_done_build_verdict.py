@@ -17,6 +17,7 @@ these tests exercise the verdict logic rather than the machine they run on.
 from typing import Any
 
 from _mark_step_done_fixtures import (
+    CURRENT_TREE_SHA,
     _args,
     _build_row,
     _make_plan,
@@ -239,12 +240,12 @@ def test_an_underivable_gate_set_is_refused_rather_than_skipped(plan_context, mo
     assert _persisted_step() is None
 
 
-def test_a_restamp_of_a_recorded_done_moves_the_anchor_over_a_red_row(plan_context, monkeypatch):
-    """The item-5f re-anchor is not a new completion claim, so the tie does not re-run.
+def test_a_restamp_of_a_recorded_done_moves_the_anchor_over_an_unbuilt_tree(plan_context, monkeypatch):
+    """The item-5f re-anchor: the anchor moves past the vetted tree, no build observed the new one.
 
     The dispatcher commits the gate's own auto-fixes, which advances HEAD past the
-    tree the passing build observed; re-testing the verdict there would refuse
-    every stamped step whose gate auto-fixed a file.
+    tree the passing build observed. The new tree has NO build row, which is the
+    only fact the exemption rests on.
     """
     plan_id = 'mark-step-build-restamp'
     _make_plan(plan_id)
@@ -252,7 +253,8 @@ def test_a_restamp_of_a_recorded_done_moves_the_anchor_over_a_red_row(plan_conte
     first = _mark(plan_id)
     assert first['status'] == 'success', first
 
-    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    moved_tree = 'e' * 64
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)], current_sha=moved_tree)
     second = _mark(plan_id, display_detail='gate green at the committed head')
 
     assert second['status'] == 'success', second
@@ -260,6 +262,48 @@ def test_a_restamp_of_a_recorded_done_moves_the_anchor_over_a_red_row(plan_conte
     assert second['previous_outcome'] == 'done'
     assert 'build_verdict_override' not in second
     assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_a_refire_that_built_red_on_the_new_tree_is_refused(plan_context, monkeypatch):
+    """A stored ``done`` never excuses a row that says the new tree went red."""
+    plan_id = 'mark-step-build-refire-red'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    first = _mark(plan_id)
+    assert first['status'] == 'success', first
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [_build_row(plan_id), _build_row(plan_id, worktree_sha=moved_tree, status='error')],
+        current_sha=moved_tree,
+    )
+    second = _mark(plan_id, display_detail='gate green after the re-fire')
+
+    assert second['status'] == 'error', second
+    assert second['error'] == 'build_verdict_not_success'
+    assert _persisted_step(plan_id)['display_detail'] == 'gate green'
+
+
+def test_an_admitted_anchor_move_preserves_the_recorded_waiver(plan_context, monkeypatch):
+    """The operator's reason survives the re-anchor instead of being dropped."""
+    plan_id = 'mark-step-build-restamp-waiver'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    first = _mark(plan_id, build_verdict_override='flaky arm, re-run green by hand')
+    assert first['status'] == 'success', first
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')], current_sha=moved_tree)
+    second = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert second['status'] == 'success', second
+    assert _persisted_step(plan_id)['build_verdict_override'] == {
+        'reason': 'flaky arm, re-run green by hand',
+        'refused': 'build_verdict_not_success',
+        'worktree_sha': CURRENT_TREE_SHA,
+        'build_status': 'error',
+    }
 
 
 def test_done_with_an_unresolvable_plan_worktree_is_refused(plan_context, monkeypatch):
@@ -276,6 +320,23 @@ def test_done_with_an_unresolvable_plan_worktree_is_refused(plan_context, monkey
 
     assert result['status'] == 'error'
     assert result['error'] == 'build_worktree_sha_unresolvable'
+    assert _persisted_step() is None
+
+
+def test_an_unreadable_ledger_is_refused_rather_than_read_as_a_prefix(plan_context, monkeypatch):
+    """A failed mid-read must not be read as the whole file (a later red row would vanish)."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN)])
+
+    def _partial_read():
+        raise _mark_step.LedgerReadError('the ledger could not be read whole')
+
+    monkeypatch.setattr(_mark_step, 'read_entries_strict', _partial_read)
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_ledger_unreadable'
     assert _persisted_step() is None
 
 

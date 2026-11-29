@@ -46,7 +46,7 @@ def _handler_modules() -> list:
     return list(modules.values())
 
 
-def _seed_build_rows(monkeypatch, rows: list[dict]) -> None:
+def _seed_build_rows(monkeypatch, rows: list[dict], current_sha: str = CURRENT_TREE_SHA) -> None:
     """Pin the build-verdict seam: the tree, its hash and the ledger.
 
     All three are module attributes of the handler under test — the plan-context
@@ -55,11 +55,14 @@ def _seed_build_rows(monkeypatch, rows: list[dict]) -> None:
     same seam the freshness-gate fixtures patch its own ``compute_worktree_sha``
     through. No ledger file is written and no worktree is hashed or resolved, so
     the tests exercise the verdict logic rather than the machine they run on.
+
+    ``current_sha`` moves the pinned CURRENT tree without moving the rows, which is
+    how a test expresses "the anchor advanced past the tree the rows observed".
     """
     for module in _handler_modules():
         monkeypatch.setattr(module, 'resolve_plan_context', _pinned_plan_context)
-        monkeypatch.setattr(module, 'compute_worktree_sha', lambda _root: CURRENT_TREE_SHA)
-        monkeypatch.setattr(module, 'read_entries', lambda: [dict(row) for row in rows])
+        monkeypatch.setattr(module, 'compute_worktree_sha', lambda _root: current_sha)
+        monkeypatch.setattr(module, 'read_entries_strict', lambda: [dict(row) for row in rows])
 
 
 def _pinned_plan_context(plan_id: str, *, ensure: bool = True) -> SimpleNamespace:

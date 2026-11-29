@@ -153,11 +153,13 @@ never be read as a pass. ``--build-verdict-override REASON`` is the explicit
 operator override: it admits the write and is recorded on the step entry as the
 sibling key ``build_verdict_override`` (the refusal it waived, the tree it was
 waived for and the status it overrode). It is never the default, and a blank
-reason is refused. The tie binds the FIRST completion claim: a RE-STAMP of an
-already-recorded ``done`` (the item-5f ``head_at_completion`` re-anchor after the
-dispatcher committed that step's own auto-fixes) moves the anchor without
-re-testing the verdict, because the commit the anchor moves to is one no build
-row can have observed.
+reason is refused. The tie binds every completion claim, including a re-fire: a
+re-fired step that ran a build leaves an observable row and is judged by it. One
+narrow exemption covers the item-5f ``head_at_completion`` re-anchor — the
+dispatcher committed that step's own auto-fixes, so the anchor moved to a commit
+no build could have observed — and it is scoped to that fact: an already-
+``done`` record is admitted over a ``build_verdict_other_head`` (no row for the
+current tree), never over a row that says the tree went red.
 
 One further sibling key is written by a different verb. ``refire_waiver``
 (``{head, basis}``) is stamped onto an existing ``done`` record by
@@ -173,7 +175,7 @@ from pathlib import Path
 from typing import Any
 
 from _cmd_halt import RESOLUTION_OUTCOMES, read_halt_record, record_halt, unanswered_escalation
-from _ledger_core import KIND_BUILD, read_entries
+from _ledger_core import KIND_BUILD, LedgerReadError, read_entries_strict
 from _status_core import require_status, write_status
 from _step_completion_marker import format_completion_marker
 from _step_key_canonical import canonicalize_step_key
@@ -451,10 +453,11 @@ def _build_current_tree_sha(plan_id: str) -> str | None:
 def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     """Judge the ledger's build verdict for the plan's current tree.
 
-    Reads the change-ledger's ``kind=build`` rows through the shared reader and
-    takes the LAST row stamped against the current worktree currency hash — the
-    row the push freshness gate itself credits. File order is write order (the
-    ledger is pure-append), so "last" needs no timestamp comparison.
+    Reads the change-ledger's ``kind=build`` rows through the STRICT reader —
+    ``read_entries_strict``, not the tolerant one — so a failed read is never
+    mistaken for the whole ledger: a failure after a green row would otherwise
+    retire a later red one, and a prefix would be read as complete. An absent
+    ledger is still an answer (no rows); an unreadable one is its own refusal.
 
     The row is selected by the TREE it observed, never by the plan that ran the
     build: the ledger is one shared file per repository and a build row is
@@ -466,6 +469,7 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     Every outcome that is not an observed ``success`` for this tree is a
     refusal, each with its own code and an actionable message:
 
+    * ``build_ledger_unreadable`` — the ledger could not be read whole.
     * ``build_verdict_absent`` — the ledger holds no ``kind=build`` row at all.
     * ``build_worktree_sha_unresolvable`` — the current tree hash could not be
       computed, so no row can be matched to it.
@@ -496,7 +500,19 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         'build_status': None,
         'log_file': None,
     }
-    entries = read_entries()
+    try:
+        entries = read_entries_strict()
+    except LedgerReadError as exc:
+        return {
+            **default,
+            'code': 'build_ledger_unreadable',
+            'message': (
+                f'Step {step!r} is build-gated and the change-ledger could not be read whole '
+                f'({exc}), so its last matching build row is unknown and no verdict can be '
+                'taken from it. Nothing was written. Repair the ledger, or pass '
+                "--build-verdict-override with the operator's stated reason."
+            ),
+        }
     rows = [entry for entry in entries if isinstance(entry, dict) and entry.get('kind') == KIND_BUILD]
     if not rows:
         return {
@@ -991,20 +1007,23 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # tree passed its build gate, so it is refused unless the change-ledger's LAST
     # build row for the CURRENT tree says ``success``. The set is the manifest
     # validation's own declaration, reused rather than restated. Every unknown —
-    # no row, an unreadable row, a row for another tree, a non-success status, and
-    # an UNDERIVABLE gated set (which would let no step be shown to be outside the
-    # gate) — is a refusal with its own code, never a pass.
+    # an unreadable ledger, no row, an unreadable row, a row for another tree, a
+    # non-success status, and an UNDERIVABLE gated set (which would let no step be
+    # shown to be outside the gate) — is a refusal with its own code, never a pass.
     # ``--build-verdict-override`` is the operator's explicit override: it admits
     # the write and is recorded on the entry, so a waived refusal is visible on the
     # record that claims completion.
     #
-    # A RE-STAMP of an already-recorded ``done`` is not a new completion claim. It
-    # is the item-5f re-anchor: the step completed at a tree the gate already
-    # vetted, the dispatcher's instrumentation then committed that step's own
-    # auto-fixes, and the anchor moves to the commit it made — which by
-    # construction no build row observed. Re-testing the verdict there would refuse
-    # every stamped step whose gate auto-fixed a file, so the tie binds the FIRST
-    # completion claim and the anchor move rides it.
+    # ONE narrow exemption, and it is scoped to the fact that distinguishes it: a
+    # re-stamp whose current tree has NO build row at all (``build_verdict_other_head``)
+    # is the item-5f re-anchor — the step completed at a tree the gate vetted, the
+    # dispatcher's instrumentation then committed that step's own auto-fixes, and no
+    # build ran against the commit it made, so no row can exist for it. A re-fired
+    # step that DID run a build leaves a row for the new tree, and then the ordinary
+    # last-row check applies: a red or unreadable row refuses it exactly as it would
+    # a first completion. The exemption is therefore "no build observed this tree",
+    # never "the record already says done" — the broader reading let a re-fire record
+    # completion for an unbuilt tree.
     build_verdict_override: dict[str, Any] | None = None
     if phase == _BUILD_GATE_PHASE and outcome == 'done':
         existing_phase_steps = ((status.get('metadata') or {}).get('phase_steps') or {}).get(phase)
@@ -1012,71 +1031,81 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             _locate_entry(existing_phase_steps, step) if isinstance(existing_phase_steps, dict) else (None, None)
         )
         is_restamp = isinstance(existing_record, dict) and existing_record.get('outcome') == 'done'
-        if not is_restamp:
-            gated_steps, gate_set_warning = _build_gated_step_set()
-            override_reason = getattr(args, 'build_verdict_override', None)
-            if override_reason is not None and not str(override_reason).strip():
+        anchor_move_admitted = False
+        gated_steps, gate_set_warning = _build_gated_step_set()
+        override_reason = getattr(args, 'build_verdict_override', None)
+        if override_reason is not None and not str(override_reason).strip():
+            return {
+                'status': 'error',
+                'plan_id': args.plan_id,
+                'error': 'invalid_build_verdict_override',
+                'phase': phase,
+                'step': step,
+                'message': (
+                    '--build-verdict-override requires a non-empty reason: an override is the '
+                    "operator's stated decision to complete a build-gated step over the recorded "
+                    'build verdict, and an empty reason records no decision. Nothing was written.'
+                ),
+            }
+        if gated_steps is None:
+            # Fail CLOSED, unlike the roster and head-dependence derivations: their
+            # absence only withholds an extra check, while this one's absence
+            # DISABLES the check the standing constraint says no path may skip.
+            if override_reason is None:
                 return {
                     'status': 'error',
                     'plan_id': args.plan_id,
-                    'error': 'invalid_build_verdict_override',
+                    'error': 'build_gate_set_unreadable',
                     'phase': phase,
                     'step': step,
+                    'requested_outcome': outcome,
                     'message': (
-                        '--build-verdict-override requires a non-empty reason: an override is the '
-                        "operator's stated decision to complete a build-gated step over the recorded "
-                        'build verdict, and an empty reason records no decision. Nothing was written.'
+                        f'{gate_set_warning}. Nothing was written: without the phase-6 '
+                        'build-evidence step set no step can be shown to be outside the build '
+                        'gate, so a done resolution would claim a completion nobody could '
+                        'check. Repair the manage-execution-manifest install, or pass '
+                        "--build-verdict-override with the operator's stated reason."
                     ),
                 }
-            if gated_steps is None:
-                # Fail CLOSED, unlike the roster and head-dependence derivations: their
-                # absence only withholds an extra check, while this one's absence
-                # DISABLES the check the standing constraint says no path may skip.
-                if override_reason is None:
+            build_verdict_override = {
+                'reason': str(override_reason).strip(),
+                'refused': 'build_gate_set_unreadable',
+                'worktree_sha': None,
+                'build_status': None,
+            }
+        elif step in gated_steps:
+            build_verdict = _build_verdict_at_head(args.plan_id, step)
+            if not build_verdict['ok']:
+                if is_restamp and override_reason is None and build_verdict['code'] == 'build_verdict_other_head':
+                    anchor_move_admitted = True
+                elif override_reason is None:
                     return {
                         'status': 'error',
                         'plan_id': args.plan_id,
-                        'error': 'build_gate_set_unreadable',
+                        'error': build_verdict['code'],
                         'phase': phase,
                         'step': step,
                         'requested_outcome': outcome,
-                        'message': (
-                            f'{gate_set_warning}. Nothing was written: without the phase-6 '
-                            'build-evidence step set no step can be shown to be outside the build '
-                            'gate, so a done resolution would claim a completion nobody could '
-                            'check. Repair the manage-execution-manifest install, or pass '
-                            "--build-verdict-override with the operator's stated reason."
-                        ),
+                        'worktree_sha': build_verdict['worktree_sha'],
+                        'recorded_worktree_sha': build_verdict['recorded_worktree_sha'],
+                        'build_status': build_verdict['build_status'],
+                        'log_file': build_verdict['log_file'],
+                        'message': build_verdict['message'],
                     }
-                build_verdict_override = {
-                    'reason': str(override_reason).strip(),
-                    'refused': 'build_gate_set_unreadable',
-                    'worktree_sha': None,
-                    'build_status': None,
-                }
-            elif step in gated_steps:
-                build_verdict = _build_verdict_at_head(args.plan_id, step)
-                if not build_verdict['ok']:
-                    if override_reason is None:
-                        return {
-                            'status': 'error',
-                            'plan_id': args.plan_id,
-                            'error': build_verdict['code'],
-                            'phase': phase,
-                            'step': step,
-                            'requested_outcome': outcome,
-                            'worktree_sha': build_verdict['worktree_sha'],
-                            'recorded_worktree_sha': build_verdict['recorded_worktree_sha'],
-                            'build_status': build_verdict['build_status'],
-                            'log_file': build_verdict['log_file'],
-                            'message': build_verdict['message'],
-                        }
+                else:
                     build_verdict_override = {
                         'reason': str(override_reason).strip(),
                         'refused': build_verdict['code'],
                         'worktree_sha': build_verdict['worktree_sha'],
                         'build_status': build_verdict['build_status'],
                     }
+        # A waiver the record already carries survives an anchor move that records
+        # none of its own: the re-stamp admits no new decision, so it must not
+        # silently drop the operator's.
+        if build_verdict_override is None and anchor_move_admitted and isinstance(existing_record, dict):
+            prior_override = existing_record.get(BUILD_VERDICT_OVERRIDE_KEY)
+            if isinstance(prior_override, dict):
+                build_verdict_override = prior_override
 
     # Merge the derivation warnings: the yield-name roster check above may
     # have declined (unresolvable roster for a 6-finalize step) and the

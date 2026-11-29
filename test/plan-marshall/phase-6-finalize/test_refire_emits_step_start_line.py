@@ -72,11 +72,19 @@ def _branches(block: list[str]) -> list[str]:
 
 def test_every_dispatching_reentry_branch_names_the_step_start_item() -> None:
     """Each RE-FIRE/RETRY branch states that it continues at item 2, in its own words."""
-    unbound = [
-        branch
-        for branch in _branches(_reentry_block(_skill_lines()))
-        if any(label in branch for label in _DISPATCH_CONTINUATIONS) and _STEP_START not in branch
-    ]
+    branches = _branches(_reentry_block(_skill_lines()))
+    dispatching = [branch for branch in branches if any(label in branch for label in _DISPATCH_CONTINUATIONS)]
+
+    # Non-vacuity: the population must be derived AND populated, and the push
+    # step's `status: error` branch — the one the dispatch-wording selector used
+    # to miss — must be among it. A detector that passes over an empty (or
+    # silently shrunk) population proves nothing.
+    assert dispatching, 'no dispatching branch was found in the re-entry block'
+    assert any(branch.startswith('- `status: error`') for branch in dispatching), (
+        'the push step\'s `status: error` RE-FIRE branch is not in the checked population'
+    )
+
+    unbound = [branch for branch in dispatching if _STEP_START not in branch]
 
     assert not unbound, (
         'a re-fire/retry branch dispatches without naming the step-start item (item 2), so the '
