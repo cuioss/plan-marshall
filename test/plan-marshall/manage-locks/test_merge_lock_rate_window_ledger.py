@@ -279,7 +279,7 @@ class TestPreLedgerRecordMigration:
         """Same hand-edited-store tolerance the sibling record fields already carry.
 
         ``attempts`` is zero in every case so no migration seeding fires, which is what
-        makes all five junk shapes assert the SAME outcome: the ledger read produced
+        makes every junk shape assert the SAME outcome: the ledger read produced
         nothing, and the claim proceeds on an empty budget rather than raising into the
         merge path that shares this file.
         """

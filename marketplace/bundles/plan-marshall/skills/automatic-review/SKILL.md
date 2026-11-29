@@ -581,22 +581,41 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   --message "(plan-marshall:automatic-review) refusal recovery SKIPPED — bot {bot_kind} refused STRUCTURALLY (cause=size, cap={cap}, rate_limit_class={rate_limit_class}); unproven_bots={unproven_bots}; returning escalate_ask{reason: refusal_structural} rather than awaiting a diff-size ceiling that waiting does not move"
 ```
 
-#### Branch 1 — `hard_quota` or `unknown` (and `cause` is not `size`): escalate, do not await, do not generate
+#### Branch 1 — `hard_quota`, `unknown`, or `account` scope (and `cause` is not `size`): escalate, do not generate an event
 
-Nothing reopens on a useful timescale (`hard_quota`), or the refusal shape has never been observed for
-that bot (`unknown`, the fail-closed value) — or the observed `quota_scope` is `account`, in which case
-no PR-level move resets the limit and close-and-reopen is not a remedy either. Do NOT claim a window,
-do NOT await, and do NOT generate
-an event: awaiting would burn the full `review_rate_window_timeout_seconds` budget and still time out,
-and generating an event would re-trigger a bot that cannot answer. Decision-log, then return
-`status: escalate_ask` with `reason: rate_window_not_awaitable` (see "Output" below). Whether the
-non-participation is tolerable is a required-versus-optional classification question, not a waiting
-question — so it belongs with the operator, not in a loop here.
+`hard_quota`: nothing reopens on a useful timescale. `unknown`: the refusal shape has never been observed
+for that bot, the fail-closed value. Neither justifies a claim or a wait — awaiting would burn the full
+`review_rate_window_timeout_seconds` budget and still time out.
+
+⛔ **The account-scoped case is a THIRD cause for this branch, and it is not the same observation.**
+`quota_scope: account` reaches here from the elapsed-claim arm only, after its rolling window was claimed
+and waited out: what cannot reset the limit is a PR-level move, so the close-and-reopen this arm would
+otherwise choose is replaced by the escalation. Its window DOES reopen, so do not tell the operator a
+wait is worthless — the operator's "Wait another" is a productive choice, and it is why this branch
+RELEASES this plan's elapsed claim before returning (see below). Generating an event (a rebase, a fresh
+trigger) is still not offered: the bot has not refused for want of an event.
+
+Do NOT generate an event here. Decision-log, then return `status: escalate_ask` with
+`reason: rate_window_not_awaitable` (see "Output" below). Whether the non-participation is tolerable is
+a required-versus-optional classification question, not one this leaf can settle — so it belongs with
+the operator.
+
+⛔ **Release this plan's own elapsed claim before returning.** On the account-scoped path the plan holds
+the elapsed claim that armed the wait, and leaving it in place makes the operator's "Wait another" inert:
+the re-dispatch's `rate-window check` sees this plan's own elapsed claim and goes straight back to the
+elapsed-claim consult, so no window is ever claimed. The release is idempotent and owner-scoped — a
+`hard_quota` / `unknown` escalation holds no claim, so it is a benign no-op there — and the record
+RETAINS its `plan_id` and attempt count, so the next claim charges the same plan's budget.
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-locks:merge_lock rate-window release \
+  --plan-id {plan_id} --bot-kind {bot_kind}
+```
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO \
-  --message "(plan-marshall:automatic-review) refusal recovery SKIPPED — bot {bot_kind} rate_limit_class={rate_limit_class} quota_scope={quota_scope} is not recoverable by waiting or by a PR-level move; returning escalate_ask{reason: rate_window_not_awaitable} rather than awaiting a limit that does not reopen or re-opening the pull request for a limit a new PR number cannot reset"
+  --message "(plan-marshall:automatic-review) refusal recovery SKIPPED — bot {bot_kind} rate_limit_class={rate_limit_class} quota_scope={quota_scope}; released this plan's elapsed claim; returning escalate_ask{reason: rate_window_not_awaitable}. hard_quota/unknown do not reopen and the account scope cannot be reset by a new PR number — but an account-scoped window does reopen, so 'Wait another' remains a productive option"
 ```
 
 #### Branch 2 — `awaitable_window` (and `cause` is not `size`): claim the window
@@ -1602,8 +1621,8 @@ This step returns `status: escalate_ask` instead of `success`/`loop_back` on fiv
 - **`reason: re_review_timeout`** — the "On re-review timeout (trigger B)" sub-block fired with `re_review_on_timeout` of `defer` or `ask`. That sub-block has TWO entry paths and this `reason` covers both: the await budget expired with no fresh bot review (`timed_out: true`), or the bot answered with an **incremental-review decline** (`matched: true` / `head_sha_verified: false`). The envelope's `outcome` field below discriminates them, because the two are not the same observation and a decline reported as a timeout would assert a budget expiry that never happened. The `proceed` policy does NOT return `escalate_ask` on either path — the leaf falls through to "Wait for review-bot comments" and the run terminates normally (`success`/`loop_back`); `proceed` is the documented non-escalating case.
 - **`reason: rate_window_await`** — the "Rate-limit refusal recovery" Branch 2 claimed the bot's rate window (or, on a re-entry before the wake, found this plan's own claim still running). The step stops here: it does not wait for the window. ⛔ **This is the one reason that asks the operator NOTHING** — it carries no `prompt_options[]`, and item 7a answers it by waiting on the claim's expiry and dispatching this step again.
 - **`reason: rate_window_timeout`** — **not returned by this step.** It has ONE entry path: the main-context wait that follows a `rate_window_await` return spent `review_rate_window_timeout_seconds` with the window still open. Item 7a then releases the claim and takes this reason's handling itself, building the envelope below from the `rate_window_await` return it was waiting on. A wait call that fails is not this reason — see [`../phase-6-finalize/SKILL.md`](../phase-6-finalize/SKILL.md) Step 3 item 7a, which owns the rule.
-- **`reason: rate_window_not_awaitable`** — the "Rate-limit refusal recovery" Branch 1 fired: the refusing bot's `rate_limit_class` is `hard_quota` or `unknown`, so no await and no event generation is productive; OR the selector's elapsed-claim arm answered `account_scoped_quota`, meaning the refusal names a limit counted against the account that no PR-level move resets. Escalates immediately without claiming a window.
-- **`reason: rate_window_exhausted`** — the "Rate-limit refusal recovery" Branch 2 claim returned `recovery_cap_exhausted`: this PR has already spent its `attempt_cap` recovery events for this bot. Cap exhaustion is an explicit escalation, never a silent give-up.
+- **`reason: rate_window_not_awaitable`** — the "Rate-limit refusal recovery" Branch 1 fired. TWO observations reach it: the refusing bot's `rate_limit_class` is `hard_quota` or `unknown`, so no await and no event generation is productive; OR the selector's elapsed-claim arm answered `account_scoped_quota`, meaning the refusal names a limit counted against the account that no PR-level move resets. The second case waited its window out first — its window does reopen, so "Wait another" is a productive option — and Branch 1 released this plan's elapsed claim before returning so that option can actually claim a window.
+- **`reason: rate_window_exhausted`** — the "Rate-limit refusal recovery" Branch 2 claim returned `recovery_cap_exhausted`: this PLAN has already spent its `attempt_cap` recovery events for this bot, across every PR number the recovery has used. Cap exhaustion is an explicit escalation, never a silent give-up.
 - **`reason: refusal_structural`** — a REQUIRED bot resolved to `refused_structural`: the refusal's cause is `size`, so the limit is a ceiling on the diff rather than a window. **TWO sites return it** — the "Rate-limit refusal recovery" Branch 0 (the refusal was observed on the rate-limit surface) and the step-done participation guard's path 1a (it was observed on the findings surface, e.g. a `refused_causes[]` entry); both are the same finding and both build the envelope below. Escalates immediately, awaiting nothing, and its `prompt_options[]` offer no wait — the only escalation here for which waiting is not merely unproductive but unavailable.
 
 In all cases the dispatched leaf does NOT fire `AskUserQuestion` itself — it returns this envelope and the inline orchestrator (phase-6-finalize SKILL.md Step 3 item 7a) owns the continuation: a prompt for every asking reason, a wait for `rate_window_await`.
@@ -1724,11 +1743,11 @@ Field contract:
 - `action`: `defer` when policy is `defer` (orchestrator skips the merge directly); `ask` when policy is `ask` (orchestrator fires `AskUserQuestion` with `prompt_options[]`). The three asking rate-window variants and the structural variant always use `action: ask`. ⛔ **Absent on `rate_window_await`**, which neither defers nor asks.
 - `reason`: `re_review_timeout`, `rate_window_await`, `rate_window_timeout`, `rate_window_not_awaitable`, `rate_window_exhausted`, or `refusal_structural` — distinguishes the six reasons item 7a handles. ⛔ **Item 7a routes the four TEMPORAL asking reasons identically, `refusal_structural` SEPARATELY, and `rate_window_await` to a wait with no prompt at all**: the structural remedy set is disjoint from the temporal one, so folding it in is exactly the non-option that member exists to remove, and a wait rendered as a question would put a decision in front of the operator that nobody needs made. The discrimination also keeps each audit trail specific.
 - `head_sha`: present only on the `re_review_timeout` variant — the full worktree HEAD SHA the timed-out re-review was awaiting; the unreviewed commit the operator decision applies to. Omitted on the rate-window and structural variants (no HEAD advance is involved).
-- `timed_out`: `true` only for `rate_window_timeout` (a budget genuinely elapsed). `rate_window_await` reports `false` because its wait has not started; `rate_window_not_awaitable`, `rate_window_exhausted`, and `refusal_structural` escalate WITHOUT awaiting, so they report `false` too — reporting a timeout that never happened would misdescribe the escalation.
+- `timed_out`: `true` only for `rate_window_timeout` (a budget genuinely elapsed). `rate_window_await` reports `false` because its wait has not started; `rate_window_not_awaitable`, `rate_window_exhausted`, and `refusal_structural` escalate without starting a further wait, so they report `false` too — reporting a timeout that never happened would misdescribe the escalation. (`rate_window_not_awaitable`'s account-scoped case escalates AFTER a completed wait, but that wait's budget did not expire, so `timed_out` still says nothing happened here.)
 - `bot_kind` / `refusal_class`: present on the rate-window and structural variants — which bot refused and under which class, so the operator sees whether the non-participation is awaitable at all.
 - `unproven_bots[]`: present ONLY on the `refusal_structural` variant — every REQUIRED bot the predicate could not prove, not only the one that refused. Accepting the coverage gap authorizes past all of them, so the list is what the operator is actually deciding about, and `display_detail` names it.
 - `expires_at` / `seconds_remaining`: present ONLY on `rate_window_await` — the claim's expiry instant and the seconds left to it, as `merge_lock` reported them. They name what the main-context wait is waiting for; the wait itself re-reads the claim rather than trusting either.
-- `rate_window_arming[]`: present on `rate_window_await`, and on the `rate_window_timeout` handling item 7a derives from it — the two envelopes a claimed window can produce. `rate_window_exhausted` is raised by Branch 2's own `recovery_cap_exhausted` refusal, BEFORE any claim exists, so it never carries a row: the only other route to it is the Branch 3 re-entry consult, and that consult passes `--attempt-held true`, under which the selector never returns `escalate_exhausted`. Same rows and same absence rule as on the main envelope above; `rate_window_not_awaitable` and `refusal_structural` escalate without claiming, so they never carry it either.
+- `rate_window_arming[]`: present on `rate_window_await`, and on the `rate_window_timeout` handling item 7a derives from it — the two envelopes a claimed window can produce. `rate_window_exhausted` is raised by Branch 2's own `recovery_cap_exhausted` refusal, BEFORE any claim exists, so it never carries a row: the only other route to it is the Branch 3 re-entry consult, and that consult passes `--attempt-held true`, under which the selector never returns `escalate_exhausted`. Same rows and same absence rule as on the main envelope above; `rate_window_not_awaitable` and `refusal_structural` escalate without arming a new wait, so they never carry it either.
 - `refusal_cause` / `cap` / `measured_diff_size`: present ONLY on the `refusal_structural` variant. `refusal_cause` is always `size` there (it is what selected the variant); `cap` is the ceiling the notice stated and `measured_diff_size` is how big the refused diff was, each the literal `unknown` when unavailable. The pair is what makes an accepted gap auditable rather than asserted — and the two carry different units by design, so read them as an order-of-magnitude comparison, never as an equality check.
 - `timeout_seconds`: the exhausted budget — `re_review_await_timeout_seconds` for `re_review_timeout`, `review_rate_window_timeout_seconds` for the rate-window variants. On `rate_window_await` it is that same rate-window budget, not yet spent: the total the main-context wait may use. ⛔ **Absent on `refusal_structural`**: nothing was awaited and nothing is awaitable, so carrying a budget would invite a consumer to render a wait option.
 - `prompt_options[]`: the three operator choices the orchestrator presents when `action: ask`. "Wait another {timeout_seconds}s" is realized by the orchestrator re-dispatching `plan-marshall:automatic-review` from scratch with a fresh budget (the harness cannot resume a spawned agent — see [phase-6-finalize SKILL.md](../phase-6-finalize/SKILL.md) Step 3). ⛔ **The `refusal_structural` variant's option set contains no wait**, and a consumer MUST NOT add one: its limit is a property of the diff, so waiting is an action guaranteed not to work. Present only when `action: ask`; omitted for `action: defer` and absent on `rate_window_await`, which asks nothing.
