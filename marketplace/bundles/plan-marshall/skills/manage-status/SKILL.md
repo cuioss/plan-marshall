@@ -404,6 +404,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
   [--display-detail "one-line user-facing detail"] \
   [--head-at-completion <sha>] \
   [--loop-back-target {5-execute|6-finalize}] \
+  [--loop-back-cause {fix|await}] \
   [--fact KEY=VALUE]... \
   [--no-completion-log] \
   [--build-verdict-override "reason"] \
@@ -420,6 +421,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
 - `--display-detail` (optional at CLI level, required-by-convention for phase-6-finalize steps per the phase-6-finalize interface contract): One-line user-facing detail string. Persisted as `null` when omitted. This is the progress channel: a bare control token (`done`, `skipped`, `loop_back`, or `failed`, case-insensitively) restates the outcome instead of documenting progress and is refused with `display_detail_is_control_token` before anything is written — control intent rides `--outcome` / `--loop-back-target`, progress rides `--display-detail` (see "Progress separated from control" below).
 - `--head-at-completion` (REQUIRED when `--outcome=done` on a step declaring `head_dependent: true`, optional otherwise): Git SHA captured at step completion. Persisted alongside outcome and consulted by resumable phase dispatchers (e.g., phase-6-finalize `pre-push-quality-gate`) to detect HEAD advancement. Omitting it on a head-dependent `done` is refused with `missing_head_at_completion` and nothing is written. On `--outcome=done` a supplied revision is resolved against the local object store (`git rev-parse --verify {sha}^{commit}`) before anything is persisted, and the record carries the resolved full-hex commit ID — never the supplied spelling, so `HEAD`, a branch name, or `HEAD~1` cannot move under the record. A revision resolving to no commit is refused with `unknown_head_at_completion` and nothing is written, so a fabricated anchor can never enter a `done` record. The resolution binds `done` alone: on `skipped` outside the build-evidence set, and on `failed` and `loop_back`, the supplied value is persisted as given, unresolved and unvalidated, because those records are not verdicts scoped against a tree. A `skipped` on a build-gated step is a completion claim for the build-verdict tie, but it carries no anchor obligation: the tie reads the worktree hash directly.
 - `--loop-back-target` (REQUIRED when `--outcome=loop_back`, FORBIDDEN otherwise): Loop-back target phase. Must be one of `5-execute` (full phase rollback for fix-task-required dispositions) or `6-finalize` (inline replay for inline-fixable dispositions). See "Loop-back target classification" below.
+- `--loop-back-cause` (optional; `fix` or `await`; default `fix`; FORBIDDEN on any other outcome): What the loop-back round is FOR, which is what selects the budget the dispatcher spends it from. `fix` is an ordinary fix-and-recheck round; `await` is a round that only waits on an external quota (a refused-awaitable bot return, or a rate-window loop-back). Persisted beside `loop_back_target`; an unknown value is refused with `invalid_loop_back_cause` and nothing is written.
 - `--fact` (optional, repeatable): Record one structured `KEY=VALUE` per-step fact. See "Structured step facts" below.
 - `--no-completion-log` (optional): Suppress the fused `[STEP] … Completed step: {step} (outcome={outcome})` work-log line this call would otherwise emit for a `6-finalize` step (see "Fused completion emission" below). Pass it ONLY on a call that RE-STAMPS an already-emitted step outcome — the phase-6-finalize item-5f `head_at_completion` re-stamp — so the completion line is emitted exactly once per step. A first terminal recording never passes it.
 - `--build-verdict-override` (optional): The operator's explicit reason for completing a build-gated step over a refused build verdict (see "Build-verdict tie" below). It admits the write and is recorded on the entry as `build_verdict_override = {reason, refused, worktree_sha, build_status, operator_answer, override_label}` — recorded only when it actually waived a refusal, because over a green verdict there is nothing to override. A blank reason is refused with `invalid_build_verdict_override`, and a reason with no `--operator-answer` / `--override-label` provenance is refused with `build_verdict_override_provenance_required`.
@@ -932,12 +934,12 @@ message: Step 'automatic-review' in phase '6-finalize' halted with an operator e
 
 ### loop-back
 
-Budget finalize loop-back rounds **per requesting source**. Every source that can request a loop-back — a finalize step, or the dispatcher-owned unified triage — spends rounds from its own count, so one source exhausting its rounds cannot starve another of rounds it never used. The store lives in `status.metadata.loop_back_budgets`, keyed by source, beside the `phase_steps` and `merge_authorizations` maps.
+Budget finalize loop-back rounds **per requesting source and cause**. Every source that can request a loop-back — a finalize step, or the dispatcher-owned unified triage — spends rounds from its own count, so one source exhausting its rounds cannot starve another of rounds it never used. Within one source the CAUSE selects the count: a `fix` round spends the fix-and-recheck budget, an `await` round spends the separate wait budget at the `{source}#await` key. The store lives in `status.metadata.loop_back_budgets`, keyed by budget key, beside the `phase_steps` and `merge_authorizations` maps.
 
 **Storage shape**:
 
 ```json
-status.metadata.loop_back_budgets[{source}] = {
+status.metadata.loop_back_budgets[{budget_key}] = {
   "spent": <int>,
   "granted": <int>,
   "grants": [
@@ -952,7 +954,9 @@ status.metadata.loop_back_budgets[{source}] = {
 }
 ```
 
-`spent` is how many rounds the source has been admitted for. `granted` is how many rounds beyond the configured ceiling the source has been given. A source with no entry has spent nothing and been granted nothing, and the entry is created by the first admission or the first grant. `grants` holds one record per `loop-back grant` call, oldest first, and is absent until a round has been granted; `granted` is the sum of the `rounds` those records carry.
+`{budget_key}` is `{source}` for a fix-and-recheck round and `{source}#await` for a round that only waits on an external quota, so one source holds two independent counts.
+
+`spent` is how many rounds the budget key has been admitted for. `granted` is how many rounds beyond the configured ceiling it has been given. A budget key with no entry has spent nothing and been granted nothing, and the entry is created by the first admission or the first grant. `grants` holds one record per `loop-back grant` call, oldest first, and is absent until a round has been granted; `granted` is the sum of the `rounds` those records carry.
 
 **The retired scalar is never read.** A `status.json` that still carries `metadata.loop_back_iteration` is treated as carrying no budget: the scalar is attributed to no source, and every source starts at zero.
 
@@ -964,24 +968,27 @@ The admission gate. Admits the source's next round when `spent + 1 <= ceiling + 
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back admit \
   --plan-id {plan_id} \
   --source {source} \
-  --ceiling {ceiling}
+  --ceiling {ceiling} \
+  [--cause {fix|await}]
 ```
 
 **Parameters**:
 - `--plan-id` (required): Plan identifier
-- `--source` (required): The requesting source whose budget is spent — the finalize `step_ref` that recorded the `loop_back` outcome, or the fixed name the dispatcher passes for its own unified triage. Any non-empty token is accepted and none is checked against the step roster, so a mistyped source gets a budget of its own.
-- `--ceiling` (required, non-negative integer): The configured number of rounds each requesting source may spend (`plan.phase-6-finalize.max_iterations`)
+- `--source` (required): The requesting source whose budget is spent — the finalize `step_ref` that recorded the `loop_back` outcome, or the fixed name the dispatcher passes for its own unified triage. Any non-empty token is accepted and none is checked against the step roster, so a mistyped source gets a budget of its own. The reserved `#` delimiter is refused (`invalid_source`), because it introduces the wait-budget key.
+- `--ceiling` (required, non-negative integer): The configured number of rounds the source may spend for this cause — `plan.phase-6-finalize.max_iterations` for a `fix` round, `plan.phase-6-finalize.max_wait_iterations` for an `await` round
+- `--cause` (optional; `fix` or `await`; default `fix`): What the round is FOR, and therefore which budget key it spends. `fix` spends the source's own count at `loop_back_budgets[{source}]`; `await` — a round that only waits on an external quota — spends the source's separate WAIT count at `loop_back_budgets[{source}#await]`. An omitted cause reads as `fix`, so every caller that predates the cause keeps its budget, and a value outside the two is refused with `invalid_cause` and nothing written.
 
 **Return fields**:
 
 | Field | Meaning |
 |-------|---------|
 | `admitted` | `true` when the round was admitted and the increment persisted; `false` when it was refused and nothing was written |
-| `source` | The source the verdict applies to, echoed |
-| `iteration` | The round the call decided on — `spent + 1`. On an admission it is the round now spent; on a refusal it is the round that was requested and not given |
+| `source` | The BUDGET KEY the verdict applies to, echoed — the source itself for a `fix` round, `{source}#await` for a wait round |
+| `cause` | The cause the round was admitted against, echoed |
+| `iteration` | The round the call decided on — `spent + 1` for that budget key. On an admission it is the round now spent; on a refusal it is the round that was requested and not given |
 | `effective_ceiling` | `ceiling + granted` — the bound `iteration` was compared against |
 | `ceiling` | The configured ceiling, echoed |
-| `granted` | The rounds beyond the configured ceiling this source holds |
+| `granted` | The rounds beyond the configured ceiling this source holds for this cause |
 
 Both verdicts exit `0` with `status: success` — branch on `admitted`, never on the exit code.
 
@@ -1015,20 +1022,24 @@ A store the verb cannot interpret — `loop_back_budgets` that is not a map, a s
 
 Add rounds to one named source's budget and record who granted them and why. **This verb is one of the two sanctioned ways past a ceiling refusal** — it buys the source another round; [`loop-back close`](#loop-back-close) is the other, and ends the loop instead. A refused `admit` is answered by one of the two, never by editing `loop_back_budgets` through `metadata --set`: a metadata write leaves no record of who extended the budget or why, and a grant leaves both.
 
+⛔ **Name the same `--cause` the refused `admit` named.** A grant extends one of the source's two budgets; extending the other leaves the refusal standing and spends the grant on rounds nobody was waiting for.
+
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back grant \
   --plan-id {plan_id} \
   --source {source} \
   --reason {reason} \
   [--rounds {rounds}] \
+  [--cause {fix|await}] \
   [--granted-by {granted_by}]
 ```
 
 **Parameters**:
 - `--plan-id` (required): Plan identifier
-- `--source` (required): The source whose budget is extended — the `source` a refused `admit` returned. A grant to one source never admits another.
+- `--source` (required): The ORIGINAL requesting source whose budget is extended — the token passed to `admit` (the `step_ref`, or the triage's fixed name), NOT the `source` field that call returned. `admit` returns the budget key (`{source}#await` for a wait round); re-passing that key with `--cause await` would append the suffix twice and extend a budget nobody was refused on. A grant to one budget never admits another.
 - `--reason` (required): Why the rounds are granted. Persisted on the grant record. A blank reason is refused with `blank_reason` and nothing is written.
-- `--rounds` (optional, integer of at least one; default `1`): How many rounds to add to the source's `granted` total. A value below one is refused with `invalid_rounds` and nothing is written.
+- `--rounds` (optional, integer of at least one; default `1`): How many rounds to add to the source's `granted` total for this cause. A value below one is refused with `invalid_rounds` and nothing is written.
+- `--cause` (optional; `fix` or `await`; default `fix`): Which of the source's two budgets the grant extends — `fix` for `loop_back_budgets[{source}]`, `await` for `loop_back_budgets[{source}#await]`. A value outside the two is refused with `invalid_cause` and nothing is written.
 - `--granted-by` (optional; default `operator`): Who granted the rounds. Persisted on the grant record.
 
 Each call adds `--rounds` to the source's `granted` total and appends one record to its `grants` list:
@@ -1909,12 +1920,12 @@ Phase set, transition rules, and phase-to-skill routing are defined in [standard
 | `update-field` | `--plan-id --field --value [--store {orchestrator}]` | Set one field of a `kind=orchestrator` epic ledger (orchestrator store only): the header fields `phase` and `workstreams` (JSON-array `--value`), or `resume_anchor`. The plans store has no generic field setter — plan status mutations go through `set-phase`, `update-phase`, `metadata` and `transition`. |
 | `title-token set` | `--plan-id --state {lock-waiting\|lock-owned\|build-busy} [--owner {build-hook\|merge-lock\|cli}]` | Write the `{owner, state, set_at}` record into `status.title_token`, replacing any existing record (last writer wins). `--owner` defaults to `cli`. No rendering — `manage-terminal-title` owns title composition + glyph/icon vocabulary. `build-busy` is the orchestration-busy state (🔨 icon-slot override). Returns `changed` — `false` when the set re-asserted the `(owner, state)` pair already stored, in which case the `[MANAGE-STATUS] Title token: …` work-log line is suppressed (see § "Title-token log emission is change-gated"). |
 | `title-token clear` | `--plan-id [--owner {build-hook\|merge-lock\|cli}]` | Remove the `status.title_token` record when `--owner` matches the recorded owner or the record is stale (>3600 s). A foreign-owned live record is left intact and reported as `cleared: false, reason: foreign_owner`. Idempotent — a no-op when already absent. |
-| `mark-step-done` | `--plan-id --phase --step --outcome [--display-detail] [--head-at-completion] [--loop-back-target] [--fact KEY=VALUE]... [--build-verdict-override REASON --operator-answer ANSWER --override-label LABEL] [--force]` | Record phase step outcome (+ optional display detail / HEAD SHA / loop-back target / repeatable structured `facts` / recorded build-verdict override with its operator-answer provenance) in `metadata.phase_steps` |
+| `mark-step-done` | `--plan-id --phase --step --outcome [--display-detail] [--head-at-completion] [--loop-back-target] [--loop-back-cause {fix\|await}] [--fact KEY=VALUE]... [--build-verdict-override REASON --operator-answer ANSWER --override-label LABEL] [--force]` | Record phase step outcome (+ optional display detail / HEAD SHA / loop-back target and cause / repeatable structured `facts` / recorded build-verdict override with its operator-answer provenance) in `metadata.phase_steps` |
 | `assert-step-recorded` | `--plan-id --phase --step [--require-terminal]` | Read-only verdict: reports `recorded: true` iff a terminal `metadata.phase_steps[phase][step]` outcome exists. The phase-6-finalize post-dispatch guard. With `--require-terminal`, a near-miss orphan record under a different key returns `error: step_record_mismatched_key` (carrying `orphan_key`); a truly-absent record returns `error: step_record_missing`. Zero writes. |
 | `merge-authorization grant` | `--plan-id --kind --head --gap-class --granted-over --reason [--operator-answer --override-label]` | Persist a HEAD-bound merge authorization as `metadata.merge_authorizations[{kind}] = {head, gap_class, granted_over, reason, granted_at}` (plus `operator_answer` / `override_label` when supplied). A re-grant at a new HEAD overwrites the record — that overwrite IS the sanctioned re-seek, so there is no revoke verb. `--kind` and `--gap-class` accept any non-empty token; the population and each row's `authorizes:` class are declared by the Merge-Authorization Roster in `phase-6-finalize/standards/branch-cleanup.md`, not by the parser. **`--kind barrier-ask-override` requires the two operator flags**: the grant exists only for the option the operator selected (`error: operator_answer_required` when absent, `error: operator_answer_not_the_override_option` when the answer is not the label), so free text can never be minted into an authorization. |
 | `merge-authorization check` | `--plan-id --head --gap-class` | Return every authorization record with a HEAD verdict (`valid` when `record.head` equals `--head`, `lapsed` otherwise) AND an admissibility verdict (`valid` AND `record.gap_class` equals `--gap-class`), plus `authorized_kinds`, `lapsed_kinds`, `admissible_kinds`, `inadmissible_kinds`, `any_authorized` and `any_admissible`. Deliberately takes **no** `--kind` — a per-kind filter would let one valid authorization mask a lapsed sibling. `--gap-class` is required so no caller can route on HEAD-validity alone: several kinds are granted at earlier sites at the same HEAD over a different gap. Fail-closed: a malformed or superseded record is `lapsed`, a record with no `gap_class` matches no class, and an empty store returns both aggregates false with empty lists (`absent` is never collapsed into `valid`). |
-| `loop-back admit` | `--plan-id --source --ceiling` | Admit or refuse the next loop-back round against the source's own budget in `metadata.loop_back_budgets[{source}]`. Admits when `spent + 1 <= ceiling + granted` and persists the increment in the same call; a refusal returns `admitted: false` and writes nothing. |
-| `loop-back grant` | `--plan-id --source --reason [--rounds] [--granted-by]` | Add rounds (default one) to one source's `granted` total and append the grant record of who granted them and why. A blank reason or fewer than one round is refused and writes nothing. The grant admits no round itself. |
+| `loop-back admit` | `--plan-id --source --ceiling [--cause {fix\|await}]` | Admit or refuse the next loop-back round against one of the source's two budgets in `metadata.loop_back_budgets[{budget_key}]` — the source itself for a `fix` round, `{source}#await` for a wait round. Admits when `spent + 1 <= ceiling + granted` for that key and persists the increment in the same call; a refusal returns `admitted: false` and writes nothing. An unknown `--cause` is `invalid_cause`, nothing written. |
+| `loop-back grant` | `--plan-id --source --reason [--rounds] [--cause {fix\|await}] [--granted-by]` | Add rounds (default one) to one source's `granted` total for one cause and append the grant record of who granted them and why. A blank reason, fewer than one round, or an unknown cause is refused and writes nothing. The grant admits no round itself. |
 | `loop-back close` | `--plan-id --step --head --rationale [--accept HASH_ID]... [--waive-refire STEP]...` | Close a `6-finalize` step on named residual findings, recorded `done` at `--head` as an operator override (`may_close=operator_override`). Resolves the named findings and the step's own state findings `accepted`, and stamps a re-fire waiver on each `--waive-refire` step. Every input is validated before the first write; touches no budget. |
 | `get-context` | `--plan-id` | Get combined status context |
 | `get-worktree-path` | `--plan-id` | Resolve persisted worktree path (returns empty string when `use_worktree==false`) |
@@ -2164,20 +2175,20 @@ Read-only. With a step it returns `recorded`, `unreadable`, the `record`, and `e
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back admit \
-  --plan-id PLAN_ID --source SOURCE --ceiling CEILING
+  --plan-id PLAN_ID --source SOURCE --ceiling CEILING [--cause {fix|await}]
 ```
 
-Admits the source's next loop-back round when `spent + 1 <= CEILING + granted`, persisting the increment to `metadata.loop_back_budgets[SOURCE]` in the same call. Returns `admitted`, `source`, `iteration`, `effective_ceiling`, `ceiling` and `granted`; a refusal carries the same fields with `admitted: false` and writes nothing. See § [loop-back](#loop-back) under Operations for the record shape.
+Admits the source's next loop-back round for the named cause when `spent + 1 <= CEILING + granted`, persisting the increment to `metadata.loop_back_budgets[BUDGET_KEY]` in the same call — `SOURCE` for a `fix` round (the default), `SOURCE#await` for a wait round. `CEILING` is the caller's cause-specific ceiling (`max_iterations` for `fix`, `max_wait_iterations` for `await`). Returns `admitted`, `source` (the budget key), `cause`, `iteration`, `effective_ceiling`, `ceiling` and `granted`; a refusal carries the same fields with `admitted: false` and writes nothing. See § [loop-back](#loop-back) under Operations for the record shape.
 
 ### loop-back — grant
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back grant \
   --plan-id PLAN_ID --source SOURCE --reason TEXT \
-  [--rounds ROUNDS] [--granted-by GRANTED_BY]
+  [--rounds ROUNDS] [--cause {fix|await}] [--granted-by GRANTED_BY]
 ```
 
-Adds `ROUNDS` (default `1`) to `metadata.loop_back_budgets[SOURCE].granted` and appends one `{rounds, reason, granted_by, granted_at, spent_at_grant}` record to that source's `grants` list. After the grant is persisted it writes one `decision.log` line naming the source, the rounds, the reason and `granted_by`; a line that cannot be written leaves the grant in place. Returns `source`, `rounds`, `granted`, `spent`, `reason`, `granted_by`, `granted_at`, `grant_count` and `decision_logged`, plus `decision_log_error` when the line was not written. A blank `--reason` (`blank_reason`) or a `--rounds` below one (`invalid_rounds`) is refused and writes nothing. One of the two sanctioned ways past a refused `loop-back admit`; `loop-back close` is the other.
+Adds `ROUNDS` (default `1`) to `metadata.loop_back_budgets[BUDGET_KEY].granted` and appends one `{rounds, reason, granted_by, granted_at, spent_at_grant}` record to that budget's `grants` list. `--cause` selects the budget exactly as it does on `admit`, and a grant must name the cause the refused admit named. After the grant is persisted it writes one `decision.log` line naming the budget key, the rounds, the reason and `granted_by`; a line that cannot be written leaves the grant in place. Returns `source`, `cause`, `rounds`, `granted`, `spent`, `reason`, `granted_by`, `granted_at`, `grant_count` and `decision_logged`, plus `decision_log_error` when the line was not written. A blank `--reason` (`blank_reason`), a `--rounds` below one (`invalid_rounds`), or an unknown `--cause` (`invalid_cause`) is refused and writes nothing. One of the two sanctioned ways past a refused `loop-back admit`; `loop-back close` is the other.
 
 ### loop-back — close
 
@@ -2289,6 +2300,10 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status self-t
 | `missing_loop_back_target` | 0 | `mark-step-done`: `--outcome=loop_back` supplied without `--loop-back-target`. The flag is REQUIRED on every loop_back outcome (no backwards-compat fallback). |
 | `invalid_loop_back_target` | 0 | `mark-step-done`: `--loop-back-target` value not in `5-execute`/`6-finalize`. (Argparse `choices` normally catches this at parse time; this error fires only when the validation is bypassed at the API layer.) |
 | `unexpected_loop_back_target` | 0 | `mark-step-done`: `--loop-back-target` supplied alongside an outcome other than `loop_back`. The flag is FORBIDDEN on `done`/`skipped`/`failed` outcomes. |
+| `invalid_loop_back_cause` | 0 | `mark-step-done`: `--loop-back-cause` value is not `fix`/`await`. Nothing written. (Argparse `choices` normally catches this at parse time; this error fires when the validation is bypassed at the API layer.) |
+| `unexpected_loop_back_cause` | 0 | `mark-step-done`: `--loop-back-cause` supplied alongside an outcome other than `loop_back`. The flag is FORBIDDEN on `done`/`skipped`/`failed` outcomes. |
+| `invalid_cause` | 0 | `loop-back admit` / `loop-back grant`: `--cause` is not `fix`/`await`. Nothing written. |
+| `invalid_source` | 0 | `loop-back admit` / `loop-back grant`: `--source` already contains the reserved `#` budget-key delimiter, so it could alias another source's wait budget. Pass the original source and use `--cause await`. Nothing written. |
 | `unknown_yield_name` | 0 | `mark-step-done`: `--step` names no member of the phase's CLOSED yield-name set (`6-finalize`: the composed manifest `phase_6.steps` roster). A yield that names nothing real is refused before anything is written; there is no `--force` override. |
 | `invalid_fact` | 0 | `mark-step-done`: a `--fact` token has no `=` separator, or an empty key. The offending token is echoed as `offending_token`; the call is rejected before any write. |
 | `display_detail_is_control_token` | 0 | `mark-step-done`: `--display-detail` is a bare control token (`done`/`skipped`/`loop_back`/`failed`, case-insensitively) instead of a progress narrative. Control intent rides `--outcome`/`--loop-back-target`; the call is rejected before any write, with no `--force` override. |

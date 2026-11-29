@@ -194,6 +194,8 @@ def test_non_coderabbit_bot_rate_limit_is_detected(monkeypatch):
             # With no reset time read, nothing says the window is over.
             'stale': False,
             'cause': 'quota',
+            # No account-scope marker matches this phrasing, so the per-PR default.
+            'quota_scope': 'per_pr',
             'cap': '',
             'layer': _github_pr.REFUSAL_LAYER_STRUCTURAL,
             'body': _SOURCERY_NOTICE['body'],
@@ -235,6 +237,8 @@ def test_notice_stating_no_eta_yields_empty_eta(monkeypatch):
             'written_at': _CODERABBIT_REVIEW_LIMIT_REACHED['created_at'],
             'stale': False,
             'cause': 'quota',
+            # "Review limit reached" is CodeRabbit's ACCOUNT-scoped allowance.
+            'quota_scope': 'account',
             'cap': '',
             'layer': _github_pr.REFUSAL_LAYER_REGISTRY,
             'body': _CODERABBIT_REVIEW_LIMIT_REACHED['body'],
@@ -270,6 +274,8 @@ def test_a_no_new_commit_reply_yields_a_record_with_its_own_condition(monkeypatc
             # The reply states no window, so there is none to have elapsed.
             'stale': False,
             'cause': 'quota',
+            # No account-scope marker matches this reply, so the per-PR default.
+            'quota_scope': 'per_pr',
             'cap': '',
             'layer': _github_pr.REFUSAL_LAYER_REGISTRY,
             'body': reply['body'],

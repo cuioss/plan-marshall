@@ -201,8 +201,9 @@ def test_a_close_records_done_over_a_live_loop_back_with_the_override_facts(plan
         'work_performed': 'true',
     }
     # The superseded firing is kept: the close is recorded over the loop_back,
-    # not in place of a record that never looped.
-    assert record['prior_firings'] == [{'outcome': 'loop_back', 'loop_back_target': _PHASE}]
+    # not in place of a record that never looped. The cause rides the trail with
+    # the target, read as `fix` for the loop_back this test records.
+    assert record['prior_firings'] == [{'outcome': 'loop_back', 'loop_back_target': _PHASE, 'loop_back_cause': 'fix'}]
 
     records = _records(plan_id)
     for hash_id in (first, second):
