@@ -43,10 +43,13 @@ spelling — so symbolic anchors (HEAD, a branch, HEAD~1) cannot move under the
 record: a SHA resolving to no commit is refused fail-closed with
 ``error: unknown_head_at_completion`` and writes NOTHING, so a fabricated
 anchor can never enter a ``done`` record. The resolution binds ``done``
-alone: a ``skipped`` / ``failed`` / ``loop_back`` record is not a verdict
-scoped against a tree, so its anchor is persisted exactly as supplied,
-unresolved and unvalidated — refusing it would break the loop-back path that
-records failures freely. Re-call with same
+alone: on ``skipped`` outside the build-evidence set, and on ``failed`` /
+``loop_back``, the record is not a verdict scoped against a tree, so its anchor is
+persisted exactly as supplied, unresolved and unvalidated — refusing it would
+break the loop-back path that records failures freely. (A ``skipped`` on a
+build-gated step IS a completion claim for the build-verdict tie, but it carries
+no anchor obligation of its own; the tie reads the tree hash directly.) Re-call
+with same
 outcome+display_detail but a
 different head_at_completion is a "changed" overwrite without requiring
 ``--force``.
@@ -261,6 +264,14 @@ _BUILD_GATED_OUTCOMES = ('done', 'skipped')
 #: override_label}``. Written only when ``--build-verdict-override`` actually
 #: waived a refusal; a build-gated step recorded without one carries no such key.
 BUILD_VERDICT_OVERRIDE_KEY = 'build_verdict_override'
+
+#: The ONLY option labels a ``--build-verdict-override`` may be admitted from. The
+#: override exists only for an option the operator was SHOWN, so the recorded answer
+#: must be one of these after normalization — the same closed-population rule
+#: ``_cmd_merge_authorization.BARRIER_OVERRIDE_LABELS`` applies to the barrier's
+#: labels. An identical free-text pair proves nothing, which is why the population
+#: check travels beside the answer/label equality rather than instead of it.
+BUILD_OVERRIDE_LABELS: tuple[str, ...] = ('Override the build verdict (record reason)',)
 
 
 def _finalize_step_population() -> tuple[list[dict[str, Any]] | None, str | None]:
@@ -731,7 +742,26 @@ def _override_provenance_refusal(
         }
     normalized_answer = _normalize_option(str(operator_answer))
     normalized_label = _normalize_option(str(override_label))
-    if not normalized_answer or not normalized_label or normalized_answer != normalized_label:
+    allowed = {_normalize_option(option) for option in BUILD_OVERRIDE_LABELS}
+    if not normalized_answer or not normalized_label or normalized_answer not in allowed:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'operator_answer_not_the_override_option',
+            'phase': phase,
+            'step': step,
+            'operator_answer': operator_answer,
+            'override_label': override_label,
+            'accepted_options': list(BUILD_OVERRIDE_LABELS),
+            'message': (
+                f'The recorded answer ({operator_answer!r}) is not one of the override options the '
+                f'build gate offers ({", ".join(BUILD_OVERRIDE_LABELS)}). An override exists only '
+                'for an option the operator was shown; free text — including an identical '
+                'answer/label pair that normalises to nothing the operator could have selected — '
+                'is never a selection. Nothing was written.'
+            ),
+        }
+    if normalized_answer != normalized_label:
         return {
             'status': 'error',
             'plan_id': plan_id,
@@ -1248,7 +1278,8 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     'build verdict, and an empty reason records no decision. Nothing was written.'
                 ),
             }
-        if override_reason is not None:
+        override_applies = gated_steps is None or step in gated_steps
+        if override_reason is not None and override_applies:
             provenance_refusal = _override_provenance_refusal(
                 args.plan_id, phase, step, override_answer, override_label
             )

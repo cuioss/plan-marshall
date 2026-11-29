@@ -226,6 +226,47 @@ def test_an_override_answer_that_is_not_the_option_label_is_refused(plan_context
     assert _persisted_step(plan_id) is None
 
 
+def test_a_free_text_provenance_pair_is_refused(plan_context, monkeypatch):
+    """An identical free-text pair names no option the operator was shown, so it mints nothing."""
+    plan_id = 'mark-step-build-override-free-text-pair'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+
+    result = _mark(
+        plan_id,
+        build_verdict_override='known flaky test, re-run green manually',
+        operator_answer='yes',
+        override_label='yes',
+    )
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'operator_answer_not_the_override_option'
+    assert result['accepted_options'] == ['Override the build verdict (record reason)']
+    assert _persisted_step(plan_id) is None
+
+
+def test_an_override_on_a_step_outside_the_build_gated_set_is_ignored(plan_context, monkeypatch):
+    """A step outside the gate keeps its behaviour: the flag is not read, so it records nothing."""
+    plan_id = 'mark-step-build-override-not-gated'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [])
+
+    result = cmd_mark_step_done(
+        _args(
+            plan_id,
+            '6-finalize',
+            'ci-verify',
+            'done',
+            display_detail='CI green on the head',
+            head_at_completion=_real_head(),
+            build_verdict_override='left over from a copy-pasted call',
+        )
+    )
+
+    assert result['status'] == 'success', result
+    assert 'build_verdict_override' not in _persisted_step(plan_id, 'ci-verify')
+
+
 def test_override_provenance_is_compared_case_and_whitespace_insensitively(plan_context, monkeypatch):
     """The merge-authorization grant's normalization decides the pair, not byte equality."""
     plan_id = 'mark-step-build-override-normalised'
@@ -325,8 +366,8 @@ def test_a_restamp_of_a_recorded_done_moves_the_anchor_over_an_unbuilt_tree(plan
     """The item-5f re-anchor: the anchor moves past the vetted tree, no build observed the new one.
 
     The dispatcher commits the gate's own auto-fixes, which advances HEAD past the
-    tree the passing build observed. The new tree has NO build row, which is the
-    only fact the exemption rests on.
+    tree the passing build observed. The new tree has NO build row, and the ledger's
+    newest row is green — the two facts the exemption rests on.
     """
     plan_id = 'mark-step-build-restamp'
     _make_plan(plan_id)
@@ -420,13 +461,14 @@ def test_a_restamp_over_a_hashless_newest_row_is_refused(plan_context, monkeypat
     moved_tree = 'e' * 64
     _seed_build_rows(
         monkeypatch,
-        [_build_row(plan_id), _build_row(plan_id, worktree_sha=None, status='success')],
+        [_build_row(plan_id), _build_row(plan_id, worktree_sha=None, status='error')],
         current_sha=moved_tree,
     )
     second = _mark(plan_id, display_detail='gate green at the committed head')
 
     assert second['status'] == 'error', second
     assert second['error'] == 'build_verdict_newest_row_unhashed'
+    assert second['build_status'] == 'error'
     assert second['recorded_worktree_sha'] is None
 
 

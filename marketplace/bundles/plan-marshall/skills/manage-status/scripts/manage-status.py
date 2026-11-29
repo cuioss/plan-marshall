@@ -559,9 +559,10 @@ def main() -> int:
         help=(
             'The option the operator SELECTED, verbatim, for an override that needs operator '
             'provenance (--build-verdict-override). Required beside --override-label whenever '
-            'either is supplied; the two are compared after whitespace/case normalization, so an '
-            'answer that is not the label the operator was shown mints nothing. The same pair, and '
-            'the same comparison, that merge-authorization grant persists for '
+            'either is supplied; the two are compared after whitespace/case normalization, and '
+            'the answer must also BE one of the options the build gate offers '
+            '(BUILD_OVERRIDE_LABELS), so an identical free-text pair mints nothing. The same '
+            'pair, and the same comparison, that merge-authorization grant persists for '
             'barrier-ask-override.'
         ),
     )
