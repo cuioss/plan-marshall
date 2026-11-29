@@ -77,20 +77,14 @@ def _variant(base: argparse.Namespace, **overrides: Any) -> argparse.Namespace:
     return derived
 
 
-_ARCHIVE_PLAN_ARGS = parse_ns(
-    _BUNDLE, _SKILL, _SCRIPT, 'archive-plan', '--slug', _BASE_SLUG, register=False
-)
+_ARCHIVE_PLAN_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'archive-plan', '--slug', _BASE_SLUG, register=False)
 _QUEUE_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'queue', '--slug', _BASE_SLUG, register=False)
 _RESUME_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'resume-summary', '--slug', _BASE_SLUG, register=False)
 _VIEW_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'regenerate-view', '--slug', _BASE_SLUG, register=False)
 _COMPACT_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'compact', '--slug', _BASE_SLUG, register=False)
 _RESTART_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'cleanup', 'restart-check', '--slug', _BASE_SLUG, register=False)
-_ENUMERATE_ARGS = parse_ns(
-    _BUNDLE, _SKILL, _SCRIPT, 'corpus', 'enumerate', '--slug', _BASE_SLUG, register=False
-)
-_CROSS_CHECK_ARGS = parse_ns(
-    _BUNDLE, _SKILL, _SCRIPT, 'corpus', 'cross-check', '--slug', _BASE_SLUG, register=False
-)
+_ENUMERATE_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'corpus', 'enumerate', '--slug', _BASE_SLUG, register=False)
+_CROSS_CHECK_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'corpus', 'cross-check', '--slug', _BASE_SLUG, register=False)
 
 
 def _epic_dir(plan_context, slug: str) -> Path:
@@ -158,9 +152,7 @@ def _seed(plan_context, slug: str, plans: list[dict[str, Any]], *, charters: tup
     workstreams = epic / 'workstreams'
     workstreams.mkdir(parents=True, exist_ok=True)
     for workstream in charters:
-        (workstreams / f'{workstream}-charter.md').write_text(
-            f'# {workstream}\n\nfixture charter\n', encoding='utf-8'
-        )
+        (workstreams / f'{workstream}-charter.md').write_text(f'# {workstream}\n\nfixture charter\n', encoding='utf-8')
     (epic / 'epic.md').write_text('# Fixture epic\n\n## Vision\n\nfixture\n', encoding='utf-8')
     return epic
 
@@ -508,7 +500,9 @@ class TestReaders:
         _archive('epic', plan_id='PLAN-01')
 
         result = cmd_queue(
-            _variant(_QUEUE_ARGS, slug='epic', transition='PLAN-01', status='retired', set_row=None, field=None, value=None)
+            _variant(
+                _QUEUE_ARGS, slug='epic', transition='PLAN-01', status='retired', set_row=None, field=None, value=None
+            )
         )
 
         assert result['status'] == 'error'
@@ -542,9 +536,7 @@ class TestArchivedCount:
 
         written = cmd_regenerate_view(_variant(_VIEW_ARGS, slug='epic'))
         assert written['written'] is True
-        view = (Path(plan_context.fixture_dir) / 'orchestrator' / 'epic' / 'queue-view.md').read_text(
-            encoding='utf-8'
-        )
+        view = (Path(plan_context.fixture_dir) / 'orchestrator' / 'epic' / 'queue-view.md').read_text(encoding='utf-8')
         assert '**Archived**: 1 rows in queue/archive/' in view
 
 

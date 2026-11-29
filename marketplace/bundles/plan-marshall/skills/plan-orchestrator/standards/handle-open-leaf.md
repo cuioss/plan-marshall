@@ -1,12 +1,16 @@
 # Handle-Open Analysis Leaf
 
 The read-only analysis document the `handle-open` verb's single dispatch envelope loads. The verb
-document ([`handle-open.md`](handle-open.md)) owns the contract, the inventory, the confidence
+document ([`handle-open.md`](../workflow/handle-open.md)) owns the contract, the inventory, the confidence
 assignment, every decision and every write; this document owns ONLY the per-item reading the leaf
 performs and what it returns. When this document and the verb document disagree, the verb document —
 and above it
 [`persona-plan-orchestrator/standards/orchestration-model.md` § Handle-Open Contract](../../persona-plan-orchestrator/standards/orchestration-model.md#handle-open-contract)
 — win.
+
+It lives under `standards/`, not `workflow/`, deliberately: `workflow/` is the router's verb-document
+directory, and a document no `## Verb Routing` row reaches is unreachable through the router. A leaf's
+instruction document is not a verb.
 
 ## What you are
 

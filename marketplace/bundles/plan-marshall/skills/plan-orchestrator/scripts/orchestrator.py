@@ -2584,10 +2584,22 @@ def _charter_after_move(root: Path, workstream: str, live_rows: list[dict[str, A
         return None
     dest = root / WORKSTREAMS_SUBDIR / WORKSTREAMS_ARCHIVE_SUBDIR / charter.name
     if dest.exists():
-        return {'kind': 'charter', 'plan': '', 'workstream': workstream,
-                'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT, 'source': str(charter), 'destination': str(dest)}
-    return {'kind': 'charter', 'plan': '', 'workstream': workstream, 'outcome': 'moved',
-            'source': str(charter), 'destination': str(dest)}
+        return {
+            'kind': 'charter',
+            'plan': '',
+            'workstream': workstream,
+            'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT,
+            'source': str(charter),
+            'destination': str(dest),
+        }
+    return {
+        'kind': 'charter',
+        'plan': '',
+        'workstream': workstream,
+        'outcome': 'moved',
+        'source': str(charter),
+        'destination': str(dest),
+    }
 
 
 def _archive_one_plan(
@@ -2615,32 +2627,43 @@ def _archive_one_plan(
     plan_id = str(row.get('id', ''))
     status = str(row.get('status', ''))
     if status in SHIPPED_PLAN_STATUSES and not (row.get('pr') and row.get('landing')):
-        return [], {'plan': plan_id, 'reason': ARCHIVE_SKIP_SHIPPED_UNSTAMPED,
-                    'detail': 'a shipped row owes its `pr` and `landing` stamps before it may be archived'}
+        return [], {
+            'plan': plan_id,
+            'reason': ARCHIVE_SKIP_SHIPPED_UNSTAMPED,
+            'detail': 'a shipped row owes its `pr` and `landing` stamps before it may be archived',
+        }
     if inbox_reason:
         return [], {'plan': plan_id, 'reason': ARCHIVE_SKIP_INBOX_UNREADABLE, 'detail': inbox_reason}
     if _row_identities(row) & pending_senders:
-        return [], {'plan': plan_id, 'reason': ARCHIVE_SKIP_LANDING_MESSAGE_PENDING,
-                    'detail': 'a landing or lifecycle message from this plan is still queued in the inbox'}
+        return [], {
+            'plan': plan_id,
+            'reason': ARCHIVE_SKIP_LANDING_MESSAGE_PENDING,
+            'detail': 'a landing or lifecycle message from this plan is still queued in the inbox',
+        }
     spec = _spec_for_row(root, plan_id)
     if spec is None or _archived_spec_for_row(root, plan_id) is not None:
-        return [], {'plan': plan_id, 'reason': ARCHIVE_SKIP_HALF_ARCHIVED,
-                    'detail': 'the pair is never split: the row is live but its spec is absent or already archived'}
+        return [], {
+            'plan': plan_id,
+            'reason': ARCHIVE_SKIP_HALF_ARCHIVED,
+            'detail': 'the pair is never split: the row is live but its spec is absent or already archived',
+        }
     row_source = row_path(root, plan_id)
     spec_dest = root / PLANS_SUBDIR / PLANS_ARCHIVE_SUBDIR / spec.name
     row_dest = archive_dir(root) / row_source.name
     for dest in (spec_dest, row_dest):
         if dest.exists():
-            return [], {'plan': plan_id, 'reason': ARCHIVE_SKIP_ARCHIVE_CONFLICT,
-                        'detail': f'{dest} already exists; nothing is overwritten'}
+            return [], {
+                'plan': plan_id,
+                'reason': ARCHIVE_SKIP_ARCHIVE_CONFLICT,
+                'detail': f'{dest} already exists; nothing is overwritten',
+            }
     outcome = 'would_move' if dry_run else 'moved'
     if not dry_run:
         conflict = _move_ledger_file(spec, spec_dest)
         if conflict:
             return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{spec_dest} already exists'}
     moved: list[dict[str, Any]] = [
-        {'kind': 'spec', 'plan': plan_id, 'outcome': outcome,
-         'source': str(spec), 'destination': str(spec_dest)},
+        {'kind': 'spec', 'plan': plan_id, 'outcome': outcome, 'source': str(spec), 'destination': str(spec_dest)},
     ]
     if not dry_run:
         conflict = _move_ledger_file(row_source, row_dest)
@@ -2648,8 +2671,9 @@ def _archive_one_plan(
             # Put the spec back so the pair is never half-moved.
             _move_ledger_file(spec_dest, spec)
             return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{row_dest} already exists'}
-    moved.append({'kind': 'row', 'plan': plan_id, 'outcome': outcome,
-                  'source': str(row_source), 'destination': str(row_dest)})
+    moved.append(
+        {'kind': 'row', 'plan': plan_id, 'outcome': outcome, 'source': str(row_source), 'destination': str(row_dest)}
+    )
     remaining_live = [other for other in live_rows if str(other.get('id', '')) != plan_id]
     charter = _charter_after_move(root, str(row.get('workstream', '')), remaining_live)
     if charter is not None:
@@ -2676,29 +2700,52 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
     live_spec = _spec_for_row(root, plan_id)
     archived_spec = _archived_spec_for_row(root, plan_id)
     if live_row.exists() and live_spec is not None:
-        return [], {'plan': plan_id, 'reason': 'already_live',
-                    'detail': 'the pair is already in the live queue and corpus'}
+        return [], {
+            'plan': plan_id,
+            'reason': 'already_live',
+            'detail': 'the pair is already in the live queue and corpus',
+        }
     if not archived_row.exists() or archived_spec is None:
-        return [], {'plan': plan_id, 'reason': ARCHIVE_SKIP_HALF_ARCHIVED,
-                    'detail': 'the pair is never split: the archived row or its spec is absent'}
+        return [], {
+            'plan': plan_id,
+            'reason': ARCHIVE_SKIP_HALF_ARCHIVED,
+            'detail': 'the pair is never split: the archived row or its spec is absent',
+        }
     moved: list[dict[str, Any]] = []
     spec_dest = root / PLANS_SUBDIR / archived_spec.name
     row_dest = root / 'queue' / archived_row.name
-    for source, dest in ((archived_spec, spec_dest), (archived_row, row_dest)):
+    for _source, dest in ((archived_spec, spec_dest), (archived_row, row_dest)):
         if dest.exists():
-            return [], {'plan': plan_id, 'reason': ARCHIVE_SKIP_ARCHIVE_CONFLICT,
-                        'detail': f'{dest} already exists; nothing is overwritten'}
+            return [], {
+                'plan': plan_id,
+                'reason': ARCHIVE_SKIP_ARCHIVE_CONFLICT,
+                'detail': f'{dest} already exists; nothing is overwritten',
+            }
     conflict = _move_ledger_file(archived_spec, spec_dest)
     if conflict:
         return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{spec_dest} already exists'}
-    moved.append({'kind': 'spec', 'plan': plan_id, 'outcome': 'restored',
-                  'source': str(archived_spec), 'destination': str(spec_dest)})
+    moved.append(
+        {
+            'kind': 'spec',
+            'plan': plan_id,
+            'outcome': 'restored',
+            'source': str(archived_spec),
+            'destination': str(spec_dest),
+        }
+    )
     conflict = _move_ledger_file(archived_row, row_dest)
     if conflict:
         _move_ledger_file(spec_dest, archived_spec)
         return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{row_dest} already exists'}
-    moved.append({'kind': 'row', 'plan': plan_id, 'outcome': 'restored',
-                  'source': str(archived_row), 'destination': str(row_dest)})
+    moved.append(
+        {
+            'kind': 'row',
+            'plan': plan_id,
+            'outcome': 'restored',
+            'source': str(archived_row),
+            'destination': str(row_dest),
+        }
+    )
     try:
         row = json.loads(row_dest.read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError):
@@ -2709,9 +2756,16 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
         charter_dest = root / WORKSTREAMS_SUBDIR / archived_charter.name
         if not charter_dest.exists():
             if not _move_ledger_file(archived_charter, charter_dest):
-                moved.append({'kind': 'charter', 'plan': '', 'workstream': workstream,
-                              'outcome': 'restored', 'source': str(archived_charter),
-                              'destination': str(charter_dest)})
+                moved.append(
+                    {
+                        'kind': 'charter',
+                        'plan': '',
+                        'workstream': workstream,
+                        'outcome': 'restored',
+                        'source': str(archived_charter),
+                        'destination': str(charter_dest),
+                    }
+                )
     return moved, None
 
 
@@ -2835,18 +2889,24 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
         'archived_specs_total': len(_archived_spec_paths(root)),
     }
     directories = [
-        {'directory': f'{PLANS_SUBDIR}/{PLANS_ARCHIVE_SUBDIR}',
-         'moved': sum(1 for entry in moved if entry['kind'] == 'spec'),
-         'skipped': sum(1 for entry in skipped if entry.get('reason') == ARCHIVE_SKIP_HALF_ARCHIVED),
-         'stayed_live': len(stayed_live)},
-        {'directory': 'queue/archive',
-         'moved': sum(1 for entry in moved if entry['kind'] == 'row'),
-         'skipped': len(skipped),
-         'stayed_live': len(stayed_live)},
-        {'directory': f'{WORKSTREAMS_SUBDIR}/{WORKSTREAMS_ARCHIVE_SUBDIR}',
-         'moved': sum(1 for entry in moved if entry['kind'] == 'charter'),
-         'skipped': 0,
-         'stayed_live': 0},
+        {
+            'directory': f'{PLANS_SUBDIR}/{PLANS_ARCHIVE_SUBDIR}',
+            'moved': sum(1 for entry in moved if entry['kind'] == 'spec'),
+            'skipped': sum(1 for entry in skipped if entry.get('reason') == ARCHIVE_SKIP_HALF_ARCHIVED),
+            'stayed_live': len(stayed_live),
+        },
+        {
+            'directory': 'queue/archive',
+            'moved': sum(1 for entry in moved if entry['kind'] == 'row'),
+            'skipped': len(skipped),
+            'stayed_live': len(stayed_live),
+        },
+        {
+            'directory': f'{WORKSTREAMS_SUBDIR}/{WORKSTREAMS_ARCHIVE_SUBDIR}',
+            'moved': sum(1 for entry in moved if entry['kind'] == 'charter'),
+            'skipped': 0,
+            'stayed_live': 0,
+        },
     ]
     return {
         'status': 'success',
