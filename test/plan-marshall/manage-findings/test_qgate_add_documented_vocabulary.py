@@ -10,7 +10,7 @@ tuples is rejected by argparse with a usage error — and the reader is sent to
 debug a command the document told them to run.
 
 The population is derived from the documents: every ``*.md`` under
-``marketplace/bundles`` that carries a ``manage-findings qgate add`` invocation is
+``marketplace/`` that carries a ``manage-findings qgate add`` invocation is
 scanned, with shell continuations joined first so the multi-line fence form — the
 form most of these calls use — is read as the one command it is. The vocabularies
 are IMPORTED from ``constants`` rather than restated here, so a vocabulary change
@@ -45,7 +45,11 @@ from constants import FINDING_SEVERITIES, FINDING_TYPES, QGATE_SOURCES
 
 from conftest import MARKETPLACE_ROOT
 
-#: Where the documented calls live, relative to :data:`MARKETPLACE_ROOT`.
+#: Where the documented calls live: the whole ``marketplace/`` tree, the corpus
+#: the sweep clause names — not only the bundles that hold most of the markdown.
+_DOCUMENTED_ROOT = MARKETPLACE_ROOT.parent
+
+#: Where the documented calls live, relative to :data:`_DOCUMENTED_ROOT`.
 _DOCUMENT_GLOB = '**/*.md'
 
 #: A mirror of the script's own flag declarations, so the vocabulary name in a
@@ -69,9 +73,9 @@ _BRACED = re.compile(r'^\{([^}]*)\}$')
 _META_TOKEN = re.compile(r'^[A-Z][A-Z_]*$')
 
 #: Characters that may wrap or terminate a documented value: inline-code
-#: backticks, quotes, a sentence's punctuation, and the bracket of an optional
-#: flag in a canonical-invocation signature.
-_VALUE_EDGES = '`"\'[],;'
+#: backticks, quotes, the bracket of an optional flag in a canonical-invocation
+#: signature, and the punctuation a sentence puts around it.
+_VALUE_EDGES = '`"\'[],;.:()*'
 
 #: Characters that open and close a quoted shell argument.
 _QUOTE_CHARS = ('"', "'")
@@ -97,6 +101,18 @@ class Invocation:
     line_of_offset: tuple[int, ...]
 
 
+def _continues(line: str) -> bool:
+    """Whether ``line`` ends in an ODD run of backslashes — a shell continuation.
+
+    An escaped backslash (``\\\\``) ends a line without continuing it, so
+    counting matters: treating any trailing backslash as a continuation welds
+    the next line on and leaves a stray backslash inside the command.
+    """
+    stripped = line.rstrip()
+    trailing = len(stripped) - len(stripped.rstrip('\\'))
+    return trailing % 2 == 1
+
+
 def _logical_lines(text: str) -> list[tuple[int, str, tuple[int, ...]]]:
     """Return ``(start line, joined command, per-offset line map)`` for ``text``.
 
@@ -109,7 +125,7 @@ def _logical_lines(text: str) -> list[tuple[int, str, tuple[int, ...]]]:
     index = 0
     while index < len(lines):
         segments = [(index + 1, lines[index])]
-        while segments[-1][1].rstrip().endswith('\\') and index + 1 < len(lines):
+        while _continues(segments[-1][1]) and index + 1 < len(lines):
             index += 1
             segments.append((index + 1, lines[index]))
         pieces: list[str] = []
@@ -156,6 +172,25 @@ def _is_free_text_argument(command: str, index: int) -> bool:
     return token[2:].split('=', 1)[0] not in _VOCABULARIES
 
 
+def _closing_quote(command: str, opener_index: int) -> int:
+    """Return the index of the quote closing the one at ``opener_index``, or ``-1``.
+
+    A backslash escapes the character after it, so an embedded ``\\"`` inside a
+    double-quoted payload does not end that payload — without this, the mask
+    would stop early and the rest of a free-text explanation would be graded.
+    """
+    quote = command[opener_index]
+    index = opener_index + 1
+    while index < len(command):
+        if command[index] == '\\':
+            index += 2
+            continue
+        if command[index] == quote:
+            return index
+        index += 1
+    return -1
+
+
 def _mask_quoted_arguments(command: str) -> str:
     """Return ``command`` with quoted free-text arguments blanked, at unchanged length.
 
@@ -176,7 +211,7 @@ def _mask_quoted_arguments(command: str) -> str:
         if opener not in _QUOTE_CHARS or not _is_free_text_argument(command, index):
             index += 1
             continue
-        closer = command.find(opener, index + 1)
+        closer = _closing_quote(command, index)
         if closer == -1:
             break
         for position in range(index, closer + 1):
@@ -186,8 +221,11 @@ def _mask_quoted_arguments(command: str) -> str:
 
 
 def _flag_value_matches(invocation: Invocation, flag: str) -> list[re.Match[str]]:
-    """Return the value matches for ``--{flag}`` inside one invocation."""
-    pattern = re.compile(rf'(?<![\w-])--{flag}\s+(\S+)')
+    """Return the value matches for ``--{flag}`` inside one invocation.
+
+    Both spellings argparse accepts are read: ``--flag value`` and ``--flag=value``.
+    """
+    pattern = re.compile(rf'(?<![\w-])--{flag}(?:\s+|=)(\S+)')
     return list(pattern.finditer(_mask_quoted_arguments(invocation.command)))
 
 
@@ -249,9 +287,25 @@ def _violations(invocations: list[Invocation]) -> tuple[list[str], dict[str, int
 def _documented_invocations() -> list[Invocation]:
     """Return every invocation the live marketplace documents carry."""
     invocations: list[Invocation] = []
-    for path in sorted(MARKETPLACE_ROOT.glob(_DOCUMENT_GLOB)):
+    for path in sorted(_DOCUMENTED_ROOT.glob(_DOCUMENT_GLOB)):
         invocations.extend(documented_qgate_add_invocations(path.read_text(encoding='utf-8'), path))
     return invocations
+
+
+def _documents_with_graded_values(invocations: list[Invocation]) -> set[Path]:
+    """Return the documents whose invocation contributes at least one graded value.
+
+    A document that only MENTIONS ``qgate add`` in prose carries no value, so
+    counting it as reached would let a collapse of every command shape pass a
+    document floor while grading almost nothing.
+    """
+    documents: set[Path] = set()
+    for invocation in invocations:
+        for flag, (allowed, _) in _VOCABULARIES.items():
+            if any(_candidates(match.group(1), allowed) for match in _flag_value_matches(invocation, flag)):
+                documents.add(invocation.path)
+                break
+    return documents
 
 
 def test_the_documents_yield_a_non_empty_qgate_add_population():
@@ -264,14 +318,14 @@ def test_the_documents_yield_a_non_empty_qgate_add_population():
     every per-value assertion would pass.
     """
     invocations = _documented_invocations()
-    documents = {invocation.path for invocation in invocations}
+    documents = _documents_with_graded_values(invocations)
 
     assert invocations, (
-        f'no documented `manage-findings qgate add` invocation resolved under {MARKETPLACE_ROOT} — '
+        f'no documented `manage-findings qgate add` invocation resolved under {_DOCUMENTED_ROOT} — '
         'the extractor no longer matches the documents, so an off-vocabulary value would pass unseen'
     )
     assert len(documents) >= _MINIMUM_DOCUMENTS, (
-        f'the scan resolved only {len(documents)} document(s) carrying a documented invocation — '
+        f'the scan resolved only {len(documents)} document(s) contributing a graded value — '
         f'below the floor of {_MINIMUM_DOCUMENTS}, which means the extractor stopped matching a whole '
         'document shape and the per-value assertions below now pass over a shrunken set'
     )
@@ -371,8 +425,7 @@ def test_an_enumeration_placeholder_is_checked_alternative_by_alternative():
     violations, checked = _violations(documented_qgate_add_invocations(text))
 
     assert violations == []
-    assert checked['type'] == 2
-    assert checked['severity'] == 3
+    assert checked == {'type': 2, 'severity': 3, 'source': 0}
 
 
 def test_an_off_vocabulary_enumeration_member_is_reported():
@@ -396,8 +449,7 @@ def test_a_markdown_escaped_enumeration_is_checked_the_same_way():
     violations, checked = _violations(documented_qgate_add_invocations(text))
 
     assert violations == []
-    assert checked['type'] == 0
-    assert checked['severity'] == 3
+    assert checked == {'type': 0, 'severity': 3, 'source': 0}
 
 
 def test_a_quoted_argument_payload_is_not_graded():
@@ -409,6 +461,62 @@ def test_a_quoted_argument_payload_is_not_graded():
 
     assert violations == []
     assert checked['type'] == 1
+
+
+def test_an_apostrophe_in_prose_does_not_swallow_the_flags_after_it():
+    """Only a quoted ARGUMENT is masked, so a contraction in prose leaves the tail visible."""
+    text = "manage-findings qgate add --plan-id p --phase 4-plan --detail doesn't --type warning\n"
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['type'] == 1
+    assert len(violations) == 1, violations
+    assert "'warning'" in violations[0]
+
+
+def test_an_unbalanced_quote_leaves_the_tail_visible():
+    """A payload that never closes cannot hide the claim behind it."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --title "unterminated --type warning\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['type'] == 1
+    assert len(violations) == 1, violations
+    assert "'warning'" in violations[0]
+
+
+def test_an_escaped_quote_inside_a_payload_does_not_end_the_payload():
+    """``\\"`` inside a double-quoted argument is part of the payload, not its close."""
+    detail = 'the model writes \\"minimal\\": true --type warning'
+    text = f'manage-findings qgate add --plan-id p --phase 4-plan --detail "{detail}" --type triage\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert violations == []
+    assert checked['type'] == 1
+
+
+def test_an_equals_form_value_is_read_the_way_argparse_reads_it():
+    """``--type=warning`` is the same claim as ``--type warning``."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --type=warning\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['type'] == 1
+    assert len(violations) == 1, violations
+    assert "'warning'" in violations[0]
+
+
+def test_an_escaped_trailing_backslash_does_not_join_the_next_line():
+    """A line ending in ``\\\\`` is finished, so the next line is not welded onto it."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --type triage \\\\\n--severity high\n'
+    invocations = documented_qgate_add_invocations(text)
+
+    _, checked = _violations(invocations)
+
+    assert len(invocations) == 1
+    assert checked['type'] == 1
+    assert checked['severity'] == 0
 
 
 def test_a_backticked_or_comma_terminated_value_is_read_as_the_same_value():
