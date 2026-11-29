@@ -1753,6 +1753,30 @@ def test_a_comma_separated_roster_value_is_folded():
     assert folded == frozenset({'coderabbit', 'sourcery'})
 
 
+def test_a_skipped_bucket_row_with_no_state_is_passing(tmp_path):
+    """A skipped reusable workflow reports no state and a ``skipping`` bucket."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'success',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'optional / gate',
+                'status': '',
+                'result': 'skipping',
+                'url': _RUN_URL,
+                'workflow': 'Optional Gate',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(tmp_path, envelope)
+
+    assert result['outcome'] == 'green'
+    assert len(mark_done.calls) == 1
+
+
 def test_the_jobs_file_keeps_the_full_check_snapshot(tmp_path):
     """The persisted jobs file keeps the bot rows the verdict set aside."""
     _run_with_gate(tmp_path, _gate_envelope_with_bots())

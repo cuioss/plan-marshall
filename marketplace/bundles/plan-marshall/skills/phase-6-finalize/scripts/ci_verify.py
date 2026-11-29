@@ -222,6 +222,15 @@ _MERGE_STATE_UNREADABLE: frozenset[str] = frozenset({'', 'unknown', 'checking', 
 #: The sentinel a check row carries when the provider reports no workflow name.
 _NO_WORKFLOW_SENTINEL: str = '-'
 
+#: The provider's result BUCKET vocabulary, used when a row reports no state.
+#: ``gh pr checks --json bucket`` uses exactly these values.
+_BUCKET_TO_CONCLUSION: dict[str, str] = {
+    'pass': 'success',
+    'fail': 'failure',
+    'cancel': 'cancelled',
+    'skipping': 'skipped',
+}
+
 #: The manifest error that means "this plan has no ``automatic-review`` step".
 #: The composer omits the step for an explicit ``lane: off`` opt-out and for a
 #: posture that drops it, so the absence is an ANSWERED empty roster — not an
@@ -571,15 +580,22 @@ def _decision_message(
 def _effective_conclusion(status: str, result: str) -> str:
     """Return the conclusion a check row's provider actually means.
 
-    GitHub reports the conclusion directly in ``status`` / ``conclusion``.
-    GitLab reports a PIPELINE state there — ``completed`` / ``in_progress`` —
-    and the outcome in ``result``, so a naive read calls every finished GitLab
-    job an unrecognised failure. A ``completed`` row therefore takes its
-    ``result``; an ``in_progress`` row stays running.
+    GitHub reports the conclusion in ``status`` / ``conclusion`` and a coarse
+    BUCKET in ``result``; when the state is missing the bucket is the only
+    reading, so it is mapped through :data:`_BUCKET_TO_CONCLUSION` (a skipped
+    reusable workflow is still a pass). GitLab reports a PIPELINE state in
+    ``status`` — ``completed`` / ``in_progress`` — and the outcome in
+    ``result``, so a ``completed`` row takes its ``result`` and an
+    ``in_progress`` row stays running.
+
+    An unmapped bucket or an empty status stays empty, which the population
+    re-read treats as non-terminal — the fail-closed direction.
     """
     lowered = status.strip().lower()
+    result_text = result.strip().lower()
+    if not status.strip():
+        return _BUCKET_TO_CONCLUSION.get(result_text, '')
     if lowered in ('completed', 'in_progress'):
-        result_text = result.strip().lower()
         if result_text and result_text != _NO_WORKFLOW_SENTINEL:
             return result_text
         return 'in_progress' if lowered == 'in_progress' else ''
