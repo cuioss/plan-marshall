@@ -1512,10 +1512,19 @@ def _extend_firing_history(existing: Any, new_entry: dict[str, Any]) -> None:
     readable firing: the rejection payload reports that very string back to the
     caller as ``existing_outcome``. The forced migration therefore folds it in as
     the first superseded firing rather than dropping it — without that, a
-    migrated record would be indistinguishable from a genuine first firing.
+    migrated record would be indistinguishable from a genuine first firing. A
+    folded ``loop_back`` string carries ``fix`` as its cause (a legacy cause is
+    read that way everywhere else); every other outcome stays cause-free.
     """
     if isinstance(existing, str):
-        new_entry['prior_firings'] = [{'outcome': existing}]
+        superseded_string: dict[str, Any] = {'outcome': existing}
+        # A bare string carries no cause, but a legacy `loop_back` still HAS one —
+        # read it as `fix`, the same normalization the dict path and the
+        # idempotence comparison apply. Other outcomes have no cause at all, so the
+        # key stays absent for them rather than claiming one.
+        if existing == 'loop_back':
+            superseded_string['loop_back_cause'] = FIX_CAUSE
+        new_entry['prior_firings'] = [superseded_string]
         new_entry['firing_count'] = 2
         return
     if not isinstance(existing, dict):
