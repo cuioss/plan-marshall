@@ -323,3 +323,34 @@ def test_worktree_sha_non_git_directory_errors(outside_repo_dir: Path) -> None:
     data = result.toon()
     assert data['status'] == 'error'
     assert data['error_code'] == 'head_unresolvable'
+
+
+# ---------------------------------------------------------------------------
+# The two readers over a ledger that is not valid UTF-8
+# ---------------------------------------------------------------------------
+
+
+def test_the_strict_reader_turns_a_non_utf8_byte_into_a_coded_refusal(tmp_path: Path) -> None:
+    """A byte that is not valid UTF-8 is a failed READ, not a bare decode crash."""
+    import _ledger_core
+    import pytest
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n\xff\xfe\n')
+
+    with pytest.raises(_ledger_core.LedgerReadError) as excinfo:
+        _ledger_core.read_entries_strict(ledger)
+
+    assert 'could not be read whole' in str(excinfo.value)
+
+
+def test_the_tolerant_reader_keeps_the_rows_before_a_non_utf8_byte(tmp_path: Path) -> None:
+    """The tolerant form swallows the failure and answers the prefix it could read."""
+    import _ledger_core
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n\xff\xfe\n')
+
+    entries = _ledger_core.read_entries(ledger)
+
+    assert entries == [{'kind': 'build', 'status': 'success'}]

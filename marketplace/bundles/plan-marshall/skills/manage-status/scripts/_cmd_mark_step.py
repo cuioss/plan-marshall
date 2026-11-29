@@ -708,9 +708,13 @@ def _override_provenance_refusal(
 ) -> dict[str, Any] | None:
     """Refuse a ``--build-verdict-override`` that carries no operator-answer provenance.
 
-    The comparison is :func:`_cmd_merge_authorization._normalize_option`'s, imported
-    rather than copied: one normalization rule means the same label/answer pair proves
-    a selection for both overrides. Returns ``None`` when the provenance holds, so the
+    Two tests, both required, both the merge-authorization grant's: the answer must
+    BE one of :data:`BUILD_OVERRIDE_LABELS` after normalization (the closed
+    population of options the gate offers, so an identical free-text pair proves
+    nothing), and the answer must equal the label. The comparison is
+    :func:`_cmd_merge_authorization._normalize_option`'s, imported rather than
+    copied: one normalization rule means the same label/answer pair proves a
+    selection for both overrides. Returns ``None`` when the provenance holds, so the
     caller continues to the ordinary override path.
     """
     if operator_answer is None and override_label is None:
