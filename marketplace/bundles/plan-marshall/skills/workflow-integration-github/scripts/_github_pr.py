@@ -922,6 +922,43 @@ def refusal_cause(body: str, bot_kind: str | None = None) -> str:
     return REFUSAL_CAUSE_QUOTA
 
 
+# The refusal SCOPE axis — which LIMIT a quota refusal names. Orthogonal to both the
+# cause (`size` vs `quota`) and the awaitability class, and it decides exactly one
+# remedy: whether closing and re-opening the pull request can reset the limit.
+# ``per_pr`` is the default because nothing observed says otherwise; ``account`` is
+# declared per refusal by the bot's registry overlay.
+REFUSAL_QUOTA_SCOPE_ACCOUNT = 'account'
+REFUSAL_QUOTA_SCOPE_PER_PR = 'per_pr'
+REFUSAL_QUOTA_SCOPES = (REFUSAL_QUOTA_SCOPE_ACCOUNT, REFUSAL_QUOTA_SCOPE_PER_PR)
+
+
+def refusal_quota_scope(body: str, bot_kind: str | None = None) -> str:
+    """Classify which limit a refusal names — ``'account'`` or ``'per_pr'``.
+
+    The third axis of a refusal, beside its cause (:func:`refusal_cause`) and the
+    bot's awaitability class. A refusal is ``account`` when ``body`` matches one of
+    the bot's declared ``refusal_quota_scope_patterns``; every other refusal is
+    ``per_pr``, the reading that nothing observed says the limit outlives the pull
+    request.
+
+    The distinction is load-bearing only for one recovery: close-and-reopen gives
+    the bot a new PR identity, which resets a limit counted per PR and resets
+    nothing on a limit counted against the account. A per-PR default therefore keeps
+    that recovery exactly where it was, while a declared account-scoped notice
+    routes to the operator instead of spending a PR number on a move that cannot
+    help.
+
+    Assumes ``body`` is ALREADY a refusal, exactly as :func:`refusal_cause` does: the
+    caller gates on :func:`_is_refusal_notice`, so this does not re-detect. The
+    literal test folds case, so recognition and classification cannot disagree about
+    one body.
+    """
+    folded = body.casefold()
+    if bot_kind and any(marker.casefold() in folded for marker in bot_registry.refusal_quota_scope_patterns(bot_kind)):
+        return REFUSAL_QUOTA_SCOPE_ACCOUNT
+    return REFUSAL_QUOTA_SCOPE_PER_PR
+
+
 # The refusal CONDITION — what state of the world the bot's reply reports. It is read
 # BEFORE the cause and the awaitability class, because one of its values says the reply
 # is not a limit at all.
@@ -1231,7 +1268,7 @@ def _detect_rate_limited_bots(comments: list[dict], now: datetime | None = None)
     filter and so is deliberately outside this seam.
 
     Each detected bot yields ``{bot_kind, rate_limit_class, condition, eta,
-    eta_seconds, eta_extracted, written_at, stale, cause, cap, layer, body}``:
+    eta_seconds, eta_extracted, written_at, stale, cause, quota_scope, cap, layer, body}``:
 
     - ``condition`` is what the reply reports (:func:`refusal_condition`):
       ``rate_limited`` for a limit that was hit, ``no_unreviewed_commit`` for a
@@ -1266,6 +1303,11 @@ def _detect_rate_limited_bots(comments: list[dict], now: datetime | None = None)
       Sourcery's do — so a consumer cannot derive the cause from the class, and
       carrying it explicitly is what stops the recovery path offering a wait for a
       ceiling that waiting does not move.
+    - ``quota_scope`` is the LIMIT-SCOPE axis (:func:`refusal_quota_scope`):
+      ``account`` when the notice names a limit counted against the account,
+      ``per_pr`` otherwise. It is emitted on every record, whatever the cause, so
+      the shape does not vary; it only changes a verdict where close-and-reopen
+      would otherwise be chosen.
     - ``cap`` is the ceiling the size notice itself stated
       (:func:`refusal_size_cap`), or ``''`` when it stated none. An empty cap is
       reported as UNKNOWN and never defaulted: a figure nobody observed would make
@@ -1334,6 +1376,7 @@ def _detect_rate_limited_bots(comments: list[dict], now: datetime | None = None)
                 'written_at': written.astimezone(UTC).strftime(_WRITTEN_AT_FORMAT) if written is not None else '',
                 'stale': notice_is_stale(written, eta_seconds, read_at),
                 'cause': refusal_cause(body, bot_kind),
+                'quota_scope': refusal_quota_scope(body, bot_kind),
                 'cap': refusal_size_cap(body, bot_kind),
                 'layer': layers[0],
                 'body': github_re_review._body_excerpt(body),

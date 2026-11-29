@@ -24,10 +24,10 @@ check,release}``):
 * **Expiry reclamation** — an elapsed window is reclaimable even when its holder
   is live: the window, not the plan, is what the claim guards.
 * **Recursion cap** — a plan may generate at most ``attempt_cap`` recovery events
-  per bot per PR; the attempt past the cap is REFUSED with an explicit
+  per bot; the attempt past the cap is REFUSED with an explicit
   ``recovery_cap_exhausted`` verdict and mutates nothing. The counter is scoped to
-  ``(bot_kind, pr_number)`` and SURVIVES a release, so releasing and re-claiming
-  cannot reset the cap.
+  the PLAN (not the PR, so a close-and-reopen cycle cannot restart it) and SURVIVES
+  a release, so releasing and re-claiming cannot reset the cap.
 * **Non-mutating check** — ``check`` never writes the store; it reports the
   window's own observable state (``expired`` / ``seconds_remaining``), which is
   what the recovery sequence polls between paced sleeps and what gates the

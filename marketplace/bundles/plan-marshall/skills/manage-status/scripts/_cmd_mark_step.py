@@ -71,6 +71,14 @@ check). The flag is REQUIRED on every ``loop_back`` outcome and FORBIDDEN
 on every other outcome; the validation has no backwards-compat fallback
 (breaking-change contract per the finalize-loopback plan, Deliverable 3).
 
+The ``--loop-back-cause`` flag rides beside the target and classifies WHAT the
+round is for: ``fix`` (the default, and the reading of an omitted flag) is an
+ordinary fix-and-recheck round, ``await`` is a round that only waits on an
+external quota. The dispatcher spends the round from the budget the cause names,
+so the flag is what keeps a wait from consuming the rounds a source holds for
+reviewing its own fixes. It is validated against the closed cause set, forbidden
+on every outcome other than ``loop_back``, and persisted on the same record.
+
 The ``--step`` name a yield records under is validated against the phase's
 CLOSED yield-name roster (see :func:`_derive_phase_roster`): a ``6-finalize``
 yield must name a member of the composed manifest's frozen ``phase_6.steps``
@@ -185,6 +193,19 @@ from worktree_sha import compute_worktree_sha
 
 VALID_OUTCOMES = ('done', 'skipped', 'loop_back', 'failed')
 VALID_LOOP_BACK_TARGETS = ('5-execute', '6-finalize')
+
+#: What a ``loop_back`` round is FOR, which is what selects the budget the
+#: round is spent from. ``fix`` is an ordinary fix-and-recheck round: a fix
+#: commit advanced HEAD and the step must re-check what it changed. ``await`` is
+#: a round that only waits on an external quota — a refused-awaitable bot return,
+#: or a rate-window loop-back — and produces no fix of its own.
+#:
+#: The distinction exists because a wait that spends the fix budget leaves the
+#: source with no rounds in which to review the fixes its last round raised: the
+#: run halts one round short. A wait is bounded, but by its own count.
+FIX_CAUSE = 'fix'
+WAIT_CAUSE = 'await'
+LOOP_BACK_CAUSES = (FIX_CAUSE, WAIT_CAUSE)
 
 #: Control tokens that must never stand alone as the progress narrative. A
 #: ``display_detail`` equal to one of these (case-insensitively, after
@@ -812,6 +833,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     display_detail = getattr(args, 'display_detail', None)
     head_at_completion = getattr(args, 'head_at_completion', None)
     loop_back_target = getattr(args, 'loop_back_target', None)
+    loop_back_cause = getattr(args, 'loop_back_cause', None)
 
     # 6-finalize yields MUST carry a progress narrative: an omitted, empty,
     # or whitespace-only display_detail passes persistence today and leaves
@@ -944,6 +966,24 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     f'--loop-back-target must be one of {list(VALID_LOOP_BACK_TARGETS)}, got: {loop_back_target}'
                 ),
             }
+        # The CAUSE decides which budget the dispatcher spends the round from, so
+        # it is validated and normalized before anything is persisted: an omitted
+        # cause is the ordinary fix-and-recheck round, and a value outside the
+        # closed set would leave the dispatcher unable to name a budget at all.
+        if loop_back_cause is None:
+            loop_back_cause = FIX_CAUSE
+        if loop_back_cause not in LOOP_BACK_CAUSES:
+            return {
+                'status': 'error',
+                'plan_id': args.plan_id,
+                'error': 'invalid_loop_back_cause',
+                'phase': phase,
+                'step': step,
+                'message': (
+                    f'--loop-back-cause must be one of {list(LOOP_BACK_CAUSES)}, got: {loop_back_cause!r}. '
+                    'Nothing was written.'
+                ),
+            }
     elif loop_back_target is not None:
         return {
             'status': 'error',
@@ -954,6 +994,18 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             'message': (
                 f'--loop-back-target is only valid when --outcome=loop_back '
                 f'(got --outcome={outcome}, --loop-back-target={loop_back_target})'
+            ),
+        }
+    elif loop_back_cause is not None:
+        return {
+            'status': 'error',
+            'plan_id': args.plan_id,
+            'error': 'unexpected_loop_back_cause',
+            'phase': phase,
+            'step': step,
+            'message': (
+                f'--loop-back-cause is only valid when --outcome=loop_back '
+                f'(got --outcome={outcome}, --loop-back-cause={loop_back_cause})'
             ),
         }
 
@@ -1145,7 +1197,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
         }
 
     new_entry = _build_entry(
-        outcome, display_detail, head_at_completion, loop_back_target, facts, build_verdict_override
+        outcome, display_detail, head_at_completion, loop_back_target, facts, build_verdict_override, loop_back_cause
     )
     # The recorded override is echoed on every success payload that carries the
     # entry — and only when one was recorded, so a build-gated step completed on
@@ -1162,6 +1214,15 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
         existing_detail = existing.get('display_detail')
         existing_head = existing.get('head_at_completion')
         existing_loop_back_target = existing.get('loop_back_target')
+        existing_loop_back_cause = existing.get('loop_back_cause')
+        # A record written before the cause existed carries none, and the request
+        # normalizes an omitted cause to `fix`. Read the stored absence AS `fix` on
+        # a loop_back row, or an unchanged re-call would look like a change: it
+        # would append a firing, bump `firing_count` and emit a second completion
+        # marker for a record nothing about which moved. An explicit stored `await`
+        # still differs from `fix`, so a real change is still detected.
+        if existing_outcome == 'loop_back' and existing_loop_back_cause is None:
+            existing_loop_back_cause = FIX_CAUSE
         existing_facts = existing.get('facts')
         existing_build_verdict_override = existing.get(BUILD_VERDICT_OVERRIDE_KEY)
         if (
@@ -1169,6 +1230,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             and existing_detail == display_detail
             and existing_head == head_at_completion
             and existing_loop_back_target == loop_back_target
+            and existing_loop_back_cause == loop_back_cause
             and existing_facts == facts
             and existing_build_verdict_override == build_verdict_override
         ):
@@ -1182,6 +1244,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     'display_detail': display_detail,
                     'head_at_completion': head_at_completion,
                     'loop_back_target': loop_back_target,
+                    'loop_back_cause': loop_back_cause,
                     'facts': facts,
                     **override_echo,
                     'changed': False,
@@ -1192,12 +1255,13 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             existing_detail != display_detail
             or existing_head != head_at_completion
             or existing_loop_back_target != loop_back_target
+            or existing_loop_back_cause != loop_back_cause
             or existing_facts != facts
             or existing_build_verdict_override != build_verdict_override
         ):
             if existing_key is not None and existing_key != step:
                 phase_entry.pop(existing_key, None)
-            # This IS a re-fire (same outcome, changed detail/head/target/facts),
+            # This IS a re-fire (same outcome, changed detail/head/target/cause/facts),
             # so the superseded firing joins the trail. The idempotent branch
             # ABOVE returned without reaching here, which is what keeps an
             # unchanged re-call from appending a duplicate firing.
@@ -1216,6 +1280,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     'display_detail': display_detail,
                     'head_at_completion': head_at_completion,
                     'loop_back_target': loop_back_target,
+                    'loop_back_cause': loop_back_cause,
                     'facts': facts,
                     **override_echo,
                     'changed': True,
@@ -1223,6 +1288,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     'previous_display_detail': existing_detail,
                     'previous_head_at_completion': existing_head,
                     'previous_loop_back_target': existing_loop_back_target,
+                    'previous_loop_back_cause': existing_loop_back_cause,
                     'previous_facts': existing_facts,
                     **previous_override_echo,
                 },
@@ -1247,12 +1313,14 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     previous_detail = None
     previous_head = None
     previous_loop_back_target = None
+    previous_loop_back_cause = None
     previous_facts = None
     if isinstance(existing, dict):
         previous_outcome = existing.get('outcome')
         previous_detail = existing.get('display_detail')
         previous_head = existing.get('head_at_completion')
         previous_loop_back_target = existing.get('loop_back_target')
+        previous_loop_back_cause = existing.get('loop_back_cause')
         previous_facts = existing.get('facts')
 
     if existing_key is not None and existing_key != step:
@@ -1279,6 +1347,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             'display_detail': display_detail,
             'head_at_completion': head_at_completion,
             'loop_back_target': loop_back_target,
+            'loop_back_cause': loop_back_cause,
             'facts': facts,
             **override_echo,
             'changed': True,
@@ -1286,6 +1355,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             'previous_display_detail': previous_detail,
             'previous_head_at_completion': previous_head,
             'previous_loop_back_target': previous_loop_back_target,
+            'previous_loop_back_cause': previous_loop_back_cause,
             'previous_facts': previous_facts,
             **previous_override_echo,
         },
@@ -1374,10 +1444,11 @@ def _build_entry(
     loop_back_target: str | None,
     facts: dict[str, str] | None,
     build_verdict_override: dict[str, Any] | None = None,
+    loop_back_cause: str | None = None,
 ) -> dict[str, Any]:
     """Build the phase_entry[step] dict, omitting optional keys when None.
 
-    The entry is built from these six arguments alone. A ``refire_waiver`` on
+    The entry is built from these arguments alone. A ``refire_waiver`` on
     the record this entry replaces is deliberately not carried over: a waiver
     answers for one recorded completion, and a new firing is a new completion.
 
@@ -1387,15 +1458,18 @@ def _build_entry(
     record. Same shape applies to ``loop_back_target`` — it appears only on
     ``loop_back`` outcome rows (the validation above guarantees it is always
     present when the outcome is ``loop_back`` and never present otherwise) —
-    to ``facts``, which appears only when the caller supplied at least one
-    ``--fact KEY=VALUE``, and to ``build_verdict_override``, which appears only
-    when an operator's override waived a refused build verdict.
+    and to ``loop_back_cause``, which rides beside the target on the same rows
+    and is likewise normalized before it gets here. ``facts`` appears only when
+    the caller supplied at least one ``--fact KEY=VALUE``, and
+    ``build_verdict_override`` appears only when an operator's override waived a
+    refused build verdict.
     """
     entry: dict[str, Any] = {'outcome': outcome, 'display_detail': display_detail}
     if head_at_completion is not None:
         entry['head_at_completion'] = head_at_completion
     if loop_back_target is not None:
         entry['loop_back_target'] = loop_back_target
+        entry['loop_back_cause'] = loop_back_cause or FIX_CAUSE
     if facts:
         entry['facts'] = facts
     if build_verdict_override is not None:
@@ -1438,10 +1512,19 @@ def _extend_firing_history(existing: Any, new_entry: dict[str, Any]) -> None:
     readable firing: the rejection payload reports that very string back to the
     caller as ``existing_outcome``. The forced migration therefore folds it in as
     the first superseded firing rather than dropping it — without that, a
-    migrated record would be indistinguishable from a genuine first firing.
+    migrated record would be indistinguishable from a genuine first firing. A
+    folded ``loop_back`` string carries ``fix`` as its cause (a legacy cause is
+    read that way everywhere else); every other outcome stays cause-free.
     """
     if isinstance(existing, str):
-        new_entry['prior_firings'] = [{'outcome': existing}]
+        superseded_string: dict[str, Any] = {'outcome': existing}
+        # A bare string carries no cause, but a legacy `loop_back` still HAS one —
+        # read it as `fix`, the same normalization the dict path and the
+        # idempotence comparison apply. Other outcomes have no cause at all, so the
+        # key stays absent for them rather than claiming one.
+        if existing == 'loop_back':
+            superseded_string['loop_back_cause'] = FIX_CAUSE
+        new_entry['prior_firings'] = [superseded_string]
         new_entry['firing_count'] = 2
         return
     if not isinstance(existing, dict):
@@ -1450,6 +1533,12 @@ def _extend_firing_history(existing: Any, new_entry: dict[str, Any]) -> None:
     prior_target = existing.get('loop_back_target')
     if prior_target is not None:
         superseded['loop_back_target'] = prior_target
+        # The cause is part of WHAT that firing was, so it rides the trail with the
+        # target. A record written before the field existed carries none; read that
+        # absence as `fix`, the same normalization the idempotence comparison applies,
+        # or the trail would say a legacy firing had no cause at all.
+        prior_cause = existing.get('loop_back_cause')
+        superseded['loop_back_cause'] = prior_cause if prior_cause is not None else FIX_CAUSE
     trail = [*(existing.get('prior_firings') or []), superseded]
     new_entry['prior_firings'] = trail
     new_entry['firing_count'] = len(trail) + 1

@@ -78,9 +78,10 @@ def test_mark_step_thrice_fired_step_retains_every_firing(plan_context):
     # A `done` outcome carries no loop_back_target — the key is absent, not stale.
     assert 'loop_back_target' not in entry
 
-    # Both superseded firings survive, oldest first, each naming its own target.
+    # Both superseded firings survive, oldest first, each naming its own target and
+    # the cause it was spent from (`fix` for these two, which carry none explicitly).
     assert entry['firing_count'] == 3
     assert entry['prior_firings'] == [
-        {'outcome': 'loop_back', 'loop_back_target': '5-execute'},
-        {'outcome': 'loop_back', 'loop_back_target': '6-finalize'},
+        {'outcome': 'loop_back', 'loop_back_target': '5-execute', 'loop_back_cause': 'fix'},
+        {'outcome': 'loop_back', 'loop_back_target': '6-finalize', 'loop_back_cause': 'fix'},
     ]
