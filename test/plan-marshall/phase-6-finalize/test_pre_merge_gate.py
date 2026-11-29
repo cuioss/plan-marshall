@@ -1026,7 +1026,7 @@ def test_a_merge_authorized_past_an_unanswered_foreign_row_records_the_ids():
     participation = dict(
         _PARTICIPATION_ABSENT,
         unproven_bots=[],
-        bot_states=[],
+        bot_states=[{'bot_kind': 'coderabbit', 'state': 'participated'}],
         foreign_unanswered_finding_ids=['abc123'],
         foreign_unanswered_finding_rows=[{'hash_id': 'abc123', 'pr_number': '101'}],
     )

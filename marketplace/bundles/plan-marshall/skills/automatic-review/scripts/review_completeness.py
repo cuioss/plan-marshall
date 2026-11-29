@@ -118,9 +118,10 @@ modes, and a non-empty set makes ``participation_complete`` false however the bo
 states resolve — see :func:`_is_unanswered`.
 
 ``pending_bots`` and ``unproven_bots`` are emitted for visibility in BOTH modes
-and span required ∪ optional; only the REQUIRED subset contributes to
-``participation_complete``, and only ``pending``'s contribution additionally
-depends on ``triage_ran``. The predicate fails closed over the required set: a
+and span required ∪ optional; on the BOT axis only the REQUIRED subset contributes
+to ``participation_complete``, and only ``pending``'s contribution additionally
+depends on ``triage_ran``. The foreign-unanswered axis contributes independently of
+both, as stated above. The predicate fails closed over the required set: a
 plan with no findings yet reports every required bot as ``absent`` and
 ``participation_complete: false`` in both modes, so the guard never marks the
 step done on an empty store. An EMPTY ``required_bots`` is a valid configured

@@ -1541,7 +1541,11 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
     # design. Counting them and carrying on is exactly how the merge record used to read
     # as handled over a lost answer — so the rows are named here and the predicate has
     # already turned them into a refusal.
-    foreign_unanswered = list(checked.get('foreign_unanswered_finding_rows') or [])
+    foreign_unanswered_all = list(checked.get('foreign_unanswered_finding_rows') or [])
+    # One list derives both the count and the ids, so a malformed row can never make the
+    # two disagree — and the reason composer reads the same population.
+    foreign_unanswered = [row for row in foreign_unanswered_all if row.get('hash_id')]
+    foreign_unanswered_ids = [str(row['hash_id']) for row in foreign_unanswered]
     if unscoped_ids:
         return {
             'status': 'error',
@@ -1556,11 +1560,11 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
             # The co-occurring cause travels too: a refusal that named only the first
             # fault would make the operator fix it and discover the second on the next
             # attempt, with nothing on record to say it was already seen.
-            'foreign_stored_finding_ids': list(checked.get('foreign_stored_finding_ids') or []),
-            'foreign_unanswered_findings': len(foreign_unanswered),
-            'foreign_unanswered_finding_ids': [
-                str(row.get('hash_id') or '') for row in foreign_unanswered if row.get('hash_id')
+            'foreign_stored_finding_ids': [
+                str(hash_id) for hash_id in (checked.get('foreign_stored_finding_ids') or []) if hash_id
             ],
+            'foreign_unanswered_findings': len(foreign_unanswered_ids),
+            'foreign_unanswered_finding_ids': foreign_unanswered_ids,
             'foreign_unanswered_finding_rows': foreign_unanswered,
             'reason': (
                 f'{len(unscoped_ids)} stored finding(s) could not be placed at any one PR '
@@ -1577,26 +1581,30 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
         'optional_bots': optional,
         'unproven_bots': list(checked.get('unproven_bots') or []),
         'bot_states': list(checked.get('bot_states') or []),
+        # The pending cause is forwarded because ``_incomplete_reason`` composes it: a
+        # verdict can be false on a still-pending REQUIRED finding after triage, and
+        # without this field the reason would report only the other causes.
+        'pending_bots': list(checked.get('pending_bots') or []),
         'proves': checked.get('proves'),
         'store_scope': checked.get('store_scope'),
         # A DISCLOSURE, not a gate: an earlier pull request's pending finding cannot
         # decide this merge, but a reader of the verdict should see that the plan's
         # store carries rows filed for other PRs.
         'foreign_stored_findings': foreign_stored,
-        'foreign_stored_finding_ids': list(checked.get('foreign_stored_finding_ids') or []),
-        # The subset that DOES decide: a disposed answer nobody received. It is named
-        # with the PR it must be answered on, so the refusal says where to send it
-        # rather than only that something is wrong.
-        'foreign_unanswered_findings': len(foreign_unanswered),
-        'foreign_unanswered_finding_ids': [
-            str(row.get('hash_id') or '') for row in foreign_unanswered if row.get('hash_id')
+        'foreign_stored_finding_ids': [
+            str(hash_id) for hash_id in (checked.get('foreign_stored_finding_ids') or []) if hash_id
         ],
+        # The subset that DOES decide: a decided answer nobody received. It is named with
+        # the PR it must be answered on, so the refusal says where to send it rather than
+        # only that something is wrong.
+        'foreign_unanswered_findings': len(foreign_unanswered_ids),
+        'foreign_unanswered_finding_ids': foreign_unanswered_ids,
         'foreign_unanswered_finding_rows': foreign_unanswered,
         # The predicate can answer ``participation_complete: false`` with every bot a
         # proofed participant — that is a required finding still ``pending`` once triage
         # has run (see ``review_completeness``). Name it here, so a refusal built from
         # this verdict never reports "no reason" beside an empty ``unproven_bots``.
-        'reason': _incomplete_reason(checked),
+        'reason': _incomplete_reason({**checked, 'required_bots': required}),
     }
 
 
@@ -1615,9 +1623,10 @@ def _incomplete_reason(checked: dict[str, Any]) -> str | None:
     unproven = [str(bot) for bot in (checked.get('unproven_bots') or [])]
     # ``pending_bots`` spans required ∪ optional; an optional bot's pending finding never
     # contributes to the verdict, so naming it as a cause would point at a gate that is
-    # not there. Only the required population is named.
+    # not there. Only the required population is named, and an empty required roster has
+    # no pending cause at all (its quorum is vacuously satisfied).
     required = {str(bot) for bot in (checked.get('required_bots') or [])}
-    pending = [str(bot) for bot in (checked.get('pending_bots') or []) if not required or str(bot) in required]
+    pending = [str(bot) for bot in (checked.get('pending_bots') or []) if str(bot) in required]
     parts: list[str] = []
     if unproven:
         parts.append(
@@ -1864,7 +1873,7 @@ def _participation_refusal(plan_id: str, head: str | None, verdict: dict[str, An
         'foreign_unanswered_finding_rows': list(verdict.get('foreign_unanswered_finding_rows') or []),
         'dispatched': False,
         'message': (
-            'Required review-bot participation is not proven on the merge candidate'
+            'The pre-merge participation gate is not proven on the merge candidate'
             + (f' ({", ".join(unproven)})' if unproven else '')
             + f'. {detail}. Refusing to merge; {remedy}'
         ),
@@ -2416,7 +2425,7 @@ def merge(
     provably holds the cross-plan merge mutex, the finalize step sequence below this
     step is complete, the blocking-findings store is clean (on both readings), the
     merge candidate is the HEAD the head-dependent gates validated, and every
-    required reviewer's participation is proven — the last of which also refuses while a
+    required reviewer's participation is proven — that last invariant also refuses while a
     decided answer filed for another pull request has never reached it (see
     :func:`_participation_verdict`). The mutex proof runs before every
     other read, so a caller that does not hold the mutex is named without paying for
