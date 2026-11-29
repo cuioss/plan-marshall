@@ -946,6 +946,120 @@ def test_the_complete_participation_verdict_carries_the_foreign_disclosure(monke
     assert normalised['foreign_stored_findings'] == 3
 
 
+def test_the_participation_verdict_names_the_unanswered_findings_of_another_pr(monkeypatch):
+    """A decided answer that never reached its PR refuses the merge, and names the rows."""
+    predicate = dict(
+        _PREDICATE_PAYLOAD,
+        participation_complete=False,
+        foreign_stored_findings=2,
+        foreign_stored_finding_ids=['aaa', 'bbb'],
+        foreign_unanswered_findings=2,
+        foreign_unanswered_finding_ids=['aaa', 'bbb'],
+        foreign_unanswered_finding_rows=[
+            {'hash_id': 'aaa', 'pr_number': '101'},
+            {'hash_id': 'bbb', 'pr_number': '101'},
+        ],
+        store_scope='pr',
+        unscoped_stored_findings=0,
+        unscoped_stored_finding_ids=[],
+    )
+
+    verdict, _calls = _participation_chain(
+        monkeypatch, _full_chain_responses(**{gate._COMPLETENESS_NOTATION: predicate})
+    )
+
+    assert verdict['status'] == 'success', verdict
+    assert verdict['participation_complete'] is False
+    assert verdict['foreign_stored_finding_ids'] == ['aaa', 'bbb']
+    assert verdict['foreign_unanswered_finding_ids'] == ['aaa', 'bbb']
+    # The reason names the rows and the PR they belong to, so the refusal is actionable.
+    assert 'aaa' in verdict['reason'] and 'PR 101' in verdict['reason']
+
+
+def test_an_optional_unproven_bot_is_not_named_as_a_cause():
+    """``unproven_bots`` spans required ∪ optional; only a required bot withholds the gate."""
+    checked = {
+        'participation_complete': False,
+        'required_bots': ['coderabbit'],
+        'unproven_bots': ['sourcery'],
+        'pending_bots': [],
+        'foreign_unanswered_finding_rows': [{'hash_id': 'aaa', 'pr_number': '101'}],
+    }
+
+    reason = gate._incomplete_reason(checked)
+
+    assert reason is not None
+    assert 'aaa' in reason
+    assert 'sourcery' not in reason
+
+
+def test_an_unanswered_foreign_refusal_names_the_scoped_respond_pass():
+    """The remedy is the pass that can deliver the answer, never a demoted reviewer."""
+    verdict = {
+        'code': gate.MERGE_PARTICIPATION_UNPROVEN,
+        'detail': 'one finding filed for another pull request never reached it',
+        'authorizable': True,
+        'roster_read': True,
+        'required_bots': ['coderabbit'],
+        'unproven_bots': [],
+        'bot_states': [],
+        'foreign_stored_findings': 1,
+        'foreign_unanswered_finding_ids': ['abc123'],
+        'foreign_unanswered_finding_rows': [{'hash_id': 'abc123', 'pr_number': '101'}],
+    }
+
+    payload = gate._participation_refusal(_PLAN_ID, None, verdict)
+
+    assert payload['status'] == 'error'
+    assert payload['foreign_unanswered_finding_ids'] == ['abc123']
+    assert payload['foreign_unanswered_finding_rows'] == [{'hash_id': 'abc123', 'pr_number': '101'}]
+    assert 'post_responses --pr-number' in payload['message']
+    assert 'A required reviewer is never demoted' not in payload['message']
+
+
+def test_a_refusal_with_both_causes_names_both():
+    """A verdict can hold two causes; a reason naming only one reports the other as absent."""
+    checked = {
+        'participation_complete': False,
+        'required_bots': ['coderabbit'],
+        'unproven_bots': [],
+        'pending_bots': ['coderabbit', 'sourcery'],
+        'foreign_unanswered_finding_rows': [{'hash_id': 'aaa', 'pr_number': '101'}],
+    }
+
+    reason = gate._incomplete_reason(checked)
+
+    assert reason is not None
+    assert 'aaa' in reason and 'PR 101' in reason
+    assert 'coderabbit' in reason
+    # ``pending_bots`` spans required ∪ optional; the OPTIONAL bot does not gate, so a
+    # reason naming it would point at a gate that is not there.
+    assert 'sourcery' not in reason
+
+
+def test_a_merge_authorized_past_an_unanswered_foreign_row_records_the_ids():
+    """The authorization's record names what it covered — the ids, not only the count."""
+    runner = _Runner()
+    participation = dict(
+        _PARTICIPATION_ABSENT,
+        unproven_bots=[],
+        bot_states=[{'bot_kind': 'coderabbit', 'state': 'participated'}],
+        foreign_unanswered_finding_ids=['abc123'],
+        foreign_unanswered_finding_rows=[{'hash_id': 'abc123', 'pr_number': '101'}],
+    )
+
+    result = _merge(
+        _CLEAN_VERDICT,
+        runner,
+        participation=participation,
+        authorization=_GRANTED_AUTHORIZATION,
+    )
+
+    assert result['dispatched'] is True
+    assert result['participation_gate'] == 'authorized'
+    assert result['foreign_unanswered_finding_ids'] == ['abc123']
+
+
 def test_the_participation_verdict_normalises_the_scope_cause_to_code(monkeypatch):
     """The refusal keys on ``code``, so the normaliser must put the cause there.
 
