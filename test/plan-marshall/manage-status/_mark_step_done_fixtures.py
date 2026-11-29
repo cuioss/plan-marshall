@@ -11,6 +11,7 @@ Tests for the mark-step-done subcommand of manage-status.
 import os
 import sys
 from argparse import Namespace
+from types import SimpleNamespace
 
 from conftest import load_script_module
 
@@ -46,17 +47,24 @@ def _handler_modules() -> list:
 
 
 def _seed_build_rows(monkeypatch, rows: list[dict]) -> None:
-    """Pin the build-verdict seam: one current-tree hash and one in-memory ledger.
+    """Pin the build-verdict seam: the tree, its hash and the ledger.
 
-    Both halves are module attributes of the handler under test, so the pin is a
-    plain ``monkeypatch.setattr`` on every loaded copy of ``_cmd_mark_step`` — the
+    All three are module attributes of the handler under test — the plan-context
+    resolver, the currency-hash primitive and the ledger reader — so the pin is a
+    plain ``monkeypatch.setattr`` on every loaded copy of ``_cmd_mark_step``, the
     same seam the freshness-gate fixtures patch its own ``compute_worktree_sha``
-    through. No ledger file is written and no worktree is hashed, so the tests
-    exercise the verdict logic itself rather than the machine they run on.
+    through. No ledger file is written and no worktree is hashed or resolved, so
+    the tests exercise the verdict logic rather than the machine they run on.
     """
     for module in _handler_modules():
+        monkeypatch.setattr(module, 'resolve_plan_context', _pinned_plan_context)
         monkeypatch.setattr(module, 'compute_worktree_sha', lambda _root: CURRENT_TREE_SHA)
         monkeypatch.setattr(module, 'read_entries', lambda: [dict(row) for row in rows])
+
+
+def _pinned_plan_context(plan_id: str, *, ensure: bool = True) -> SimpleNamespace:
+    """A plan context whose worktree face is the pinned tree, never the cwd."""
+    return SimpleNamespace(plan_id=plan_id, worktree_path='/pinned-plan-worktree')
 
 
 def _build_row(plan_id: str, **overrides) -> dict:

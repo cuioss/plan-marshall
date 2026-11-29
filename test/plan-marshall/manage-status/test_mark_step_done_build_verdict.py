@@ -239,6 +239,69 @@ def test_an_underivable_gate_set_is_refused_rather_than_skipped(plan_context, mo
     assert _persisted_step() is None
 
 
+def test_a_restamp_of_a_recorded_done_moves_the_anchor_over_a_red_row(plan_context, monkeypatch):
+    """The item-5f re-anchor is not a new completion claim, so the tie does not re-run.
+
+    The dispatcher commits the gate's own auto-fixes, which advances HEAD past the
+    tree the passing build observed; re-testing the verdict there would refuse
+    every stamped step whose gate auto-fixed a file.
+    """
+    plan_id = 'mark-step-build-restamp'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    first = _mark(plan_id)
+    assert first['status'] == 'success', first
+
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    second = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert second['status'] == 'success', second
+    assert second['changed'] is True
+    assert second['previous_outcome'] == 'done'
+    assert 'build_verdict_override' not in second
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_done_with_an_unresolvable_plan_worktree_is_refused(plan_context, monkeypatch):
+    """The gate never falls back to the caller's checkout for its evidence."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN)])
+
+    def _unresolvable(_plan_id, *, ensure=False):
+        raise _mark_step.WorktreeResolutionError('worktree_unresolved')
+
+    monkeypatch.setattr(_mark_step, 'resolve_plan_context', _unresolvable)
+
+    result = _mark()
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_worktree_sha_unresolvable'
+    assert _persisted_step() is None
+
+
+def test_the_override_waives_an_underivable_gate_set(plan_context, monkeypatch):
+    """The documented recovery path works for the set-unreadable refusal too."""
+    plan_id = 'mark-step-build-set-override'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [])
+    monkeypatch.setattr(
+        _mark_step,
+        '_build_gated_step_set',
+        lambda: (None, 'the phase-6 build-evidence step set could not be read (boom)'),
+    )
+
+    result = _mark(plan_id, build_verdict_override='the declaration is broken, gate re-run manually')
+
+    assert result['status'] == 'success', result
+    persisted = _persisted_step(plan_id)
+    assert persisted['build_verdict_override'] == {
+        'reason': 'the declaration is broken, gate re-run manually',
+        'refused': 'build_gate_set_unreadable',
+        'worktree_sha': None,
+        'build_status': None,
+    }
+
+
 def test_a_loop_back_on_a_gated_step_is_not_gated_on_the_build_verdict(plan_context, monkeypatch):
     """Only ``done`` is a completion claim; a loop-back records further trouble."""
     plan_id = 'mark-step-build-loop-back'

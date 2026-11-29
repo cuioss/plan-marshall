@@ -11,36 +11,34 @@ one that ran: the incident that produced this work logged ``Completed
 second apart, in the same second a build ended in BUILD FAILURE, and the
 re-fired steps logged no ``Executing step`` line at all.
 
-The contract these assertions pin is one sentence, so it is asserted as one:
-every re-entry branch that dispatches a step — RE-FIRE and RETRY alike — names
-the step-start item it continues at, and item 1 states in prose that it never
-dispatches by itself. A SKIP branch is the only path that legitimately emits no
-line, and it is not a re-fire.
+The contract is asserted per BRANCH, not per phrase: every continuation that
+dispatches — RE-FIRE and RETRY, whatever words follow the label — must state in
+its own statement that it continues at item 2. A branch is bounded by the next
+branch, so a neighbouring branch's obligation can never satisfy it, and the
+predicate does not depend on how a branch describes the dispatch.
 """
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from conftest import MARKETPLACE_ROOT
 
 _SKILL = Path(MARKETPLACE_ROOT) / 'plan-marshall' / 'skills' / 'phase-6-finalize' / 'SKILL.md'
 
-#: A dispatch of a fresh run, however the branch words it: the step is named
-#: ("dispatch the push step as a fresh run") or omitted ("dispatch as a fresh
-#: run"). Matching the shape rather than one literal keeps the push branch and
-#: the general re-entry branches under the same obligation.
-_FRESH_RUN_RE = re.compile(r'dispatch (?:the [\w:-]+ step )?as a fresh run')
+#: The item-1 re-entry block: every per-step decision lives between these two
+#: markers, and item 2 is the step-start emitter the block must point at.
+_REENTRY_START = '1. Resumable re-entry check:'
+_REENTRY_END = '2. Log step start:'
 
-#: The two re-entry branch labels that dispatch a step, in the vocabulary the
-#: re-entry check uses.
+#: The line prefixes that open a branch inside the re-entry block.
+_BRANCH_PREFIXES = ('- IF ', '- `barrier_action', '- `status:')
+
+#: The two continuation labels that dispatch a step.
 _DISPATCH_CONTINUATIONS = ('RE-FIRE', 'RETRY')
 
-#: How many lines back an occurrence's own statement may have wrapped. The
-#: branches wrap at the document's prose width, so the obligation can sit one or
-#: two lines above the phrase it governs — never further.
-_STATEMENT_WINDOW = 2
+#: The obligation every dispatching continuation must carry.
+_STEP_START = 'item 2'
 
 
 def _skill_lines() -> list[str]:
@@ -48,24 +46,56 @@ def _skill_lines() -> list[str]:
     return text.splitlines()
 
 
-def test_every_dispatch_branch_names_the_step_start_item() -> None:
-    """Each RE-FIRE/RETRY branch that dispatches a fresh run names item 2."""
-    lines = _skill_lines()
+def _reentry_block(lines: list[str]) -> list[str]:
+    start = next(index for index, line in enumerate(lines) if _REENTRY_START in line)
+    end = next(index for index, line in enumerate(lines) if index > start and _REENTRY_END in line)
+    return lines[start:end]
+
+
+def _branches(block: list[str]) -> list[str]:
+    """Group the block into one statement per branch, continuation lines included."""
+    branches: list[str] = []
+    current: list[str] | None = None
+    for line in block:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(_BRANCH_PREFIXES):
+            current = [stripped]
+            branches.append(' '.join(current))
+            continue
+        if current is not None:
+            current.append(stripped)
+            branches[-1] = ' '.join(current)
+    return branches
+
+
+def test_every_dispatching_reentry_branch_names_the_step_start_item() -> None:
+    """Each RE-FIRE/RETRY branch states that it continues at item 2, in its own words."""
     unbound = [
-        (number, line.strip())
-        for number, line in enumerate(lines, start=1)
-        if _FRESH_RUN_RE.search(line)
-        and any(
-            marker in ' '.join(lines[max(0, number - 1 - _STATEMENT_WINDOW) : number])
-            for marker in _DISPATCH_CONTINUATIONS
-        )
-        and 'item 2' not in ' '.join(lines[max(0, number - 1 - _STATEMENT_WINDOW) : number])
+        branch
+        for branch in _branches(_reentry_block(_skill_lines()))
+        if any(label in branch for label in _DISPATCH_CONTINUATIONS) and _STEP_START not in branch
     ]
 
     assert not unbound, (
-        'a re-fire/retry branch dispatches a fresh run without naming the step-start item '
-        f'(item 2), so the step would be closed with no "Executing step" line: {unbound}'
+        'a re-fire/retry branch dispatches without naming the step-start item (item 2), so the '
+        f'step would be closed with no "Executing step" line: {unbound}'
     )
+
+
+def test_both_resumability_tables_carry_the_obligation() -> None:
+    """The two re-entry tables repeat the same rule for their re-fire rows."""
+    rows = [
+        line
+        for line in _skill_lines()
+        if line.lstrip().startswith('|')
+        and any(label in line for label in ('Re-fire', 'RE-FIRE', 'Retry', 'RETRY'))
+    ]
+
+    assert rows, 'the Resumability section no longer carries a re-fire row'
+    unbound = [row for row in rows if _STEP_START not in row]
+    assert not unbound, f'a re-fire table row omits the step-start item: {unbound}'
 
 
 def test_item_one_states_that_it_never_dispatches_by_itself() -> None:
