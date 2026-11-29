@@ -859,17 +859,14 @@ class TestCapExtraction:
         extractor — exactly how Sourcery's file-count cap was orphaned — while every
         extracted-value test still passes. Reading the raw record is the only way to
         see it.
+
+        The field population is ``bot_registry.LITERAL_NOTICE_FIELDS`` — the registry's
+        own declaration — so a new overlay is swept without editing this test.
         """
-        literal_overlays = (
-            'refusal_patterns',
-            'refusal_size_patterns',
-            'refusal_quota_scope_patterns',
-            'no_unreviewed_commit_patterns',
-        )
         swept = 0
 
         for bot, record in bot_registry.REGISTRY._by_kind.items():
-            for key in literal_overlays:
+            for key in bot_registry.LITERAL_NOTICE_FIELDS:
                 for entry in record.get(key) or []:
                     swept += 1
                     assert isinstance(entry, str) and '(' not in entry and '[' not in entry, (

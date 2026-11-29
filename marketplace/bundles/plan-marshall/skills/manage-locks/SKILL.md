@@ -679,7 +679,10 @@ python3 .plan/execute-script.py plan-marshall:manage-locks:merge_lock rate-windo
 ```
 
 Claims `--bot-kind`'s rate window for `--plan-id`, recording the window expiry and
-advancing the recovery-attempt counter. `--window-seconds` carries the ETA parsed
+advancing the recovery-attempt counter. The plan id is validated as kebab-case in the
+rate-window dispatcher BEFORE any store access — this CLI builds its own argument table
+and does not inherit the shared `--plan-id` validator, so without that check an empty id
+would write its count under a key the ledger reader drops. `--window-seconds` carries the ETA parsed
 from the bot's registry `rate_limit_eta_patterns` (default: the shipped one-policy-window
 length, which `rate-window --help` prints). `--attempt-cap`
 is the recovery budget per `(bot_kind, plan)`; omit it to take the shipped
@@ -736,8 +739,10 @@ the store is read.
 
 Two counts are published because they answer different questions. `attempts` is the
 raw stored count for `--bot-kind`, whatever plan it belongs to. `attempts_for_plan` is
-the part of it that counts against the CALLER — zero when the stored record belongs to
-a different plan, since the cap is scoped to `(bot_kind, plan_id)`.
+the part of it that counts against the CALLER: zero exactly when the caller has no
+ledger entry, and still the caller's own spent count when the record currently
+belongs to a DIFFERENT plan — the ledger keeps a displaced plan's count, which is
+what makes it survive a takeover.
 `attempts_remaining` is derived from `attempts_for_plan`, never from `attempts`.
 
 **Invariant — `check` and `claim` agree.** A `check` immediately followed by a

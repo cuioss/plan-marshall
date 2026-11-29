@@ -62,7 +62,7 @@ def test_the_wait_refusal_is_its_own_prompt_with_its_own_grant_remedy():
     refusal = _section_between(text, 'WHEN `admitted == false`', 'These two verbs are the only sanctioned ways')
 
     fix_prompt = _section_between(refusal, 'WHEN `cause == fix`', 'WHEN `cause == await`')
-    wait_prompt = refusal[len(fix_prompt) :] if fix_prompt else ''
+    wait_prompt = _section_between(refusal, 'WHEN `cause == await`', 'These two verbs are the only sanctioned ways')
 
     assert fix_prompt.strip(), 'the fix cause lost its refusal prompt'
     assert wait_prompt.strip(), (
@@ -78,8 +78,7 @@ def test_the_wait_prompt_does_not_claim_fixes_went_unreviewed():
     """A wait round spent no fix round, so the fix prompt's cost statement is false here."""
     text = _phase_6_text()
     refusal = _section_between(text, 'WHEN `admitted == false`', 'These two verbs are the only sanctioned ways')
-    fix_prompt = _section_between(refusal, 'WHEN `cause == fix`', 'WHEN `cause == await`')
-    wait_prompt = refusal[len(fix_prompt) :] if fix_prompt else ''
+    wait_prompt = _section_between(refusal, 'WHEN `cause == await`', 'These two verbs are the only sanctioned ways')
 
     assert 'Stopped waiting' in wait_prompt, 'the wait prompt does not say what actually stopped'
     assert 'nothing checked the fixes for them' not in wait_prompt, (

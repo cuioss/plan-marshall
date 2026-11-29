@@ -485,7 +485,11 @@ race the claim's own expiry. A claimed window already longer than the budget is 
 wait rather than waited out. Only that second pass RE-DELIVERS the request by closing and re-opening the
 PR **when no review by this bot is on record** — the elapsed claim resolves through this record's
 `trigger_semantics` above, and this bot asks for an explicit trigger, so a rebase-push is not what
-fires. A bot whose review is already on record is not re-triggered either: under
+fires. ⛔ **But this bot's quota notices are ACCOUNT-scoped** (`refusal_quota_scope_patterns` above), so
+the elapsed claim reaches `escalate_not_awaitable` with `reason: account_scoped_quota` instead of
+close-and-reopen: a new PR number cannot reset an account-wide allowance. That escalation releases the
+plan's elapsed claim first, so the operator's "Wait another" can claim and wait the reopened window.
+A bot whose review is already on record is not re-triggered either: under
 `review_complete_after_handling` that recorded review is the review, so a bot with it on record
 settles without a post and the pull request proceeds once its findings are handled. See `../SKILL.md`
 § "Rate-limit refusal recovery" for the branch this lands on, and

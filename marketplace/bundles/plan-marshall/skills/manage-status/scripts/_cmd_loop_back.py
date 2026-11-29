@@ -105,12 +105,26 @@ def effective_source(source: str, cause: str | None) -> str:
 
     An ``await`` round spends the source's WAIT budget, keyed ``{source}#await``.
     The suffix is a reserved part of a budget key: a source name is a step id or
-    the triage's fixed name, neither of which carries ``#``, so the two keyspaces
-    cannot collide.
+    the triage's fixed name, and :func:`source_carries_delimiter` refuses one that
+    already contains ``#`` — so ``("x#await", "fix")`` and ``("x", "await")`` can
+    never address the same record.
     """
     if cause is None or cause == FIX_CAUSE:
         return source
     return f'{source}{WAIT_SOURCE_SUFFIX}'
+
+
+def source_carries_delimiter(source: str) -> bool:
+    """True when ``source`` already contains the reserved budget-key delimiter.
+
+    The wait key is ``{source}#await``, so a source containing ``#`` could alias
+    another source's wait budget: ``("x#await", fix)`` and ``("x", await)`` would
+    both address ``x#await``, letting one source spend or extend the other's count.
+    The delimiter is therefore reserved, and both handlers refuse a source that
+    already carries it. No real source needs it: a source is a manifest step id
+    (``bundle:skill`` / ``default:step``) or the triage's fixed name.
+    """
+    return '#' in source
 
 
 #: The one step whose operator close is appended to ``OVERRIDE_HEADS_KEY``: a close
@@ -229,6 +243,18 @@ def cmd_loop_back_admit(args: argparse.Namespace) -> dict | None:
             'source': source,
             'message': f'--cause must be one of {list(LOOP_BACK_CAUSES)}, got: {cause!r}. Nothing was written.',
         }
+    if source_carries_delimiter(source):
+        return {
+            'status': 'error',
+            'plan_id': args.plan_id,
+            'error': 'invalid_source',
+            'source': source,
+            'message': (
+                f'--source {source!r} carries the reserved {WAIT_SOURCE_SUFFIX!r} delimiter, so it could '
+                "alias another source's wait budget. Pass the original requesting source and select the "
+                'wait budget with --cause await. Nothing was written.'
+            ),
+        }
 
     budget_source = effective_source(source, cause)
     entry, error = _load_entry(status, args.plan_id, budget_source)
@@ -283,6 +309,18 @@ def cmd_loop_back_grant(args: argparse.Namespace) -> dict | None:
             'error': 'invalid_cause',
             'source': source,
             'message': f'--cause must be one of {list(LOOP_BACK_CAUSES)}, got: {cause!r}. Nothing was written.',
+        }
+    if source_carries_delimiter(source):
+        return {
+            'status': 'error',
+            'plan_id': args.plan_id,
+            'error': 'invalid_source',
+            'source': source,
+            'message': (
+                f'--source {source!r} carries the reserved {WAIT_SOURCE_SUFFIX!r} delimiter, so it could '
+                "alias another source's wait budget. Pass the original requesting source and select the "
+                'wait budget with --cause await. Nothing was written.'
+            ),
         }
     if not reason:
         return _error(

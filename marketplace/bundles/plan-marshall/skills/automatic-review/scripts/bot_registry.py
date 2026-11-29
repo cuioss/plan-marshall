@@ -411,6 +411,22 @@ TRIGGER_SEMANTICS_VALUES = (
     TRIGGER_SEMANTICS_REQUIRES_EXPLICIT_TRIGGER,
 )
 
+#: The registry fields whose entries are matched as LITERAL notice text, never as
+#: regular expressions. Each holds a list of strings, and the three overlays are
+#: filtered to members of ``refusal_patterns`` by the accessors above.
+#:
+#: This tuple is the field population a consistency sweep reads, so a new literal
+#: overlay is added HERE and the sweep follows without a second hard-coded list. The
+#: regex-bearing fields (``refusal_size_cap_patterns``, ``rate_limit_eta_patterns``)
+#: are deliberately absent: a regex there is correct, and one filed in a literal
+#: overlay is silently dead because a literal list is only ever substring-matched.
+LITERAL_NOTICE_FIELDS = (
+    'refusal_patterns',
+    'refusal_size_patterns',
+    'refusal_quota_scope_patterns',
+    'no_unreviewed_commit_patterns',
+)
+
 
 # ---------------------------------------------------------------------------
 # Registry

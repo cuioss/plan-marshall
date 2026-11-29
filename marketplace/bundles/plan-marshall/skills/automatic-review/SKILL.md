@@ -591,9 +591,15 @@ for that bot, the fail-closed value. Neither justifies a claim or a wait — awa
 `quota_scope: account` reaches here from the elapsed-claim arm only, after its rolling window was claimed
 and waited out: what cannot reset the limit is a PR-level move, so the close-and-reopen this arm would
 otherwise choose is replaced by the escalation. Its window DOES reopen, so do not tell the operator a
-wait is worthless — the operator's "Wait another" is a productive choice, and it is why this branch
-RELEASES this plan's elapsed claim before returning (see below). Generating an event (a rebase, a fresh
-trigger) is still not offered: the bot has not refused for want of an event.
+wait is worthless — "Wait another" is a productive choice, and it is why this branch
+RELEASES this plan's elapsed claim before returning (see below). ⚠ **Say what the re-dispatch will do,
+too.** This arm is reached only when no review by the bot is credited or stale for the merge candidate.
+With the review state observed ABSENT, the post-release pass posts the bot's ordinary trigger and then
+claims the window, so the wait is armed. With the review state UNDECIDED or unobserved, the stale-notice
+arm settles the notice instead of waiting a second time — the fail-closed direction, because an
+unobserved review must not be read as a licence to wait — and "Merge anyway" / "Defer merge" remain the
+operator's options. Generating an event (a rebase, a fresh trigger) is still not offered for the wait
+itself: the bot has not refused for want of an event.
 
 Do NOT generate an event here. Decision-log, then return `status: escalate_ask` with
 `reason: rate_window_not_awaitable` (see "Output" below). Whether the non-participation is tolerable is
@@ -1055,7 +1061,7 @@ counter is retained by the verb, so the cap survives the release:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO \
-  --message "(plan-marshall:automatic-review) refusal recovery RE-DELIVERED — closed and re-opened pr {pr_number} for {bot_kind} (trigger_semantics=requires_explicit_trigger) after the claim window elapsed; new pr_number={new_pr_number}. This re-delivers a dropped request and buys back no quota — the limit is account-scoped"
+  --message "(plan-marshall:automatic-review) refusal recovery RE-DELIVERED — closed and re-opened pr {pr_number} for {bot_kind} (trigger_semantics=requires_explicit_trigger) after the claim window elapsed; new pr_number={new_pr_number}, quota_scope={quota_scope}. This re-delivers a dropped request; it is reached only for a per-PR or unobserved scope, so the new PR number is what resets the limit"
 ```
 
 ```bash

@@ -304,3 +304,34 @@ def test_a_grant_on_the_wait_budget_leaves_the_fix_ceiling_unchanged(plan_contex
     fix = _admit(plan_id, _AUTOMATIC_REVIEW, cause='fix')
     assert fix['admitted'] is True
     assert fix['iteration'] == 1
+
+
+def test_a_source_carrying_the_reserved_delimiter_is_refused(plan_context):
+    """The wait key's delimiter is reserved, so no source can alias another's wait budget.
+
+    Without this, ``("automatic-review#await", fix)`` and
+    ``("automatic-review", await)`` would address the same record, letting one source
+    spend or extend the other's count.
+    """
+    plan_id = 'loop-back-admit-reserved-delimiter'
+    _make_plan(plan_id)
+    before = read_status(plan_id)
+
+    aliased = _admit(plan_id, f'{_AUTOMATIC_REVIEW}#await', cause='fix')
+    granted = _loop_back.cmd_loop_back_grant(
+        Namespace(
+            plan_id=plan_id,
+            source=f'{_AUTOMATIC_REVIEW}#await',
+            cause='fix',
+            rounds=1,
+            reason='a grant on the aliased key',
+            granted_by='operator',
+        )
+    )
+
+    assert aliased['status'] == 'error'
+    assert aliased['error'] == 'invalid_source'
+    assert granted is not None
+    assert granted['status'] == 'error'
+    assert granted['error'] == 'invalid_source'
+    assert read_status(plan_id) == before

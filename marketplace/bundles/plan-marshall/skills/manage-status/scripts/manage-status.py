@@ -918,7 +918,8 @@ def main() -> int:
             'that recorded the loop_back outcome, or the fixed name the dispatcher '
             'passes for its own unified triage. Any non-empty token is accepted and '
             'none is checked against the step roster, so a mistyped source gets a '
-            'budget of its own.'
+            "budget of its own; the reserved '#' delimiter is refused, because it "
+            'introduces the wait-budget key.'
         ),
     )
     loop_back_admit_parser.add_argument(
@@ -959,8 +960,10 @@ def main() -> int:
         '--source',
         required=True,
         help=(
-            'The source whose budget is extended — the source a refused admit '
-            'named. A grant to one source never admits another.'
+            'The source whose budget is extended — the ORIGINAL source a refused '
+            'admit was called with (the step_ref or triage name), not the budget '
+            "key its `source` field returned; that key already carries the '#await' "
+            'suffix for a wait round. A grant to one source never admits another.'
         ),
     )
     loop_back_grant_parser.add_argument(

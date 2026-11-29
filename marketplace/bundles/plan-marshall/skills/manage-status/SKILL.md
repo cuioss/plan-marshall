@@ -950,7 +950,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-b
 
 **Parameters**:
 - `--plan-id` (required): Plan identifier
-- `--source` (required): The requesting source whose budget is spent — the finalize `step_ref` that recorded the `loop_back` outcome, or the fixed name the dispatcher passes for its own unified triage. Any non-empty token is accepted and none is checked against the step roster, so a mistyped source gets a budget of its own.
+- `--source` (required): The requesting source whose budget is spent — the finalize `step_ref` that recorded the `loop_back` outcome, or the fixed name the dispatcher passes for its own unified triage. Any non-empty token is accepted and none is checked against the step roster, so a mistyped source gets a budget of its own. The reserved `#` delimiter is refused (`invalid_source`), because it introduces the wait-budget key.
 - `--ceiling` (required, non-negative integer): The configured number of rounds the source may spend for this cause — `plan.phase-6-finalize.max_iterations` for a `fix` round, `plan.phase-6-finalize.max_wait_iterations` for an `await` round
 - `--cause` (optional; `fix` or `await`; default `fix`): What the round is FOR, and therefore which budget key it spends. `fix` spends the source's own count at `loop_back_budgets[{source}]`; `await` — a round that only waits on an external quota — spends the source's separate WAIT count at `loop_back_budgets[{source}#await]`. An omitted cause reads as `fix`, so every caller that predates the cause keeps its budget, and a value outside the two is refused with `invalid_cause` and nothing written.
 
@@ -1012,7 +1012,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-b
 
 **Parameters**:
 - `--plan-id` (required): Plan identifier
-- `--source` (required): The source whose budget is extended — the `source` a refused `admit` returned. A grant to one budget key never admits another.
+- `--source` (required): The ORIGINAL requesting source whose budget is extended — the token passed to `admit` (the `step_ref`, or the triage's fixed name), NOT the `source` field that call returned. `admit` returns the budget key (`{source}#await` for a wait round); re-passing that key with `--cause await` would append the suffix twice and extend a budget nobody was refused on. A grant to one budget never admits another.
 - `--reason` (required): Why the rounds are granted. Persisted on the grant record. A blank reason is refused with `blank_reason` and nothing is written.
 - `--rounds` (optional, integer of at least one; default `1`): How many rounds to add to the source's `granted` total for this cause. A value below one is refused with `invalid_rounds` and nothing is written.
 - `--cause` (optional; `fix` or `await`; default `fix`): Which of the source's two budgets the grant extends — `fix` for `loop_back_budgets[{source}]`, `await` for `loop_back_budgets[{source}#await]`. A value outside the two is refused with `invalid_cause` and nothing is written.
@@ -2279,6 +2279,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status self-t
 | `invalid_loop_back_cause` | 0 | `mark-step-done`: `--loop-back-cause` value is not `fix`/`await`. Nothing written. (Argparse `choices` normally catches this at parse time; this error fires when the validation is bypassed at the API layer.) |
 | `unexpected_loop_back_cause` | 1 | `mark-step-done`: `--loop-back-cause` supplied alongside an outcome other than `loop_back`. The flag is FORBIDDEN on `done`/`skipped`/`failed` outcomes. |
 | `invalid_cause` | 0 | `loop-back admit` / `loop-back grant`: `--cause` is not `fix`/`await`. Nothing written. |
+| `invalid_source` | 0 | `loop-back admit` / `loop-back grant`: `--source` already contains the reserved `#` budget-key delimiter, so it could alias another source's wait budget. Pass the original source and use `--cause await`. Nothing written. |
 | `unknown_yield_name` | 0 | `mark-step-done`: `--step` names no member of the phase's CLOSED yield-name set (`6-finalize`: the composed manifest `phase_6.steps` roster). A yield that names nothing real is refused before anything is written; there is no `--force` override. |
 | `invalid_fact` | 0 | `mark-step-done`: a `--fact` token has no `=` separator, or an empty key. The offending token is echoed as `offending_token`; the call is rejected before any write. |
 | `display_detail_is_control_token` | 0 | `mark-step-done`: `--display-detail` is a bare control token (`done`/`skipped`/`loop_back`/`failed`, case-insensitively) instead of a progress narrative. Control intent rides `--outcome`/`--loop-back-target`; the call is rejected before any write, with no `--force` override. |

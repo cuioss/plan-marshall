@@ -330,6 +330,7 @@ from _locks_core import (
     waiter_retention,
 )
 from file_ops import get_executor_path
+from input_validation import is_valid_plan_id
 from manage_terminal_title import TITLE_TOKEN_GLYPHS
 from marketplace_paths import (
     resolve_main_anchored_path,
@@ -2743,7 +2744,27 @@ def run_rate_window(args: Namespace) -> dict[str, Any]:
     ``merge.lock``, and none reads or mutates the ``waiting`` FIFO list. Coupling a
     bot's multi-minute cooldown to the merge serializer would stall every
     concurrently-finalizing plan behind a review-bot rate limit.
+
+    ⛔ **The plan id is validated HERE, before any store is touched**, because this
+    CLI builds its own argument table and therefore does not inherit the shared
+    ``--plan-id`` validator other marketplace scripts get from
+    ``input_validation.add_plan_id_arg``. The attempt ledger is keyed by the plan, so
+    an empty or malformed id would write its count under a key the ledger reader
+    drops — leaving that identity with a cap that never accumulates — and the same
+    string is joined onto plan-directory paths by the liveness probe. The check is
+    the canonical kebab-case predicate :func:`_locks_core.holder_is_dead` already
+    applies to holder values, so one shape governs both.
     """
+    plan_id = str(getattr(args, 'plan_id', '') or '')
+    if not is_valid_plan_id(plan_id):
+        return make_error(
+            f'rate-window {args.action} requires a well-formed --plan-id (kebab-case, '
+            f'^[a-z][a-z0-9-]*$); got {plan_id!r}. The attempt ledger and the holder '
+            'liveness probe both key on it.',
+            code=ErrorCode.INVALID_INPUT,
+            plan_id=plan_id,
+            action=args.action,
+        )
     return _RATE_WINDOW_ACTIONS[args.action](args)
 
 
@@ -2932,7 +2953,11 @@ Examples:
                         'dest': 'pr_number',
                         'type': int,
                         'default': None,
-                        'help': 'PR the recovery attempts are counted against (required for claim, check and wait; ignored by release)',
+                        'help': (
+                            'PR the window record identifies (required for claim, check and wait; ignored by '
+                            'release). It is CLAIM METADATA, not the attempt counter key — the cap is per plan, so '
+                            'a replacement PR spends the same budget'
+                        ),
                     },
                     {
                         'flags': ['--grace-seconds'],

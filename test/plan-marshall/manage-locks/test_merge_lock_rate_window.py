@@ -308,6 +308,54 @@ class TestRateWindowCli:
         # The refusal precedes the store entirely — nothing was read or written.
         assert not isolated_base['queue_path'].exists()
 
+    def test_a_malformed_plan_id_is_refused_before_the_store_is_touched(self, isolated_base: dict) -> None:
+        """This CLI builds its own arg table, so it must validate the plan id itself.
+
+        The attempt ledger is keyed by the plan, and the reader drops an empty key —
+        so a claim under ``--plan-id ''`` would grant a cap that never accumulates.
+        The shared ``input_validation.add_plan_id_arg`` helper enforces kebab-case at
+        the parser, and ``merge_lock`` does not use it; the dispatcher therefore
+        applies the same predicate, ahead of any store access.
+        """
+        result = run_script(
+            SCRIPT_PATH,
+            'rate-window',
+            'claim',
+            '--plan-id',
+            '',
+            '--bot-kind',
+            'coderabbit',
+            '--pr-number',
+            '42',
+            env_overrides={'PLAN_BASE_DIR': str(isolated_base['base'])},
+        )
+
+        parsed = parse_toon(result.stdout)
+        assert parsed['status'] == 'error', parsed
+        assert parsed['error_code'] == 'INVALID_INPUT', parsed
+        assert '--plan-id' in parsed['error'], parsed
+        assert not isolated_base['queue_path'].exists()
+
+    def test_a_path_like_plan_id_is_refused_before_the_store_is_touched(self, isolated_base: dict) -> None:
+        """The same predicate also covers the traversal-shaped ids the liveness probe joins onto paths."""
+        result = run_script(
+            SCRIPT_PATH,
+            'rate-window',
+            'claim',
+            '--plan-id',
+            '../escape',
+            '--bot-kind',
+            'coderabbit',
+            '--pr-number',
+            '42',
+            env_overrides={'PLAN_BASE_DIR': str(isolated_base['base'])},
+        )
+
+        parsed = parse_toon(result.stdout)
+        assert parsed['status'] == 'error', parsed
+        assert parsed['error_code'] == 'INVALID_INPUT', parsed
+        assert not isolated_base['queue_path'].exists()
+
     def test_check_refuses_a_missing_pr_number(self, isolated_base: dict) -> None:
         """``check`` counts against the caller's PR too, so it refuses identically."""
         result = run_script(
