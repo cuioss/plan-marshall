@@ -151,11 +151,12 @@ class LedgerReadError(OSError):
 def read_entries_strict(path: Path | None = None) -> list[dict[str, Any]]:
     """Read the change-ledger, RAISING when the file cannot be read whole.
 
-    Same parse rules as :func:`read_entries` — blank and malformed lines are
-    skipped, so one corrupt append never hides the valid rows before it — but an
-    ``OSError`` mid-read, or a byte that is not valid UTF-8, is propagated as
-    :class:`LedgerReadError` instead of returning the prefix read so far or raising a
-    bare ``UnicodeDecodeError`` that no caller catches. An absent ledger is still
+    Blank lines are skipped, but nothing else is: a line that is not valid JSON, an
+    ``OSError`` mid-read, and a byte that is not valid UTF-8 are each propagated as
+    :class:`LedgerReadError` instead of being answered as a shorter ledger or raising
+    a bare ``UnicodeDecodeError`` that no caller catches. A torn final line is the
+    case that matters: a partial append leaves the newest evidence unreadable, and
+    skipping it would let an older green row decide. An absent ledger is still
     ``[]``: absence is an answer ("no rows"), while a failed read is not.
     """
     return _read_entries_from(path, tolerant=False)
@@ -168,16 +169,25 @@ def _read_entries_from(path: Path | None, *, tolerant: bool) -> list[dict[str, A
     entries: list[dict[str, Any]] = []
     try:
         with open(ledger_path, encoding='utf-8') as handle:
-            for line in handle:
+            for line_number, line in enumerate(handle, start=1):
                 stripped = line.strip()
                 if not stripped:
                     continue
                 try:
                     parsed = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as exc:
+                    if tolerant:
+                        continue
+                    raise LedgerReadError(
+                        f'change-ledger {ledger_path} line {line_number} is not valid JSON '
+                        f'({exc.msg}), so the ledger cannot be read whole'
+                    ) from exc
                 if isinstance(parsed, dict):
                     entries.append(parsed)
+    except LedgerReadError:
+        # The line-level refusal above is already the coded answer; re-wrapping it as
+        # an I/O failure would bury the line number it names.
+        raise
     except (OSError, UnicodeDecodeError) as exc:
         if tolerant:
             return entries

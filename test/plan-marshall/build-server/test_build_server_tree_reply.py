@@ -309,18 +309,18 @@ def test_a_corrupt_ledger_never_loses_the_daemon_result(home, ledger, monkeypatc
 
 
 def test_a_corrupt_ledger_on_the_reattach_path_answers_not_found(home, ledger, monkeypatch) -> None:
-    """Re-attach reads the ledger FIRST, so that read must be as forgiving.
+    """Re-attach reads the ledger FIRST, and it reads it STRICT.
 
     `_latest_job_id_for_plan` runs before `_job_row` when the caller gave no
-    `--job-id`; a decode failure surfaced there would answer `internal_error`
-    instead of the documented NOT_FOUND. The tolerant reader swallows such a byte
-    today, so this branch is pinned as belt-and-braces rather than as a live path.
+    `--job-id`. It picks ONE row — the latest job id — so a partial read there is the
+    wrong answer, not a degraded one: the strict reader's `LedgerReadError` must
+    answer the documented NOT_FOUND instead of `internal_error`.
     """
 
     def _corrupt():
         raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
 
-    monkeypatch.setattr(client, 'read_entries', _corrupt)
+    monkeypatch.setattr(client, 'read_entries_strict', _corrupt)
 
     result = client.run_wait(_variant(_WAIT_ARGS, job_id=None, plan_id='p1', bound=1))
 

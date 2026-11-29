@@ -360,3 +360,29 @@ def test_the_tolerant_reader_swallows_a_non_utf8_byte(tmp_path: Path) -> None:
     entries = _ledger_core.read_entries(ledger)
 
     assert entries == []
+
+
+def test_the_strict_reader_refuses_a_torn_final_line(tmp_path: Path) -> None:
+    """A partial append is unreadable newest evidence, not a line to skip."""
+    import _ledger_core
+    import pytest
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n{"kind": "build", "status": "er\n')
+
+    with pytest.raises(_ledger_core.LedgerReadError) as excinfo:
+        _ledger_core.read_entries_strict(ledger)
+
+    assert 'line 2' in str(excinfo.value)
+
+
+def test_the_tolerant_reader_skips_a_torn_final_line(tmp_path: Path) -> None:
+    """The tolerant form keeps the rows before the torn append (its documented contract)."""
+    import _ledger_core
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "build", "status": "success"}\n{"kind": "build", "status": "er\n')
+
+    entries = _ledger_core.read_entries(ledger)
+
+    assert entries == [{'kind': 'build', 'status': 'success'}]
