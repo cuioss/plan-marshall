@@ -3221,6 +3221,17 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
         'archived_specs_after': _archived_spec_count(root),
     }
     directories = _archive_directory_report(moved, skipped, stayed_live)
+    # The move changes the archived populations and removes the terminal row from
+    # START HERE, so the generated view is stale the moment the pair lands. The
+    # verb regenerates it through the SAME writer `regenerate-view` uses, rather
+    # than leaving a workflow to remember a second call.
+    view_written = False
+    view_refusal: dict[str, Any] | None = None
+    completed = any(entry.get('outcome') in ('moved', 'restored', 'repaired') for entry in moved)
+    if completed and not dry_run:
+        view = _write_queue_view(args.slug, root)
+        view_refusal = view.refusal
+        view_written = view.written
     return {
         'status': 'success',
         'operation': 'archive-plan',
@@ -3228,6 +3239,8 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
         'store': ORCHESTRATOR_STORE,
         'mode': mode,
         'dry_run': dry_run,
+        'view_written': view_written,
+        'view_refusal': view_refusal,
         'moved': moved,
         'skipped': skipped,
         'stayed_live': stayed_live,

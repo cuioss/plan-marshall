@@ -669,14 +669,17 @@ class TestArchivedCount:
 
     def test_the_summary_and_the_view_carry_the_archived_population(self, plan_context):
         _seed(plan_context, 'epic', [_plan('PLAN-01'), _plan('PLAN-02', status='staged')])
-        _archive('epic', plan_id='PLAN-01')
+        archived = _archive('epic', plan_id='PLAN-01')
+        # The verb regenerates the view itself, so the move and the view it
+        # describes land together.
+        assert archived['view_written'] is True
 
         summary = cmd_resume_summary(_variant(_RESUME_ARGS, slug='epic'))
         assert '**Archived**: 1 rows in queue/archive/' in summary['summary']
         assert '1 files in plans/archive/' in summary['summary']
 
-        written = cmd_regenerate_view(_variant(_VIEW_ARGS, slug='epic'))
-        assert written['written'] is True
+        again = cmd_regenerate_view(_variant(_VIEW_ARGS, slug='epic'))
+        assert again['written'] is False
         view = (Path(plan_context.fixture_dir) / 'orchestrator' / 'epic' / 'queue-view.md').read_text(encoding='utf-8')
         assert '**Archived**: 1 rows in queue/archive/' in view
 
