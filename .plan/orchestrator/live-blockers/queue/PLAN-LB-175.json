@@ -2,10 +2,10 @@
   "id": "PLAN-LB-175",
   "slug": "finalize-inline-fix-commit-sanction",
   "workstream": "WS-01",
-  "status": "running",
+  "status": "shipped",
   "lane": "runbook",
-  "plan_marshall_plan_id": "",
-  "pr": "",
-  "landing": "",
+  "plan_marshall_plan_id": "rb-lb-175-finalize-inline-fix-commit-sanction",
+  "pr": "2051",
+  "landing": "landings/PLAN-LB-175.md",
   "seq": 175
 }
