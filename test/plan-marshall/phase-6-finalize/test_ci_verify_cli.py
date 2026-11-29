@@ -89,6 +89,35 @@ _first_missing_required_field = _mod._first_missing_required_field
 _resolve_failing_set = _mod._resolve_failing_set
 
 
+class _GateNeutralRoster:
+    """Clean roster answer for the module-wide gate fixture."""
+
+    def __call__(self, plan_id: str, worktree_path: str) -> dict:
+        return {'status': 'success', 'roster_read': True, 'required_bots': [], 'optional_bots': []}
+
+
+class _GateNeutralPrView:
+    """Clean merge-state answer for the module-wide gate fixture."""
+
+    def __call__(self, plan_id: str, pr_number: int, worktree_path: str) -> dict:
+        return {'status': 'success', 'merge_state': 'clean'}
+
+
+class _GateNeutralDecision:
+    """Accept and discard a decision-log write."""
+
+    def __call__(self, **_kwargs) -> dict:
+        return {'status': 'success'}
+
+
+@pytest.fixture(autouse=True)
+def _neutralize_gate_reads(monkeypatch):
+    """Give every test clean gate reads unless it injects its own runner."""
+    monkeypatch.setattr(_mod, '_run_review_roster', _GateNeutralRoster(), raising=False)
+    monkeypatch.setattr(_mod, '_run_ci_pr_view', _GateNeutralPrView(), raising=False)
+    monkeypatch.setattr(_mod, '_run_log_decision', _GateNeutralDecision(), raising=False)
+
+
 # ---------------------------------------------------------------------------
 # Test seams — deterministic stand-ins for each subprocess boundary.
 # ---------------------------------------------------------------------------
