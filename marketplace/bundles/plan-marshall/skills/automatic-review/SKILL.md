@@ -566,8 +566,8 @@ an accepted absence without anybody deciding that. Carry `{cap}` — the
 ceiling the notice itself stated — and `{measured_diff_size}`, how big the refused diff actually was,
 so the operator deciding an acceptance reconciles the gap against a real figure rather than accepting
 an unquantified one. Either is `unknown` when unavailable; report it as unknown rather than
-substituting a default, and read the pair as an order-of-magnitude comparison, since the two carry
-different units by design.
+substituting a default, and read the pair as a corroboration rather than a ratio, since the two may
+carry different dimensions (a file count against a changed-line measure).
 
 ⛔ **Name EVERY unproven required bot, not only the one that refused.** Carry the return's
 `guard_unproven_bots` as the envelope's `{unproven_bots}` set and put that whole list in
@@ -615,7 +615,7 @@ python3 .plan/execute-script.py plan-marshall:manage-locks:merge_lock rate-windo
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO \
-  --message "(plan-marshall:automatic-review) refusal recovery SKIPPED — bot {bot_kind} rate_limit_class={rate_limit_class} quota_scope={quota_scope}; released this plan's elapsed claim; returning escalate_ask{reason: rate_window_not_awaitable}. hard_quota/unknown do not reopen and the account scope cannot be reset by a new PR number — but an account-scoped window does reopen, so 'Wait another' remains a productive option"
+  --message "(plan-marshall:automatic-review) refusal recovery SKIPPED — bot {bot_kind} rate_limit_class={rate_limit_class} quota_scope={quota_scope}; released this plan's elapsed claim if it held one (the verb answers noop when none was held); returning escalate_ask{reason: rate_window_not_awaitable}. hard_quota/unknown do not reopen and the account scope cannot be reset by a new PR number — but an account-scoped window does reopen, so 'Wait another' remains a productive option"
 ```
 
 #### Branch 2 — `awaitable_window` (and `cause` is not `size`): claim the window
@@ -828,7 +828,7 @@ complete record, because the decision log is a single sink that a resumed run do
 disclosure is emitted on a successful claim, and the envelope row is repeated on the re-entry-before-wake
 return, whose wait is still armed by the same refusal — that pass claims nothing, so it writes no ARMED
 log line, and its row is read off the refusal record that selected the recovery on that pass. Branch 0
-and Branch 1 escalate without claiming, Branch 2's `recovery_cap_exhausted` and
+and Branch 1 escalate without arming a new wait (the account-scoped arm releases an elapsed one instead), Branch 2's `recovery_cap_exhausted` and
 `window_held_by_other_plan` arms claim nothing, its stale-notice arm claims nothing on a settled notice and, on a triggered one, claims to record the spent attempt without arming a wait, Branch 6 handles a reply that is not a limit and claims
 nothing, and a run with `review_rate_window_await: false` never
 enters this section — none of them armed a wait, so none of them discloses an arming record, neither on
@@ -1748,7 +1748,7 @@ Field contract:
 - `unproven_bots[]`: present ONLY on the `refusal_structural` variant — every REQUIRED bot the predicate could not prove, not only the one that refused. Accepting the coverage gap authorizes past all of them, so the list is what the operator is actually deciding about, and `display_detail` names it.
 - `expires_at` / `seconds_remaining`: present ONLY on `rate_window_await` — the claim's expiry instant and the seconds left to it, as `merge_lock` reported them. They name what the main-context wait is waiting for; the wait itself re-reads the claim rather than trusting either.
 - `rate_window_arming[]`: present on `rate_window_await`, and on the `rate_window_timeout` handling item 7a derives from it — the two envelopes a claimed window can produce. `rate_window_exhausted` is raised by Branch 2's own `recovery_cap_exhausted` refusal, BEFORE any claim exists, so it never carries a row: the only other route to it is the Branch 3 re-entry consult, and that consult passes `--attempt-held true`, under which the selector never returns `escalate_exhausted`. Same rows and same absence rule as on the main envelope above; `rate_window_not_awaitable` and `refusal_structural` escalate without arming a new wait, so they never carry it either.
-- `refusal_cause` / `cap` / `measured_diff_size`: present ONLY on the `refusal_structural` variant. `refusal_cause` is always `size` there (it is what selected the variant); `cap` is the ceiling the notice stated and `measured_diff_size` is how big the refused diff was, each the literal `unknown` when unavailable. The pair is what makes an accepted gap auditable rather than asserted — and the two carry different units by design, so read them as an order-of-magnitude comparison, never as an equality check.
+- `refusal_cause` / `cap` / `measured_diff_size`: present ONLY on the `refusal_structural` variant. `refusal_cause` is always `size` there (it is what selected the variant); `cap` is the ceiling the notice stated and `measured_diff_size` is how big the refused diff was, each the literal `unknown` when unavailable. The pair is what makes an accepted gap auditable rather than asserted — and it is a CORROBORATION, not a ratio: the two may name different dimensions (a file count against a changed-line measure), so read them as an order-of-magnitude comparison at best, never as an equality check.
 - `timeout_seconds`: the exhausted budget — `re_review_await_timeout_seconds` for `re_review_timeout`, `review_rate_window_timeout_seconds` for the rate-window variants. On `rate_window_await` it is that same rate-window budget, not yet spent: the total the main-context wait may use. ⛔ **Absent on `refusal_structural`**: nothing was awaited and nothing is awaitable, so carrying a budget would invite a consumer to render a wait option.
 - `prompt_options[]`: the three operator choices the orchestrator presents when `action: ask`. "Wait another {timeout_seconds}s" is realized by the orchestrator re-dispatching `plan-marshall:automatic-review` from scratch with a fresh budget (the harness cannot resume a spawned agent — see [phase-6-finalize SKILL.md](../phase-6-finalize/SKILL.md) Step 3). ⛔ **The `refusal_structural` variant's option set contains no wait**, and a consumer MUST NOT add one: its limit is a property of the diff, so waiting is an action guaranteed not to work. Present only when `action: ask`; omitted for `action: defer` and absent on `rate_window_await`, which asks nothing.
 

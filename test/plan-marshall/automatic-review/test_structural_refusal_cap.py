@@ -808,7 +808,7 @@ class TestCapExtraction:
         assert seam.refusal_size_cap(body, 'sourcery') == ''
 
     def test_every_declared_cap_wording_is_read(self):
-        """Each *size* cause has its cap extractor, and each declared one is reachable.
+        """Each declared *cap pattern* can read a figure from its own notice lead.
 
         A cap pattern that fails to sit beside its cause silently downgrades a known
         ceiling to `unknown`, which is the figure an accepted coverage gap is audited
@@ -821,6 +821,10 @@ class TestCapExtraction:
           ``refusal_size_cap_patterns`` and therefore undetectable from the extracted
           values, so :meth:`test_no_literal_overlay_carries_a_pattern_regex` reads the
           raw registry record instead.
+
+        What this does NOT prove is that every size MARKER has an extractor: the
+        declared cap patterns are its population, and a marker whose notice states no
+        ceiling legitimately has none.
         """
         seam = self._seam()
         swept = 0
