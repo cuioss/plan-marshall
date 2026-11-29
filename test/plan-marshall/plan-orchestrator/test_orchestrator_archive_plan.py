@@ -88,7 +88,8 @@ _CROSS_CHECK_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'corpus', 'cross-check', 
 
 
 def _epic_dir(plan_context, slug: str) -> Path:
-    return Path(plan_context.fixture_dir) / 'orchestrator' / slug
+    base: Path = Path(plan_context.fixture_dir)
+    return base / 'orchestrator' / slug
 
 
 def _plan(
@@ -114,7 +115,7 @@ def _plan(
     }
 
 
-def _seed(plan_context, slug: str, plans: list[dict[str, Any]], *, charters: tuple[str, ...] = ('WS-01',)):
+def _seed(plan_context, slug: str, plans: list[dict[str, Any]], *, charters: tuple[str, ...] = ('WS-01',)) -> Path:
     """Materialise an epic ledger, one spec per row, and the named charters."""
     epic = _epic_dir(plan_context, slug)
     write_ledger(
@@ -158,7 +159,8 @@ def _seed(plan_context, slug: str, plans: list[dict[str, Any]], *, charters: tup
 
 
 def _archive(slug: str, **overrides: Any) -> dict[str, Any]:
-    return cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, **overrides))
+    result: dict[str, Any] = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, **overrides))
+    return result
 
 
 def _moved(result: dict[str, Any]) -> set[tuple[str, str]]:
