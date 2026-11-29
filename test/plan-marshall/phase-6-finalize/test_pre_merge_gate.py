@@ -1004,8 +1004,9 @@ def test_a_refusal_with_both_causes_names_both():
     """A verdict can hold two causes; a reason naming only one reports the other as absent."""
     checked = {
         'participation_complete': False,
+        'required_bots': ['coderabbit'],
         'unproven_bots': [],
-        'pending_bots': ['coderabbit'],
+        'pending_bots': ['coderabbit', 'sourcery'],
         'foreign_unanswered_finding_rows': [{'hash_id': 'aaa', 'pr_number': '101'}],
     }
 
@@ -1014,15 +1015,31 @@ def test_a_refusal_with_both_causes_names_both():
     assert reason is not None
     assert 'aaa' in reason and 'PR 101' in reason
     assert 'coderabbit' in reason
+    # ``pending_bots`` spans required ∪ optional; the OPTIONAL bot does not gate, so a
+    # reason naming it would point at a gate that is not there.
+    assert 'sourcery' not in reason
 
 
 def test_a_merge_authorized_past_an_unanswered_foreign_row_records_the_ids():
     """The authorization's record names what it covered — the ids, not only the count."""
-    runner = _Runner({'status': 'success', 'merged': True})
-    participation = dict(_PARTICIPATION_COMPLETE, foreign_unanswered_finding_ids=['abc123'])
+    runner = _Runner()
+    participation = dict(
+        _PARTICIPATION_ABSENT,
+        unproven_bots=[],
+        bot_states=[],
+        foreign_unanswered_finding_ids=['abc123'],
+        foreign_unanswered_finding_rows=[{'hash_id': 'abc123', 'pr_number': '101'}],
+    )
 
-    result = _merge(_CLEAN_VERDICT, runner, participation=participation)
+    result = _merge(
+        _CLEAN_VERDICT,
+        runner,
+        participation=participation,
+        authorization=_GRANTED_AUTHORIZATION,
+    )
 
+    assert result['dispatched'] is True
+    assert result['participation_gate'] == 'authorized'
     assert result['foreign_unanswered_finding_ids'] == ['abc123']
 
 

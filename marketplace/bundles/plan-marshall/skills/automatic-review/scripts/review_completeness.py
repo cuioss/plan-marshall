@@ -104,12 +104,18 @@ each time — a fold makes the guard prescribe a remedy that cannot work:
 - ``triage_ran == False`` (the default — the FIND-only automatic-review step,
   BEFORE the dispatcher-owned unified triage runs): a ``pending`` finding is the
   EXPECTED awaiting-triage state and does NOT count as incompleteness, so
-  ``participation_complete`` is false only when a REQUIRED bot produced NO
-  finding. This is what stops the guard manufacturing a loop-back on findings
+  ``participation_complete`` is false when a REQUIRED bot produced NO finding.
+  This is what stops the guard manufacturing a loop-back on findings
   that are pending only because triage has not run yet.
 - ``triage_ran == True`` (triage has run): a still-``pending`` finding on a
   REQUIRED bot IS a real incompleteness and blocks alongside an unproven
   required bot.
+
+Either mode additionally reports ``foreign_unanswered_findings``: a finding filed
+for a pull request this read is not scoped to that holds a decided answer with a
+rationale no provider received. That cause is not a bot state, so it gates in BOTH
+modes, and a non-empty set makes ``participation_complete`` false however the bot
+states resolve — see :func:`_is_unanswered`.
 
 ``pending_bots`` and ``unproven_bots`` are emitted for visibility in BOTH modes
 and span required ∪ optional; only the REQUIRED subset contributes to
@@ -118,8 +124,8 @@ depends on ``triage_ran``. The predicate fails closed over the required set: a
 plan with no findings yet reports every required bot as ``absent`` and
 ``participation_complete: false`` in both modes, so the guard never marks the
 step done on an empty store. An EMPTY ``required_bots`` is a valid configured
-state — the quorum is vacuously satisfied and ``participation_complete`` is
-``true``.
+state — the bot quorum is vacuously satisfied — but the verdict is still
+``false`` while ``foreign_unanswered_findings`` is non-empty.
 
 Usage:
     review_completeness.py check --plan-id <id> [--pr-number <n>] [--required-bots [<csv>]] [--optional-bots [<csv>]] [--participated-bots [<csv>]] [--in-progress-bots [<csv>]] [--refused-bots [<csv>]] [--stale-participation-bots [<csv>]] [--declined-bots [<csv>]] [--finished-review-bots [<csv>]] [--unrecognised-refusal-bots [<csv>]] [--not-triggered] [--triage-ran] [--refused-causes [<csv>]] [--refusal-size-caps [<csv>]] [--measured-diff-size [<s>]]
@@ -1365,7 +1371,7 @@ def _read_pr_comment_findings(plan_id: str, pr_number: int | None = None) -> dic
     the rows it EXCLUDED rather than only counting them: ``foreign_stored_findings``
     (the count), ``foreign_stored_finding_ids`` (every excluded row) and
     ``foreign_unanswered_rows`` (the excluded rows that carry a rationale no provider
-    received, each as ``{hash_id, pr_number}``).
+    received, each as ``{hash_id, pr_number, unanswered}``).
     Omitted, every row joins and the scope says so — see :func:`_scope_findings` for
     the partition and for why an unplaceable row is reported rather than assigned.
 
@@ -1611,12 +1617,13 @@ def check_completeness(
         ``declined`` / ``not_triggered`` / ``unregistered_kind``);
         ``pending_bots`` is the subset carrying an untriaged finding. Both span
         required ∪ optional for visibility, but only the REQUIRED subset gates
-        ``participation_complete``, and only ``pending``'s contribution
+        ``participation_complete`` on the bot axis, and only ``pending``'s contribution
         additionally depends on ``triage_ran``.
 
         ``foreign_unanswered_finding_ids`` (with ``foreign_unanswered_finding_rows``,
-        each naming the PR the row must be answered on) is the second thing that gates
-        ``participation_complete``: a finding filed for ANOTHER pull request that holds
+        each naming the PR the row must be answered on) is the OTHER thing that gates
+        ``participation_complete``, in both ``triage_ran`` modes: a finding filed for
+        ANOTHER pull request that holds
         a decided answer with a rationale that no provider received is unhandled
         wherever it came from, so a run that closed and re-opened its PR cannot report a
         handled step over one. A foreign row with no rationale is NAMED (by
@@ -1692,8 +1699,9 @@ def check_completeness(
 
     # Triage-state-aware verdict. Before triage runs (``triage_ran`` False, the
     # FIND-only step) a pending finding is the expected awaiting-triage state and
-    # must NOT block — only unproven REQUIRED bots gate the mark-done. After triage
-    # runs, a still-pending required finding is a real incompleteness.
+    # must NOT block — only unproven REQUIRED bots gate the mark-done on the BOT axis.
+    # After triage runs, a still-pending required finding is a real incompleteness.
+    # The foreign axis is added below and is independent of both.
     if triage_ran:
         participation_complete = not required_pending and not required_unproven
     else:

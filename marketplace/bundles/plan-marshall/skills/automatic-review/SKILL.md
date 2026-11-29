@@ -1392,7 +1392,7 @@ Then thread the five bot-keyed observation sets the predicate classifies from, p
 
    **Third branch — the read itself was unreadable.** A `status: error` return, a `status: unconfigured` return, or a return that carries no boolean `has_pull_request_run` field is an UNKNOWN **input**, NOT a licence to assume either polarity. Do NOT pass the flag, and do NOT omit it as though `true` had been read — omission is itself an assertion that a `pull_request` run exists, and it would silently resolve a required absent bot to `absent` (a reviewer stayed silent) instead of holding it open, which is the exact polarity coercion the typed `unconfigured` status exists to prevent. Take the **UNKNOWN verdict** handling below instead: the predicate is not invoked at all on this pass. The sibling call site routes the same read the same way — see [`../phase-6-finalize/standards/branch-cleanup.md`](../phase-6-finalize/standards/branch-cleanup.md) § "Predicate 2 — required-bot participation against this HEAD", which likewise names an `unconfigured` / `error` return an UNKNOWN input rather than either polarity.
 
-Invoke WITHOUT `--triage-ran` — triage has not run at this FIND step, so only an unproven bot gates the verdict:
+Invoke WITHOUT `--triage-ran` — triage has not run at this FIND step, so on the BOT axis only an unproven required bot gates the verdict (a still-pending finding is the expected awaiting-triage state). The foreign-unanswered axis gates in both modes and is unaffected by the flag:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:automatic-review:review_completeness check \

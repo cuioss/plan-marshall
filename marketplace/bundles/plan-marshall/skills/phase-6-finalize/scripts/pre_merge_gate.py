@@ -1558,7 +1558,9 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
             # attempt, with nothing on record to say it was already seen.
             'foreign_stored_finding_ids': list(checked.get('foreign_stored_finding_ids') or []),
             'foreign_unanswered_findings': len(foreign_unanswered),
-            'foreign_unanswered_finding_ids': [str(row.get('hash_id') or '') for row in foreign_unanswered],
+            'foreign_unanswered_finding_ids': [
+                str(row.get('hash_id') or '') for row in foreign_unanswered if row.get('hash_id')
+            ],
             'foreign_unanswered_finding_rows': foreign_unanswered,
             'reason': (
                 f'{len(unscoped_ids)} stored finding(s) could not be placed at any one PR '
@@ -1586,7 +1588,9 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
         # with the PR it must be answered on, so the refusal says where to send it
         # rather than only that something is wrong.
         'foreign_unanswered_findings': len(foreign_unanswered),
-        'foreign_unanswered_finding_ids': [str(row.get('hash_id') or '') for row in foreign_unanswered],
+        'foreign_unanswered_finding_ids': [
+            str(row.get('hash_id') or '') for row in foreign_unanswered if row.get('hash_id')
+        ],
         'foreign_unanswered_finding_rows': foreign_unanswered,
         # The predicate can answer ``participation_complete: false`` with every bot a
         # proofed participant — that is a required finding still ``pending`` once triage
@@ -1597,42 +1601,50 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
 
 
 def _incomplete_reason(checked: dict[str, Any]) -> str | None:
-    """Describe WHY the predicate did not prove participation, or ``None`` when it did."""
+    """Describe EVERY cause of an incomplete participation verdict, or ``None`` when proven.
+
+    The verdict can hold more than one cause at once — an unproven required bot, a
+    required finding still pending after triage, and a decided answer that never reached
+    the pull request it was filed for. A reason that names one of them reports the others
+    as absent, which is how a refusal sends its reader to a remedy that cannot clear it:
+    the causes are composed here rather than chosen between.
+    """
     if checked.get('participation_complete') is True:
         return None
-    # The unanswered-foreign arm is named FIRST when it is the only reason: every bot
-    # can be a proofed participant and every finding of THIS PR triaged, while a disposed
-    # answer filed for a replaced PR still reached nobody. Without this arm the refusal
-    # would fall through to the pending-finding sentence and name a cause that is not
-    # there — a reason no reader of the store could reconcile.
     rows = [row for row in (checked.get('foreign_unanswered_finding_rows') or []) if row.get('hash_id')]
     unproven = [str(bot) for bot in (checked.get('unproven_bots') or [])]
-    if rows and not unproven:
-        pending = [str(bot) for bot in (checked.get('pending_bots') or [])]
-        return (
-            'the predicate reports '
-            + ('one finding' if len(rows) == 1 else f'{len(rows)} findings')
-            + ' filed for another pull request whose decided answer never reached it ('
-            + ', '.join(f'{row["hash_id"]} on PR {row.get("pr_number")}' for row in rows)
-            + '); answering it needs the respond pass run against that PR'
-            # A verdict can carry BOTH causes. Naming only the foreign one would report a
-            # complete reason for a refusal that also holds a required finding pending.
-            + (
-                f', and {", ".join(pending)} still carries a pending finding after triage, which needs triage'
-                if pending
-                else ''
-            )
-        )
+    # ``pending_bots`` spans required ∪ optional; an optional bot's pending finding never
+    # contributes to the verdict, so naming it as a cause would point at a gate that is
+    # not there. Only the required population is named.
+    required = {str(bot) for bot in (checked.get('required_bots') or [])}
+    pending = [str(bot) for bot in (checked.get('pending_bots') or []) if not required or str(bot) in required]
+    parts: list[str] = []
     if unproven:
-        return (
-            'the predicate leaves '
+        parts.append(
+            'leaves '
             + ('one required reviewer' if len(unproven) == 1 else f'{len(unproven)} required reviewers')
             + ' unproven'
         )
-    return (
-        'the predicate reports an incomplete required review with no unproven reviewer: a required '
-        'finding is still pending after triage'
-    )
+    if pending:
+        parts.append(
+            'reports '
+            + ('one required finding' if len(pending) == 1 else f'{len(pending)} required findings')
+            + f' still pending after triage ({", ".join(pending)})'
+        )
+    if rows:
+        parts.append(
+            'reports '
+            + ('one finding' if len(rows) == 1 else f'{len(rows)} findings')
+            + ' filed for another pull request whose decided answer never reached it ('
+            + ', '.join(f'{row["hash_id"]} on PR {row.get("pr_number")}' for row in rows)
+            + '), which needs the respond pass run against that PR'
+        )
+    if not parts:
+        return (
+            'the predicate reports an incomplete required review with no unproven reviewer: a '
+            'required finding is still pending after triage'
+        )
+    return 'the predicate ' + '; and it '.join(parts)
 
 
 def _read_merge_authorization(plan_id: str, head: str) -> dict[str, Any]:
@@ -1797,17 +1809,32 @@ def _participation_refusal(plan_id: str, head: str | None, verdict: dict[str, An
             'Resolving the row also settles it out of this refusal (only PENDING rows are '
             'reported), but it leaves the finding unplaced for this PR; stamp it when the finding '
             'must stay pending. '
+            + (
+                'This verdict ALSO carries decided answers filed for another pull request that '
+                'reached nobody; answer them with the respond pass scoped to that PR once the '
+                'unplaced rows are stamped.'
+                if verdict.get('foreign_unanswered_finding_ids')
+                else ''
+            )
         )
-    elif verdict.get('foreign_unanswered_finding_ids') and not unproven:
-        # No reviewer is involved: the dispositions are decided and the rows belong to a
-        # pull request this run no longer responds to. A trigger, a wait and a re-fire are
-        # all no-ops here, so the remedy names the one pass that can deliver them.
+    elif verdict.get('foreign_unanswered_finding_ids'):
+        # The dispositions are decided and the rows belong to a pull request this run no
+        # longer responds to. A trigger, a wait and a re-fire are all no-ops for them, so
+        # the foreign cause's remedy is named even when a reviewer is ALSO unproven — a
+        # remedy that covered only one cause would leave the other to be discovered on the
+        # next attempt.
         remedy = (
-            'No reviewer is at fault and no trigger changes this: the dispositions are already '
-            'decided, so answer them on the pull requests they were filed against — '
+            'The decided answers filed for another pull request reach nobody until they are sent: '
+            'answer them on the PRs they were filed against — '
             '`python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github_pr '
             'post_responses --pr-number {replaced_pr_number} --plan-id {plan_id}` — or record a '
             f'HEAD-bound merge authorization over {REVIEW_BARRIER_GAP_CLASS} naming those ids.'
+            + (
+                ' A required reviewer is also never demoted, so its silence additionally needs a'
+                ' qualifying review or the same authorization.'
+                if unproven
+                else ''
+            )
         )
     elif authorizable:
         remedy = (
@@ -2389,7 +2416,9 @@ def merge(
     provably holds the cross-plan merge mutex, the finalize step sequence below this
     step is complete, the blocking-findings store is clean (on both readings), the
     merge candidate is the HEAD the head-dependent gates validated, and every
-    required reviewer's participation is proven. The mutex proof runs before every
+    required reviewer's participation is proven — the last of which also refuses while a
+    decided answer filed for another pull request has never reached it (see
+    :func:`_participation_verdict`). The mutex proof runs before every
     other read, so a caller that does not hold the mutex is named without paying for
     a store query or a provider fetch; the step-sequence sweep follows it because it
     is a local read with a local remedy.
