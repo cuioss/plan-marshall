@@ -72,7 +72,7 @@ from _build_server_registry import (
     read_registry,
     registry_dir,
 )
-from _ledger_core import KIND_JOB, append_entry, job_record, read_entries
+from _ledger_core import KIND_JOB, append_entry, job_record, read_entries, read_entries_strict
 from marketplace_paths import NO_PLAN_SENTINEL, main_checkout_root, names_real_plan
 from plan_logging import log_entry
 from triage_helpers import ErrorCode, make_error, print_toon, safe_main
@@ -403,10 +403,12 @@ def _job_row(job_id: str) -> dict[str, Any] | None:
     try:
         entries = read_entries()
     except (OSError, ValueError):
-        # Reading the ledger is best-effort on this path. ``ValueError`` covers a
-        # corrupt (non-UTF-8) ledger, which ``read_entries`` does not swallow: a
-        # wait must report the daemon's result with no tree fields rather than
-        # fail with ``internal_error`` and lose a finished job.
+        # Reading the ledger is best-effort on this path. ``ValueError`` guards the
+        # reader's own path resolution; a non-UTF-8 byte is swallowed INSIDE
+        # ``read_entries`` (it answers what it decoded), so a corrupt ledger reaches
+        # here as an empty or partial row list rather than as a raise. Either way a
+        # wait must report the daemon's result with no tree fields rather than fail
+        # with ``internal_error`` and lose a finished job.
         return None
     matching = [entry for entry in entries if entry.get('kind') == KIND_JOB and entry.get('job_id') == job_id]
     return matching[-1] if matching else None
@@ -451,15 +453,16 @@ def _latest_job_id_for_plan(plan_id: str) -> str | None:
         The latest recorded ``job_id`` for the plan, or ``None`` when none exists.
     """
     try:
-        entries = read_entries()
+        entries = read_entries_strict()
     except (OSError, ValueError):
-        # Reading the ledger is best-effort on this path: an unreadable ledger
-        # is indistinguishable, from the caller's point of view, from one that
-        # holds no matching row. Returning None falls through to run_wait's
-        # existing NOT_FOUND result instead of crashing the client.
-        # ``ValueError`` covers a corrupt (non-UTF-8) ledger, which
-        # ``read_entries`` does not swallow — this is the FIRST ledger read on
-        # the re-attach path, so it must be as forgiving as ``_job_row`` is.
+        # The re-attach path picks ONE row — the latest job id — so a partial read is
+        # not a degraded answer here, it is the WRONG answer: a prefix can hide the
+        # newest job and hand back an older one. The STRICT reader refuses a truncated
+        # or torn ledger with ``LedgerReadError`` (an ``OSError``), and an unreadable
+        # ledger is indistinguishable, from the caller's point of view, from one that
+        # holds no matching row: returning None falls through to run_wait's existing
+        # NOT_FOUND result instead of crashing the client. ``ValueError`` guards the
+        # reader's own path resolution.
         return None
     matches = [
         entry.get('job_id')
