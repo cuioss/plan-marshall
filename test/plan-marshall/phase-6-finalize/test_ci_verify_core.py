@@ -1528,6 +1528,35 @@ def test_a_refused_finding_write_is_not_counted(tmp_path):
     assert result['finding_write_error'] == 'finding store unavailable'
 
 
+def test_a_refused_finding_write_on_the_triage_path_is_not_counted(tmp_path):
+    """The fresh-failure loop counts a finding only when the write landed."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'failure',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'FAILURE',
+                'result': 'fail',
+                'url': _RUN_URL,
+                'workflow': 'verify / verify',
+            }
+        ],
+    }
+
+    result, _findings, mark_done, _decision = _run_with_gate(
+        tmp_path, envelope, final_status='failure', findings_runner=_FailingFindings()
+    )
+
+    assert result['outcome'] == 'needs_triage'
+    assert result['findings_filed'] == 0
+    assert result['producers'] == []
+    assert result['finding_write_error'] == 'finding store unavailable'
+    assert len(mark_done.calls) == 0
+
+
 def test_a_refused_decision_write_is_reported(tmp_path):
     """A verdict whose decision-log write failed says so beside the verdict."""
     failing_decision = _StubDecision({'status': 'error', 'error': 'log unavailable'})
@@ -1606,7 +1635,7 @@ def test_a_workflow_row_named_after_a_bot_is_still_ci(tmp_path):
 
 
 def test_a_gitlab_workflow_row_and_merge_state_are_understood(tmp_path):
-    """GitLab job rows carry a stage and a job link; can_be_merged is a pass."""
+    """GitLab reports a completed job as state=completed with the outcome in result."""
     envelope = {
         'status': 'success',
         'operation': 'ci_status',
@@ -1615,8 +1644,8 @@ def test_a_gitlab_workflow_row_and_merge_state_are_understood(tmp_path):
         'checks': [
             {
                 'name': 'verify',
-                'status': 'SUCCESS',
-                'result': 'pass',
+                'status': 'completed',
+                'result': 'success',
                 'url': 'https://gitlab.example/o/r/-/jobs/42',
                 'stage': 'test',
             }
@@ -1629,6 +1658,34 @@ def test_a_gitlab_workflow_row_and_merge_state_are_understood(tmp_path):
 
     assert result['outcome'] == 'green'
     assert len(mark_done.calls) == 1
+
+
+def test_a_completed_gitlab_job_that_failed_is_triaged(tmp_path):
+    """A finished GitLab job is read from its result, never its completed state."""
+    envelope = {
+        'status': 'success',
+        'operation': 'ci_status',
+        'overall_status': 'failure',
+        'check_count': 1,
+        'checks': [
+            {
+                'name': 'verify',
+                'status': 'completed',
+                'result': 'failure',
+                'url': 'https://gitlab.example/o/r/-/jobs/42',
+                'stage': 'test',
+            }
+        ],
+    }
+
+    result, findings, mark_done, _decision = _run_with_gate(
+        tmp_path, envelope, provider='gitlab', merge_state='can_be_merged', final_status='failure'
+    )
+
+    assert result['outcome'] == 'needs_triage'
+    assert result['findings_filed'] == 1
+    assert '[ci_build_failure]' in findings.calls[0]['title']
+    assert len(mark_done.calls) == 0
 
 
 def test_a_gitlab_conflict_is_never_green(tmp_path):
@@ -1653,8 +1710,8 @@ def test_a_gitlab_job_link_alone_marks_a_workflow_row(tmp_path):
         'checks': [
             {
                 'name': 'verify',
-                'status': 'SUCCESS',
-                'result': 'pass',
+                'status': 'completed',
+                'result': 'success',
                 'url': 'https://gitlab.example/o/r/-/jobs/42',
             }
         ],

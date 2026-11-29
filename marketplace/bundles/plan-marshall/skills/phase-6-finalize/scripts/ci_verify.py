@@ -474,7 +474,9 @@ def _population_verdict(evaluated_checks: list[dict]) -> str:
     threaded from a precondition that may have observed an older snapshot. The
     population is therefore re-read here: a definitive failure routes to the
     ordinary triage path, and a check that has not reached a passing conclusion
-    (running, or a conclusion this executor cannot place) refuses.
+    (still running, or carrying no conclusion at all) refuses. An unrecognised
+    non-empty conclusion counts as a failure — the fail-toward-a-fix direction —
+    so it reaches triage as a build failure rather than a refusal.
     """
     failing = False
     pending = False
@@ -566,6 +568,24 @@ def _decision_message(
     )
 
 
+def _effective_conclusion(status: str, result: str) -> str:
+    """Return the conclusion a check row's provider actually means.
+
+    GitHub reports the conclusion directly in ``status`` / ``conclusion``.
+    GitLab reports a PIPELINE state there — ``completed`` / ``in_progress`` —
+    and the outcome in ``result``, so a naive read calls every finished GitLab
+    job an unrecognised failure. A ``completed`` row therefore takes its
+    ``result``; an ``in_progress`` row stays running.
+    """
+    lowered = status.strip().lower()
+    if lowered in ('completed', 'in_progress'):
+        result_text = result.strip().lower()
+        if result_text and result_text != _NO_WORKFLOW_SENTINEL:
+            return result_text
+        return 'in_progress' if lowered == 'in_progress' else ''
+    return status
+
+
 def _normalize_check_entry(check: dict) -> dict:
     """Normalize a check dict from either upstream shape into one schema.
 
@@ -585,7 +605,8 @@ def _normalize_check_entry(check: dict) -> dict:
     provider reported them.
     """
     name = check.get('name') or check.get('job_name') or 'unknown'
-    conclusion = check.get('conclusion') or check.get('status') or check.get('state') or check.get('result') or ''
+    raw_status = check.get('conclusion') or check.get('status') or check.get('state') or ''
+    conclusion = _effective_conclusion(str(raw_status), str(check.get('result') or ''))
     workflow_name = check.get('workflow_name') or check.get('workflow') or ''
     run_url = check.get('run_url') or check.get('url') or check.get('link') or ''
     run_id = check.get('run_id') or _extract_run_id_from_url(run_url)
@@ -1279,15 +1300,16 @@ def verify(
     findings_filed = 0
     producers: list[str] = []
     if final_status == 'none':
-        findings_fn(
+        finding_result = findings_fn(
             plan_id=plan_id,
             title=f'[{_SUBTYPE_MISSING}] CI run produced zero checks',
             detail=(f'[{_SUBTYPE_MISSING}] CI run produced zero checks for PR {pr_number} at HEAD {head_sha}'),
             file_path=f'artifacts/ci-runs/{run_id}/manifest.toon',
             worktree_path=worktree_path,
         )
-        findings_filed = 1
-        producers = [PRODUCER]
+        finding_filed = finding_result.get('status') == 'success'
+        findings_filed = 1 if finding_filed else 0
+        producers = [PRODUCER] if finding_filed else []
         decision_extra = _decision_extra(
             decision_fn(
                 plan_id=plan_id,
@@ -1312,6 +1334,11 @@ def verify(
             **({'persist_skipped_reason': persist_skipped_reason} if persist_skipped_reason else {}),
             'findings_filed': findings_filed,
             'producers': producers,
+            **(
+                {}
+                if findings_filed
+                else {'finding_write_error': str(finding_result.get('error') or 'finding write refused')}
+            ),
             'step_marked_done': False,
             **population,
             **decision_extra,
@@ -1326,6 +1353,7 @@ def verify(
     )
 
     seen_producers: list[str] = []
+    write_errors: list[str] = []
     sonar_roundtrip_enabled = _sonar_roundtrip_in_manifest(plan_id, worktree_path)
     for check in failing_set:
         job_log = ''
@@ -1349,16 +1377,22 @@ def verify(
         detail = f'[{subtype}] {check_name} failed on PR {pr_number} at HEAD {head_sha}'
         if subtype == _SUBTYPE_SONAR_GATE:
             detail += ' — deferred to sonar-roundtrip, which owns the Sonar quality gate'
-        findings_fn(
+        finding_result = findings_fn(
             plan_id=plan_id,
             title=f'[{subtype}] {check_name} failed',
             detail=detail,
             file_path=pointer or f'artifacts/ci-runs/{check_run_id}/{_slugify_job_name(job_name)}.log',
             worktree_path=worktree_path,
         )
-        findings_filed += 1
-        if producer not in seen_producers:
-            seen_producers.append(producer)
+        # The write decides BOTH the count and the producer claim: a refused
+        # finding leaves triage an empty store, so the verdict never says
+        # otherwise.
+        if finding_result.get('status') == 'success':
+            findings_filed += 1
+            if producer not in seen_producers:
+                seen_producers.append(producer)
+        else:
+            write_errors.append(str(finding_result.get('error') or f'{check_name}: write refused'))
 
     decision_extra = _decision_extra(
         decision_fn(
@@ -1384,6 +1418,7 @@ def verify(
         **({'persist_skipped_reason': persist_skipped_reason} if persist_skipped_reason else {}),
         'findings_filed': findings_filed,
         'producers': seen_producers,
+        **({'finding_write_error': '; '.join(write_errors)} if write_errors else {}),
         'step_marked_done': False,
         **population,
         **decision_extra,
