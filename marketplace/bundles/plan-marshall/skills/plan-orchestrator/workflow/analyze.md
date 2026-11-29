@@ -119,7 +119,7 @@ The drain semantics — enumeration order, the report-never-skip rule for a malf
      --slug {slug} --message {name}
    ```
 
-   The order is **persist-then-archive, never the reverse**. An interrupted drain therefore re-processes at most the one in-flight message, and a completed drain is a no-op on re-scan.
+   The order is **persist-then-archive, never the reverse**. An interrupted drain therefore re-processes at most the one in-flight message, and a completed drain is a no-op on re-scan. For a `kind: landing` message with a `reconciled` disposition, the reconciliation's LAST act — the `archive-plan` call in [Step 4 item 8](#step-4-full-ship--landing-report--full-reconciliation) — runs immediately AFTER this successful archival, because a mutation of an archived row is refused and the row must stay live until its message is consumed.
 
    4a. **Read the returned TOON `status`. On `status: error` the message is NOT counted as archived.** Record it as an Open Defect in `{epic_dir}/epic.md` naming the message filename and the returned `error` code (one of `archive_conflict`, `archive_dir_unavailable`, `file_not_found`, `invalid_message_name`), and log the disposition through the same `manage-logging decision --store orchestrator` line Step 5b uses, naming the filename and the `archive_failed` disposition. **Apply the same dedup discipline items 3 and 5b carry**: a message already tracked by an existing Open Defect FOLDS into that entry as a recurrence rather than becoming a second one.
 
@@ -236,6 +236,15 @@ The report's `## Three-Layer Analysis` verdict line names every layer that carri
    The regenerated `queue-view.md` is committed together with the queue change it renders, as `git -C {store_checkout}`. A `row_unreadable` or `ledger_unreadable` refusal writes nothing: resolve the named source file first, then regenerate.
 
 7. **Conclude with the proactive emit.** Run the [`orchestrate.md` `next` selection](orchestrate.md) — its `parallelization_scope` read, `N − R` slot count, admission tests and overlap prompt govern; do not restate them — and emit the resulting queue-filling copy-paste block. An overlap prompt asked during this emit is recorded exactly as [`orchestrate.md`](orchestrate.md) Step 4 § The overlap prompt requires: each answer rides this verb's Step 6 log line and the `overlap_prompts[]` rows of its Output. When nothing qualifies, state "nothing emittable, blocked on {X}" instead, enumerating each unemittable candidate and its blocking reason. The emit-only rule holds: the block is handed to the operator, never launched. The [`orchestrate.md` Step 5 `auto_emit` gate](orchestrate.md) applies unchanged: under `orchestrator.auto_emit == true` the emitted block's `launched` transitions are auto-recorded; under `false` (default) they stay operator-confirmed — and under **both** values the started/`running` transition remains operator-owned (emit≠running).
+
+8. **Archive the reconciled plan — the LAST step of the reconciliation.** The row is terminal and stamped, the landing file is written and the plan's inbox message has been consumed, so the pair is moved out of the live surface now:
+
+   ```bash
+   python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator archive-plan \
+     --slug {slug} --plan-id PLAN-NN
+   ```
+
+   It moves `queue/PLAN-NN.json` and the matching `plans/PLAN-NN-*.md` into `queue/archive/` and `plans/archive/` as ONE unit, and moves the workstream charter once the workstream has no live row left. Read its report; a refusal (`shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`, `inbox_unreadable`) is SURFACED as an Open Defect and never worked around by hand. ⛔ **The ordering is load-bearing, and under inbox scan this call is deferred to Step 3 item 4.** A mutation of an archived row is refused, so the archive must follow BOTH the item 1–3 writes and the message's archival: when the drain loop consumes this landing's message, it runs this call immediately AFTER `inbox archive` and before moving to the next message. In the three single-item modes there is no inbox message, so item 8 runs here, last.
 
 ### Step 5: Mid-flight observation — minimal reconciliation
 

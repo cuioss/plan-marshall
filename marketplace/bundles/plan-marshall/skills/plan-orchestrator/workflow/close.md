@@ -57,7 +57,9 @@ Nothing is pasted into `epic.md` — it is hand-written narrative only, and it i
 
 ### Step 3: Freeze into history.md
 
-Write `{epic_dir}/history.md` via the Write tool: the epic's final state — vision as pursued, the Step 2 `summary` and `ordered_queue` blocks verbatim, the queue outcome per plan, the decision record, unresolved defects and watches (carried forward as leads, not silently dropped), and the closing rationale. `history.md` is written from the rendered blocks, never from a hand-written table, so a stale queue is never frozen permanently.
+APPEND the epic's final state to `{epic_dir}/history.md` via the Write/Edit tools: the vision as pursued, the Step 2 `summary` and `ordered_queue` blocks verbatim, the queue outcome per plan, the decision record, unresolved defects and watches (carried forward as leads, not silently dropped), and the closing rationale. `history.md` is written from the rendered blocks, never from a hand-written table, so a stale queue is never frozen permanently.
+
+⛔ **`history.md` is append-only and is never overwritten.** An epic that ran `condense` already holds the full narrative there, and one that ran `cleanup` holds its settled sections; `close` adds the freeze to the end and leaves every earlier byte where it was. Replace the file only when it does not exist.
 
 Report the queue outcome over the terminal status vocabulary (see [`orchestration-model.md` § Plan-Status Vocabulary](../../persona-plan-orchestrator/standards/orchestration-model.md#plan-status-vocabulary)), per plan row read in Step 2:
 

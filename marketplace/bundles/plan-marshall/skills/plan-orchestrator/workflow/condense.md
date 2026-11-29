@@ -1,0 +1,200 @@
+# Condense Verb Workflow
+
+Workflow doc for the `condense` verb: keep `epic.md` forward-facing by preserving the full narrative
+verbatim as `history.md` and writing a digest of what is still live. It is a rare, judgement-led pass;
+it also runs the archive sweep and the compaction check. The ledger-compaction contract this verb's
+Phase C calls is owned by
+[`persona-plan-orchestrator/standards/orchestration-model.md` § Ledger-Compaction Stage](../../persona-plan-orchestrator/standards/orchestration-model.md#ledger-compaction-stage);
+the settled-relocation judgement and its discriminator are owned by
+[§ Cleanup Contract](../../persona-plan-orchestrator/standards/orchestration-model.md#cleanup-contract)
+and implemented by [`cleanup.md`](cleanup.md) Phase B. This doc implements the verb and xrefs those
+statements rather than restating them. When this doc and the standard disagree, the standard wins.
+
+**This is its own verb, not a `cleanup` Phase B mode — and the reason is the operator's question,
+answered.** `cleanup` REVIEWS the corpus and applies corrections in place; `condense` MOVES the
+narrative out of `epic.md` and writes a new one from digests. A review that silently replaced its
+subject would be unreviewable, so `condense` is a router entry of its own and `cleanup` points at it
+for a section too large to retype.
+
+## Exit-code convention for every script call
+
+The exit-code contract for every `python3 .plan/execute-script.py` call in this document — of EVERY
+notation, not only `manage-*` — is stated once in
+[`tools-script-executor/standards/exit-code-convention.md`](../../tools-script-executor/standards/exit-code-convention.md);
+it is not restated here.
+
+## Inputs
+
+| Parameter | Required | Description |
+|-----------|:--------:|-------------|
+| `slug` | Yes | Epic slug of an existing epic. |
+
+## Dispatch
+
+Per the [Dispatch Decision Rule](../../persona-plan-orchestrator/standards/orchestration-model.md#dispatch-decision-rule),
+this verb names which sub-steps are dispatchable and which are not; it does not restate the three
+tests, the safety constraints, or the fall-back clause.
+
+- **Dispatchable** — Phase A's section classification and digest draft: ONE read-only envelope that
+  iterates internally over the four narrative sections (`## Queue annotations`, `## Decisions`,
+  `## Open Defects`, `## Watches`), never one envelope per section. The vehicle is
+  `execution-context-{level}` under the S1 read-only instruction, and the dispatch level is
+  config-resolved via `manage-config effort resolve-target --role orchestrator.analyze --plan-id none --caller plan-marshall:persona-plan-orchestrator --workflow plan-marshall:plan-orchestrator/workflow/condense.md`
+  (the four facts are not optional decoration: `--workflow` is what makes the resolve seam emit the
+  `[DISPATCH]` line and its paired decision-log record). Return shape:
+  the supplied return shape: `sections[N]{heading,entry_count,live_count,closed_count,digest}` per
+  section, where each digest names the `history.md` line range it stands in for. The leaf writes
+  nothing; the orchestrator performs every resulting write itself — the snapshot move, the header
+  line, the new `epic.md`, the sweep and Phase C.
+- **Inline-only** — the `git mv` snapshot, the `history.md` header write, the digest spot check, the
+  new `epic.md` write, Phase B, and Phase C. Each fails **write-freedom** (they write the ledger) or
+  **fork-freedom** (the digest's "still live" call is the judgement this verb exists to make).
+
+## Workflow
+
+### Step 1: Push the orchestrator terminal title
+
+Per the [Terminal-Title Repaint Contract](../../persona-plan-orchestrator/standards/orchestration-model.md#terminal-title-repaint-contract),
+push the `Orchestrator-{SlugName}` title through the platform-runtime seam before the verb's first
+read:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:platform-runtime:platform_runtime session push-title-token \
+  --store orchestrator --slug {slug}
+```
+
+**Resolve the epic tree.** Ask the store seam where this epic lives and which checkout holds the
+store, and keep `epic_dir` and `store_checkout` from the payload for every later step — every direct
+file-tool call on a ledger document addresses `{epic_dir}/…` and every ledger `git add` / `git commit`
+runs as `git -C {store_checkout}` (see the
+[direct-file-write carve-out](../../persona-plan-orchestrator/standards/orchestration-model.md#direct-file-write-carve-out)):
+
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator resolve-path \
+  --slug {slug}
+```
+
+### Step 2: Preconditions — a condense that would lose unreconciled work is refused
+
+Read the epic's header and queue:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-status:manage-status read \
+  --plan-id {slug} --store orchestrator
+```
+
+Two preconditions bind, and neither is negotiable:
+
+1. **The epic phase is `orchestrating`.** A `closed` epic is the frozen audit record: `close` already
+   wrote `history.md` from the terminal ledger, and a condense over it would rewrite a freeze as a
+   digest. Report `refused_closed` and stop. An unreadable phase is `indeterminate`, never "not
+   closed".
+2. **Every shipped row carries `pr` and `landing`.** A `shipped`/`landed` row missing either is an
+   unreconciled landing, and a digest of its section would preserve an unfinished account as if it
+   were settled. Name every such row and stop.
+
+A row that closed without shipping (`superseded`, `transferred`, `retired`, `resolved`) owes no
+result links — it never had a PR or a landing record — so it is not a precondition failure.
+
+### Step 3 (Phase A): Snapshot `epic.md` into `history.md`
+
+1. **Move the file, not its bytes.** `git -C {store_checkout} mv {epic_dir}/epic.md {epic_dir}/history.md` where
+   `history.md` does not exist. When it already exists (an epic that closed once and was reopened, or
+   one that ran `cleanup` Phase B), APPEND instead: `condense` never overwrites a verbatim record.
+   The move stages as a rename, so the full narrative reaches the index as a relocation rather than
+   as a deletion beside an addition.
+2. **Replace line 1 with a one-line header, and only line 1.** `{epic_dir}/epic.md`'s first line is the epic
+   title; `{epic_dir}/history.md` carries a line that says what the file is (the verbatim record of the epic's
+   narrative, kept append-only, cited by `history.md:START-END`) while occupying the SAME line
+   position. No cited line moves, so a digest's `history.md:{start}-{end}` cited before the snapshot
+   still names the same text.
+3. **Classify and digest.** Dispatch the Phase A envelope (see [Dispatch](#dispatch)) or, for a small
+   `epic.md`, classify inline. For each of the four narrative sections it returns a digest plus, per
+   entry, the line range in `history.md` the digest stands in for. An entry is **live** when its
+   subject is open — a running or staged plan's residue, a defect with no positive account of what
+   closed it, a watch still armed — and **closed** otherwise. The judgement is conservative in one
+   direction only: an entry whose subject you cannot establish as closed is LIVE, because a digest
+   that drops live work is the failure this verb exists to avoid.
+4. **Spot-check at least three digests against `{epic_dir}/history.md`.** Open the claimed line range and read
+   it. A digest whose range does not hold what the digest says is corrected before it is written;
+   a spot check you skipped is reported as skipped, never as passed.
+5. **Write the new `{epic_dir}/epic.md`.** Keep the title line and `## Vision`; for each section write its
+   digest, and cite the source range for each entry as `history.md:{start}-{end}`. `## Decisions` is
+   preserved verbatim — it is curated judgement with no derivable source — so it moves through the
+   snapshot and is NOT re-digested. The annotation zone (`## Queue annotations`) is a working
+   surface, not narrative: its LIVE entries stay in `{epic_dir}/epic.md`, and only the closed ones are digested.
+
+### Step 4 (Phase B): Sweep the terminal plans no landing reached
+
+The per-landing archive step is `analyze`'s last reconciliation act, so a healthy ledger carries
+nothing to sweep. This phase is the catch-up for a backlog, and it is a DRY RUN first:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator archive-plan \
+  --slug {slug} --sweep
+```
+
+Read the report. It names what it WOULD move, every plan it refuses BY NAME with its reason
+(`shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`,
+`inbox_unreadable`), and every row that stays live. Present the refusals to the operator — a
+`shipped_unstamped` row is an unreconciled landing, and a `landing_message_pending` row is a message
+still waiting for its drain — and only then apply:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator archive-plan \
+  --slug {slug} --sweep --apply
+```
+
+The apply is the same decision over the same inputs, so its moved set reconciles with the dry run's.
+A sweep over a long backlog moves many paths at once; review the resulting land before it is landed.
+
+### Step 5 (Phase C): Compact, log, anchor, regenerate
+
+1. Run the ledger-compaction stage — the SAME stage `cleanup` Phase B calls, never a second
+   implementation:
+
+   ```bash
+   python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator compact \
+     --slug {slug}
+   ```
+
+   A `violated` invariant is acted on here (a `relocated_pointer_reachable: violated` means a pointer
+   names a heading `history.md` or `settled.md` does not carry — fix the pointer or the heading and
+   re-run); an `indeterminate` one is unobservable, never a failure.
+2. **Record the decision.** One `manage-logging decision --store orchestrator` line naming what
+   Phase A digested (per section: entries, live, closed), the spot check, and what Phase B moved and
+   refused.
+3. **Write the resume anchor** through `manage-status update-field --field resume_anchor`, then
+   regenerate the view. START HERE renders the anchor, so the anchor file and `queue-view.md` are
+   committed together as `git -C {store_checkout}`.
+
+## Idempotence
+
+A second `condense` immediately after the first is a no-op: `epic.md` already carries digests citing
+`history.md` ranges and `history.md` already holds the narrative, so Phase A finds nothing to move and
+nothing to digest, Phase B's sweep finds no terminal row, and Phase C's compact writes nothing
+(`view_written: false`). The verb never deletes: every line of the old `epic.md` is in `history.md`,
+and every digest cites the range it stands in for.
+
+## Output
+
+```toon
+status: success | error
+display_detail: "condense {slug}: {L} live entries kept, {C} closed digested, {M} plans archived"
+slug: {slug}
+phase_before: {phase}
+snapshot: moved | appended | none
+history_lines_added: {N}
+sections[S]{heading,entry_count,live_count,closed_count,cited_range}:
+  Decisions,12,3,9,history.md:88-140
+spot_check: {checked count} checked, {failed count} corrected, {skipped count} skipped
+sweep_dry_run: {M} would move, {K} refused
+sweep_applied: {M} moved, {K} refused
+compaction_view_written: true | false
+compaction_invariants[I]{invariant,verdict,evidence,population}:
+  relocated_pointer_reachable,ok,"every relocation pointer resolves to a heading of the file it names","3 relocation pointer(s) in epic.md across 1 target file(s)"
+resume_anchor: "{next action}"
+```
+
+`display_detail` is ≤80 chars, ASCII, no trailing period. Each digest's `cited_range` is the range the
+new `epic.md` names, so a reader can follow any entry back to the verbatim text.

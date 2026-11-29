@@ -17,7 +17,7 @@ The exit-code contract for every `python3 .plan/execute-script.py` call in this 
 
 Per the [Dispatch Decision Rule](../../persona-plan-orchestrator/standards/orchestration-model.md#dispatch-decision-rule), this verb names which sub-steps are dispatchable and which are not; it does not restate the three tests, the safety constraints, or the fall-back clause.
 
-- **Dispatchable** — the per-item analysis of Step 4, and it is ONE envelope that iterates internally over the whole inventory, never one envelope per item. The vehicle is `execution-context-{level}` under the S1 read-only instruction, and the dispatch level is config-resolved via `manage-config effort resolve-target --role orchestrator.analyze --plan-id none --caller plan-marshall:persona-plan-orchestrator --workflow plan-marshall:plan-orchestrator/workflow/handle-open.md` (the four facts are not optional decoration: `--workflow` is what makes the resolve seam emit the `[DISPATCH]` line and its paired decision-log record). The leaf loads this document. Return shape: `proposals[N]{number,kind,source,recommendation,alternatives,evidence,unchecked}` — one row per inventoried item, where `alternatives` is the numbered proposal list, `evidence` is the `file:line` material the leaf actually read, and `unchecked` names every claim the leaf did NOT verify. The orchestrator consumes the return as data: the confidence, the decision, every ledger write and every operator turn stay inline.
+- **Dispatchable** — the per-item analysis of Step 4, and it is ONE envelope that iterates internally over the whole inventory, never one envelope per item. The vehicle is `execution-context-{level}` under the S1 read-only instruction, and the dispatch level is config-resolved via `manage-config effort resolve-target --role orchestrator.analyze --plan-id none --caller plan-marshall:persona-plan-orchestrator --workflow plan-marshall:plan-orchestrator/standards/handle-open-leaf.md` (the four facts are not optional decoration: `--workflow` is what makes the resolve seam emit the `[DISPATCH]` line and its paired decision-log record). The leaf loads [`../standards/handle-open-leaf.md`](../standards/handle-open-leaf.md), which carries the analysis method, the absolute read-only limits and the shape its rows take; that document is the leaf's ONLY instruction document, because this verb document also serves the operator-facing walk and would hand a leaf write steps it must never run. Return shape: `proposals[N]{number,kind,source,recommendation,alternatives,evidence,unchecked}` — one row per inventoried item, where `alternatives` is the numbered proposal list, `evidence` is the `file:line` material the leaf actually read, and `unchecked` names every claim the leaf did NOT verify. The orchestrator consumes the return as data: the confidence, the decision, every ledger write and every operator turn stay inline.
 - **Inline-only** — Steps 1-3, Step 5's confidence assignment, Step 6's decisions and every write they make, Step 7's operator turns, and Step 8's log, anchor write, view regeneration and ledger commit at `{store_checkout}`.
 
 ## Workflow
@@ -59,7 +59,7 @@ Publish each source's population, and each kind's, before analysing anything. A 
 
 ### Step 4: Analyse every item
 
-Dispatch the single analysis envelope named under [Dispatch](#dispatch), or, for a small inventory, analyse inline. Per item, the analysis returns a recommendation, the numbered alternatives, the evidence it read, and the claims it did NOT check.
+Dispatch the single analysis envelope named under [Dispatch](#dispatch), or, for a small inventory, analyse inline. It loads [`../standards/handle-open-leaf.md`](../standards/handle-open-leaf.md) — the leaf's read-only analysis document, kept apart from this verb document so a leaf is never handed this verb's write steps and operator walk. Per item, the analysis returns a recommendation, the numbered alternatives, the evidence it read, and the claims it did NOT check.
 
 The envelope iterates over the whole inventory. A second envelope for the same run is not this verb's shape; when the return is empty, incomplete, or missing an item, analyse that item inline rather than re-dispatching.
 
@@ -82,6 +82,15 @@ Present every item at or below the threshold in plain text, one item per turn, m
 **An answer can invalidate the analysis of items not yet presented.** When the operator's answer changes another item's premise — a fact, a constraint, a priority — re-analyse that item before presenting it, by the same rule Step 6 applies to an autonomous decision. Presenting a recommendation the answer just invalidated is the failure this sentence exists to prevent.
 
 ### Step 8: Log, rewrite the anchor, regenerate the view, commit the ledger
+
+**A row this run's decision retired ends with the archive call.** The verb never transitions a queue row itself — the retirement's staging and transition stay acts the operator words — but once that transition is recorded, the pair is archived so the live surface stays current:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator archive-plan \
+  --slug {slug} --plan-id {plan_id}
+```
+
+Read its report and name the move in the decision line. A refusal (`shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`, `inbox_unreadable`) is recorded with its reason and never worked around by hand.
 
 Log the run's summary and write the resume anchor:
 
