@@ -3,10 +3,11 @@
 """Every documented ``manage-findings qgate add`` call names in-vocabulary values.
 
 A documented command is a promise: a reader copies it and runs it. ``qgate add``
-declares ``--type`` with ``choices=FINDING_TYPES`` and ``--severity`` with
-``choices=SEVERITIES`` (an alias of ``FINDING_SEVERITIES``), so a documented call
-naming a value outside those tuples is rejected by argparse with a usage error —
-and the reader is sent to debug a command the document told them to run.
+declares ``--type`` with ``choices=FINDING_TYPES``, ``--severity`` with
+``choices=SEVERITIES`` (an alias of ``FINDING_SEVERITIES``) and ``--source`` with
+``choices=QGATE_SOURCES``, so a documented call naming a value outside those
+tuples is rejected by argparse with a usage error — and the reader is sent to
+debug a command the document told them to run.
 
 The population is derived from the documents: every ``*.md`` under
 ``marketplace/bundles`` that carries a ``manage-findings qgate add`` invocation is
@@ -15,18 +16,23 @@ form most of these calls use — is read as the one command it is. The vocabular
 are IMPORTED from ``constants`` rather than restated here, so a vocabulary change
 updates the guard with no edit.
 
-The population is asserted non-zero BEFORE any per-value assertion. A reworded
-fence the extractor no longer matches finds nothing, and "no violation" over an
-empty set is indistinguishable from a clean pass — which is how this drift
-family survives.
+The population is asserted non-zero, and to span several documents, BEFORE any
+per-value assertion. An extractor that no longer matches a document shape finds
+nothing — or finds less — and "no violation" over a shrunken set is
+indistinguishable from a clean pass. That is how this drift family survives.
 
-Two shapes are NOT claims. A bare single-token placeholder (``{severity}``,
-``{type}``) is a TEMPLATE whose value the surrounding prose defines, and an
-ALL-CAPS meta-token in a bracketed signature (``[--type TYPE]``,
-``[--severity S]``) names the flag's slot rather than a value; neither can be
-graded, so both are counted as unchecked rather than assumed valid. A braced or
-pipe-separated enumeration (``{error|warning|info}``, ``error\\|warning\\|info``)
-IS a set of claims and is checked alternative by alternative.
+Three shapes are NOT claims. A bare single-token placeholder (``{severity}``,
+``{type}``) is a TEMPLATE whose value the surrounding prose defines. An ALL-CAPS
+token (``TYPE``, ``SEVERITY``, ``S``) is a signature slot name — unless it
+case-folds to a real vocabulary member, in which case it is a genuine
+case-drift value and is reported. And a quoted argument payload (``--title
+"..."``, ``--detail '...'``) is free text: a template may name a flag inside it
+to explain a defect, which is the opposite of claiming the flag's value. None of
+the three is graded.
+
+A braced or pipe-separated enumeration (``{error|warning|info}``,
+``error\\|warning\\|info``) IS a set of claims and is checked alternative by
+alternative.
 """
 
 from __future__ import annotations
@@ -35,7 +41,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from constants import FINDING_SEVERITIES, FINDING_TYPES
+from constants import FINDING_SEVERITIES, FINDING_TYPES, QGATE_SOURCES
 
 from conftest import MARKETPLACE_ROOT
 
@@ -47,6 +53,7 @@ _DOCUMENT_GLOB = '**/*.md'
 _VOCABULARIES = {
     'type': (FINDING_TYPES, 'FINDING_TYPES'),
     'severity': (FINDING_SEVERITIES, 'FINDING_SEVERITIES'),
+    'source': (QGATE_SOURCES, 'QGATE_SOURCES'),
 }
 
 #: A documented ``qgate add`` invocation. The notation may be the bare
@@ -60,6 +67,19 @@ _BRACED = re.compile(r'^\{([^}]*)\}$')
 
 #: An ALL-CAPS meta-token naming the flag's slot rather than a value.
 _META_TOKEN = re.compile(r'^[A-Z][A-Z_]*$')
+
+#: Characters that may wrap or terminate a documented value: inline-code
+#: backticks, quotes, a sentence's punctuation, and the bracket of an optional
+#: flag in a canonical-invocation signature.
+_VALUE_EDGES = '`"\'[],;'
+
+#: Characters that open and close a quoted shell argument.
+_QUOTE_CHARS = ('"', "'")
+
+#: The population floor: how many distinct documents the scan must still reach.
+#: Deliberately far below the live count — it is a floor against a collapsed
+#: extractor, not a whitelist of the documents that happen to carry the call.
+_MINIMUM_DOCUMENTS = 5
 
 
 @dataclass(frozen=True)
@@ -117,10 +137,58 @@ def documented_qgate_add_invocations(text: str, path: Path = Path('<text>')) -> 
     ]
 
 
+def _is_free_text_argument(command: str, index: int) -> bool:
+    """Whether the quote at ``index`` opens a free-text argument of a ``--flag``.
+
+    A graded flag's own value is read as a value even when the document quotes
+    it (``--severity "warning"``), so only a quote opening some OTHER flag's
+    argument — the ``--title``/``--detail`` payloads — is treated as free text.
+    """
+    back = index - 1
+    while back >= 0 and command[back].isspace():
+        back -= 1
+    end = back + 1
+    while back >= 0 and not command[back].isspace():
+        back -= 1
+    token = command[back + 1 : end]
+    if not token.startswith('--'):
+        return False
+    return token[2:].split('=', 1)[0] not in _VOCABULARIES
+
+
+def _mask_quoted_arguments(command: str) -> str:
+    """Return ``command`` with quoted free-text arguments blanked, at unchanged length.
+
+    A template's ``--title``/``--detail`` payload is free text and may name a
+    flag in order to explain a defect, so grading inside it would report the
+    explanation as a claim. Offsets are preserved (each masked character becomes
+    a space) so a violation still points at the source line it came from.
+
+    Only a quote that opens such a free-text argument is masked, so an
+    apostrophe in prose (``doesn't``) can never swallow the flags that follow it,
+    and an unbalanced quote is left visible from that point on — the direction
+    that keeps a claim checkable rather than silently dropping it.
+    """
+    masked = list(command)
+    index = 0
+    while index < len(command):
+        opener = command[index]
+        if opener not in _QUOTE_CHARS or not _is_free_text_argument(command, index):
+            index += 1
+            continue
+        closer = command.find(opener, index + 1)
+        if closer == -1:
+            break
+        for position in range(index, closer + 1):
+            masked[position] = ' '
+        index = closer + 1
+    return ''.join(masked)
+
+
 def _flag_value_matches(invocation: Invocation, flag: str) -> list[re.Match[str]]:
     """Return the value matches for ``--{flag}`` inside one invocation."""
-    pattern = re.compile(rf'(?<![\w-])--{flag}\s+([^\s\]`]+)')
-    return list(pattern.finditer(invocation.command))
+    pattern = re.compile(rf'(?<![\w-])--{flag}\s+(\S+)')
+    return list(pattern.finditer(_mask_quoted_arguments(invocation.command)))
 
 
 def _flag_values(invocation: Invocation, flag: str) -> list[str]:
@@ -128,24 +196,36 @@ def _flag_values(invocation: Invocation, flag: str) -> list[str]:
     return [match.group(1) for match in _flag_value_matches(invocation, flag)]
 
 
-def _candidates(raw: str) -> list[str]:
+def _normalise(raw: str) -> str:
+    """Strip the wrapping and terminating characters a documented value may carry."""
+    return raw.strip().strip(_VALUE_EDGES)
+
+
+def _candidates(raw: str, allowed: tuple[str, ...]) -> list[str]:
     """Return the values one documented flag value contributes to the check.
 
     A literal is its own candidate; a braced or pipe-separated enumeration
-    contributes each alternative; a bare single-token placeholder and an
-    ALL-CAPS meta-token contribute nothing, because neither names a value the
-    document claims the script accepts.
+    contributes each alternative; a bare single-token placeholder contributes
+    nothing; an ALL-CAPS slot name contributes nothing unless it case-folds to a
+    member of ``allowed``, in which case it is a case-drift value and is graded.
     """
-    token = raw.strip().rstrip(']').strip()
-    match = _BRACED.match(token)
+    normalised = _normalise(raw)
+    if not normalised:
+        return []
+    match = _BRACED.match(normalised)
     if match is not None:
-        token = match.group(1)
-    alternatives = [part.strip() for part in token.replace('\\|', '|').split('|') if part.strip()]
+        normalised = match.group(1)
+    alternatives = [part.strip() for part in normalised.replace('\\|', '|').split('|') if part.strip()]
     if len(alternatives) > 1:
         return alternatives
-    if not alternatives or _BRACED.match(raw.strip()) or _META_TOKEN.match(alternatives[0]):
+    if not alternatives:
         return []
-    return alternatives
+    value = alternatives[0]
+    if _BRACED.match(_normalise(raw)):
+        return []
+    if _META_TOKEN.match(value):
+        return [value] if value.lower() in allowed else []
+    return [value]
 
 
 def _violations(invocations: list[Invocation]) -> tuple[list[str], dict[str, int]]:
@@ -155,7 +235,7 @@ def _violations(invocations: list[Invocation]) -> tuple[list[str], dict[str, int
     for invocation in invocations:
         for flag, (allowed, vocabulary_name) in _VOCABULARIES.items():
             for match in _flag_value_matches(invocation, flag):
-                candidates = _candidates(match.group(1))
+                candidates = _candidates(match.group(1), allowed)
                 checked[flag] += len(candidates)
                 number = invocation.line_of_offset[match.start(1)]
                 violations.extend(
@@ -178,33 +258,38 @@ def test_the_documents_yield_a_non_empty_qgate_add_population():
     """The extractor resolves invocations from the live documents, not from nothing.
 
     Checked before any per-value assertion and separately from them, because a
-    zero population makes every downstream assertion vacuously true.
+    zero population makes every downstream assertion vacuously true. The
+    document floor is the same argument one step weaker: an extractor that stops
+    matching ONE document shape still leaves a non-zero population, over which
+    every per-value assertion would pass.
     """
     invocations = _documented_invocations()
+    documents = {invocation.path for invocation in invocations}
 
     assert invocations, (
         f'no documented `manage-findings qgate add` invocation resolved under {MARKETPLACE_ROOT} — '
         'the extractor no longer matches the documents, so an off-vocabulary value would pass unseen'
     )
+    assert len(documents) >= _MINIMUM_DOCUMENTS, (
+        f'the scan resolved only {len(documents)} document(s) carrying a documented invocation — '
+        f'below the floor of {_MINIMUM_DOCUMENTS}, which means the extractor stopped matching a whole '
+        'document shape and the per-value assertions below now pass over a shrunken set'
+    )
 
 
 def test_every_documented_qgate_add_value_is_in_the_script_vocabulary():
-    """Each documented ``--type`` and ``--severity`` value is one the script accepts."""
+    """Each documented ``--type``/``--severity``/``--source`` value is one the script accepts."""
     invocations = _documented_invocations()
     violations, checked = _violations(invocations)
 
-    assert checked['type'] > 0, (
-        f'{len(invocations)} documented invocation(s) yielded no checkable --type value — '
-        'the flag extractor no longer matches the documents'
-    )
-    assert checked['severity'] > 0, (
-        f'{len(invocations)} documented invocation(s) yielded no checkable --severity value — '
-        'the flag extractor no longer matches the documents'
-    )
+    for flag in _VOCABULARIES:
+        assert checked[flag] > 0, (
+            f'{len(invocations)} documented invocation(s) yielded no checkable --{flag} value — '
+            'the flag extractor no longer matches the documents'
+        )
     assert not violations, (
         f'{len(violations)} documented value(s) are outside the script vocabulary '
-        f'(checked {checked["type"]} --type and {checked["severity"]} --severity value(s)):\n  '
-        + '\n  '.join(violations)
+        f'(checked {checked}):\n  ' + '\n  '.join(violations)
     )
 
 
@@ -257,6 +342,28 @@ def test_an_off_vocabulary_severity_is_reported():
     assert "'high'" in violations[0]
 
 
+def test_an_off_vocabulary_source_is_reported():
+    """The source is graded too: the sweep corrected one, and a reintroduction would pass otherwise."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --source qgate-module-mapping --type triage\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['source'] == 1
+    assert len(violations) == 1, violations
+    assert "'qgate-module-mapping'" in violations[0]
+
+
+def test_a_case_drifted_value_is_reported_not_read_as_a_slot_name():
+    """``WARNING`` case-folds to a real severity, so it is a value written wrongly."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --type triage --severity WARNING\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['severity'] == 1
+    assert len(violations) == 1, violations
+    assert "'WARNING'" in violations[0]
+
+
 def test_an_enumeration_placeholder_is_checked_alternative_by_alternative():
     """``{error|warning|info}`` is three claims, and each one is graded."""
     text = 'manage-findings qgate add --plan-id p --phase 4-plan --type {bug|anti-pattern} --severity {error|warning|info}\n'
@@ -264,7 +371,19 @@ def test_an_enumeration_placeholder_is_checked_alternative_by_alternative():
     violations, checked = _violations(documented_qgate_add_invocations(text))
 
     assert violations == []
-    assert checked == {'type': 2, 'severity': 3}
+    assert checked['type'] == 2
+    assert checked['severity'] == 3
+
+
+def test_an_off_vocabulary_enumeration_member_is_reported():
+    """The matched control for the enumeration read: one bad alternative is enough."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --type triage --severity {error|loud}\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['severity'] == 2
+    assert len(violations) == 1, violations
+    assert "'loud'" in violations[0]
 
 
 def test_a_markdown_escaped_enumeration_is_checked_the_same_way():
@@ -277,27 +396,57 @@ def test_a_markdown_escaped_enumeration_is_checked_the_same_way():
     violations, checked = _violations(documented_qgate_add_invocations(text))
 
     assert violations == []
-    assert checked == {'type': 0, 'severity': 3}
+    assert checked['type'] == 0
+    assert checked['severity'] == 3
 
 
-def test_signature_meta_tokens_are_unchecked_not_reported():
-    """``[--type TYPE]`` and ``[--severity S]`` name slots, not values."""
-    text = 'manage-findings qgate add --plan-id P --phase PHASE [--type TYPE] [--severity S]\n'
+def test_a_quoted_argument_payload_is_not_graded():
+    """A template's ``--detail`` may name a flag to explain a defect; that is not a claim."""
+    detail = 'the script rejects --type warning, which is a severity'
+    text = f'manage-findings qgate add --plan-id p --phase 4-plan --type triage --detail "{detail}"\n'
 
     violations, checked = _violations(documented_qgate_add_invocations(text))
 
     assert violations == []
-    assert checked == {'type': 0, 'severity': 0}
+    assert checked['type'] == 1
+
+
+def test_a_backticked_or_comma_terminated_value_is_read_as_the_same_value():
+    """Wrapping and punctuation do not change which value the document names."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --type `triage`, --severity "warning"\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert violations == []
+    assert checked['type'] == 1
+    assert checked['severity'] == 1
+
+
+def test_signature_meta_tokens_are_unchecked_not_reported():
+    """``[--type TYPE]`` and ``[--severity S]`` name slots, not values."""
+    text = 'manage-findings qgate add --plan-id P --phase PHASE [--type TYPE] [--severity S] --source SOURCE\n'
+    invocations = documented_qgate_add_invocations(text)
+
+    violations, checked = _violations(invocations)
+
+    assert len(invocations) == 1
+    assert violations == []
+    assert checked['type'] == 0
+    assert checked['severity'] == 0
+    assert checked['source'] == 0
 
 
 def test_a_bare_placeholder_is_unchecked_not_rejected():
     """A template names no value, so it adds no claim — and is not read as valid either."""
     text = 'manage-findings qgate add --plan-id p --phase 4-plan --type {type} --severity {severity}\n'
+    invocations = documented_qgate_add_invocations(text)
 
-    violations, checked = _violations(documented_qgate_add_invocations(text))
+    violations, checked = _violations(invocations)
 
+    assert len(invocations) == 1
     assert violations == []
-    assert checked == {'type': 0, 'severity': 0}
+    assert checked['type'] == 0
+    assert checked['severity'] == 0
 
 
 def test_a_document_without_a_qgate_add_invocation_yields_nothing():
