@@ -89,8 +89,7 @@ def test_both_resumability_tables_carry_the_obligation() -> None:
     rows = [
         line
         for line in _skill_lines()
-        if line.lstrip().startswith('|')
-        and any(label in line for label in ('Re-fire', 'RE-FIRE', 'Retry', 'RETRY'))
+        if line.lstrip().startswith('|') and any(label in line for label in ('Re-fire', 'RE-FIRE', 'Retry', 'RETRY'))
     ]
 
     assert rows, 'the Resumability section no longer carries a re-fire row'
