@@ -266,6 +266,57 @@ class TestLiveRowsStay:
         assert (epic / 'queue' / 'PLAN-01.json').is_file()
         assert result['stayed_live'] == [{'plan': 'PLAN-01', 'status': 'mystery'}]
 
+    def test_the_per_plan_form_refuses_a_live_row(self, plan_context):
+        # The per-plan form names one plan directly, so the status guard must run
+        # on THAT arm too — otherwise a running plan's spec can be moved out from
+        # under it and the verb's headline promise is false.
+        epic = _seed(plan_context, 'epic', [_plan('PLAN-01', status='running', pr='', landing='')])
+
+        result = _archive('epic', plan_id='PLAN-01')
+
+        assert result['moved'] == []
+        assert [row['reason'] for row in result['skipped']] == ['live_row']
+        assert (epic / 'queue' / 'PLAN-01.json').is_file()
+        assert (epic / 'plans' / 'PLAN-01-plan-01.md').is_file()
+
+    def test_a_bare_sweep_is_a_dry_run(self, plan_context):
+        epic = _seed(plan_context, 'epic', [_plan('PLAN-01')])
+
+        result = _archive('epic', sweep=True)
+
+        assert result['dry_run'] is True
+        assert result['moved'][0]['outcome'] == 'would_move'
+        assert (epic / 'queue' / 'PLAN-01.json').is_file()
+
+    def test_an_out_of_grammar_plan_id_is_refused_not_crashed(self, plan_context):
+        _seed(plan_context, 'epic', [_plan('PLAN-01')])
+
+        result = _archive('epic', plan_id='plan-01')
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'invalid_plan_id'
+
+    def test_dry_run_beside_a_sweep_is_refused(self, plan_context):
+        _seed(plan_context, 'epic', [_plan('PLAN-01')])
+
+        result = _archive('epic', sweep=True, apply=True, dry_run=True)
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'wrong_parameters'
+
+    def test_an_unreadable_inbox_refuses_the_move(self, plan_context, monkeypatch):
+        epic = _seed(plan_context, 'epic', [_plan('PLAN-01')])
+        monkeypatch.setattr(
+            _orch,
+            'cmd_inbox_list',
+            lambda _args: {'status': 'error', 'error': 'not_found', 'message': 'inbox tree absent'},
+        )
+
+        result = _archive('epic', plan_id='PLAN-01')
+
+        assert [row['reason'] for row in result['skipped']] == ['inbox_unreadable']
+        assert (epic / 'queue' / 'PLAN-01.json').is_file()
+
 
 # =============================================================================
 # The sweep's refusals
@@ -391,7 +442,7 @@ class TestIdempotenceAndConflicts:
 
 class TestRestore:
     def test_restore_puts_the_pair_back(self, plan_context):
-        epic = _seed(plan_context, 'epic', [_plan('PLAN-01')])
+        epic = _seed(plan_context, 'epic', [_plan('PLAN-01'), _plan('PLAN-02', status='staged')])
         _archive('epic', plan_id='PLAN-01')
 
         result = _archive('epic', restore=True, plan_id='PLAN-01')
@@ -402,6 +453,26 @@ class TestRestore:
         assert (epic / 'plans' / 'PLAN-01-plan-01.md').is_file()
         assert not (epic / 'queue' / 'archive' / 'PLAN-01.json').exists()
         assert not (epic / 'plans' / 'archive' / 'PLAN-01-plan-01.md').exists()
+        enumerate_result = cmd_corpus_enumerate(_variant(_ENUMERATE_ARGS, slug='epic'))
+        assert enumerate_result['rows_without_spec'] == []
+        assert enumerate_result['specs_without_row'] == []
+
+    def test_restore_repairs_an_interrupted_half_move(self, plan_context):
+        # The forward move puts the spec before the row; an interruption leaves a
+        # live row with an archived spec, which the archive verb refuses forever.
+        # `--restore` is the sanctioned repair, so it must move that one side back.
+        epic = _seed(plan_context, 'epic', [_plan('PLAN-01')])
+        archived_dir = epic / 'plans' / 'archive'
+        archived_dir.mkdir(parents=True)
+        (epic / 'plans' / 'PLAN-01-plan-01.md').replace(archived_dir / 'PLAN-01-plan-01.md')
+
+        result = _archive('epic', restore=True, plan_id='PLAN-01')
+
+        assert result['status'] == 'success'
+        assert [row['outcome'] for row in result['moved']] == ['repaired']
+        assert (epic / 'plans' / 'PLAN-01-plan-01.md').is_file()
+        assert not (archived_dir / 'PLAN-01-plan-01.md').exists()
+        assert (epic / 'queue' / 'PLAN-01.json').is_file()
 
     def test_the_invariants_hold_after_a_move(self, plan_context):
         epic = _seed(plan_context, 'epic', [_plan('PLAN-01'), _plan('PLAN-02', status='staged')])

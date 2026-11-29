@@ -42,10 +42,12 @@ tests, the safety constraints, or the fall-back clause.
   config-resolved via `manage-config effort resolve-target --role orchestrator.analyze --plan-id none --caller plan-marshall:persona-plan-orchestrator --workflow plan-marshall:plan-orchestrator/workflow/condense.md`
   (the four facts are not optional decoration: `--workflow` is what makes the resolve seam emit the
   `[DISPATCH]` line and its paired decision-log record). Return shape:
-  the supplied return shape: `sections[N]{heading,entry_count,live_count,closed_count,digest}` per
-  section, where each digest names the `history.md` line range it stands in for. The leaf writes
-  nothing; the orchestrator performs every resulting write itself — the snapshot move, the header
-  line, the new `epic.md`, the sweep and Phase C.
+  `sections[N]{heading,entry_count,live_count,closed_count,digest}` — one row per section, where
+  `digest` is the drafted forward-facing summary and each of its entries names the `history.md` line
+  range it stands in for. The orchestrator performs every resulting write itself: the leaf writes
+  nothing and never moves, appends or edits a file. `## Decisions` is one of the four sections the
+  leaf classifies, and its `digest` is deliberately NOT written — that section is preserved verbatim
+  (see Step 3 item 5).
 - **Inline-only** — the `git mv` snapshot, the `history.md` header write, the digest spot check, the
   new `epic.md` write, Phase B, and Phase C. Each fails **write-freedom** (they write the ledger) or
   **fork-freedom** (the digest's "still live" call is the judgement this verb exists to make).
@@ -103,6 +105,12 @@ result links — it never had a PR or a landing record — so it is not a precon
    one that ran `cleanup` Phase B), APPEND instead: `condense` never overwrites a verbatim record.
    The move stages as a rename, so the full narrative reaches the index as a relocation rather than
    as a deletion beside an addition.
+   ⛔ **A second condense must not append a digest to the verbatim record.** Before this step, test
+   `{epic_dir}/epic.md` for the marker written by item 5 (`<!-- condensed: history.md -->`). The
+   marker's presence means Phase A already ran for this narrative: report `snapshot: none`, skip
+   Step 3's writes entirely, and continue at Phase B. The marker is what makes the verb idempotent —
+   without it, a rerun appends the digest-form `epic.md` to `history.md`, which is the one thing the
+   snapshot exists to prevent.
 2. **Replace line 1 with a one-line header, and only line 1.** `{epic_dir}/epic.md`'s first line is the epic
    title; `{epic_dir}/history.md` carries a line that says what the file is (the verbatim record of the epic's
    narrative, kept append-only, cited by `history.md:START-END`) while occupying the SAME line
@@ -110,7 +118,8 @@ result links — it never had a PR or a landing record — so it is not a precon
    still names the same text.
 3. **Classify and digest.** Dispatch the Phase A envelope (see [Dispatch](#dispatch)) or, for a small
    `epic.md`, classify inline. For each of the four narrative sections it returns a digest plus, per
-   entry, the line range in `history.md` the digest stands in for. An entry is **live** when its
+   entry, the line range in `history.md` the digest stands in for; the `## Decisions` draft is
+   discarded by item 5's preserve-verbatim rule. An entry is **live** when its
    subject is open — a running or staged plan's residue, a defect with no positive account of what
    closed it, a watch still armed — and **closed** otherwise. The judgement is conservative in one
    direction only: an entry whose subject you cannot establish as closed is LIVE, because a digest
@@ -121,8 +130,11 @@ result links — it never had a PR or a landing record — so it is not a precon
 5. **Write the new `{epic_dir}/epic.md`.** Keep the title line and `## Vision`; for each section write its
    digest, and cite the source range for each entry as `history.md:{start}-{end}`. `## Decisions` is
    preserved verbatim — it is curated judgement with no derivable source — so it moves through the
-   snapshot and is NOT re-digested. The annotation zone (`## Queue annotations`) is a working
+   snapshot and is NOT re-digested: its digest is discarded and the original section text is carried
+   over unchanged. The annotation zone (`## Queue annotations`) is a working
    surface, not narrative: its LIVE entries stay in `{epic_dir}/epic.md`, and only the closed ones are digested.
+   Finish the file with the snapshot marker line `<!-- condensed: history.md -->`, which is what a
+   rerun checks before it touches `history.md` again.
 
 ### Step 4 (Phase B): Sweep the terminal plans no landing reached
 
@@ -170,11 +182,13 @@ A sweep over a long backlog moves many paths at once; review the resulting land 
 
 ## Idempotence
 
-A second `condense` immediately after the first is a no-op: `epic.md` already carries digests citing
-`history.md` ranges and `history.md` already holds the narrative, so Phase A finds nothing to move and
-nothing to digest, Phase B's sweep finds no terminal row, and Phase C's compact writes nothing
-(`view_written: false`). The verb never deletes: every line of the old `epic.md` is in `history.md`,
-and every digest cites the range it stands in for.
+A second `condense` immediately after the first is a no-op, and the mechanism is the snapshot marker:
+`epic.md` carries `<!-- condensed: history.md -->`, so Phase A sees it, reports `snapshot: none` and
+writes nothing — in particular it never appends the digest-form `epic.md` to `history.md`. Phase B's
+sweep finds no terminal row, and Phase C's compact writes nothing (`view_written: false`). The verb
+never deletes narrative: every line of the old `epic.md` is in `history.md` except its FIRST line,
+which the snapshot replaces in place with the one-line header, and every digest cites the range it
+stands in for.
 
 ## Output
 
@@ -186,7 +200,8 @@ phase_before: {phase}
 snapshot: moved | appended | none
 history_lines_added: {N}
 sections[S]{heading,entry_count,live_count,closed_count,cited_range}:
-  Decisions,12,3,9,history.md:88-140
+  Decisions,12,3,9,preserved_verbatim
+  Open Defects,60,4,56,history.md:120-188
 spot_check: {checked count} checked, {failed count} corrected, {skipped count} skipped
 sweep_dry_run: {M} would move, {K} refused
 sweep_applied: {M} moved, {K} refused
@@ -197,4 +212,6 @@ resume_anchor: "{next action}"
 ```
 
 `display_detail` is ≤80 chars, ASCII, no trailing period. Each digest's `cited_range` is the range the
-new `epic.md` names, so a reader can follow any entry back to the verbatim text.
+new `epic.md` names, and the `## Decisions` row carries `preserved_verbatim` there because that
+section is carried over unchanged rather than digested — so a reader can follow any other entry back
+to the verbatim text and knows where `## Decisions` went (nowhere: it stayed).

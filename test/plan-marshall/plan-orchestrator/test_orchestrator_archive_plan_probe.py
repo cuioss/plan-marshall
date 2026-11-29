@@ -18,9 +18,7 @@ from _ledger_fixtures import ledger
 
 from conftest import load_script_module
 
-_ORCH = load_script_module(
-    'plan-marshall', 'plan-orchestrator', 'orchestrator.py', 'orchestrator_archive_plan_probe'
-)
+_ORCH = load_script_module('plan-marshall', 'plan-orchestrator', 'orchestrator.py', 'orchestrator_archive_plan_probe')
 
 
 def _subcommands() -> set[str]:

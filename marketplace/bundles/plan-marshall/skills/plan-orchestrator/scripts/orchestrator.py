@@ -461,7 +461,9 @@ WORKSTREAM_GLOB = 'WS-*.md'
 #: The archive verb's per-plan outcome tokens. ``SKIP_*`` are the refusals: a
 #: plan the verb must not strand, named while the other plans of a sweep still
 #: move. ``half_archived`` is the pair invariant — a row and its spec move
-#: together or not at all.
+#: together or not at all. ``live_row`` is the status guard: a non-terminal row
+#: is live work and no form of the verb touches it.
+ARCHIVE_SKIP_LIVE_ROW = 'live_row'
 ARCHIVE_SKIP_SHIPPED_UNSTAMPED = 'shipped_unstamped'
 ARCHIVE_SKIP_LANDING_MESSAGE_PENDING = 'landing_message_pending'
 ARCHIVE_SKIP_HALF_ARCHIVED = 'half_archived'
@@ -1037,9 +1039,20 @@ def _end_marker(name: str) -> str:
 #: ``cleanup`` Phase B relocates settled narrative into. The capture is
 #: generalised rather than replaced, so a pointer written before the relocation
 #: target changed still resolves against the file it names.
+#:
+#: ⛔ The match is ANCHORED on the pointer marker — the ``↪`` glyph, or the
+#: ``Archived to`` / ``Relocated to`` phrasing — because ``epic.md`` legitimately
+#: discusses ``history.md`` in prose and every ``condense`` digest CITES it. A
+#: bare ``{file} § "{heading}"`` match would turn a quoted subsection name in
+#: ordinary prose into a ``violated`` invariant, which is the false-positive
+#: class this anchor removes.
 #: The relocation itself is the orchestrator's judgement act; this regex is only
 #: the reachability check's parser.
-_RELOCATION_POINTER_RE = re.compile(r'(?P<target>settled\.md|history\.md)[^"\n]*§\s*"(?P<heading>[^"]+)"')
+_RELOCATION_POINTER_RE = re.compile(
+    r'(?:↪[^\n]*?(?P<target_a>settled\.md|history\.md)'
+    r'|(?:Archived|Relocated)\s+to\s+`?(?P<target_b>settled\.md|history\.md))'
+    r'[^"\n]*§\s*"(?P<heading>[^"]+)"'
+)
 
 #: Cell separator for a rendered Ordered Queue row's Surface list. A markdown
 #: table cell cannot carry a bare pipe, so the joiner is a semicolon and any
@@ -1909,10 +1922,14 @@ def _archived_counts(root: Path) -> dict[str, Any]:
     rows: int | None = None if archived_rows.state == QUEUE_UNLISTABLE else len(archived_rows.rows)
     charters_dir = root / WORKSTREAMS_SUBDIR / WORKSTREAMS_ARCHIVE_SUBDIR
     try:
-        charters = len([path for path in charters_dir.glob(WORKSTREAM_GLOB) if path.is_file()])
+        charters: int | None = len(
+            [path for path in charters_dir.iterdir() if path.match(WORKSTREAM_GLOB) and path.is_file()]
+        )
+    except FileNotFoundError:
+        charters = 0
     except OSError:
         charters = None
-    return {'rows': rows, 'files': len(_archived_spec_paths(root)), 'charters': charters}
+    return {'rows': rows, 'files': _archived_spec_count(root), 'charters': charters}
 
 
 def _format_archived_line(archived: dict[str, Any]) -> str:
@@ -2491,6 +2508,24 @@ def _archived_spec_paths(root: Path) -> list[Path]:
     return sorted(path for path in plans_dir.glob(SPEC_GLOB) if path.is_file())
 
 
+def _archived_spec_count(root: Path) -> int | None:
+    """Count the archived spec files, or ``None`` when the directory cannot be listed.
+
+    An absent archive is a measured ``0``; an archive that exists but cannot be
+    listed is ``None``. ``Path.is_dir``/``Path.glob`` swallow the permission
+    error that separates the two, so the listing is done with the call that
+    raises and the two zeros are held apart — the same rule the layout module
+    applies to ``queue/`` and ``queue/archive/``.
+    """
+    directory = root / PLANS_SUBDIR / PLANS_ARCHIVE_SUBDIR
+    try:
+        return sum(1 for path in directory.iterdir() if path.match(SPEC_GLOB) and path.is_file())
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+
+
 def _spec_for_row(root: Path, plan_id: str) -> Path | None:
     """The live spec file of ``plan_id``, or ``None`` when none is staged."""
     return next((path for path in _spec_paths(root) if _spec_matches_row(path, plan_id)), None)
@@ -2626,6 +2661,17 @@ def _archive_one_plan(
     """
     plan_id = str(row.get('id', ''))
     status = str(row.get('status', ''))
+    if status not in TERMINAL_PLAN_STATUSES:
+        # The status guard runs on EVERY form, the per-plan one included. A
+        # sweep pre-filters to terminal rows, but naming one plan directly must
+        # not be a way around that: a ``staged``, ``launched``, ``running`` or
+        # ``parked`` row is live work, and an unknown status is not terminal
+        # either (an unreadable status is unobserved, never finished).
+        return [], {
+            'plan': plan_id,
+            'reason': ARCHIVE_SKIP_LIVE_ROW,
+            'detail': f'the row is {status or "status-less"}, which is not a terminal status',
+        }
     if status in SHIPPED_PLAN_STATUSES and not (row.get('pr') and row.get('landing')):
         return [], {
             'plan': plan_id,
@@ -2689,13 +2735,17 @@ def _archive_one_plan(
 
 
 def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """Move one archived pair back to the live queue and corpus.
+    """Move one archived pair back to the live queue and corpus, repairing a half-move.
 
-    A row present in the live queue is ``already_archived: false`` nothing to
-    restore, so the restore form is idempotent in the opposite direction: a
-    second call reports the pair as live rather than moving anything.
+    Three states are recoverable, and the half states are the point: an
+    interrupted forward move leaves a live row with an archived spec (or the
+    reverse), and the archive verb refuses that pair as ``half_archived``
+    forever. ``--restore`` is the sanctioned repair for BOTH halves — it moves
+    whichever side is missing back into place — so the verb never leaves a state
+    the operator must fix by hand. A pair already live is an idempotent success
+    reported as ``already_live``.
     """
-    live_row = root / 'queue' / f'{plan_id}.json'
+    live_row = row_path(root, plan_id)
     archived_row = archived_row_path(root, plan_id)
     live_spec = _spec_for_row(root, plan_id)
     archived_spec = _archived_spec_for_row(root, plan_id)
@@ -2705,49 +2755,100 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
             'reason': 'already_live',
             'detail': 'the pair is already in the live queue and corpus',
         }
-    if not archived_row.exists() or archived_spec is None:
-        return [], {
-            'plan': plan_id,
-            'reason': ARCHIVE_SKIP_HALF_ARCHIVED,
-            'detail': 'the pair is never split: the archived row or its spec is absent',
-        }
     moved: list[dict[str, Any]] = []
-    spec_dest = root / PLANS_SUBDIR / archived_spec.name
-    row_dest = root / 'queue' / archived_row.name
-    for _source, dest in ((archived_spec, spec_dest), (archived_row, row_dest)):
-        if dest.exists():
+    if live_row.exists() and live_spec is None:
+        # Half state: the row is live but its spec is archived. Put the spec
+        # back; the row is already where it belongs.
+        if archived_spec is None:
+            return [], {
+                'plan': plan_id,
+                'reason': ARCHIVE_SKIP_HALF_ARCHIVED,
+                'detail': 'the row is live but no spec exists in either corpus',
+            }
+        spec_dest = root / PLANS_SUBDIR / archived_spec.name
+        if spec_dest.exists():
             return [], {
                 'plan': plan_id,
                 'reason': ARCHIVE_SKIP_ARCHIVE_CONFLICT,
-                'detail': f'{dest} already exists; nothing is overwritten',
+                'detail': f'{spec_dest} already exists; nothing is overwritten',
             }
-    conflict = _move_ledger_file(archived_spec, spec_dest)
-    if conflict:
-        return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{spec_dest} already exists'}
-    moved.append(
-        {
-            'kind': 'spec',
+        conflict = _move_ledger_file(archived_spec, spec_dest)
+        if conflict:
+            return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{spec_dest} already exists'}
+        moved.append(
+            {
+                'kind': 'spec',
+                'plan': plan_id,
+                'outcome': 'repaired',
+                'source': str(archived_spec),
+                'destination': str(spec_dest),
+            }
+        )
+    elif archived_row.exists() and archived_spec is None:
+        # Half state: the spec is live but its row is archived.
+        row_dest = root / 'queue' / archived_row.name
+        if row_dest.exists():
+            return [], {
+                'plan': plan_id,
+                'reason': ARCHIVE_SKIP_ARCHIVE_CONFLICT,
+                'detail': f'{row_dest} already exists; nothing is overwritten',
+            }
+        conflict = _move_ledger_file(archived_row, row_dest)
+        if conflict:
+            return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{row_dest} already exists'}
+        moved.append(
+            {
+                'kind': 'row',
+                'plan': plan_id,
+                'outcome': 'repaired',
+                'source': str(archived_row),
+                'destination': str(row_dest),
+            }
+        )
+    elif archived_row.exists() and archived_spec is not None:
+        spec_dest = root / PLANS_SUBDIR / archived_spec.name
+        row_dest = root / 'queue' / archived_row.name
+        for _source, dest in ((archived_spec, spec_dest), (archived_row, row_dest)):
+            if dest.exists():
+                return [], {
+                    'plan': plan_id,
+                    'reason': ARCHIVE_SKIP_ARCHIVE_CONFLICT,
+                    'detail': f'{dest} already exists; nothing is overwritten',
+                }
+        conflict = _move_ledger_file(archived_spec, spec_dest)
+        if conflict:
+            return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{spec_dest} already exists'}
+        moved.append(
+            {
+                'kind': 'spec',
+                'plan': plan_id,
+                'outcome': 'restored',
+                'source': str(archived_spec),
+                'destination': str(spec_dest),
+            }
+        )
+        conflict = _move_ledger_file(archived_row, row_dest)
+        if conflict:
+            _move_ledger_file(spec_dest, archived_spec)
+            return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{row_dest} already exists'}
+        moved.append(
+            {
+                'kind': 'row',
+                'plan': plan_id,
+                'outcome': 'restored',
+                'source': str(archived_row),
+                'destination': str(row_dest),
+            }
+        )
+    else:
+        return [], {
             'plan': plan_id,
-            'outcome': 'restored',
-            'source': str(archived_spec),
-            'destination': str(spec_dest),
+            'reason': ARCHIVE_SKIP_HALF_ARCHIVED,
+            'detail': 'no live row, no archived row and no archived spec: nothing to restore',
         }
-    )
-    conflict = _move_ledger_file(archived_row, row_dest)
-    if conflict:
-        _move_ledger_file(spec_dest, archived_spec)
-        return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{row_dest} already exists'}
-    moved.append(
-        {
-            'kind': 'row',
-            'plan': plan_id,
-            'outcome': 'restored',
-            'source': str(archived_row),
-            'destination': str(row_dest),
-        }
-    )
+    restored_row = live_row if live_row.exists() else (root / 'queue' / archived_row.name)
     try:
-        row = json.loads(row_dest.read_text(encoding='utf-8'))
+        row = json.loads(restored_row.read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError):
         row = {}
     workstream = str(row.get('workstream', '')) if isinstance(row, dict) else ''
@@ -2827,11 +2928,23 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
         )
     if apply_sweep and not sweep:
         return _error(args.slug, 'wrong_parameters', '--apply belongs to --sweep')
+    if dry_run and (sweep or restore):
+        return _error(
+            args.slug,
+            'wrong_parameters',
+            '--dry-run previews the per-plan form; a sweep is already a dry run unless --apply is given',
+        )
     if not restore and not sweep and plan_id is None:
         return _error(
             args.slug,
             'wrong_parameters',
             'name one form: --plan-id PLAN-NN (per landing), --sweep, or --restore --plan-id PLAN-NN',
+        )
+    if plan_id is not None and not _ADD_ROW_PLAN_ID_RE.match(plan_id):
+        return _error(
+            args.slug,
+            'invalid_plan_id',
+            f'--plan-id must be a plan id ({PLAN_ID_SEGMENT}), got: {plan_id}',
         )
     root = _epic_root(args.slug)
     if not root.is_dir():
@@ -2842,16 +2955,24 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
         return refusal
     live_rows = [row for row in ledger.document.get('plans', []) if isinstance(row, dict)]
     mode = 'restore' if restore else ('sweep' if sweep else 'plan')
+    # The archive totals are read BEFORE any move, so `files_moved` and the
+    # archived totals are populations of the same instant rather than of two.
+    archived_rows_before = read_archived_rows(root)
+    archived_specs_before = _archived_spec_count(root)
     moved: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     stayed_live: list[dict[str, Any]] = []
     already: list[dict[str, Any]] = []
     if restore:
         moved, skip = _restore_one_plan(root, str(plan_id))
-        if skip is not None:
-            skipped.append(skip)
-        if not moved and skip is not None and skip['reason'] == 'already_live':
+        if skip is not None and skip['reason'] == 'already_live':
+            # An idempotent restore is a success, not a refusal: it is reported
+            # in `already_archived[]` (the pair is already in the live state) and
+            # NOT in `skipped[]`, whose rows all mean "this plan did not get what
+            # the call asked for".
             already.append({'plan': plan_id, 'reason': 'already_live'})
+        elif skip is not None:
+            skipped.append(skip)
     else:
         pending_senders, inbox_reason = _pending_landing_senders(args.slug)
         if sweep:
@@ -2879,35 +3000,19 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
             moved.extend(preview_moved)
             live_rows = [other for other in live_rows if str(other.get('id', '')) != str(row.get('id', ''))]
     touched_plans = {entry['plan'] for entry in moved if entry.get('plan')}
+    archived_rows_after = read_archived_rows(root)
     population = {
         'live_rows_total': len(ledger.document.get('plans', [])),
         'plans_moved': len(touched_plans),
         'files_moved': len(moved),
         'plans_skipped': len(skipped),
         'stayed_live': len(stayed_live),
-        'archived_rows_total': len(read_archived_rows(root).rows),
-        'archived_specs_total': len(_archived_spec_paths(root)),
+        'archived_rows_before': len(archived_rows_before.rows),
+        'archived_specs_before': archived_specs_before,
+        'archived_rows_after': len(archived_rows_after.rows),
+        'archived_specs_after': _archived_spec_count(root),
     }
-    directories = [
-        {
-            'directory': f'{PLANS_SUBDIR}/{PLANS_ARCHIVE_SUBDIR}',
-            'moved': sum(1 for entry in moved if entry['kind'] == 'spec'),
-            'skipped': sum(1 for entry in skipped if entry.get('reason') == ARCHIVE_SKIP_HALF_ARCHIVED),
-            'stayed_live': len(stayed_live),
-        },
-        {
-            'directory': 'queue/archive',
-            'moved': sum(1 for entry in moved if entry['kind'] == 'row'),
-            'skipped': len(skipped),
-            'stayed_live': len(stayed_live),
-        },
-        {
-            'directory': f'{WORKSTREAMS_SUBDIR}/{WORKSTREAMS_ARCHIVE_SUBDIR}',
-            'moved': sum(1 for entry in moved if entry['kind'] == 'charter'),
-            'skipped': 0,
-            'stayed_live': 0,
-        },
-    ]
+    directories = _archive_directory_report(moved, skipped, stayed_live)
     return {
         'status': 'success',
         'operation': 'archive-plan',
@@ -2922,6 +3027,49 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
         'directories': directories,
         'population': population,
     }
+
+
+def _archive_directory_report(
+    moved: list[dict[str, Any]], skipped: list[dict[str, Any]], stayed_live: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """One report row per directory, each reconciling to the same plan population.
+
+    Every row counts the SAME entries the top-level lists carry, filtered by the
+    directory it names, so no two rows can disagree about one move. A refusal is
+    a plan-level fact and is therefore counted in EVERY directory row the plan's
+    pair would have touched — the row and the spec both stayed — rather than in
+    one directory by a reason that has nothing to do with directories. A charter
+    whose move was refused carries ``outcome: archive_conflict`` in ``moved[]``
+    (the verb records the attempt where the pair landed) AND in ``skipped[]``, so
+    ``moved`` here counts only a charter that actually moved.
+    """
+    directories = (
+        (f'{PLANS_SUBDIR}/{PLANS_ARCHIVE_SUBDIR}', 'spec'),
+        ('queue/archive', 'row'),
+        (f'{WORKSTREAMS_SUBDIR}/{WORKSTREAMS_ARCHIVE_SUBDIR}', 'charter'),
+    )
+    rows: list[dict[str, Any]] = []
+    for directory, kind in directories:
+        rows.append(
+            {
+                'directory': directory,
+                'moved': sum(
+                    1
+                    for entry in moved
+                    if entry['kind'] == kind and entry.get('outcome') != ARCHIVE_SKIP_ARCHIVE_CONFLICT
+                ),
+                'skipped': len(skipped)
+                if kind != 'charter'
+                else sum(
+                    1
+                    for entry in moved
+                    if entry['kind'] == 'charter' and entry.get('outcome') == ARCHIVE_SKIP_ARCHIVE_CONFLICT
+                ),
+                'stayed_live': len(stayed_live),
+                'population': len(moved) + len(skipped) + len(stayed_live),
+            }
+        )
+    return rows
 
 
 def _spec_matches_row(path: Path, plan_id: str) -> bool:
@@ -7385,7 +7533,8 @@ def _invariant_pointers_reachable(epic_text: str, root: Path) -> dict[str, Any]:
     """
     wanted: dict[str, set[str]] = {}
     for match in _RELOCATION_POINTER_RE.finditer(epic_text):
-        wanted.setdefault(match.group('target'), set()).add(match.group('heading'))
+        target = match.group('target_a') or match.group('target_b')
+        wanted.setdefault(target, set()).add(match.group('heading'))
     total = sum(len(headings) for headings in wanted.values())
     population = f'{total} relocation pointer(s) in epic.md across {len(wanted)} target file(s)'
     if not wanted:
