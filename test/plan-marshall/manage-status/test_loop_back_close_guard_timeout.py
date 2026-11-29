@@ -13,7 +13,7 @@ from __future__ import annotations
 from argparse import Namespace
 from typing import Any, cast
 
-from _mark_step_done_fixtures import _tmp_repo_two_heads
+from _mark_step_done_fixtures import _seed_green_build_row, _tmp_repo_two_heads
 
 from conftest import load_script_module
 
@@ -44,6 +44,7 @@ def test_a_guard_timeout_at_the_waiver_stamp_is_an_incomplete_close(plan_context
         )
     )
     closing_head, completed_at = _tmp_repo_two_heads(tmp_path, monkeypatch)
+    _seed_green_build_row(monkeypatch, plan_id)
     for name in _WAIVED_STEPS:
         marked = _loop_back.cmd_mark_step_done(
             Namespace(

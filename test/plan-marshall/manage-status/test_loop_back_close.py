@@ -30,7 +30,7 @@ from argparse import Namespace
 from typing import Any, cast
 
 import pytest
-from _mark_step_done_fixtures import _real_head, _tmp_repo_two_heads
+from _mark_step_done_fixtures import _real_head, _seed_green_build_row, _tmp_repo_two_heads
 
 from conftest import load_script_module
 
@@ -370,6 +370,7 @@ def test_a_waived_step_keeps_its_done_record_and_gains_the_waiver(plan_context, 
     """The waiver is a sibling key: outcome, anchor and history are untouched."""
     plan_id = 'loop-back-close-waiver'
     _make_plan(plan_id)
+    _seed_green_build_row(monkeypatch, plan_id)
     closing_head, completed_at = _tmp_repo_two_heads(tmp_path, monkeypatch)
     _mark(plan_id, _WAIVED_STEP, 'done', completed_at, 'quality gate green')
     before = dict(_step_record(plan_id, _WAIVED_STEP))
@@ -411,6 +412,7 @@ def test_a_real_re_fire_of_a_waived_step_drops_the_waiver(plan_context, tmp_path
     """A waiver answers for one recorded completion; a new firing carries none."""
     plan_id = 'loop-back-close-waiver-dropped'
     _make_plan(plan_id)
+    _seed_green_build_row(monkeypatch, plan_id)
     closing_head, completed_at = _tmp_repo_two_heads(tmp_path, monkeypatch)
     _mark(plan_id, _WAIVED_STEP, 'done', completed_at, 'quality gate green')
     _close(plan_id, closing_head, waive_refire=[_WAIVED_STEP])
@@ -455,6 +457,7 @@ def test_a_close_of_another_step_records_no_override_head(plan_context, tmp_path
     """
     plan_id = 'loop-back-close-other-step-no-override'
     _make_plan(plan_id)
+    _seed_green_build_row(monkeypatch, plan_id)
     head, _completed_at = _tmp_repo_two_heads(tmp_path, monkeypatch)
     _mark(plan_id, _WAIVED_STEP, 'done', head, 'quality gate green')
 
@@ -504,6 +507,7 @@ def test_a_close_whose_every_waiver_is_refused_stamps_no_waiver(plan_context, tm
     """
     plan_id = 'loop-back-close-waiver-all-refused'
     _make_plan(plan_id)
+    _seed_green_build_row(monkeypatch, plan_id)
     closing_head, completed_at = _tmp_repo_two_heads(tmp_path, monkeypatch)
     _mark(plan_id, _WAIVED_STEP, 'done', completed_at, 'quality gate green')
     status_path = _status_core.get_status_path(plan_id)
@@ -541,6 +545,7 @@ def test_a_change_committed_before_the_waiver_stamp_survives_it(plan_context, tm
     """The waivers are stamped onto the document as last committed, not onto an earlier read."""
     plan_id = 'loop-back-close-waiver-keeps-commit'
     _make_plan(plan_id)
+    _seed_green_build_row(monkeypatch, plan_id)
     closing_head, completed_at = _tmp_repo_two_heads(tmp_path, monkeypatch)
     _mark(plan_id, _WAIVED_STEP, 'done', completed_at, 'quality gate green')
     real_rmw_json = _loop_back.rmw_json
