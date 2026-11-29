@@ -404,9 +404,12 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
   [--display-detail "one-line user-facing detail"] \
   [--head-at-completion <sha>] \
   [--loop-back-target {5-execute|6-finalize}] \
+  [--loop-back-cause {fix|await}] \
   [--fact KEY=VALUE]... \
   [--no-completion-log] \
   [--build-verdict-override "reason"] \
+  [--operator-answer "selected option"] \
+  [--override-label "option shown"] \
   [--force]
 ```
 
@@ -416,11 +419,21 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
 - `--step` (required): Step identifier within the phase. For a `6-finalize` step this must name a member of the composed manifest `phase_6.steps` roster — the CLOSED yield-name set — and any other name is refused with `unknown_yield_name` before anything is written. Other phases carry no centrally composed roster and are recorded without a membership check (see "CLOSED yield-name set" below).
 - `--outcome` (required): `done`, `skipped`, `loop_back`, or `failed`
 - `--display-detail` (optional at CLI level, required-by-convention for phase-6-finalize steps per the phase-6-finalize interface contract): One-line user-facing detail string. Persisted as `null` when omitted. This is the progress channel: a bare control token (`done`, `skipped`, `loop_back`, or `failed`, case-insensitively) restates the outcome instead of documenting progress and is refused with `display_detail_is_control_token` before anything is written — control intent rides `--outcome` / `--loop-back-target`, progress rides `--display-detail` (see "Progress separated from control" below).
-- `--head-at-completion` (REQUIRED when `--outcome=done` on a step declaring `head_dependent: true`, optional otherwise): Git SHA captured at step completion. Persisted alongside outcome and consulted by resumable phase dispatchers (e.g., phase-6-finalize `pre-push-quality-gate`) to detect HEAD advancement. Omitting it on a head-dependent `done` is refused with `missing_head_at_completion` and nothing is written. On `--outcome=done` a supplied revision is resolved against the local object store (`git rev-parse --verify {sha}^{commit}`) before anything is persisted, and the record carries the resolved full-hex commit ID — never the supplied spelling, so `HEAD`, a branch name, or `HEAD~1` cannot move under the record. A revision resolving to no commit is refused with `unknown_head_at_completion` and nothing is written, so a fabricated anchor can never enter a `done` record. The resolution binds `done` alone: on `skipped`, `failed`, and `loop_back` the supplied value is persisted as given, unresolved and unvalidated, because those records are not verdicts scoped against a tree.
+- `--head-at-completion` (REQUIRED when `--outcome=done` on a step declaring `head_dependent: true`, optional otherwise): Git SHA captured at step completion. Persisted alongside outcome and consulted by resumable phase dispatchers (e.g., phase-6-finalize `pre-push-quality-gate`) to detect HEAD advancement. Omitting it on a head-dependent `done` is refused with `missing_head_at_completion` and nothing is written. On `--outcome=done` a supplied revision is resolved against the local object store (`git rev-parse --verify {sha}^{commit}`) before anything is persisted, and the record carries the resolved full-hex commit ID — never the supplied spelling, so `HEAD`, a branch name, or `HEAD~1` cannot move under the record. A revision resolving to no commit is refused with `unknown_head_at_completion` and nothing is written, so a fabricated anchor can never enter a `done` record. The resolution binds `done` alone: on `skipped` outside the build-evidence set, and on `failed` and `loop_back`, the supplied value is persisted as given, unresolved and unvalidated, because those records are not verdicts scoped against a tree. A `skipped` on a build-gated step is a completion claim for the build-verdict tie, but it carries no anchor obligation: the tie reads the worktree hash directly.
 - `--loop-back-target` (REQUIRED when `--outcome=loop_back`, FORBIDDEN otherwise): Loop-back target phase. Must be one of `5-execute` (full phase rollback for fix-task-required dispositions) or `6-finalize` (inline replay for inline-fixable dispositions). See "Loop-back target classification" below.
+- `--loop-back-cause` (optional; `fix` or `await`; default `fix`; FORBIDDEN on any other outcome): What the loop-back round is FOR, which is what selects the budget the dispatcher spends it from. `fix` is an ordinary fix-and-recheck round; `await` is a round that only waits on an external quota (a refused-awaitable bot return, or a rate-window loop-back). Persisted beside `loop_back_target`; an unknown value is refused with `invalid_loop_back_cause` and nothing is written.
 - `--fact` (optional, repeatable): Record one structured `KEY=VALUE` per-step fact. See "Structured step facts" below.
 - `--no-completion-log` (optional): Suppress the fused `[STEP] … Completed step: {step} (outcome={outcome})` work-log line this call would otherwise emit for a `6-finalize` step (see "Fused completion emission" below). Pass it ONLY on a call that RE-STAMPS an already-emitted step outcome — the phase-6-finalize item-5f `head_at_completion` re-stamp — so the completion line is emitted exactly once per step. A first terminal recording never passes it.
-- `--build-verdict-override` (optional): The operator's explicit reason for completing a build-gated step over a refused build verdict (see "Build-verdict tie" below). It admits the write and is recorded on the entry as `build_verdict_override = {reason, refused, worktree_sha, build_status}` — recorded only when it actually waived a refusal, because over a green verdict there is nothing to override. A blank reason is refused with `invalid_build_verdict_override`.
+- `--build-verdict-override` (optional): The operator's explicit reason for completing a build-gated step over a refused build verdict (see "Build-verdict tie" below). It admits the write and is recorded on the entry as `build_verdict_override = {reason, refused, worktree_sha, build_status, operator_answer, override_label}` — recorded only when it actually waived a refusal, because over a green verdict there is nothing to override. A blank reason is refused with `invalid_build_verdict_override`, and a reason with no `--operator-answer` / `--override-label` provenance is refused with `build_verdict_override_provenance_required`.
+- `--operator-answer` / `--override-label` (both required beside `--build-verdict-override` when the override APPLIES — a build-gated step, or an underivable build-evidence set; ignored when the call carries no override or the step is outside the gate): the option the operator SELECTED and the option label they were shown, compared after the merge-authorization grant's own whitespace/case normalization. The answer must also BE one of the options the build gate offers — `BUILD_OVERRIDE_LABELS` in `scripts/_cmd_mark_step.py`, whose one label is `Override the build verdict (record reason)` — so an identical free-text pair cannot pass for a selection. A mismatch is refused with `operator_answer_not_the_override_option`; an answer outside the population is refused with the same code and echoes `accepted_options`; supplying only one is refused with `operator_answer_incomplete`. This is the same provenance mechanism `merge-authorization grant --kind barrier-ask-override` uses, closed label population included, not a second one. The override arguments:
+  ```bash
+  python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
+    --plan-id {plan_id} --phase 6-finalize --step {step_id} --outcome done \
+    --head-at-completion {sha} \
+    --build-verdict-override "{reason}" \
+    --operator-answer "Override the build verdict (record reason)" \
+    --override-label "Override the build verdict (record reason)"
+  ```
 - `--force` (optional): Admit an outcome change the unforced transition table refuses. A retry or re-fire needs no flag. It is still needed for two things: a transition outside that table, and the legacy bare-string migration. The table is `_TRANSITIONS_LEGAL_WITHOUT_FORCE` in `scripts/_cmd_mark_step.py` — the single source, described under "Semantics" below and not enumerated a second time here.
 
 **Structured step facts**:
@@ -449,25 +462,38 @@ Phases without a centrally composed step list are recorded WITHOUT a membership 
 
 **Build-verdict tie (build-gated phase-6 steps)**:
 
-A `done` resolution of a phase-6 step in the build-evidence set is a claim that the tree passed its build gate, so it is tied to the change-ledger's recorded verdict. The set is REUSED from `manage-execution-manifest`'s `_BUILD_EVIDENCE_PHASE_6_STEPS` (`pre-push-quality-gate` is its one member today) — never restated here, so the two cannot drift. For such a step the command reads the ledger's `kind=build` rows through `_ledger_core.read_entries` and requires the LAST row stamped against the plan worktree's current currency hash (`worktree_sha.compute_worktree_sha`) to carry `status: success`. The row is selected by the TREE it observed, never by the plan that ran the build: one shared ledger, and a build row is evidence about a tree — the same predicate the push freshness gate applies.
+A `done` or `skipped` resolution of a phase-6 step in the build-evidence set is a completion claim — the tree passed its build gate — so it is tied to the change-ledger's recorded verdict. The set is REUSED from `manage-execution-manifest`'s `_BUILD_EVIDENCE_PHASE_6_STEPS` (`pre-push-quality-gate` is its one member today) — never restated here, so the two cannot drift. `skipped` is held to the SAME tie and refuses with the same codes; the refusal payload's `requested_outcome` distinguishes the two. The reason is the push freshness gate: `head_gate_refusal` (`workflow-integration-git/scripts/_push_gate.py` § `head_gate_refusal`) passes on an absent or matching `head_at_completion` and never reads a build verdict, so a `skipped` record over a red build would clear the gate exactly as a `done` would.
+
+For such a step the command reads the ledger's `kind=build` rows through the STRICT reader `_ledger_core.read_entries_strict` — not the tolerant `read_entries`, whose prefix read would silently retire a later red row — and requires the LAST row stamped against the plan worktree's current currency hash (`worktree_sha.compute_worktree_sha`) to carry `status: success`. The strict reader refuses a line that is not a JSON object, and a read it cannot complete, so a torn final append or a corrupt byte is a REFUSAL (`build_ledger_unreadable`) rather than a silently shortened ledger. The row is selected by the TREE it observed, never by the plan that ran the build: one shared ledger, and a build row is evidence about a tree — the same predicate the push freshness gate applies.
 
 Every unknown is a refusal with its own code, and each writes nothing:
 
 | Code | Meaning |
 |------|---------|
+| `build_ledger_unreadable` | the ledger could not be read whole — an `OSError` mid-read, a byte that is not valid UTF-8, or a line that is not a JSON object (a torn final append included) |
 | `build_verdict_absent` | the ledger holds no `kind=build` row at all |
 | `build_worktree_sha_unresolvable` | the current tree hash could not be computed, so no row can be matched |
-| `build_verdict_other_head` | the ledger holds build rows, but none for this tree |
+| `build_verdict_other_head` | the ledger holds build rows, but none for this tree; the payload carries the newest row's `recorded_worktree_sha`, `build_status` and `log_file` |
+| `build_verdict_newest_row_unhashed` | no row matches this tree AND the newest `kind=build` row carries no tree hash, so which tree it observed is unknown and no prior row stands in for it |
 | `build_verdict_unreadable` | the row for this tree carries no readable `status` |
 | `build_verdict_not_success` | the row for this tree carries a status other than `success` (red, timed out, killed or undetermined) |
+| `build_verdict_restamp_not_success` | a re-stamp's newest row carries a readable status other than `success` |
+| `build_verdict_restamp_unreadable` | a re-stamp's newest row carries no readable status |
 | `build_gate_set_unreadable` | the build-evidence set itself could not be derived, so no step can be shown to be outside the gate — refused rather than skipped, because here the absence would disable a check rather than withhold an extra one |
 | `invalid_build_verdict_override` | `--build-verdict-override` was passed with a blank reason |
+| `build_verdict_override_provenance_required` | `--build-verdict-override` was passed with no `--operator-answer` / `--override-label` provenance |
+| `operator_answer_incomplete` | only one of `--operator-answer` / `--override-label` was supplied |
+| `operator_answer_not_the_override_option` | the recorded answer is not the option label the operator was shown |
 
-`--build-verdict-override "reason"` is the operator's explicit way past a refusal: the write proceeds and the entry carries `build_verdict_override = {reason, refused, worktree_sha, build_status}`, so a waived refusal travels visibly on the record that claims completion. It is never the default, and it is recorded only when it actually waived a refusal — it waives both a build-row refusal and `build_gate_set_unreadable`.
+`--build-verdict-override "reason"` is the operator's explicit way past a refusal: the write proceeds and the entry carries `build_verdict_override = {reason, refused, worktree_sha, build_status, operator_answer, override_label}`, so a waived refusal travels visibly on the record that claims completion. It is never the default, and it is recorded only when it actually waived a refusal — it waives both a build-row refusal and `build_gate_set_unreadable`. **The reason alone is not enough**: it is admitted only beside the same operator-answer provenance `merge-authorization grant` requires (see [merge-authorization grant](#merge-authorization-grant)) — `--operator-answer` naming the option the operator SELECTED and `--override-label` naming the option they were shown, compared after the same whitespace/case normalization (`_cmd_merge_authorization._normalize_option`, imported rather than re-implemented). The answer must also BE one of the options the gate offers (`BUILD_OVERRIDE_LABELS`), so an identical free-text pair is refused exactly as a mismatch is. Free text is never a selection, so a leaf that retries with free text after a refusal is refused with `build_verdict_override_provenance_required`.
 
-**One narrow exemption — the item-5f re-anchor.** When the step already holds a `done` record AND the ledger has no build row at all for the current tree (`build_verdict_other_head`), the write is admitted: the dispatcher committed the step's own auto-fixes, so the anchor moved to a commit no build can have observed. The exemption is scoped to exactly that fact, never to "the record already says `done`": a re-fired step that DID run a build leaves a row for the new tree, and the ordinary last-row check judges it — a red or unreadable row refuses the re-fire exactly as it refuses a first completion. A waiver the record already carries is preserved across an admitted anchor move, so the operator's reason is never silently dropped.
+**One narrow exemption — the item-5f re-anchor.** When the step already holds a `done` record AND the ledger has no build row at all for the current tree (`build_verdict_other_head`), the write is admitted ONLY when the ledger's NEWEST `kind=build` row carries `status: success`: the dispatcher committed the step's own auto-fixes, so the anchor moved to a commit no build can have observed, and the last observation the repository holds is green. A red or status-less newest row refuses the re-stamp with `build_verdict_restamp_not_success` / `build_verdict_restamp_unreadable`, and a newest row with no tree hash is unknown (`build_verdict_newest_row_unhashed`) — an older green row never stands in for it. The exemption is scoped to exactly that fact, never to "the record already says `done`": a re-fired step that DID run a build leaves a row for the new tree, and the ordinary last-row check judges it — a red or unreadable row refuses the re-fire exactly as it refuses a first completion. A waiver the record already carries is preserved across an admitted anchor move, so the operator's reason is never silently dropped.
 
-The two re-anchoring facts are therefore distinguishable without guessing: a tree with no build row cannot have been built, while a tree with a row was.
+The two re-anchoring facts are therefore distinguishable without guessing: a tree with no build row cannot have been built, and the newest row says whether the last build that DID run was green.
+
+The exemption's admission condition is exactly those two facts, and the record carries no third one: a re-fire that moves the anchor over an EDITED tree with no build of it is indistinguishable from the item-5f re-anchor, so it is admitted on the same terms (stored `done`, no row for the new tree, newest row green). Distinguishing the two flows would need a signal the record does not carry; the green newest row is the boundary this check can defend.
+
+A re-stamp refused this way writes nothing and leaves the recorded anchor unchanged, so the step re-fires on the next resume: re-run the gate and record its row rather than retrying the re-stamp.
 
 Because the check runs before the idempotency comparison, an unchanged re-call on a step whose stored outcome is not `done` is refused rather than reported as an unchanged re-stamp; the record on disk is untouched either way.
 
@@ -908,12 +934,12 @@ message: Step 'automatic-review' in phase '6-finalize' halted with an operator e
 
 ### loop-back
 
-Budget finalize loop-back rounds **per requesting source**. Every source that can request a loop-back — a finalize step, or the dispatcher-owned unified triage — spends rounds from its own count, so one source exhausting its rounds cannot starve another of rounds it never used. The store lives in `status.metadata.loop_back_budgets`, keyed by source, beside the `phase_steps` and `merge_authorizations` maps.
+Budget finalize loop-back rounds **per requesting source and cause**. Every source that can request a loop-back — a finalize step, or the dispatcher-owned unified triage — spends rounds from its own count, so one source exhausting its rounds cannot starve another of rounds it never used. Within one source the CAUSE selects the count: a `fix` round spends the fix-and-recheck budget, an `await` round spends the separate wait budget at the `{source}#await` key. The store lives in `status.metadata.loop_back_budgets`, keyed by budget key, beside the `phase_steps` and `merge_authorizations` maps.
 
 **Storage shape**:
 
 ```json
-status.metadata.loop_back_budgets[{source}] = {
+status.metadata.loop_back_budgets[{budget_key}] = {
   "spent": <int>,
   "granted": <int>,
   "grants": [
@@ -928,7 +954,9 @@ status.metadata.loop_back_budgets[{source}] = {
 }
 ```
 
-`spent` is how many rounds the source has been admitted for. `granted` is how many rounds beyond the configured ceiling the source has been given. A source with no entry has spent nothing and been granted nothing, and the entry is created by the first admission or the first grant. `grants` holds one record per `loop-back grant` call, oldest first, and is absent until a round has been granted; `granted` is the sum of the `rounds` those records carry.
+`{budget_key}` is `{source}` for a fix-and-recheck round and `{source}#await` for a round that only waits on an external quota, so one source holds two independent counts.
+
+`spent` is how many rounds the budget key has been admitted for. `granted` is how many rounds beyond the configured ceiling it has been given. A budget key with no entry has spent nothing and been granted nothing, and the entry is created by the first admission or the first grant. `grants` holds one record per `loop-back grant` call, oldest first, and is absent until a round has been granted; `granted` is the sum of the `rounds` those records carry.
 
 **The retired scalar is never read.** A `status.json` that still carries `metadata.loop_back_iteration` is treated as carrying no budget: the scalar is attributed to no source, and every source starts at zero.
 
@@ -940,24 +968,27 @@ The admission gate. Admits the source's next round when `spent + 1 <= ceiling + 
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back admit \
   --plan-id {plan_id} \
   --source {source} \
-  --ceiling {ceiling}
+  --ceiling {ceiling} \
+  [--cause {fix|await}]
 ```
 
 **Parameters**:
 - `--plan-id` (required): Plan identifier
-- `--source` (required): The requesting source whose budget is spent — the finalize `step_ref` that recorded the `loop_back` outcome, or the fixed name the dispatcher passes for its own unified triage. Any non-empty token is accepted and none is checked against the step roster, so a mistyped source gets a budget of its own.
-- `--ceiling` (required, non-negative integer): The configured number of rounds each requesting source may spend (`plan.phase-6-finalize.max_iterations`)
+- `--source` (required): The requesting source whose budget is spent — the finalize `step_ref` that recorded the `loop_back` outcome, or the fixed name the dispatcher passes for its own unified triage. Any non-empty token is accepted and none is checked against the step roster, so a mistyped source gets a budget of its own. The reserved `#` delimiter is refused (`invalid_source`), because it introduces the wait-budget key.
+- `--ceiling` (required, non-negative integer): The configured number of rounds the source may spend for this cause — `plan.phase-6-finalize.max_iterations` for a `fix` round, `plan.phase-6-finalize.max_wait_iterations` for an `await` round
+- `--cause` (optional; `fix` or `await`; default `fix`): What the round is FOR, and therefore which budget key it spends. `fix` spends the source's own count at `loop_back_budgets[{source}]`; `await` — a round that only waits on an external quota — spends the source's separate WAIT count at `loop_back_budgets[{source}#await]`. An omitted cause reads as `fix`, so every caller that predates the cause keeps its budget, and a value outside the two is refused with `invalid_cause` and nothing written.
 
 **Return fields**:
 
 | Field | Meaning |
 |-------|---------|
 | `admitted` | `true` when the round was admitted and the increment persisted; `false` when it was refused and nothing was written |
-| `source` | The source the verdict applies to, echoed |
-| `iteration` | The round the call decided on — `spent + 1`. On an admission it is the round now spent; on a refusal it is the round that was requested and not given |
+| `source` | The BUDGET KEY the verdict applies to, echoed — the source itself for a `fix` round, `{source}#await` for a wait round |
+| `cause` | The cause the round was admitted against, echoed |
+| `iteration` | The round the call decided on — `spent + 1` for that budget key. On an admission it is the round now spent; on a refusal it is the round that was requested and not given |
 | `effective_ceiling` | `ceiling + granted` — the bound `iteration` was compared against |
 | `ceiling` | The configured ceiling, echoed |
-| `granted` | The rounds beyond the configured ceiling this source holds |
+| `granted` | The rounds beyond the configured ceiling this source holds for this cause |
 
 Both verdicts exit `0` with `status: success` — branch on `admitted`, never on the exit code.
 
@@ -991,20 +1022,24 @@ A store the verb cannot interpret — `loop_back_budgets` that is not a map, a s
 
 Add rounds to one named source's budget and record who granted them and why. **This verb is one of the two sanctioned ways past a ceiling refusal** — it buys the source another round; [`loop-back close`](#loop-back-close) is the other, and ends the loop instead. A refused `admit` is answered by one of the two, never by editing `loop_back_budgets` through `metadata --set`: a metadata write leaves no record of who extended the budget or why, and a grant leaves both.
 
+⛔ **Name the same `--cause` the refused `admit` named.** A grant extends one of the source's two budgets; extending the other leaves the refusal standing and spends the grant on rounds nobody was waiting for.
+
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back grant \
   --plan-id {plan_id} \
   --source {source} \
   --reason {reason} \
   [--rounds {rounds}] \
+  [--cause {fix|await}] \
   [--granted-by {granted_by}]
 ```
 
 **Parameters**:
 - `--plan-id` (required): Plan identifier
-- `--source` (required): The source whose budget is extended — the `source` a refused `admit` returned. A grant to one source never admits another.
+- `--source` (required): The ORIGINAL requesting source whose budget is extended — the token passed to `admit` (the `step_ref`, or the triage's fixed name), NOT the `source` field that call returned. `admit` returns the budget key (`{source}#await` for a wait round); re-passing that key with `--cause await` would append the suffix twice and extend a budget nobody was refused on. A grant to one budget never admits another.
 - `--reason` (required): Why the rounds are granted. Persisted on the grant record. A blank reason is refused with `blank_reason` and nothing is written.
-- `--rounds` (optional, integer of at least one; default `1`): How many rounds to add to the source's `granted` total. A value below one is refused with `invalid_rounds` and nothing is written.
+- `--rounds` (optional, integer of at least one; default `1`): How many rounds to add to the source's `granted` total for this cause. A value below one is refused with `invalid_rounds` and nothing is written.
+- `--cause` (optional; `fix` or `await`; default `fix`): Which of the source's two budgets the grant extends — `fix` for `loop_back_budgets[{source}]`, `await` for `loop_back_budgets[{source}#await]`. A value outside the two is refused with `invalid_cause` and nothing is written.
 - `--granted-by` (optional; default `operator`): Who granted the rounds. Persisted on the grant record.
 
 Each call adds `--rounds` to the source's `granted` total and appends one record to its `grants` list:
@@ -1885,12 +1920,12 @@ Phase set, transition rules, and phase-to-skill routing are defined in [standard
 | `update-field` | `--plan-id --field --value [--store {orchestrator}]` | Set one field of a `kind=orchestrator` epic ledger (orchestrator store only): the header fields `phase` and `workstreams` (JSON-array `--value`), or `resume_anchor`. The plans store has no generic field setter — plan status mutations go through `set-phase`, `update-phase`, `metadata` and `transition`. |
 | `title-token set` | `--plan-id --state {lock-waiting\|lock-owned\|build-busy} [--owner {build-hook\|merge-lock\|cli}]` | Write the `{owner, state, set_at}` record into `status.title_token`, replacing any existing record (last writer wins). `--owner` defaults to `cli`. No rendering — `manage-terminal-title` owns title composition + glyph/icon vocabulary. `build-busy` is the orchestration-busy state (🔨 icon-slot override). Returns `changed` — `false` when the set re-asserted the `(owner, state)` pair already stored, in which case the `[MANAGE-STATUS] Title token: …` work-log line is suppressed (see § "Title-token log emission is change-gated"). |
 | `title-token clear` | `--plan-id [--owner {build-hook\|merge-lock\|cli}]` | Remove the `status.title_token` record when `--owner` matches the recorded owner or the record is stale (>3600 s). A foreign-owned live record is left intact and reported as `cleared: false, reason: foreign_owner`. Idempotent — a no-op when already absent. |
-| `mark-step-done` | `--plan-id --phase --step --outcome [--display-detail] [--head-at-completion] [--loop-back-target] [--fact KEY=VALUE]... [--build-verdict-override REASON] [--force]` | Record phase step outcome (+ optional display detail / HEAD SHA / loop-back target / repeatable structured `facts` / recorded build-verdict override) in `metadata.phase_steps` |
+| `mark-step-done` | `--plan-id --phase --step --outcome [--display-detail] [--head-at-completion] [--loop-back-target] [--loop-back-cause {fix\|await}] [--fact KEY=VALUE]... [--build-verdict-override REASON --operator-answer ANSWER --override-label LABEL] [--force]` | Record phase step outcome (+ optional display detail / HEAD SHA / loop-back target and cause / repeatable structured `facts` / recorded build-verdict override with its operator-answer provenance) in `metadata.phase_steps` |
 | `assert-step-recorded` | `--plan-id --phase --step [--require-terminal]` | Read-only verdict: reports `recorded: true` iff a terminal `metadata.phase_steps[phase][step]` outcome exists. The phase-6-finalize post-dispatch guard. With `--require-terminal`, a near-miss orphan record under a different key returns `error: step_record_mismatched_key` (carrying `orphan_key`); a truly-absent record returns `error: step_record_missing`. Zero writes. |
 | `merge-authorization grant` | `--plan-id --kind --head --gap-class --granted-over --reason [--operator-answer --override-label]` | Persist a HEAD-bound merge authorization as `metadata.merge_authorizations[{kind}] = {head, gap_class, granted_over, reason, granted_at}` (plus `operator_answer` / `override_label` when supplied). A re-grant at a new HEAD overwrites the record — that overwrite IS the sanctioned re-seek, so there is no revoke verb. `--kind` and `--gap-class` accept any non-empty token; the population and each row's `authorizes:` class are declared by the Merge-Authorization Roster in `phase-6-finalize/standards/branch-cleanup.md`, not by the parser. **`--kind barrier-ask-override` requires the two operator flags**: the grant exists only for the option the operator selected (`error: operator_answer_required` when absent, `error: operator_answer_not_the_override_option` when the answer is not the label), so free text can never be minted into an authorization. |
 | `merge-authorization check` | `--plan-id --head --gap-class` | Return every authorization record with a HEAD verdict (`valid` when `record.head` equals `--head`, `lapsed` otherwise) AND an admissibility verdict (`valid` AND `record.gap_class` equals `--gap-class`), plus `authorized_kinds`, `lapsed_kinds`, `admissible_kinds`, `inadmissible_kinds`, `any_authorized` and `any_admissible`. Deliberately takes **no** `--kind` — a per-kind filter would let one valid authorization mask a lapsed sibling. `--gap-class` is required so no caller can route on HEAD-validity alone: several kinds are granted at earlier sites at the same HEAD over a different gap. Fail-closed: a malformed or superseded record is `lapsed`, a record with no `gap_class` matches no class, and an empty store returns both aggregates false with empty lists (`absent` is never collapsed into `valid`). |
-| `loop-back admit` | `--plan-id --source --ceiling` | Admit or refuse the next loop-back round against the source's own budget in `metadata.loop_back_budgets[{source}]`. Admits when `spent + 1 <= ceiling + granted` and persists the increment in the same call; a refusal returns `admitted: false` and writes nothing. |
-| `loop-back grant` | `--plan-id --source --reason [--rounds] [--granted-by]` | Add rounds (default one) to one source's `granted` total and append the grant record of who granted them and why. A blank reason or fewer than one round is refused and writes nothing. The grant admits no round itself. |
+| `loop-back admit` | `--plan-id --source --ceiling [--cause {fix\|await}]` | Admit or refuse the next loop-back round against one of the source's two budgets in `metadata.loop_back_budgets[{budget_key}]` — the source itself for a `fix` round, `{source}#await` for a wait round. Admits when `spent + 1 <= ceiling + granted` for that key and persists the increment in the same call; a refusal returns `admitted: false` and writes nothing. An unknown `--cause` is `invalid_cause`, nothing written. |
+| `loop-back grant` | `--plan-id --source --reason [--rounds] [--cause {fix\|await}] [--granted-by]` | Add rounds (default one) to one source's `granted` total for one cause and append the grant record of who granted them and why. A blank reason, fewer than one round, or an unknown cause is refused and writes nothing. The grant admits no round itself. |
 | `loop-back close` | `--plan-id --step --head --rationale [--accept HASH_ID]... [--waive-refire STEP]...` | Close a `6-finalize` step on named residual findings, recorded `done` at `--head` as an operator override (`may_close=operator_override`). Resolves the named findings and the step's own state findings `accepted`, and stamps a re-fire waiver on each `--waive-refire` step. Every input is validated before the first write; touches no budget. |
 | `get-context` | `--plan-id` | Get combined status context |
 | `get-worktree-path` | `--plan-id` | Resolve persisted worktree path (returns empty string when `use_worktree==false`) |
@@ -2140,20 +2175,20 @@ Read-only. With a step it returns `recorded`, `unreadable`, the `record`, and `e
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back admit \
-  --plan-id PLAN_ID --source SOURCE --ceiling CEILING
+  --plan-id PLAN_ID --source SOURCE --ceiling CEILING [--cause {fix|await}]
 ```
 
-Admits the source's next loop-back round when `spent + 1 <= CEILING + granted`, persisting the increment to `metadata.loop_back_budgets[SOURCE]` in the same call. Returns `admitted`, `source`, `iteration`, `effective_ceiling`, `ceiling` and `granted`; a refusal carries the same fields with `admitted: false` and writes nothing. See § [loop-back](#loop-back) under Operations for the record shape.
+Admits the source's next loop-back round for the named cause when `spent + 1 <= CEILING + granted`, persisting the increment to `metadata.loop_back_budgets[BUDGET_KEY]` in the same call — `SOURCE` for a `fix` round (the default), `SOURCE#await` for a wait round. `CEILING` is the caller's cause-specific ceiling (`max_iterations` for `fix`, `max_wait_iterations` for `await`). Returns `admitted`, `source` (the budget key), `cause`, `iteration`, `effective_ceiling`, `ceiling` and `granted`; a refusal carries the same fields with `admitted: false` and writes nothing. See § [loop-back](#loop-back) under Operations for the record shape.
 
 ### loop-back — grant
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back grant \
   --plan-id PLAN_ID --source SOURCE --reason TEXT \
-  [--rounds ROUNDS] [--granted-by GRANTED_BY]
+  [--rounds ROUNDS] [--cause {fix|await}] [--granted-by GRANTED_BY]
 ```
 
-Adds `ROUNDS` (default `1`) to `metadata.loop_back_budgets[SOURCE].granted` and appends one `{rounds, reason, granted_by, granted_at, spent_at_grant}` record to that source's `grants` list. After the grant is persisted it writes one `decision.log` line naming the source, the rounds, the reason and `granted_by`; a line that cannot be written leaves the grant in place. Returns `source`, `rounds`, `granted`, `spent`, `reason`, `granted_by`, `granted_at`, `grant_count` and `decision_logged`, plus `decision_log_error` when the line was not written. A blank `--reason` (`blank_reason`) or a `--rounds` below one (`invalid_rounds`) is refused and writes nothing. One of the two sanctioned ways past a refused `loop-back admit`; `loop-back close` is the other.
+Adds `ROUNDS` (default `1`) to `metadata.loop_back_budgets[BUDGET_KEY].granted` and appends one `{rounds, reason, granted_by, granted_at, spent_at_grant}` record to that budget's `grants` list. `--cause` selects the budget exactly as it does on `admit`, and a grant must name the cause the refused admit named. After the grant is persisted it writes one `decision.log` line naming the budget key, the rounds, the reason and `granted_by`; a line that cannot be written leaves the grant in place. Returns `source`, `cause`, `rounds`, `granted`, `spent`, `reason`, `granted_by`, `granted_at`, `grant_count` and `decision_logged`, plus `decision_log_error` when the line was not written. A blank `--reason` (`blank_reason`), a `--rounds` below one (`invalid_rounds`), or an unknown `--cause` (`invalid_cause`) is refused and writes nothing. One of the two sanctioned ways past a refused `loop-back admit`; `loop-back close` is the other.
 
 ### loop-back — close
 
@@ -2265,19 +2300,29 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status self-t
 | `missing_loop_back_target` | 0 | `mark-step-done`: `--outcome=loop_back` supplied without `--loop-back-target`. The flag is REQUIRED on every loop_back outcome (no backwards-compat fallback). |
 | `invalid_loop_back_target` | 0 | `mark-step-done`: `--loop-back-target` value not in `5-execute`/`6-finalize`. (Argparse `choices` normally catches this at parse time; this error fires only when the validation is bypassed at the API layer.) |
 | `unexpected_loop_back_target` | 0 | `mark-step-done`: `--loop-back-target` supplied alongside an outcome other than `loop_back`. The flag is FORBIDDEN on `done`/`skipped`/`failed` outcomes. |
+| `invalid_loop_back_cause` | 0 | `mark-step-done`: `--loop-back-cause` value is not `fix`/`await`. Nothing written. (Argparse `choices` normally catches this at parse time; this error fires when the validation is bypassed at the API layer.) |
+| `unexpected_loop_back_cause` | 0 | `mark-step-done`: `--loop-back-cause` supplied alongside an outcome other than `loop_back`. The flag is FORBIDDEN on `done`/`skipped`/`failed` outcomes. |
+| `invalid_cause` | 0 | `loop-back admit` / `loop-back grant`: `--cause` is not `fix`/`await`. Nothing written. |
+| `invalid_source` | 0 | `loop-back admit` / `loop-back grant`: `--source` already contains the reserved `#` budget-key delimiter, so it could alias another source's wait budget. Pass the original source and use `--cause await`. Nothing written. |
 | `unknown_yield_name` | 0 | `mark-step-done`: `--step` names no member of the phase's CLOSED yield-name set (`6-finalize`: the composed manifest `phase_6.steps` roster). A yield that names nothing real is refused before anything is written; there is no `--force` override. |
 | `invalid_fact` | 0 | `mark-step-done`: a `--fact` token has no `=` separator, or an empty key. The offending token is echoed as `offending_token`; the call is rejected before any write. |
 | `display_detail_is_control_token` | 0 | `mark-step-done`: `--display-detail` is a bare control token (`done`/`skipped`/`loop_back`/`failed`, case-insensitively) instead of a progress narrative. Control intent rides `--outcome`/`--loop-back-target`; the call is rejected before any write, with no `--force` override. |
 | `missing_head_at_completion` | 0 | `mark-step-done`: `--outcome=done` on a step whose authoritative doc declares `head_dependent: true`, with no `--head-at-completion`. A `done` carrying no SHA records a verdict nobody can anchor to a tree, so the absence is refused rather than tolerated — nothing is written. Resolve the worktree HEAD immediately before the call and pass it. |
 | `unknown_head_at_completion` | 0 | `mark-step-done`: `--outcome=done` with a `--head-at-completion` revision that resolves to no commit in the local object store (`git rev-parse --verify {sha}^{commit}` fails — fabricated string, non-commit object, or leading-`-` option-injection shape). The record carries the resolved full-hex commit ID, never the supplied spelling. A fabricated anchor records a verdict nobody can locate in history, so it is refused rather than persisted — nothing is written. Resolve the worktree HEAD immediately before the call and pass the real SHA. |
-| `build_ledger_unreadable` | 0 | `mark-step-done`: a build-gated step's `done` while the change-ledger could not be read whole (a failure mid-read must not be read as the complete file). Nothing is written. |
-| `build_verdict_absent` | 0 | `mark-step-done`: a build-gated phase-6 step's `done` while the change-ledger holds no `kind=build` row at all. Nothing is written; run the step's build gate, or pass `--build-verdict-override` with the operator's reason. |
-| `build_worktree_sha_unresolvable` | 0 | `mark-step-done`: a build-gated step's `done` while the plan worktree's currency hash could not be computed, so no build row can be matched to it. Nothing is written. |
-| `build_verdict_other_head` | 0 | `mark-step-done`: a build-gated step's `done` while the ledger holds build rows but none stamped against the current tree — the recorded build never observed the code being marked done. The payload carries `worktree_sha` and `recorded_worktree_sha`. Nothing is written. |
+| `build_ledger_unreadable` | 0 | `mark-step-done`: a completion claim (`done`/`skipped`) on a build-gated step while the change-ledger could not be read whole — an `OSError` mid-read, a byte that is not valid UTF-8, or a line that is not a JSON object (a torn final append included). A failure mid-read must not be read as the complete file, and an unreadable newest row must not be skipped. Nothing is written. |
+| `build_verdict_absent` | 0 | `mark-step-done`: a build-gated phase-6 step's completion while the change-ledger holds no `kind=build` row at all. Nothing is written; run the step's build gate, or pass `--build-verdict-override` with the operator's reason and its `--operator-answer` / `--override-label` provenance. |
+| `build_worktree_sha_unresolvable` | 0 | `mark-step-done`: a build-gated step's completion while the plan worktree's currency hash could not be computed, so no build row can be matched to it. Nothing is written. |
+| `build_verdict_other_head` | 0 | `mark-step-done`: a build-gated step's completion while the ledger holds build rows but none stamped against the current tree — the recorded build never observed the code being marked done. The payload carries `worktree_sha`, `recorded_worktree_sha`, the newest row's `build_status` and its `log_file`. Nothing is written. |
+| `build_verdict_newest_row_unhashed` | 0 | `mark-step-done`: no build row matches the current tree AND the ledger's newest `kind=build` row carries no tree hash, so which tree it observed is unknown and no prior row stands in for it. Nothing is written. |
 | `build_verdict_unreadable` | 0 | `mark-step-done`: the `kind=build` row for the current tree carries no readable `status`. Nothing is written. |
 | `build_verdict_not_success` | 0 | `mark-step-done`: the `kind=build` row for the current tree carries a status other than `success` (red, timed out, killed or undetermined). The payload carries `build_status` and the row's `log_file`. Nothing is written. |
+| `build_verdict_restamp_not_success` | 0 | `mark-step-done`: a re-stamp of an already-`done` build-gated step whose newest ledger row carries a status other than `success`. The item-5f exemption is admitted only over a green newest row. Nothing is written. |
+| `build_verdict_restamp_unreadable` | 0 | `mark-step-done`: a re-stamp of an already-`done` build-gated step whose newest ledger row carries no readable `status`. Nothing is written. |
 | `build_gate_set_unreadable` | 0 | `mark-step-done`: the phase-6 build-evidence step set could not be derived, so no step can be shown to be outside the build gate. Refused rather than written with a warning, because here the absence would disable the check. Nothing is written. |
 | `invalid_build_verdict_override` | 0 | `mark-step-done`: `--build-verdict-override` supplied with a blank reason. An override records the operator's stated decision, and a blank reason records none. Nothing is written. |
+| `build_verdict_override_provenance_required` | 0 | `mark-step-done`: `--build-verdict-override` supplied with no `--operator-answer` / `--override-label` provenance. Free text is never a selection, so the override mints nothing. Nothing is written. |
+| `operator_answer_incomplete` | 0 | `mark-step-done`: only one of `--operator-answer` / `--override-label` was supplied beside `--build-verdict-override`; an answer with no option to compare it against proves nothing. Nothing is written. |
+| `operator_answer_not_the_override_option` | 0 | `mark-step-done`: the recorded `--operator-answer` is not the `--override-label` the operator was shown, after normalization. Nothing is written. |
 | `step_record_missing` | 0 | `assert-step-recorded --require-terminal`: no terminal record exists under any key for the named phase (the dispatched step returned without recording a `mark-step-done` outcome). The verdict carries reportable finding fields (`finding_type: missing-yield`, `finding_severity: error`, `finding_title`, `finding_detail`) so the absent yield is filed to the Q-Gate findings store instead of staying silent. Exit code is 0 — the post-dispatch guard branches on the TOON `error` field, not the process exit code. |
 | `step_record_mismatched_key` | 0 | `assert-step-recorded --require-terminal`: the queried step has no terminal record, but a near-miss orphan terminal record exists under a different key in the same phase (the dispatched step recorded under the wrong key — e.g. a bare skill name instead of its fully-qualified manifest `step_id`). Carries `orphan_key` and `orphan_outcome`. Exit code is 0 — the guard branches on the TOON `error` field. |
 | `invalid_budget_store` | 0 | `loop-back admit` / `loop-back grant`: `metadata.loop_back_budgets`, the source's entry, or its `spent` / `granted` / `grants` value does not have the documented shape. Nothing is written, and the store is not read as an empty budget. Exit code is 0 — the caller branches on the TOON `error` field. |

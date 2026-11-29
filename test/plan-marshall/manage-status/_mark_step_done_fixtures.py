@@ -193,6 +193,8 @@ def _args(
     loop_back_target: str | None = None,
     fact: list[str] | None = None,
     build_verdict_override: str | None = None,
+    operator_answer: str | None = None,
+    override_label: str | None = None,
 ) -> Namespace:
     """Build the mark-step-done Namespace.
 
@@ -200,6 +202,9 @@ def _args(
     ``KEY=VALUE`` tokens, or ``None`` when the caller passed no ``--fact`` at all.
     ``build_verdict_override`` mirrors ``--build-verdict-override``: the operator's
     stated reason, or ``None`` when the caller passed no such flag.
+    ``operator_answer`` / ``override_label`` mirror ``--operator-answer`` /
+    ``--override-label``: the option the operator selected and the label it was
+    shown, or ``None`` when neither was supplied.
     """
     return Namespace(
         plan_id=plan_id,
@@ -212,4 +217,6 @@ def _args(
         loop_back_target=loop_back_target,
         fact=fact,
         build_verdict_override=build_verdict_override,
+        operator_answer=operator_answer,
+        override_label=override_label,
     )

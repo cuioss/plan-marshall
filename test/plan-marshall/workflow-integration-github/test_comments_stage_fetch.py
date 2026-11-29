@@ -689,6 +689,8 @@ class TestRefusalNoticeProducerFilter:
                 'written_at': '2026-01-09T00:00:00Z',
                 'stale': False,
                 'cause': 'quota',
+                # No account-scope marker matches this phrasing, so the per-PR default.
+                'quota_scope': 'per_pr',
                 'cap': '',
                 'layer': REFUSAL_LAYER_STRUCTURAL,
                 'body': github_re_review._body_excerpt(_SOURCERY_SHAPED_REFUSAL),

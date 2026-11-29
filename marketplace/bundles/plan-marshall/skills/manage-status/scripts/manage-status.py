@@ -59,7 +59,13 @@ from _cmd_lifecycle import (
     cmd_transition,
     verify_blocks_transition,
 )
-from _cmd_loop_back import cmd_loop_back_admit, cmd_loop_back_close, cmd_loop_back_grant
+from _cmd_loop_back import (
+    FIX_CAUSE,
+    LOOP_BACK_CAUSES,
+    cmd_loop_back_admit,
+    cmd_loop_back_close,
+    cmd_loop_back_grant,
+)
 from _cmd_mark_step import VALID_LOOP_BACK_TARGETS, cmd_mark_step_done
 from _cmd_merge_authorization import (
     cmd_merge_authorization_check,
@@ -501,6 +507,22 @@ def main() -> int:
         ),
     )
     mark_step_parser.add_argument(
+        '--loop-back-cause',
+        dest='loop_back_cause',
+        default=None,
+        choices=LOOP_BACK_CAUSES,
+        help=(
+            'What the round is FOR: fix (the default when omitted) is an ordinary '
+            "fix-and-recheck round and is spent from the source's own loop-back "
+            'budget; await is a round that only waits on an external quota (a '
+            'refused-awaitable bot return, or a rate-window loop-back) and is spent '
+            "from the source's separate wait budget. Persisted beside "
+            'loop_back_target; the phase-6-finalize loop-back continuation hook reads '
+            'it to select the budget and its ceiling. Forbidden when '
+            '--outcome != loop_back.'
+        ),
+    )
+    mark_step_parser.add_argument(
         '--fact',
         action='append',
         default=None,
@@ -536,18 +558,44 @@ def main() -> int:
         default=None,
         metavar='REASON',
         help=(
-            'Explicit operator override of a refused build verdict. A done resolution on a '
-            'build-gated phase-6 step is refused unless the change-ledger build row for the '
-            'current tree carries status: success (see _cmd_mark_step.py); an unreadable '
-            'ledger, an absent, unreadable or other-tree row, an underivable build-evidence '
-            'set and a non-success status are each refused with their own error code. This '
-            'flag admits the write and records the override on the step entry as '
-            'build_verdict_override {reason, refused, worktree_sha, build_status}. It is '
-            'recorded only when it actually waived a refusal — over a green verdict there is '
-            'nothing to override and nothing is recorded. The reason is required and must be '
-            'non-empty whenever the flag is '
-            "passed: an override is the operator's stated decision, never a default path "
-            'around the check.'
+            'Explicit operator override of a refused build verdict. A completion claim (done or '
+            'skipped) on a build-gated phase-6 step is refused unless the change-ledger build row '
+            'for the current tree carries status: success (see _cmd_mark_step.py); an unreadable '
+            'ledger, an absent row, an unreadable or hashless row, an other-tree row, an '
+            'underivable build-evidence set and a non-success status are each refused with their '
+            'own error code. This flag admits the write and records the override on the step entry '
+            'as build_verdict_override {reason, refused, worktree_sha, build_status, '
+            'operator_answer, override_label}. It is recorded only when it actually waived a '
+            'refusal — over a green verdict there is nothing to override and nothing is recorded. '
+            'The reason is required and must be non-empty, AND it is admitted only beside the same '
+            'operator-answer provenance the merge-authorization grant requires: pass '
+            '--operator-answer and --override-label together, naming the option the operator '
+            'selected (the two must match after normalization). Free text is never a selection, so '
+            'a reason alone is refused.'
+        ),
+    )
+    mark_step_parser.add_argument(
+        '--operator-answer',
+        default=None,
+        metavar='ANSWER',
+        help=(
+            'The option the operator SELECTED, verbatim, for an override that needs operator '
+            'provenance (--build-verdict-override). Required beside --override-label whenever '
+            'either is supplied; the two are compared after whitespace/case normalization, and '
+            'the answer must also BE one of the options the build gate offers '
+            '(BUILD_OVERRIDE_LABELS), so an identical free-text pair mints nothing. The same '
+            'pair, and the same comparison, that merge-authorization grant persists for '
+            'barrier-ask-override.'
+        ),
+    )
+    mark_step_parser.add_argument(
+        '--override-label',
+        default=None,
+        metavar='LABEL',
+        help=(
+            'The override option label the operator was shown, for --build-verdict-override. '
+            'Required beside --operator-answer whenever either is supplied; the recorded answer '
+            'must BE this label after normalization.'
         ),
     )
     mark_step_parser.set_defaults(func=cmd_mark_step_done)
@@ -850,23 +898,27 @@ def main() -> int:
     loop_back_parser = subparsers.add_parser(
         'loop-back',
         help=(
-            'Budget finalize loop-back rounds per requesting source in '
+            'Budget finalize loop-back rounds per requesting source and cause in '
             'status.metadata.loop_back_budgets, or close a step on named findings'
         ),
         description=(
-            'Budget finalize loop-back rounds PER REQUESTING SOURCE, so one source '
-            'cannot spend the rounds another never used. The store is '
-            'loop_back_budgets[source] = {spent, granted}; a source with no entry '
-            "has spent and been granted nothing. 'admit' is the admission gate: it "
+            'Budget finalize loop-back rounds PER REQUESTING SOURCE AND CAUSE, so one '
+            'source cannot spend the rounds another never used, and waiting on an '
+            'external quota cannot spend the rounds a source holds for fixing. The '
+            'store is loop_back_budgets[budget_key] = {spent, granted}, where '
+            'budget_key is the source for a fix round and {source}#await for a wait '
+            'round; a budget key with no entry has spent and been granted nothing. '
+            "'admit' is the admission gate: it "
             'admits the next round when spent + 1 <= ceiling + granted, persists '
-            'the increment in the same call, and returns admitted, source, '
+            'the increment in the same call, and returns admitted, source, cause, '
             'iteration and effective_ceiling. A refusal returns admitted: false '
             'with the same fields and writes nothing. The retired scalar '
             'loop_back_iteration is never read: a status still carrying it is '
             "attributed to no source, and every source starts at zero. 'grant' is "
-            'the one way past a refusal: it adds rounds to a named source and '
+            'the one way past a refusal: it adds rounds to a named source budget '
+            'and '
             'appends a grant record (rounds, reason, granted_by, granted_at, '
-            'spent_at_grant) to that source; a blank reason or fewer than one '
+            'spent_at_grant) to that budget; a blank reason or fewer than one '
             "round is refused and writes nothing. 'close' is the other way forward: "
             'it ends the loop instead of extending it, recording a finalize step '
             'done on named residual findings as an operator override '
@@ -892,7 +944,8 @@ def main() -> int:
             'that recorded the loop_back outcome, or the fixed name the dispatcher '
             'passes for its own unified triage. Any non-empty token is accepted and '
             'none is checked against the step roster, so a mistyped source gets a '
-            'budget of its own.'
+            "budget of its own; the reserved '#' delimiter is refused, because it "
+            'introduces the wait-budget key.'
         ),
     )
     loop_back_admit_parser.add_argument(
@@ -901,8 +954,24 @@ def main() -> int:
         type=int,
         help=(
             'The configured number of loop-back rounds each requesting source may '
-            'spend (plan.phase-6-finalize.max_iterations). The effective ceiling '
-            'is this value plus the rounds already granted to the source.'
+            'spend for this cause: plan.phase-6-finalize.max_iterations for a fix '
+            'round, plan.phase-6-finalize.max_wait_iterations for a wait round. The '
+            'effective ceiling is this value plus the rounds already granted to the '
+            'source.'
+        ),
+    )
+    loop_back_admit_parser.add_argument(
+        '--cause',
+        default=FIX_CAUSE,
+        choices=LOOP_BACK_CAUSES,
+        help=(
+            'What the round is FOR, which selects the budget it is spent from: fix '
+            "(default) is an ordinary fix-and-recheck round and spends the source's "
+            'own count; await is a round that only waits on an external quota (a '
+            'refused-awaitable return, or a rate-window loop-back) and spends the '
+            "source's separate wait count, stored at '{source}#await'. An omitted "
+            'cause reads as fix, so every caller that predates causes keeps its '
+            'budget.'
         ),
     )
     loop_back_admit_parser.set_defaults(func=cmd_loop_back_admit)
@@ -917,8 +986,10 @@ def main() -> int:
         '--source',
         required=True,
         help=(
-            'The source whose budget is extended — the source a refused admit '
-            'named. A grant to one source never admits another.'
+            'The source whose budget is extended — the ORIGINAL source a refused '
+            'admit was called with (the step_ref or triage name), not the budget '
+            "key its `source` field returned; that key already carries the '#await' "
+            'suffix for a wait round. A grant to one source never admits another.'
         ),
     )
     loop_back_grant_parser.add_argument(
@@ -940,6 +1011,17 @@ def main() -> int:
         dest='granted_by',
         default='operator',
         help='Who granted the rounds. Persisted on the grant record; defaults to operator.',
+    )
+    loop_back_grant_parser.add_argument(
+        '--cause',
+        default=FIX_CAUSE,
+        choices=LOOP_BACK_CAUSES,
+        help=(
+            "Which of the source's two budgets the grant extends: fix (default) is "
+            "the fix-and-recheck count, await is the wait count at '{source}#await'. "
+            'A grant must name the same cause the refused admit named, or it extends '
+            'a budget that was not the one refused.'
+        ),
     )
     loop_back_grant_parser.set_defaults(func=cmd_loop_back_grant)
 

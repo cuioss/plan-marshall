@@ -288,9 +288,11 @@ def test_a_wait_given_only_a_job_id_logs_under_the_job_rows_plan(home, ledger, c
 def test_a_corrupt_ledger_never_loses_the_daemon_result(home, ledger, monkeypatch) -> None:
     """An unreadable ledger costs the tree fields, never the result.
 
-    `read_entries` raises on bytes that are not UTF-8; `_job_row` treats that like
-    any other unreadable record so the finished job's outcome still reaches the
-    caller.
+    A decode failure SURFACED by the reader is the case pinned here: `read_entries`
+    now swallows a non-UTF-8 byte (it answers what it decoded), so this is the
+    belt-and-braces branch — if a reader ever surfaces one, `_job_row` treats it
+    like any other unreadable record and the finished job's outcome still reaches
+    the caller.
     """
 
     def _corrupt():
@@ -307,17 +309,18 @@ def test_a_corrupt_ledger_never_loses_the_daemon_result(home, ledger, monkeypatc
 
 
 def test_a_corrupt_ledger_on_the_reattach_path_answers_not_found(home, ledger, monkeypatch) -> None:
-    """Re-attach reads the ledger FIRST, so that read must be as forgiving.
+    """Re-attach reads the ledger FIRST, and it reads it STRICT.
 
     `_latest_job_id_for_plan` runs before `_job_row` when the caller gave no
-    `--job-id`; a non-UTF-8 ledger raises there, and an uncaught exception would
-    answer `internal_error` instead of the documented NOT_FOUND.
+    `--job-id`. It picks ONE row — the latest job id — so a partial read there is the
+    wrong answer, not a degraded one: the strict reader's `LedgerReadError` must
+    answer the documented NOT_FOUND instead of `internal_error`.
     """
 
     def _corrupt():
         raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
 
-    monkeypatch.setattr(client, 'read_entries', _corrupt)
+    monkeypatch.setattr(client, 'read_entries_strict', _corrupt)
 
     result = client.run_wait(_variant(_WAIT_ARGS, job_id=None, plan_id='p1', bound=1))
 
