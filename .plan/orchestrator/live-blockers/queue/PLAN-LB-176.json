@@ -2,10 +2,10 @@
   "id": "PLAN-LB-176",
   "slug": "mark-step-done-build-verdict",
   "workstream": "WS-01",
-  "status": "running",
+  "status": "shipped",
   "lane": "runbook",
-  "plan_marshall_plan_id": "",
-  "pr": "",
-  "landing": "",
+  "plan_marshall_plan_id": "rb-lb-176-mark-step-done-build-verdict",
+  "pr": "2054",
+  "landing": "landings/PLAN-LB-176.md",
   "seq": 176
 }

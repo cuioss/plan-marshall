@@ -4,12 +4,9 @@
 
 ## START HERE
 
-**Resume anchor**: Running, operator-launched, all four slots in use: PLAN-LB-175, PLAN-LB-176, PLAN-LB-177 and PLAN-LB-179. Held on the runbook lane: PLAN-LB-178 (phase-4 qgate type drift, takes the next free slot), PLAN-LB-180 (orphaned findings on close-and-reopen, after the quota plan lands) and PLAN-LB-181 (review wait verbs Bash timeout, shares automatic-review/SKILL.md with the quota plan). Next action: wait for a landing, analyze it, then emit 178. Inbox drained through lessons-routing-106.
+**Resume anchor**: PLAN-LB-175, 176 and 177 landed and shipped (landings reconciled). PLAN-LB-179 is the only plan running. Emitted for launch, not started: PLAN-LB-178 (phase-4 qgate type drift) and PLAN-LB-181 (review wait verbs Bash timeout, shares automatic-review/SKILL.md with 179); PLAN-LB-180 (orphaned findings on close-and-reopen) is held behind 179. OPEN, awaiting the operator: the layer-3 blocker of the PLAN-LB-176 landing (the build-verdict tie's re-stamp exemption admits done over a red build) and the PLAN-LB-177 majors; a fix plan is staged only on the operator's word. Owed: /apply-changes. Inbox drained.
 **Phase**: orchestrating
 **Running**:
-- PLAN-LB-175 (WS-01)
-- PLAN-LB-176 (WS-01)
-- PLAN-LB-177 (WS-01)
 - PLAN-LB-179 (WS-05)
 **Queue** (staged, in order):
 1. PLAN-LB-178 (WS-01)
@@ -189,15 +186,15 @@
 - PLAN-LB-172 (WS-04) — plan=rb-lb-172-consolidated-leftover-fixes — PR 2036 — landing=landings/PLAN-LB-172.md — status: shipped
 - PLAN-LB-173 (WS-04) — status: superseded
 - PLAN-LB-174 (WS-04) — plan=rb-lb-174-lb172-landing-defects — PR 2042 — landing=landings/PLAN-LB-174.md — status: shipped
+- PLAN-LB-175 (WS-01) — plan=rb-lb-175-finalize-inline-fix-commit-sanction — PR 2051 — landing=landings/PLAN-LB-175.md — status: shipped
+- PLAN-LB-176 (WS-01) — plan=rb-lb-176-mark-step-done-build-verdict — PR 2054 — landing=landings/PLAN-LB-176.md — status: shipped
+- PLAN-LB-177 (WS-01) — plan=rb-lb-177-ci-verify-truthful-green — PR 2053 — landing=landings/PLAN-LB-177.md — status: shipped
 
 ## Ordered Queue
 
 | # | Plan | Workstream | Status | Surface (expected) | Lane |
 |---|------|------------|--------|--------------------|------|
-| 1 | PLAN-LB-175 | WS-01 | running | marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/triage.md; marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/verification-feedback.md; marketplace/bundles/plan-marshall/skills/workflow-integration-git/scripts/git-workflow.py; test/plan-marshall/workflow-integration-git/test_source_commit_gate_commit_path.py | runbook |
-| 2 | PLAN-LB-176 | WS-01 | running | marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_mark_step.py; marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_verify.py; test/plan-marshall/manage-status/test_mark_step_done.py | runbook |
-| 3 | PLAN-LB-177 | WS-01 | running | marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_complete_precondition.py; marketplace/bundles/plan-marshall/skills/phase-6-finalize/scripts/ci_verify.py; test/plan-marshall/phase-6-finalize/ | runbook |
-| 4 | PLAN-LB-178 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/phase-4-plan/SKILL.md; test/plan-marshall/manage-findings/ | runbook |
-| 5 | PLAN-LB-179 | WS-05 | running | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md; marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_loop_back.py; marketplace/bundles/plan-marshall/skills/workflow-integration-github/scripts/github_re_review.py | runbook |
-| 6 | PLAN-LB-180 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md | runbook |
-| 7 | PLAN-LB-181 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md; marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/branch-cleanup-rereview.md | runbook |
+| 1 | PLAN-LB-178 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/phase-4-plan/SKILL.md; test/plan-marshall/manage-findings/ | runbook |
+| 2 | PLAN-LB-179 | WS-05 | running | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md; marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_loop_back.py; marketplace/bundles/plan-marshall/skills/workflow-integration-github/scripts/github_re_review.py | runbook |
+| 3 | PLAN-LB-180 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md | runbook |
+| 4 | PLAN-LB-181 | WS-05 | staged | marketplace/bundles/plan-marshall/skills/automatic-review/SKILL.md; marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/branch-cleanup-rereview.md | runbook |
