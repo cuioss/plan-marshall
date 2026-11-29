@@ -255,12 +255,13 @@ The deterministic archive step a landing's reconciliation ends with, and the cat
 
 Every form moves ONE UNIT per plan: `queue/{id}.json` into `queue/archive/` and the matching `plans/{spec}` into `plans/archive/`. **A pair is never split** — the invariant `queue_spec_bidirectional` and `corpus enumerate` both report a half-move as an orphan, and `restart-check` turns that into `not_ready`. When the move leaves a workstream with no live row and at least one archived row, its charter `workstreams/WS-NN-*.md` moves into `workstreams/archive/` in the same call; a workstream that never had a row keeps its charter.
 
-A row at `staged`, `launched`, `running` or `parked` is never touched, and neither is its spec. An unknown or unreadable status is not terminal either: such a row stays live and is named in `report.stayed_live`. Nothing is deleted — every moved file keeps its name and its content.
+A row at `staged`, `launched`, `running` or `parked` is never touched, and neither is its spec — on EVERY form, the per-plan one included. An unknown or unreadable status is not terminal either: on a sweep such a row is named in `report.stayed_live`, and on the per-plan form it is refused with `live_row`. Nothing is deleted — every moved file keeps its name and its content.
 
 A plan the verb must NOT strand is refused **by name** while the others of a sweep still move:
 
 | `reason` | The row is refused because |
 |----------|---------------------------|
+| `live_row` | its status is not terminal (`staged`, `launched`, `running`, `parked`, or outside the vocabulary): live work is never archived, and the per-plan form runs the same guard the sweep does |
 | `shipped_unstamped` | it is `shipped`/`landed` and carries no `pr` or no `landing`, so its landing was never reconciled |
 | `landing_message_pending` | a landing or `stream-end` lifecycle message from that plan is still queued in the epic inbox — the drain stamps the row, and a mutation of an archived row is refused |
 | `half_archived` | its spec is absent, or its spec is already archived while the row is live: the pair is never split |
@@ -269,7 +270,7 @@ A plan the verb must NOT strand is refused **by name** while the others of a swe
 
 The verb is idempotent: a second run over an already-archived plan reports `already_archived` and moves nothing. It creates `queue/archive/`, `plans/archive/` and `workstreams/archive/` on first use — they are NOT scaffolded, exactly as `inbox/archive/` is not — and it prefers `git mv` with a filesystem fallback, so a tracked move reaches the index as one rename.
 
-The report carries `mode`, `dry_run`, `moved[]`, `skipped[]`, `stayed_live[]`, `already_archived[]`, a per-directory `directories[]` summary, and `population` (`live_rows_total`, `plans_moved`, `files_moved`, `plans_skipped`, `stayed_live`, `archived_rows_total`, `archived_specs_total`), so every count rides the population it was computed over. A `--dry-run` reports `would_move` rows with the same source/destination pairs the apply then uses.
+The report carries `mode`, `dry_run`, `moved[]`, `skipped[]`, `stayed_live[]`, `already_archived[]`, a per-directory `directories[]` summary, and `population`. The `directories[]` rows carry `moved`, `skipped`, `stayed_live` and that directory's OWN `population` (their sum), so a row reconciles without reading another row; the top-level `population` carries `live_rows_total`, `plans_moved`, `files_moved`, `plans_skipped`, `stayed_live`, `plans_reported` (a PLAN count: plans moved plus plans refused plus plans that stayed live — `files_moved` is the file count, and one plan's pair is two files), and the archive totals read BEFORE and AFTER the moves (`archived_rows_before`, `archived_specs_before`, `archived_rows_after`, `archived_specs_after`) — each of which is `unknown` rather than `0` when that archive directory could not be listed. A `--dry-run` reports `would_move` rows with the same source/destination pairs the apply then uses.
 
 ### preflight
 

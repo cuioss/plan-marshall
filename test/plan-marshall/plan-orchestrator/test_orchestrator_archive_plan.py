@@ -599,6 +599,23 @@ class TestReaders:
 
 
 class TestArchivedCount:
+    def test_the_report_reconciles_per_directory_and_in_its_population(self, plan_context):
+        _seed(plan_context, 'epic', [_plan('PLAN-01'), _plan('PLAN-02', status='staged')])
+
+        result = _archive('epic', plan_id='PLAN-01')
+
+        for row in result['directories']:
+            assert row['moved'] + row['skipped'] + row['stayed_live'] == row['population'], row
+        population = result['population']
+        # A PLAN count, not a file count: one plan's pair is two `moved[]` entries,
+        # so a file-based sum would report 2 plans for one archived plan.
+        assert population['plans_reported'] == (
+            population['plans_moved'] + population['plans_skipped'] + population['stayed_live']
+        )
+        assert population['archived_rows_before'] == 0
+        assert population['archived_rows_after'] == 1
+        assert population['archived_specs_after'] == 1
+
     def test_the_summary_and_the_view_carry_the_archived_population(self, plan_context):
         _seed(plan_context, 'epic', [_plan('PLAN-01'), _plan('PLAN-02', status='staged')])
         _archive('epic', plan_id='PLAN-01')

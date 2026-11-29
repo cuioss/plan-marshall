@@ -2508,6 +2508,17 @@ def _archived_spec_paths(root: Path) -> list[Path]:
     return sorted(path for path in plans_dir.glob(SPEC_GLOB) if path.is_file())
 
 
+def _archived_row_total(root: Path) -> int | None:
+    """Count the archived queue rows, or ``None`` when ``queue/archive/`` cannot be listed.
+
+    The row-side twin of :func:`_archived_spec_count`, so the two halves of the
+    archive population answer *the same kind of zero*: absent is a measured
+    ``0``, unlistable is ``None``.
+    """
+    read = read_archived_rows(root)
+    return None if read.state == QUEUE_UNLISTABLE else len(read.rows)
+
+
 def _archived_spec_count(root: Path) -> int | None:
     """Count the archived spec files, or ``None`` when the directory cannot be listed.
 
@@ -2784,7 +2795,7 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
                 'destination': str(spec_dest),
             }
         )
-    elif archived_row.exists() and archived_spec is None:
+    elif archived_row.exists() and live_spec is not None and archived_spec is None:
         # Half state: the spec is live but its row is archived.
         row_dest = root / 'queue' / archived_row.name
         if row_dest.exists():
@@ -2841,10 +2852,11 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
             }
         )
     else:
+        found = 'archived spec only' if archived_spec is not None else 'neither row nor spec'
         return [], {
             'plan': plan_id,
             'reason': ARCHIVE_SKIP_HALF_ARCHIVED,
-            'detail': 'no live row, no archived row and no archived spec: nothing to restore',
+            'detail': f'nothing to restore: found {found}',
         }
     restored_row = live_row if live_row.exists() else (root / 'queue' / archived_row.name)
     try:
@@ -2895,7 +2907,9 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
     stays live and is named.
 
     A plan the verb must not strand is refused BY NAME while the others of a
-    sweep still move: a ``shipped``/``landed`` row missing ``pr`` or ``landing``
+    sweep still move: a row whose status is not terminal (``live_row`` — the
+    per-plan form runs the same guard the sweep's pre-filter applies), a
+    ``shipped``/``landed`` row missing ``pr`` or ``landing``
     (``shipped_unstamped``), a row whose sender still has a landing or
     lifecycle message queued in the epic inbox (``landing_message_pending``),
     and a row whose spec is absent or already archived while the row is live
@@ -2957,7 +2971,7 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
     mode = 'restore' if restore else ('sweep' if sweep else 'plan')
     # The archive totals are read BEFORE any move, so `files_moved` and the
     # archived totals are populations of the same instant rather than of two.
-    archived_rows_before = read_archived_rows(root)
+    archived_rows_before = _archived_row_total(root)
     archived_specs_before = _archived_spec_count(root)
     moved: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -3000,16 +3014,16 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
             moved.extend(preview_moved)
             live_rows = [other for other in live_rows if str(other.get('id', '')) != str(row.get('id', ''))]
     touched_plans = {entry['plan'] for entry in moved if entry.get('plan')}
-    archived_rows_after = read_archived_rows(root)
     population = {
         'live_rows_total': len(ledger.document.get('plans', [])),
         'plans_moved': len(touched_plans),
         'files_moved': len(moved),
         'plans_skipped': len(skipped),
         'stayed_live': len(stayed_live),
-        'archived_rows_before': len(archived_rows_before.rows),
+        'plans_reported': len(touched_plans) + len(skipped) + len(stayed_live),
+        'archived_rows_before': archived_rows_before,
         'archived_specs_before': archived_specs_before,
-        'archived_rows_after': len(archived_rows_after.rows),
+        'archived_rows_after': _archived_row_total(root),
         'archived_specs_after': _archived_spec_count(root),
     }
     directories = _archive_directory_report(moved, skipped, stayed_live)
@@ -3032,16 +3046,17 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
 def _archive_directory_report(
     moved: list[dict[str, Any]], skipped: list[dict[str, Any]], stayed_live: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """One report row per directory, each reconciling to the same plan population.
+    """One report row per directory, each reconciling to its OWN population.
 
-    Every row counts the SAME entries the top-level lists carry, filtered by the
-    directory it names, so no two rows can disagree about one move. A refusal is
-    a plan-level fact and is therefore counted in EVERY directory row the plan's
-    pair would have touched — the row and the spec both stayed — rather than in
-    one directory by a reason that has nothing to do with directories. A charter
-    whose move was refused carries ``outcome: archive_conflict`` in ``moved[]``
-    (the verb records the attempt where the pair landed) AND in ``skipped[]``, so
-    ``moved`` here counts only a charter that actually moved.
+    Every row counts the entries that directory actually holds — a moved file of
+    that kind, the plans whose pair was refused (they stayed), the plans that
+    were never candidates — so ``moved + skipped + stayed_live`` is that
+    directory's population and nothing else. A refusal is a PLAN-level fact, so
+    it is counted in each of the row and spec rows; the charter row has no
+    per-plan refusals, and its ``skipped`` counts the charter moves an existing
+    destination refused. A refused charter is recorded in ``moved[]`` with
+    ``outcome: archive_conflict`` — the verb records the attempt where the pair
+    landed — and is counted here under ``skipped``, never as moved.
     """
     directories = (
         (f'{PLANS_SUBDIR}/{PLANS_ARCHIVE_SUBDIR}', 'spec'),
@@ -3050,23 +3065,26 @@ def _archive_directory_report(
     )
     rows: list[dict[str, Any]] = []
     for directory, kind in directories:
+        moved_here = sum(
+            1 for entry in moved if entry['kind'] == kind and entry.get('outcome') != ARCHIVE_SKIP_ARCHIVE_CONFLICT
+        )
+        if kind == 'charter':
+            skipped_here = sum(
+                1
+                for entry in moved
+                if entry['kind'] == 'charter' and entry.get('outcome') == ARCHIVE_SKIP_ARCHIVE_CONFLICT
+            )
+            stayed_here = 0
+        else:
+            skipped_here = len(skipped)
+            stayed_here = len(stayed_live)
         rows.append(
             {
                 'directory': directory,
-                'moved': sum(
-                    1
-                    for entry in moved
-                    if entry['kind'] == kind and entry.get('outcome') != ARCHIVE_SKIP_ARCHIVE_CONFLICT
-                ),
-                'skipped': len(skipped)
-                if kind != 'charter'
-                else sum(
-                    1
-                    for entry in moved
-                    if entry['kind'] == 'charter' and entry.get('outcome') == ARCHIVE_SKIP_ARCHIVE_CONFLICT
-                ),
-                'stayed_live': len(stayed_live),
-                'population': len(moved) + len(skipped) + len(stayed_live),
+                'moved': moved_here,
+                'skipped': skipped_here,
+                'stayed_live': stayed_here,
+                'population': moved_here + skipped_here + stayed_here,
             }
         )
     return rows

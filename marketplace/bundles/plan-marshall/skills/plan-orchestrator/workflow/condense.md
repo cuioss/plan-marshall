@@ -111,11 +111,20 @@ result links — it never had a PR or a landing record — so it is not a precon
    Step 3's writes entirely, and continue at Phase B. The marker is what makes the verb idempotent —
    without it, a rerun appends the digest-form `epic.md` to `history.md`, which is the one thing the
    snapshot exists to prevent.
+   **The reset is an explicit operator act, and it is deliberately not automatic.** An epic that keeps
+   growing after a condense needs a second pass: the operator removes the marker line from
+   `{epic_dir}/epic.md` first, and the next run snapshots the current file as a NEW generation appended
+   below the previous one. The verb cannot decide that itself, because nothing in the tree distinguishes
+   "narrative that accrued after the snapshot" from "the digest this verb wrote" — and guessing wrong
+   re-pollutes the record it exists to keep clean. Report `snapshot: none` with the reset named when the
+   marker is present, so the operator is never left guessing why nothing moved.
 2. **Replace line 1 with a one-line header, and only line 1.** `{epic_dir}/epic.md`'s first line is the epic
    title; `{epic_dir}/history.md` carries a line that says what the file is (the verbatim record of the epic's
    narrative, kept append-only, cited by `history.md:START-END`) while occupying the SAME line
-   position. No cited line moves, so a digest's `history.md:{start}-{end}` cited before the snapshot
-   still names the same text.
+   position. On the MOVE path that is `history.md`'s line 1; on the APPEND path the appended generation
+   carries its own title line where the snapshot begins, and the previous generation's header stays
+   where it is — the new generation is never inserted above it. No cited line moves, so a digest's
+   `history.md:{start}-{end}` cited before the snapshot still names the same text.
 3. **Classify and digest.** Dispatch the Phase A envelope (see [Dispatch](#dispatch)) or, for a small
    `epic.md`, classify inline. For each of the four narrative sections it returns a digest plus, per
    entry, the line range in `history.md` the digest stands in for; the `## Decisions` draft is
@@ -184,11 +193,13 @@ A sweep over a long backlog moves many paths at once; review the resulting land 
 
 A second `condense` immediately after the first is a no-op, and the mechanism is the snapshot marker:
 `epic.md` carries `<!-- condensed: history.md -->`, so Phase A sees it, reports `snapshot: none` and
-writes nothing — in particular it never appends the digest-form `epic.md` to `history.md`. Phase B's
+writes nothing — in particular it never appends the digest-form `epic.md` to `history.md`. A LATER
+condense (after the epic has grown again) is licensed by removing that marker line, which is the
+operator's act; the new run appends the current `epic.md` below the previous generation. Phase B's
 sweep finds no terminal row, and Phase C's compact writes nothing (`view_written: false`). The verb
-never deletes narrative: every line of the old `epic.md` is in `history.md` except its FIRST line,
-which the snapshot replaces in place with the one-line header, and every digest cites the range it
-stands in for.
+never deletes narrative: every line of the old `epic.md` is in `history.md` — on the MOVE path except
+its FIRST line, which the snapshot replaces in place with the one-line header; on the APPEND path that
+line is carried as the generation's own title — and every digest cites the range it stands in for.
 
 ## Output
 
