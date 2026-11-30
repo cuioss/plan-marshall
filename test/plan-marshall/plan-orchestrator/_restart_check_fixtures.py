@@ -234,9 +234,14 @@ def _git_stub(head: str = CLEAN_SHA, porcelain: str = '', unreadable: str | None
     ``unreadable`` names the operation that must report as UNOBSERVABLE
     (``(None, reason)``), which is how the worktree signal's indeterminate arm is
     reached without depending on the host repository's state.
+
+    ``directory`` is the checkout the live seam targets (``git -C``); the stub
+    accepts it so a signal that reads a DIFFERENT checkout than the process's cwd
+    is still doubled by the same seam, and answers the same fixture values
+    whichever checkout is named.
     """
 
-    def _read(operation: str) -> tuple:
+    def _read(operation: str, *, directory=None) -> tuple:
         if unreadable is not None and operation == unreadable:
             return None, f'git {operation} exited 128'
         if operation == 'head-sha':
