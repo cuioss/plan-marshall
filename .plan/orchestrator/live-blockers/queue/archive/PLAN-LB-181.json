@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-181",
+  "slug": "review-wait-verbs-explicit-bash-timeout",
+  "workstream": "WS-05",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-181-review-wait-verbs-explicit-bash-timeout",
+  "pr": "2069",
+  "landing": "landings/PLAN-LB-181.md",
+  "seq": 181
+}
