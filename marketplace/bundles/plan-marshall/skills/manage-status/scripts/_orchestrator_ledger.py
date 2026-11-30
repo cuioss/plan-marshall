@@ -774,5 +774,13 @@ def mutate_row(root: Path, plan_id: str, apply: Callable[[dict[str, Any]], Any])
         outcome['result'] = apply(state)
         return _ordered_row(state)
 
-    rmw_json(path, _mutate)
+    # The QUEUE guard, not only the row file's own lock. ``archive-plan`` holds the
+    # queue guard while it moves {queue/{id}.json, plans/{id}-*.md} out of the live
+    # tree, and it does not take the per-row lock; a transition/set-row holding only
+    # the row lock could therefore write the row file the archive is moving and
+    # resurrect a live copy beside the archived one. Both writers now exclude each
+    # other on the same guard, and the row is re-read inside it so the mutation is
+    # applied to the state the mover left.
+    with held_guard(root / QUEUE_GUARD_FILE):
+        rmw_json(path, _mutate)
     return outcome

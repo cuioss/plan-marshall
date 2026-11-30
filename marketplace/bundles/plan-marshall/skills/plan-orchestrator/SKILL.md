@@ -265,8 +265,14 @@ A plan the verb must NOT strand is refused **by name** while the others of a swe
 | `shipped_unstamped` | it is `shipped`/`landed` and carries no `pr` or no `landing`, so its landing was never reconciled |
 | `landing_message_pending` | a landing or `stream-end` lifecycle message from that plan is still queued in the epic inbox — the drain stamps the row, and a mutation of an archived row is refused |
 | `half_archived` | its spec is absent, or its spec is already archived while the row is live: the pair is never split |
+| `ambiguous_spec` | more than one staged spec matches the plan id, so the pair cannot be moved unambiguously |
+| `archive_unlistable` | the archive directory could not be listed, so the pair cannot be proven absent from it |
 | `archive_conflict` | a file of the same name already sits at the destination; nothing is ever overwritten |
+| `move_failed` | a filesystem move raised; the pair is never left half-moved, and a failed rollback is named rather than reported as a clean return |
+| `row_unreadable` | the row file could not be re-read under the queue guard, so its status and workstream membership were never observed |
 | `inbox_unreadable` | the inbox could not be listed, so "nothing pending" is not a fact the verb observed |
+
+`--restore` reports its own outcome rows beyond those: `restored` / `repaired` for a moved pair, `already_live` for a pair that is already back in the live queue, and the same `ambiguous_spec` / `half_archived` / `archive_conflict` / `move_failed` refusals — including `move_failed` for a restore that raised between its two moves, whose detail names the half state to inspect.
 
 The verb is idempotent: a second run over an already-archived plan reports `already_archived` and moves nothing. It creates `queue/archive/`, `plans/archive/` and `workstreams/archive/` on first use — they are NOT scaffolded, exactly as `inbox/archive/` is not — and it prefers `git mv` with a filesystem fallback, so a tracked move reaches the index as one rename.
 

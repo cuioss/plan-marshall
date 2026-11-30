@@ -827,3 +827,146 @@ class TestCondenseLeafSplit:
             )
             assert 'status: success | error' in text, f'{name} states no status return field'
             assert 'display_detail:' in text, f'{name} states no display_detail return field'
+
+
+# =============================================================================
+# archive-plan and ledger correctness minors
+# =============================================================================
+
+
+class TestArchivePlanCorrectnessMinors:
+    def test_a_dry_run_sweep_previews_the_charter_move_the_apply_makes(self, plan_context):
+        """The preview computes the charter against the live set the APPLY would leave."""
+        slug = 'archive-plan-minors-dry-charter'
+        _seed(plan_context, slug, [_plan('PLAN-01'), _plan('PLAN-02')])
+
+        preview = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, sweep=True))
+        preview_charters = [row for row in preview['moved'] if row['kind'] == 'charter']
+        assert preview_charters, 'the dry run under-reported the charter move the apply makes'
+        assert [row['outcome'] for row in preview_charters] == ['would_move']
+
+        applied = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, sweep=True, apply=True))
+        applied_charters = [row for row in applied['moved'] if row['kind'] == 'charter']
+        assert [row['outcome'] for row in applied_charters] == ['moved']
+        assert [row['destination'] for row in preview_charters] == [row['destination'] for row in applied_charters]
+
+    def test_a_failed_spec_rollback_is_reported_rather_than_called_returned(self, plan_context, monkeypatch):
+        """A rollback that itself fails is a half state, not a clean return."""
+        slug = 'archive-plan-minors-rollback'
+        _seed(plan_context, slug, [_plan('PLAN-01')])
+        calls = {'count': 0}
+
+        def _move(source, destination):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                Path(destination).parent.mkdir(parents=True, exist_ok=True)
+                Path(source).rename(destination)  # the spec move succeeds
+                return False
+            raise OSError('row move denied')
+
+        monkeypatch.setattr(_orch, '_move_ledger_file', _move)
+
+        result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, plan_id='PLAN-01'))
+
+        assert [row['reason'] for row in result['skipped']] == ['move_failed']
+        detail = result['skipped'][0]['detail']
+        assert 'rollback ALSO failed' in detail, detail
+        assert 'the spec was returned' not in detail
+
+    def test_a_row_move_conflict_whose_rollback_fails_is_reported(self, plan_context, monkeypatch):
+        """The conflict rollback is checked; a raise must not become an uncaught crash."""
+        slug = 'archive-plan-minors-conflict-rollback'
+        _seed(plan_context, slug, [_plan('PLAN-01')])
+        calls = {'count': 0}
+
+        def _move(source, destination):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                Path(destination).parent.mkdir(parents=True, exist_ok=True)
+                Path(source).rename(destination)  # the spec move succeeds
+                return False
+            if calls['count'] == 2:
+                return 'archive_conflict'  # the row move conflicts
+            raise OSError('rollback denied')
+
+        monkeypatch.setattr(_orch, '_move_ledger_file', _move)
+
+        result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, plan_id='PLAN-01'))
+
+        assert [row['reason'] for row in result['skipped']] == ['archive_conflict']
+        assert 'spec rollback ALSO failed' in result['skipped'][0]['detail']
+
+    def test_a_restore_that_raises_is_reported_as_a_half_state(self, plan_context, monkeypatch):
+        """A restore failure between its moves is reported, never an uncaught crash."""
+        slug = 'archive-plan-minors-restore-crash'
+        _seed(plan_context, slug, [_plan('PLAN-01')])
+
+        def _boom(root, plan_id):
+            raise OSError('restore denied')
+
+        monkeypatch.setattr(_orch, '_restore_one_plan', _boom)
+
+        result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, restore=True, plan_id='PLAN-01'))
+
+        assert [row['reason'] for row in result['skipped']] == ['move_failed']
+        assert 'half-restored' in result['skipped'][0]['detail']
+
+    def test_mutate_row_takes_the_queue_guard_archive_plan_holds(self, plan_context, monkeypatch):
+        """A transition/set-row excludes the archive on the SAME queue guard."""
+        slug = 'archive-plan-minors-queue-guard'
+        epic = _seed(plan_context, slug, [_plan('PLAN-01')])
+        ledger = load_script_module(
+            'plan-marshall', 'manage-status', '_orchestrator_ledger.py', 'archive_plan_minors_ledger'
+        )
+        seen: list[Path] = []
+        real_guard = ledger.held_guard
+
+        def _spy(path):
+            seen.append(Path(path))
+            return real_guard(path)
+
+        monkeypatch.setattr(ledger, 'held_guard', _spy)
+
+        outcome = ledger.mutate_row(epic, 'PLAN-01', lambda row: {**row, 'pr': '#2'})
+
+        assert 'result' in outcome, outcome
+        assert seen == [epic / ledger.QUEUE_GUARD_FILE], 'mutate_row did not take the archive-plan queue guard'
+
+    def test_a_repeat_call_does_not_move_the_charter_over_an_unreadable_row(self, plan_context):
+        """The already-archived retry applies the same unreadable-row guard."""
+        slug = 'archive-plan-minors-retry-guard'
+        epic = _seed(plan_context, slug, [])
+        archived = epic / 'queue' / 'archive'
+        archived.mkdir(parents=True, exist_ok=True)
+        (archived / 'PLAN-01.json').write_text(json.dumps(_plan('PLAN-01')), encoding='utf-8')
+        archived_plans = epic / 'plans' / 'archive'
+        archived_plans.mkdir(parents=True, exist_ok=True)
+        (archived_plans / 'PLAN-01-plan-01.md').write_text('# PLAN-01\n', encoding='utf-8')
+        (epic / 'queue' / 'PLAN-02.json').write_text('{not json', encoding='utf-8')
+
+        result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, plan_id='PLAN-01'))
+
+        assert result['status'] == 'success', result
+        assert [row['reason'] for row in result['already_archived']] == ['already_archived']
+        assert (epic / 'workstreams' / 'WS-01-charter.md').exists(), 'the charter moved over a row nobody could read'
+        assert not (epic / 'workstreams' / 'archive' / 'WS-01-charter.md').exists()
+
+    def test_the_refusal_lists_name_every_archive_refusal(self):
+        """The skill and the four verb workflows name the whole refusal population."""
+        expected = (
+            'ambiguous_spec',
+            'archive_unlistable',
+            'move_failed',
+            'row_unreadable',
+            'already_live',
+        )
+        skill = (_STANDARDS_DIR.parent / 'SKILL.md').read_text(encoding='utf-8')
+        for code in expected:
+            assert code in skill, f'the plan-orchestrator skill does not name {code}'
+        for name in ('cleanup.md', 'handle-open.md', 'decompose.md', 'analyze.md'):
+            text = (_WORKFLOW_DIR / name).read_text(encoding='utf-8')
+            for code in ('ambiguous_spec', 'archive_unlistable', 'move_failed', 'row_unreadable'):
+                assert code in text, f'{name} does not name the {code} refusal'
+        condense = (_WORKFLOW_DIR / 'condense.md').read_text(encoding='utf-8')
+        for code in ('ambiguous_spec', 'archive_unlistable', 'move_failed', 'row_unreadable'):
+            assert code in condense, f'condense.md does not name the {code} refusal'

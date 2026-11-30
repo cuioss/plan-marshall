@@ -2872,19 +2872,39 @@ def _archive_one_plan(
             # the rollback itself landed: a rollback that failed is a state the
             # operator must repair, not a silent partial move.
             restored, _ = _resolve_spec(_spec_paths(root), plan_id)
-            if restored is None:
+            if restored is not None:
+                rollback_note = 'the spec was already back in place'
+            else:
                 try:
                     _move_ledger_file(spec_dest, spec)
-                except OSError:
-                    pass
+                except OSError as rollback_exc:
+                    rollback_note = (
+                        f'the spec rollback ALSO failed ({rollback_exc.__class__.__name__}: '
+                        f'{rollback_exc}); {spec_dest.name} remains archived and must be moved back by hand'
+                    )
+                else:
+                    rollback_note = 'the spec was returned'
             return [], {
                 'plan': plan_id,
                 'reason': ARCHIVE_SKIP_MOVE_FAILED,
-                'detail': f'the row move raised {exc.__class__.__name__}: {exc}; the spec was returned',
+                'detail': f'the row move raised {exc.__class__.__name__}: {exc}; {rollback_note}',
             }
         if conflict:
-            # Put the spec back so the pair is never half-moved.
-            _move_ledger_file(spec_dest, spec)
+            # Put the spec back so the pair is never half-moved. The rollback is
+            # itself checked: a raise here must be reported as the half state it
+            # leaves, never propagated as an uncaught crash.
+            try:
+                _move_ledger_file(spec_dest, spec)
+            except OSError as rollback_exc:
+                return [], {
+                    'plan': plan_id,
+                    'reason': conflict,
+                    'detail': (
+                        f'{row_dest.name} already exists, and the spec rollback ALSO failed '
+                        f'({rollback_exc.__class__.__name__}: {rollback_exc}); {spec_dest.name} remains '
+                        'archived and must be moved back by hand'
+                    ),
+                }
             return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{row_dest} already exists'}
     moved.append(
         {'kind': 'row', 'plan': plan_id, 'outcome': outcome, 'source': str(row_source), 'destination': str(row_dest)}
@@ -3169,9 +3189,24 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
     skipped: list[dict[str, Any]] = []
     stayed_live: list[dict[str, Any]] = []
     already: list[dict[str, Any]] = []
+    preview_workstreams: set[str] = set()
     if restore:
         with held_guard(root / QUEUE_GUARD_FILE):
-            moved, skip = _restore_one_plan(root, str(plan_id))
+            try:
+                moved, skip = _restore_one_plan(root, str(plan_id))
+            except OSError as exc:
+                # A restore moves two files (and possibly a charter); a failure
+                # between them must be REPORTED as the half state it may leave,
+                # never propagated as an uncaught crash with no report.
+                moved = []
+                skip = {
+                    'plan': plan_id,
+                    'reason': ARCHIVE_SKIP_MOVE_FAILED,
+                    'detail': (
+                        f'the restore raised {exc.__class__.__name__}: {exc}; the pair may be half-restored — '
+                        'inspect plans/, plans/archive/ and queue/archive/ and re-run --restore to repair'
+                    ),
+                }
         if skip is not None and skip['reason'] == 'already_live':
             # An idempotent restore is a success, not a refusal: it is reported
             # in `already_archived[]` (the pair is already in the live state) and
@@ -3233,13 +3268,26 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
                     pending_senders,
                     inbox_reason,
                     dry_run=dry_run,
-                    charter_allowed=charter_allowed,
+                    charter_allowed=charter_allowed and not dry_run,
                 )
             if skip is not None:
                 skipped.append(skip)
                 continue
             moved.extend(preview_moved)
+            workstream = str(fresh.get('workstream', ''))
+            if workstream:
+                preview_workstreams.add(workstream)
             live_rows = [other for other in live_rows if str(other.get('id', '')) != plan_key]
+        # A preview computes the charter move AFTER every candidate, against the
+        # live set the apply would leave. Computing it per plan inside the loop read
+        # the SAME workstream's other sweep candidates as still live, so a dry run
+        # under-reported a charter move the apply makes on the workstream's last
+        # archived plan.
+        if dry_run:
+            for workstream in sorted(preview_workstreams):
+                charter = _charter_after_move(root, workstream, live_rows)
+                if charter is not None and charter.get('outcome') == 'moved':
+                    moved.append({**charter, 'outcome': 'would_move'})
     touched_plans = {entry['plan'] for entry in moved if entry.get('plan')}
     completed_plans = {
         entry['plan']
@@ -3318,6 +3366,13 @@ def _retry_charter(
     workstream = str(row.get('workstream', '')) if isinstance(row, dict) else ''
     if not workstream:
         return
+    if direction != 'restore':
+        # The SAME unreadable-row guard the per-call path applies: a row nobody
+        # could read may belong to this workstream, so membership cannot be
+        # proven and the charter is not moved. A repeat call after the row is
+        # repaired re-runs this retry and finishes the job.
+        if read_rows(root).unreadable_rows:
+            return
     if direction == 'restore':
         archived_charter = _archived_charter_path(root, workstream)
         if archived_charter is None:

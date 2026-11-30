@@ -118,7 +118,7 @@ result links — it never had a PR or a landing record — so it is not a precon
    without it, a rerun appends the digest-form `epic.md` to `history.md`, which is the one thing the
    snapshot exists to prevent.
    **A partially completed snapshot is recoverable, and the completion signal lives in `history.md`, not in `epic.md`'s absence.** Every snapshot is written as a GENERATION block: the first line appended is `<!-- condense-generation: {N} -->` (N = one more than the highest generation marker present) and the last is `<!-- end-condense-generation: {N} -->`. A rerun reads `history.md` and acts on what it finds:
-   - **a generation whose end marker is missing** — the append was interrupted: truncate `history.md` at that generation's start marker (the partial block is discarded, nothing before it is touched) and snapshot again as the same N;
+   - **a generation whose end marker is missing** — the append was interrupted: truncate `history.md` at that generation's start marker (the torn FINAL block is discarded, nothing before it is touched) and snapshot again as the same N. This is the ONLY truncation the verb performs and the only exception to `history.md`'s append-only rule: nothing preceded by a cited line range is removed, so every cited range keeps its position;
    - **every generation closed and `epic.md` carrying the snapshot marker** — Phase A is complete: report `snapshot: none` and continue at Phase B;
    - **every generation closed and `epic.md` present WITHOUT the snapshot marker** — item 5 was interrupted: the snapshot IS complete, so do not append again; apply item 2's header if the file's first line is still the epic title, then continue at item 3 with the digest write;
    - **every generation closed, `epic.md` absent** — the MOVE path's `git mv` landed and item 5 has not run: the snapshot is complete; apply the header to `history.md`, then continue at item 3.
@@ -136,7 +136,9 @@ result links — it never had a PR or a landing record — so it is not a precon
    position. On the MOVE path that is `history.md`'s line 1; on the APPEND path the appended generation
    carries its own title line where the snapshot begins, and the previous generation's header stays
    where it is — the new generation is never inserted above it. No cited line moves, so a digest's
-   `history.md:{start}-{end}` cited before the snapshot still names the same text. ⛔ **This step runs in the recovery path too** — an interrupted item 5 leaves `epic.md` absent and `history.md`'s first line still the epic title, so the header is applied before classification resumes.
+   `history.md:{start}-{end}` cited before the snapshot still names the same text; the one exception is
+   the recovery rule above, which discards a torn FINAL generation block and leaves every line before it,
+   cited or not, in place. ⛔ **This step runs in the recovery path too** — an interrupted item 5 leaves `epic.md` absent and `history.md`'s first line still the epic title, so the header is applied before classification resumes.
 3. **Classify and digest.** Dispatch the Phase A envelope (see [Dispatch](#dispatch)) or, for a small
    `epic.md`, classify inline. For each of the four narrative sections it returns a digest plus, per
    entry, the line range in `history.md` the digest stands in for; the `## Decisions` draft is
@@ -174,8 +176,9 @@ python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator arc
 ```
 
 Read the report. It names what it WOULD move, every plan it refuses BY NAME with its reason
-(`shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`,
-`inbox_unreadable`), and every row that stays live. Present the refusals to the operator — a
+(`shipped_unstamped`, `landing_message_pending`, `half_archived`, `ambiguous_spec`,
+`archive_unlistable`, `archive_conflict`, `move_failed`, `row_unreadable`, `inbox_unreadable`), and
+every row that stays live. Present the refusals to the operator — a
 `shipped_unstamped` row is an unreconciled landing, and a `landing_message_pending` row is a message
 still waiting for its drain — and only then apply:
 
