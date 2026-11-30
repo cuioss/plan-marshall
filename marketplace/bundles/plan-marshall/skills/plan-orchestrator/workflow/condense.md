@@ -39,9 +39,14 @@ tests, the safety constraints, or the fall-back clause.
   iterates internally over the four narrative sections (`## Queue annotations`, `## Decisions`,
   `## Open Defects`, `## Watches`), never one envelope per section. The vehicle is
   `execution-context-{level}` under the S1 read-only instruction, and the dispatch level is
-  config-resolved via `manage-config effort resolve-target --role orchestrator.analyze --plan-id none --caller plan-marshall:persona-plan-orchestrator --workflow plan-marshall:plan-orchestrator/workflow/condense.md`
+  config-resolved via `manage-config effort resolve-target --role orchestrator.analyze --plan-id none --caller plan-marshall:persona-plan-orchestrator --workflow plan-marshall:plan-orchestrator/standards/condense-leaf.md`
   (the four facts are not optional decoration: `--workflow` is what makes the resolve seam emit the
-  `[DISPATCH]` line and its paired decision-log record). Return shape:
+  `[DISPATCH]` line and its paired decision-log record). The leaf loads
+  [`../standards/condense-leaf.md`](../standards/condense-leaf.md), which carries the classification
+  method, the absolute read-only limits and the shape its rows take; that document is the leaf's ONLY
+  instruction document, because this verb document also carries `git mv`, the `epic.md` write, the
+  `archive-plan` sweep, the compaction and the `manage-status` writes, and would hand a read-only leaf
+  the verb's own write steps. Return shape:
   `sections[N]{heading,entry_count,live_count,closed_count,digest}` — one row per section, where
   `digest` is the drafted forward-facing summary and each of its entries names the `history.md` line
   range it stands in for. The orchestrator performs every resulting write itself: the leaf writes

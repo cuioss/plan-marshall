@@ -796,3 +796,34 @@ class TestHandleOpenLeafSplit:
     def test_the_verb_document_points_to_the_leaf(self):
         verb = (_WORKFLOW_DIR / 'handle-open.md').read_text(encoding='utf-8')
         assert 'standards/handle-open-leaf.md' in verb, 'the verb document never names the leaf document'
+
+
+class TestCondenseLeafSplit:
+    def test_the_leaf_document_exists_and_carries_no_write_step(self):
+        leaf = _STANDARDS_DIR / 'condense-leaf.md'
+        assert leaf.is_file(), 'the condense analysis leaf has no document of its own'
+        text = leaf.read_text(encoding='utf-8')
+        assert '```' not in text, 'the leaf document carries a fenced command block'
+        assert 'execute-script.py' not in text, 'the leaf document carries a runnable executor command'
+        for forbidden in ('`Write`', '`Edit`'):
+            assert forbidden not in text, f'the leaf document carries a file-tool write step: {forbidden}'
+        assert 'manage-status' in text, 'the leaf document does not state the ledger-write prohibition'
+
+    def test_the_dispatch_names_the_leaf_document_and_not_the_verb_document(self):
+        verb = (_WORKFLOW_DIR / 'condense.md').read_text(encoding='utf-8')
+        assert 'plan-marshall:plan-orchestrator/standards/condense-leaf.md' in verb, (
+            'the condense dispatch does not pass the leaf document as --workflow'
+        )
+        assert '--workflow plan-marshall:plan-orchestrator/workflow/condense.md' not in verb, (
+            'the condense dispatch still hands the read-only leaf the verb document'
+        )
+
+    def test_both_leaf_documents_declare_the_dispatch_target_contract(self):
+        for name in ('handle-open-leaf.md', 'condense-leaf.md'):
+            text = (_STANDARDS_DIR / name).read_text(encoding='utf-8')
+            assert text.startswith('---\n'), f'{name} carries no frontmatter'
+            assert 'implements: plan-marshall:extension-api/standards/ext-point-execution-context-workflow' in text, (
+                f'{name} does not declare the execution-context workflow ext-point'
+            )
+            assert 'status: success | error' in text, f'{name} states no status return field'
+            assert 'display_detail:' in text, f'{name} states no display_detail return field'
