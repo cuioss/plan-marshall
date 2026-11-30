@@ -20,7 +20,8 @@ the document side of the repair:
   documented fenced-command shape, fails on arrival;
 * every derived invocation is accompanied by a ``**Bash tool timeout**`` statement that
   names the SAME value the call passes as ``--timeout`` (never a second wait constant),
-  records that the margin is ADDED to it (a timeout at or below the wait is backgrounded),
+  records that the stated 60-second margin is ADDED to it (a timeout at or below the
+  wait is backgrounded),
   and names the seam-resolved ``harness bash-timeout-ceiling`` the pair must stay inside;
 * the workflow states that a result-bearing call moved to the background is a contract
   violation the leaf reports as such.
@@ -90,6 +91,34 @@ _DERIVATION_RULE = 'never a second, independent wait constant'
 
 _EXEC_MARKER = 'python3 .plan/execute-script.py '
 
+#: A fence opens on a run of at least three backticks or three tildes. Markdown has two
+#: fence families, and a reader that knows only backticks silently skips a `~~~` block.
+_FENCE_OPEN = re.compile(r'(?P<fence>`{3,}|~{3,})')
+
+#: The margin every statement must name, as the contract states it. Pinned as a literal
+#: so a statement claiming a `0-second margin` — a Bash timeout equal to the wait, which
+#: is the defect this guard exists for — cannot pass on the words "margin" and "plus".
+_MARGIN = '60-second margin'
+
+
+def _fence_marker(line: str) -> str:
+    """The fence marker this line opens, or the empty string for a non-fence line."""
+    match = _FENCE_OPEN.match(line.lstrip())
+    return match.group('fence') if match else ''
+
+
+def _closes_fence(line: str, opening: str) -> bool:
+    """True when *line* closes a block opened by *opening*.
+
+    The closing fence must use the SAME character family, be at least as long as the
+    opening fence, and carry nothing but whitespace after it — so a four-backtick block
+    is not closed by three, and a backtick block is not closed by a tilde one.
+    """
+    marker = _fence_marker(line)
+    if not marker or marker[0] != opening[0] or len(marker) < len(opening):
+        return False
+    return not line.lstrip()[len(marker) :].strip()
+
 
 def _blocks_with_following_paragraph(text: str) -> list[tuple[str, str]]:
     """Return ``(block, following_paragraph)`` for every closed fenced block.
@@ -106,13 +135,14 @@ def _blocks_with_following_paragraph(text: str) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
     index = 0
     while index < len(lines):
-        if not lines[index].lstrip().startswith('```'):
+        opening = _fence_marker(lines[index])
+        if not opening:
             index += 1
             continue
         opened_at = index + 1
         index += 1
         body: list[str] = []
-        while index < len(lines) and not lines[index].lstrip().startswith('```'):
+        while index < len(lines) and not _closes_fence(lines[index], opening):
             body.append(lines[index])
             index += 1
         if index >= len(lines):
@@ -122,7 +152,12 @@ def _blocks_with_following_paragraph(text: str) -> list[tuple[str, str]]:
         scan = index
         while scan < len(lines) and not lines[scan].strip():
             scan += 1
-        while scan < len(lines) and lines[scan].strip() and not lines[scan].lstrip().startswith(('```', '#')):
+        while (
+            scan < len(lines)
+            and lines[scan].strip()
+            and not _fence_marker(lines[scan])
+            and not lines[scan].lstrip().startswith('#')
+        ):
             paragraph.append(lines[scan].strip())
             scan += 1
         pairs.append(('\n'.join(body), ' '.join(paragraph)))
@@ -191,8 +226,8 @@ def _violations(sites: list[tuple[tuple[str, ...], str]]) -> list[str]:
         missing = [value for value in values if value not in paragraph]
         if missing:
             problems.append(f'statement omits the wait value(s) {missing}: {paragraph[:120]!r}')
-        if not ('plus' in paragraph or 'added' in paragraph) or 'margin' not in paragraph:
-            problems.append(f'statement does not add the margin to the wait: {paragraph[:120]!r}')
+        if not ('plus' in paragraph or 'added' in paragraph) or _MARGIN not in paragraph:
+            problems.append(f'statement does not add the stated {_MARGIN} to the wait: {paragraph[:120]!r}')
         if _CEILING not in paragraph:
             problems.append(f'statement does not name {_CEILING!r}: {paragraph[:120]!r}')
     return problems
@@ -272,6 +307,31 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-fo
 **Bash tool timeout**: `{review_bot_buffer_seconds}` minus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
 """
 
+_SYNTHETIC_ZERO_MARGIN = """\
+```bash
+python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-for-comments \\
+  --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
+```
+
+**Bash tool timeout**: `{review_bot_buffer_seconds}` plus the 0-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+"""
+
+_SYNTHETIC_TILDE_FENCE = """\
+~~~bash
+python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github_re_review re-review \\
+  --pr-number {pr_number} --timeout {re_review_await_timeout_seconds}
+~~~
+
+**Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+"""
+
+_SYNTHETIC_FOUR_BACKTICKS = """\
+````bash
+python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-for-comments \\
+  --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
+```
+"""
+
 
 # ---------------------------------------------------------------------------
 # The readers, against synthetic text
@@ -321,7 +381,7 @@ def test_the_detector_reports_a_statement_that_names_a_second_constant():
 
     assert len(violations) == 2, violations
     assert any('omits the wait value' in violation for violation in violations), violations
-    assert any('does not add the margin' in violation for violation in violations), violations
+    assert any('does not add the stated 60-second margin' in violation for violation in violations), violations
 
 
 def test_the_detector_reports_a_statement_without_the_ceiling():
@@ -344,7 +404,7 @@ def test_the_detector_reports_a_statement_that_subtracts_the_margin():
     violations = _violations(_sites(_SYNTHETIC_SUBTRACTED_MARGIN))
 
     assert len(violations) == 1, violations
-    assert 'does not add the margin' in violations[0]
+    assert 'does not add the stated 60-second margin' in violations[0]
 
 
 def test_the_block_reader_raises_on_an_unclosed_fence():
@@ -355,6 +415,28 @@ def test_the_block_reader_raises_on_an_unclosed_fence():
 
     with pytest.raises(ValueError, match='unclosed fenced block'):
         _blocks_with_following_paragraph(unclosed)
+
+
+def test_the_block_reader_reads_a_tilde_fence():
+    """Markdown has two fence families; a `~~~` block is a block."""
+    sites = _sites(_SYNTHETIC_TILDE_FENCE)
+
+    assert len(sites) == 1, sites
+    assert sites[0][0] == ('{re_review_await_timeout_seconds}',), sites
+
+
+def test_a_longer_opening_fence_is_not_closed_by_a_shorter_one():
+    """A four-backtick opener closed by three leaves the block open — which raises."""
+    with pytest.raises(ValueError, match='unclosed fenced block'):
+        _blocks_with_following_paragraph(_SYNTHETIC_FOUR_BACKTICKS)
+
+
+def test_the_detector_reports_a_zero_second_margin():
+    """A margin of zero is a Bash timeout equal to the wait — the defect this guard exists for."""
+    violations = _violations(_sites(_SYNTHETIC_ZERO_MARGIN))
+
+    assert len(violations) == 1, violations
+    assert 'does not add the stated 60-second margin' in violations[0]
 
 
 # ---------------------------------------------------------------------------
