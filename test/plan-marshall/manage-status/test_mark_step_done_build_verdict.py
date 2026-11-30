@@ -3,15 +3,16 @@
 
 A completion claim — ``done`` or ``skipped`` — on a build-gated phase-6 step says
 the tree passed its build gate, so the handler reads the change-ledger's
-``kind=build`` rows and requires the last row stamped against the plan worktree's
-CURRENT currency hash to carry ``status: success``. The row is selected by the
-tree it observed, never by the plan that ran the build. Every unknown — an absent
-row, an unreadable row, a row for another tree, a row whose tree is unrecorded, an
-unresolvable tree hash — and every non-success status is refused, each with its own
-code. The operator's explicit ``--build-verdict-override`` admits the write, is
-recorded on the entry, and is admitted only beside the operator-answer provenance
-the merge-authorization grant requires. The item-5f re-stamp admits an anchor move
-over a tree no build observed only when the ledger's NEWEST row is green.
+``kind=build`` rows and requires the last GATE-ARM row stamped against the plan
+worktree's CURRENT currency hash to carry ``status: success``. The row is selected
+by the tree it observed and the arm it ran: a green narrower arm at the same tree
+is not a green gate. An unreadable ledger, an absent row, no gate arm among the
+rows, a row for another tree, a row whose tree is unrecorded and an unresolvable
+tree hash are each a refusal with its own code, as is every non-success status.
+The operator's explicit ``--build-verdict-override`` admits the write, is recorded
+on the entry, and requires a RECORDED operator answer on the step's answered halt —
+the label alone mints nothing. The item-5f re-stamp admits an anchor move over a
+tree no build observed only when THIS plan's newest gate-arm row is green.
 
 The ledger is pinned in memory and the current-tree hash is a fixed literal, so
 these tests exercise the verdict logic rather than the machine they run on.
@@ -28,6 +29,7 @@ from _mark_step_done_fixtures import (
     _make_plan,
     _mark_step,
     _real_head,
+    _record_override_answer,
     _seed_build_rows,
     cmd_mark_step_done,
     read_status,
@@ -158,6 +160,7 @@ def test_operator_override_admits_a_red_row_and_is_recorded(plan_context, monkey
     plan_id = 'mark-step-build-override'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
 
     result = _mark(
         plan_id,
@@ -175,12 +178,12 @@ def test_operator_override_admits_a_red_row_and_is_recorded(plan_context, monkey
         'worktree_sha': CURRENT_TREE_SHA,
         'build_status': 'error',
         'operator_answer': _OVERRIDE_ANSWER,
-        'override_label': _OVERRIDE_LABEL,
+        'answered_at': '2025-01-01T00:00:00+00:00',
     }
 
 
-def test_an_override_without_operator_provenance_is_refused(plan_context, monkeypatch):
-    """A reason alone is free text, not a selection: the override mints nothing."""
+def test_an_override_without_a_recorded_operator_answer_is_refused(plan_context, monkeypatch):
+    """A reason alone is free text, not a recorded selection: the override mints nothing."""
     plan_id = 'mark-step-build-override-no-provenance'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
@@ -192,11 +195,44 @@ def test_an_override_without_operator_provenance_is_refused(plan_context, monkey
     assert _persisted_step(plan_id) is None
 
 
+def test_the_published_label_alone_does_not_mint_an_override(plan_context, monkeypatch):
+    """The label is public; printing it is not a selection the operator made."""
+    plan_id = 'mark-step-build-override-label-only'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+
+    result = _mark(
+        plan_id,
+        build_verdict_override='known flaky test, re-run green manually',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'build_verdict_override_provenance_required'
+    assert _persisted_step(plan_id) is None
+
+
+def test_an_open_escalation_is_not_an_answer(plan_context, monkeypatch):
+    """A halt that asked the operator but records no answer is still unanswered."""
+    plan_id = 'mark-step-build-override-open'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id, answered=False)
+
+    result = _mark(plan_id, build_verdict_override='known flaky test, re-run green manually')
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'escalation_unanswered'
+    assert _persisted_step(plan_id) is None
+
+
 def test_an_override_with_only_one_provenance_half_is_refused(plan_context, monkeypatch):
     """An answer with no option to compare it against proves nothing."""
     plan_id = 'mark-step-build-override-half-provenance'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
 
     result = _mark(
         plan_id,
@@ -209,11 +245,12 @@ def test_an_override_with_only_one_provenance_half_is_refused(plan_context, monk
     assert _persisted_step(plan_id) is None
 
 
-def test_an_override_answer_that_is_not_the_option_label_is_refused(plan_context, monkeypatch):
-    """Free text cannot be minted into the selection an override records."""
+def test_an_override_answer_that_is_not_the_recorded_selection_is_refused(plan_context, monkeypatch):
+    """A supplied pair that disagrees with the record cannot ride the record."""
     plan_id = 'mark-step-build-override-mismatch'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
 
     result = _mark(
         plan_id,
@@ -229,10 +266,11 @@ def test_an_override_answer_that_is_not_the_option_label_is_refused(plan_context
 
 
 def test_a_free_text_provenance_pair_is_refused(plan_context, monkeypatch):
-    """An identical free-text pair names no option the operator was shown, so it mints nothing."""
+    """An identical free-text pair names no option the operator selected, so it mints nothing."""
     plan_id = 'mark-step-build-override-free-text-pair'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
 
     result = _mark(
         plan_id,
@@ -245,6 +283,22 @@ def test_a_free_text_provenance_pair_is_refused(plan_context, monkeypatch):
     assert result['error'] == 'operator_answer_not_the_override_option'
     assert result['accepted_options'] == ['Override the build verdict (record reason)']
     assert _persisted_step(plan_id) is None
+
+
+def test_an_override_on_a_green_verdict_waives_nothing_and_records_nothing(plan_context, monkeypatch):
+    """The provenance is read only where the override waives a refusal."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN)])
+
+    result = _mark(
+        build_verdict_override='left over from a refused call',
+        operator_answer='not a real answer',
+        override_label='not a real label',
+    )
+
+    assert result['status'] == 'success', result
+    assert 'build_verdict_override' not in result
+    assert 'build_verdict_override' not in _persisted_step()
 
 
 def test_an_override_on_a_step_outside_the_build_gated_set_is_ignored(plan_context, monkeypatch):
@@ -270,10 +324,11 @@ def test_an_override_on_a_step_outside_the_build_gated_set_is_ignored(plan_conte
 
 
 def test_override_provenance_is_compared_case_and_whitespace_insensitively(plan_context, monkeypatch):
-    """The merge-authorization grant's normalization decides the pair, not byte equality."""
+    """The shared normalization decides the match, not byte equality."""
     plan_id = 'mark-step-build-override-normalised'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
 
     result = _mark(
         plan_id,
@@ -283,7 +338,7 @@ def test_override_provenance_is_compared_case_and_whitespace_insensitively(plan_
     )
 
     assert result['status'] == 'success', result
-    assert _persisted_step(plan_id)['build_verdict_override']['override_label'] == _OVERRIDE_LABEL
+    assert _persisted_step(plan_id)['build_verdict_override']['operator_answer'] == _OVERRIDE_LABEL
 
 
 def test_blank_override_is_refused(plan_context, monkeypatch):
@@ -509,6 +564,7 @@ def test_an_admitted_anchor_move_preserves_the_recorded_waiver(plan_context, mon
     plan_id = 'mark-step-build-restamp-waiver'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
     first = _mark(
         plan_id,
         build_verdict_override='flaky arm, re-run green by hand',
@@ -518,8 +574,8 @@ def test_an_admitted_anchor_move_preserves_the_recorded_waiver(plan_context, mon
     assert first['status'] == 'success', first
 
     moved_tree = 'e' * 64
-    # The newest row is green, so the anchor move is admitted and the prior waiver
-    # rides it rather than being dropped from the record.
+    # The newest own gate row is green, so the anchor move is admitted and the
+    # prior waiver rides it rather than being dropped from the record.
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='success')], current_sha=moved_tree)
     second = _mark(plan_id, display_detail='gate green at the committed head')
 
@@ -530,7 +586,7 @@ def test_an_admitted_anchor_move_preserves_the_recorded_waiver(plan_context, mon
         'worktree_sha': CURRENT_TREE_SHA,
         'build_status': 'error',
         'operator_answer': _OVERRIDE_ANSWER,
-        'override_label': _OVERRIDE_LABEL,
+        'answered_at': '2025-01-01T00:00:00+00:00',
     }
 
 
@@ -539,6 +595,7 @@ def test_a_recorded_waiver_does_not_admit_a_red_newest_row_restamp(plan_context,
     plan_id = 'mark-step-build-restamp-waiver-red'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
     first = _mark(
         plan_id,
         build_verdict_override='flaky arm, re-run green by hand',
@@ -635,6 +692,7 @@ def test_the_override_waives_an_underivable_gate_set(plan_context, monkeypatch):
         '_build_gated_step_set',
         lambda: (None, 'the phase-6 build-evidence step set could not be read (boom)'),
     )
+    _record_override_answer(plan_id)
 
     result = _mark(
         plan_id,
@@ -651,7 +709,7 @@ def test_the_override_waives_an_underivable_gate_set(plan_context, monkeypatch):
         'worktree_sha': None,
         'build_status': None,
         'operator_answer': _OVERRIDE_ANSWER,
-        'override_label': _OVERRIDE_LABEL,
+        'answered_at': '2025-01-01T00:00:00+00:00',
     }
 
 
@@ -702,3 +760,130 @@ def test_a_loop_back_on_a_gated_step_is_not_gated_on_the_build_verdict(plan_cont
 
     assert result['status'] == 'success', result
     assert result['outcome'] == 'loop_back'
+
+
+def test_a_green_narrower_arm_does_not_override_a_red_gate_row(plan_context, monkeypatch):
+    """A green ``module-tests`` row at the same tree is not a green gate."""
+    _make_plan(_PLAN)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(_PLAN, command_args='quality-gate', status='error'),
+            _build_row(_PLAN, command_args='module-tests', status='success'),
+        ],
+    )
+
+    result = _mark()
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_not_success'
+    assert result['build_status'] == 'error'
+    assert _persisted_step() is None
+
+
+def test_a_green_verify_row_admits_the_gate(plan_context, monkeypatch):
+    """``verify`` chains the quality gate, so a green whole-tree run is the gate."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN, command_args='verify')])
+
+    result = _mark()
+
+    assert result['status'] == 'success', result
+    assert _persisted_step()['outcome'] == 'done'
+
+
+def test_a_ledger_with_only_a_narrower_arm_is_refused(plan_context, monkeypatch):
+    """No gate row at all means no row can be read as the gate's verdict."""
+    _make_plan(_PLAN)
+    _seed_build_rows(monkeypatch, [_build_row(_PLAN, command_args='module-tests')])
+
+    result = _mark()
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_no_gate_arm'
+    assert _persisted_step() is None
+
+
+def test_the_restamp_ignores_another_plans_newest_gate_row(plan_context, monkeypatch):
+    """Another plan's red gate row says nothing about this plan's own gate."""
+    plan_id = 'mark-step-build-restamp-foreign-row'
+    other_plan = 'some-other-plan'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, status='success'),
+            _build_row(other_plan, status='error'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_the_restamp_refuses_when_this_plans_own_gate_row_is_red(plan_context, monkeypatch):
+    """A foreign green row cannot stand in for this plan's own red gate row."""
+    plan_id = 'mark-step-build-restamp-own-red'
+    other_plan = 'some-other-plan'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, status='error'),
+            _build_row(other_plan, status='success'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_not_success'
+    assert result['build_status'] == 'error'
+
+
+def test_the_restamp_ignores_this_plans_newest_narrower_arm_row(plan_context, monkeypatch):
+    """A narrower arm's red row is not the gate's red row."""
+    plan_id = 'mark-step-build-restamp-narrow-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='module-tests', status='error'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_the_restamp_refuses_when_this_plan_has_no_gate_row(plan_context, monkeypatch):
+    """Without an own gate observation, the anchor move has nothing to rest on."""
+    plan_id = 'mark-step-build-restamp-no-own'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row('some-other-plan', worktree_sha=_OTHER_TREE_SHA)])
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_no_own_gate_row'
+    assert _persisted_step(plan_id) is None

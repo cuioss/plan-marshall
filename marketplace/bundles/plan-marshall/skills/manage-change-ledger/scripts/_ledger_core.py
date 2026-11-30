@@ -163,6 +163,58 @@ def read_entries_strict(path: Path | None = None) -> list[dict[str, Any]]:
     return _read_entries_from(path, tolerant=False)
 
 
+def read_entries_recovering(path: Path | None = None) -> list[dict[str, Any]]:
+    """Read the ledger skipping malformed INTERIOR lines; refuse a malformed TAIL.
+
+    The reader for a caller that recovers the NEWEST row — the build client's
+    re-attach path — rather than gating a verdict on any row. The strict reader
+    refuses at the FIRST malformed line, so one corrupt interior line would make
+    every later append unreadable to that caller for good. Here an interior
+    malformed line is skipped, because a valid row after it is necessarily newer:
+    the skipped line cannot be the newest evidence. A malformed FINAL non-blank
+    line CAN be that evidence, so it is refused as :class:`LedgerReadError`,
+    exactly as the strict reader refuses it. An ``OSError`` or a byte that is not
+    valid UTF-8 is a failed read and refuses the same way: a prefix is never
+    answered as if it were the whole file.
+
+    Prefer :func:`read_entries_strict` for any reader whose answer rests on one
+    row among many (a build verdict, a freshness check). This reader trades that
+    completeness for recoverability and is sound only for "the last row".
+    """
+    ledger_path = path if path is not None else resolve_ledger_path()
+    if not ledger_path.is_file():
+        return []
+    try:
+        with open(ledger_path, encoding='utf-8') as handle:
+            lines = list(handle)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LedgerReadError(f'change-ledger {ledger_path} could not be read whole ({exc})') from exc
+    last_content = max((position for position, line in enumerate(lines) if line.strip()), default=None)
+    entries: list[dict[str, Any]] = []
+    for position, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            if position == last_content:
+                raise LedgerReadError(
+                    f'change-ledger {ledger_path} line {position + 1} is not valid JSON '
+                    f'({exc.msg}), so its final line cannot be read as the newest row'
+                ) from exc
+            continue
+        if not isinstance(parsed, dict):
+            if position == last_content:
+                raise LedgerReadError(
+                    f'change-ledger {ledger_path} line {position + 1} is not a JSON object, '
+                    'so its final line cannot be read as the newest row'
+                )
+            continue
+        entries.append(parsed)
+    return entries
+
+
 def _read_entries_from(path: Path | None, *, tolerant: bool) -> list[dict[str, Any]]:
     ledger_path = path if path is not None else resolve_ledger_path()
     if not ledger_path.is_file():

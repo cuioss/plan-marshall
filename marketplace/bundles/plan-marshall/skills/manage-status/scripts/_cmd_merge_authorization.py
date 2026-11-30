@@ -99,8 +99,14 @@ BARRIER_OVERRIDE_LABELS: tuple[str, ...] = (
 )
 
 
-def _normalize_option(text: str) -> str:
-    """Normalize an operator answer / option label for equality comparison."""
+def normalize_option(text: str) -> str:
+    """Normalize an operator answer / option label for equality comparison.
+
+    Public, because more than one operator-answer surface compares a selected
+    option label with the label it was offered: one normalization rule means a
+    pair that proves a selection for the merge-authorization grant proves the same
+    selection for the build-verdict override.
+    """
     return ' '.join(text.split()).strip().strip('"“”').casefold()
 
 
@@ -152,9 +158,9 @@ def cmd_merge_authorization_grant(args: argparse.Namespace) -> dict | None:
                     'supplied: an answer with no option to compare it against proves nothing'
                 ),
             }
-        normalized_answer = _normalize_option(answer)
-        normalized_label = _normalize_option(label)
-        allowed = {_normalize_option(option) for option in BARRIER_OVERRIDE_LABELS}
+        normalized_answer = normalize_option(answer)
+        normalized_label = normalize_option(label)
+        allowed = {normalize_option(option) for option in BARRIER_OVERRIDE_LABELS}
         if not normalized_answer or not normalized_label or normalized_answer not in allowed:
             return {
                 'status': 'error',
