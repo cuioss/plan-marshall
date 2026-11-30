@@ -55,9 +55,9 @@ Read `re_review_on_branch_cleanup` off the returned `params` object (default: `t
      --pr-number {pr_number} --bot-kind {bot_kind} --head-sha {head_sha} --push-time {push_time} --timeout {re_review_await_timeout_seconds} --plan-id {plan_id}
    ```
 
-   **Bash tool timeout**: `{re_review_await_timeout_seconds}` plus a 60-second margin — derived from the value
-   this call passes as `--timeout`, never from a second, independent wait constant — within the seam-resolved
-   `harness bash-timeout-ceiling`; a result-bearing call the host backgrounds is a contract violation
+   **Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, clamped to the
+   seam-resolved `harness bash-timeout-ceiling` (it is the value this call passes as `--timeout`, never a
+   second wait constant); a call the host backgrounds is a contract violation
    (see [`../../automatic-review/SKILL.md`](../../automatic-review/SKILL.md) § "Result-bearing wait calls and the Bash timeout").
 
    Read `matched`, `timed_out`, **and `head_sha_verified`** from the returned TOON. The last is load-bearing and MUST be consulted: `await_fresh_review` matches on EITHER the **review** signal OR the **issue comment** signal, and `head_sha_verified` is decided independently of which one fired. The match conditions AND the rule that decides `head_sha_verified` are stated ONCE, by the producer — see [`workflow-integration-github` SKILL.md § Workflow 3](../../workflow-integration-github/SKILL.md#workflow-3-re-review-after-a-head-advancing-branch-operation) signal table; do not restate them here, because a copy left behind is a consumer acting on a predicate the producer no longer implements. ⛔ In particular, do NOT pair a signal with a verdict: pinning the comment signal to a fixed negative verdict is exactly the copy that goes stale, and it manufactures a decline for a bot whose only publish shape is a comment naming its reviewed commit. Branch on `head_sha_verified` itself — it is the field that says whether this HEAD was reviewed. Reading `matched` alone credits a review that never happened — the incremental-review decline this step exists to catch.

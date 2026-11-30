@@ -15,11 +15,13 @@ each fence shows the call and says nothing about the Bash tool's ``timeout`` par
 so a caller issues it on the host default and the host backgrounds it. This suite pins
 the document side of the repair:
 
-* the documented wait-invocation population is DERIVED from the two documents that
-  issue these calls, never listed — so a call added later fails on arrival;
+* the documented wait-invocation population is DERIVED from the two documents this
+  contract covers, never listed — so a wait call added later to either of them, in the
+  documented fenced-command shape, fails on arrival;
 * every derived invocation is accompanied by a ``**Bash tool timeout**`` statement that
-  names the SAME value the call passes as ``--timeout`` (never a second wait constant)
-  and the seam-resolved ``harness bash-timeout-ceiling`` it must stay inside;
+  names the SAME value the call passes as ``--timeout`` (never a second wait constant),
+  records that the margin is ADDED to it (a timeout at or below the wait is backgrounded),
+  and names the seam-resolved ``harness bash-timeout-ceiling`` the pair must stay inside;
 * the workflow states that a result-bearing call moved to the background is a contract
   violation the leaf reports as such.
 
@@ -36,6 +38,14 @@ their flags are not doc-derivable. Extending that sweep would change what its
 argparse-parse invariant means and would pull ``branch-cleanup.md`` — a third document,
 outside this contract — into the population. This module is therefore the narrow test
 in the same fixture style, over the same two documents and the two wait verbs.
+
+Two narrowings are accepted and recorded rather than hidden. The reader sees a wait call
+only in the documented shape — a closed fenced block holding a ``python3
+.plan/execute-script.py`` invocation — so an inline, tabular or prose-mentioned call is
+invisible to it, and an UNCLOSED fence raises rather than silently truncating the sweep.
+The population is the two documents this plan names: other documents
+issue the same await (``phase-6-finalize/standards/branch-cleanup.md`` § "Before the
+barrier asks — refresh a stale reviewer") and are outside this contract.
 """
 
 from __future__ import annotations
@@ -49,8 +59,10 @@ _BRANCH_CLEANUP_REREVIEW = (
     get_skill_dir('plan-marshall', 'phase-6-finalize') / 'standards' / 'branch-cleanup-rereview.md'
 )
 
-#: The documents that issue these waits. ``automatic-review`` is the producer; the
-#: rebased-HEAD re-review walkthrough shares its contract and issues the same await.
+#: The two documents THIS contract covers. ``automatic-review`` is the producer; the
+#: rebased-HEAD re-review walkthrough shares its contract. The population is the plan's
+#: named surface, not every document that happens to issue the verb: ``branch-cleanup.md``
+#: § "Before the barrier asks" also issues a ``re-review`` await and is outside it.
 _DOCS = (_AUTOMATIC_REVIEW, _BRANCH_CLEANUP_REREVIEW)
 
 #: The two wait verbs as a call carries them. Matched on the SUBCOMMAND rather than on
@@ -72,7 +84,7 @@ _CEILING = 'harness bash-timeout-ceiling'
 #: the leaf reports as such. Pinned as literals because the sentence IS the contract.
 _VIOLATION_RULE = 'A result-bearing call the host moves to the background is a contract violation'
 _REPORTS_RULE = 'reports it as such'
-_DERIVATION_RULE = 'never from a second, independent wait constant'
+_DERIVATION_RULE = 'never a second, independent wait constant'
 
 _EXEC_MARKER = 'python3 .plan/execute-script.py '
 
@@ -84,6 +96,9 @@ def _blocks_with_following_paragraph(text: str) -> list[tuple[str, str]]:
     read up to the next blank line and indentation-stripped on every line, so a
     statement nested inside a list item is read the same as a top-level one. It is the
     empty string when the fence closes onto a heading, another fence, or end of text.
+
+    An UNCLOSED fence raises: truncating the scan there instead would drop every site
+    after it and let the sweep report a healthy pass over a shrunken population.
     """
     lines = text.splitlines()
     pairs: list[tuple[str, str]] = []
@@ -92,13 +107,14 @@ def _blocks_with_following_paragraph(text: str) -> list[tuple[str, str]]:
         if not lines[index].lstrip().startswith('```'):
             index += 1
             continue
+        opened_at = index + 1
         index += 1
         body: list[str] = []
         while index < len(lines) and not lines[index].lstrip().startswith('```'):
             body.append(lines[index])
             index += 1
         if index >= len(lines):
-            break  # unclosed fence: no site can be attributed to it
+            raise ValueError(f'unclosed fenced block opened at line {opened_at} of the document')
         index += 1
         paragraph: list[str] = []
         scan = index
@@ -134,15 +150,20 @@ def _sites(text: str) -> list[tuple[tuple[str, ...], str]]:
     """Return ``(timeout_values, following_paragraph)`` per fenced block that waits.
 
     ``timeout_values`` is every ``--timeout`` value the block's wait calls pass, in
-    document order. A block that waits but names none reports an empty tuple, which the
-    contract check treats as a violation rather than as a satisfied site.
+    document order, and the empty tuple when ANY wait call in the block names none —
+    a block whose second wait call is unbounded is not a satisfied site, so collapsing
+    the block to its timed calls would hide exactly that case.
     """
     sites: list[tuple[tuple[str, ...], str]] = []
     for block, paragraph in _blocks_with_following_paragraph(text):
         segments = _wait_segments(block)
         if not segments:
             continue
-        values = tuple(match.group('value') for segment in segments if (match := _TIMEOUT_ARG.search(segment)))
+        matches = [_TIMEOUT_ARG.search(segment) for segment in segments]
+        if any(match is None for match in matches):
+            values: tuple[str, ...] = ()
+        else:
+            values = tuple(match.group('value') for match in matches if match is not None)
         sites.append((values, paragraph))
     return sites
 
@@ -152,7 +173,10 @@ def _violations(sites: list[tuple[tuple[str, ...], str]]) -> list[str]:
 
     A site violates when it names no ``--timeout`` value, when its following paragraph
     is not a Bash-timeout statement, when that statement omits a value the call passes,
-    or when it does not name the harness ceiling it must stay inside.
+    when it does not state that the margin is ADDED to that value, or when it does not
+    name the harness ceiling the pair must stay inside. The addition pin is what keeps a
+    statement that subtracts the margin from reading as compliant: the Bash timeout has
+    to exceed the wait, or the host backgrounds the call.
     """
     problems: list[str] = []
     for values, paragraph in sites:
@@ -165,6 +189,8 @@ def _violations(sites: list[tuple[tuple[str, ...], str]]) -> list[str]:
         missing = [value for value in values if value not in paragraph]
         if missing:
             problems.append(f'statement omits the wait value(s) {missing}: {paragraph[:120]!r}')
+        if 'plus' not in paragraph or 'margin' not in paragraph:
+            problems.append(f'statement does not add the margin to the wait: {paragraph[:120]!r}')
         if _CEILING not in paragraph:
             problems.append(f'statement does not name {_CEILING!r}: {paragraph[:120]!r}')
     return problems
@@ -224,6 +250,26 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \\
 ```
 """
 
+_SYNTHETIC_MIXED_BLOCK = """\
+```bash
+python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github_re_review re-review \\
+  --pr-number {pr_number} --timeout {re_review_await_timeout_seconds}
+python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github_re_review re-review \\
+  --pr-number {pr_number}
+```
+
+**Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+"""
+
+_SYNTHETIC_SUBTRACTED_MARGIN = """\
+```bash
+python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-for-comments \\
+  --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
+```
+
+**Bash tool timeout**: `{review_bot_buffer_seconds}` minus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+"""
+
 
 # ---------------------------------------------------------------------------
 # The readers, against synthetic text
@@ -268,10 +314,12 @@ def test_the_detector_reports_a_call_with_no_statement():
 
 
 def test_the_detector_reports_a_statement_that_names_a_second_constant():
+    """A hard-coded value is reported on both counts: it is not the call's, and it adds no margin."""
     violations = _violations(_sites(_SYNTHETIC_WRONG_VALUE))
 
-    assert len(violations) == 1, violations
-    assert 'omits the wait value' in violations[0]
+    assert len(violations) == 2, violations
+    assert any('omits the wait value' in violation for violation in violations), violations
+    assert any('does not add the margin' in violation for violation in violations), violations
 
 
 def test_the_detector_reports_a_statement_without_the_ceiling():
@@ -279,6 +327,22 @@ def test_the_detector_reports_a_statement_without_the_ceiling():
 
     assert len(violations) == 1, violations
     assert _CEILING in violations[0]
+
+
+def test_the_detector_reports_a_block_with_one_unbounded_wait_call():
+    """A block is not satisfied by the timed call when a sibling wait names no bound."""
+    violations = _violations(_sites(_SYNTHETIC_MIXED_BLOCK))
+
+    assert len(violations) == 1, violations
+    assert 'names no --timeout value' in violations[0]
+
+
+def test_the_detector_reports_a_statement_that_subtracts_the_margin():
+    """The Bash timeout has to exceed the wait; a subtraction leaves the host backgrounding it."""
+    violations = _violations(_sites(_SYNTHETIC_SUBTRACTED_MARGIN))
+
+    assert len(violations) == 1, violations
+    assert 'does not add the margin' in violations[0]
 
 
 # ---------------------------------------------------------------------------
