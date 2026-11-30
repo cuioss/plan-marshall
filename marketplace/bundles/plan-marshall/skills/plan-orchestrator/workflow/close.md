@@ -57,9 +57,11 @@ Nothing is pasted into `epic.md` — it is hand-written narrative only, and it i
 
 ### Step 3: Freeze into history.md
 
-Write `{epic_dir}/history.md` via the Write tool: the epic's final state — vision as pursued, the Step 2 `summary` and `ordered_queue` blocks verbatim, the queue outcome per plan, the decision record, unresolved defects and watches (carried forward as leads, not silently dropped), and the closing rationale. `history.md` is written from the rendered blocks, never from a hand-written table, so a stale queue is never frozen permanently.
+APPEND the epic's final state to `{epic_dir}/history.md` via the Write/Edit tools: the vision as pursued, the Step 2 `summary` and `ordered_queue` blocks verbatim, the queue outcome per plan, the decision record, unresolved defects and watches (carried forward as leads, not silently dropped), and the closing rationale. `history.md` is written from the rendered blocks, never from a hand-written table, so a stale queue is never frozen permanently.
 
-Report the queue outcome over the terminal status vocabulary (see [`orchestration-model.md` § Plan-Status Vocabulary](../../persona-plan-orchestrator/standards/orchestration-model.md#plan-status-vocabulary)), per plan row read in Step 2:
+⛔ **`history.md` is append-only and is never overwritten.** An epic that ran `condense` already holds the full narrative there, and one that ran `cleanup` holds its settled sections; `close` adds the freeze to the end and leaves every earlier byte where it was. Replace the file only when it does not exist.
+
+Report the queue outcome over the terminal status vocabulary (see [`orchestration-model.md` § Plan-Status Vocabulary](../../persona-plan-orchestrator/standards/orchestration-model.md#plan-status-vocabulary)), per plan row read in Step 2 **and in the epic's archive** — a terminal plan archived by `archive-plan` is absent from the live `plans` list, and a freeze that counted only the live rows would omit every plan the epic already finished. `resume-summary` supplies the archived counts, not the archived outcomes, so read `queue/archive/` for the per-plan rows. ⛔ **Read both populations under the queue guard, or detect an intervening move and retry before writing the freeze**: a row moved between the two reads appears in both and would be counted twice, and a restore between them would drop it; the two reads are one snapshot or they are not a freeze.
 
 - **Shipped** — a row at `shipped` or `landed`: the work finished and merged.
 - **Closed unshipped** — a row at `superseded`, `transferred`, `retired`, or `resolved`, named by its own status: the work ended without shipping, and the status says how.

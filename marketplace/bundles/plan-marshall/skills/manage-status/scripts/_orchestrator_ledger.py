@@ -18,16 +18,19 @@ stays with the caller that owns it. What this module owns is everything below
 the root:
 
 * **Path resolution.** :func:`header_path`, :func:`anchor_path`,
-  :func:`queue_dir`, :func:`row_path` and :func:`view_path`. A plan id becomes a
-  filename only after :func:`row_path` checks it against the shared plan-id
-  grammar (ADR-016: containment happens at the shared resolver). The generated
-  view's path is NAMED here and never read or written: its renderer and writer
-  live in ``plan-orchestrator``.
+  :func:`queue_dir`, :func:`row_path`, :func:`archive_dir` and
+  :func:`archived_row_path`. A plan id becomes a filename only after
+  :func:`row_path` checks it against the shared plan-id grammar (ADR-016:
+  containment happens at the shared resolver). The generated view's path is
+  NAMED here and never read or written: its renderer and writer live in
+  ``plan-orchestrator``.
 * **The assembled read.** :func:`assemble_view` reads the header, the anchor and
   every row file into the one shape every reader consumes, rows ordered by
   ``(seq, id)``. An absent ``queue/`` directory is a MEASURED empty queue; a row
   file that cannot be read is reported as its own state and never as an absent
-  row (ADR-019).
+  row (ADR-019). :func:`read_archived_rows` is the same read over
+  ``queue/archive/``, so a relocated terminal row is enumerable without a
+  second reader.
 * **The writes.** :func:`create_ledger`, :func:`create_row`, :func:`mutate_row`,
   :func:`write_anchor`, :func:`write_header_field` and :func:`set_metadata_field`.
   No write stamps a shared ``updated`` field — a stamp every write restamps is
@@ -76,6 +79,12 @@ ANCHOR_FILE = 'resume_anchor.md'
 
 #: The plan queue directory, one ``{PLAN-ID}.json`` row per file.
 QUEUE_DIR = 'queue'
+
+#: The subdirectory a terminal row is relocated into, inside :data:`QUEUE_DIR`.
+#: It is created on first use by the archive verb — never scaffolded, exactly as
+#: ``inbox/archive/`` is not — so a queue that has archived nothing carries no
+#: empty directory advertising the feature.
+ARCHIVE_SUBDIR = 'archive'
 
 #: The generated view — named here, rendered and written by ``plan-orchestrator``.
 VIEW_FILE = 'queue-view.md'
@@ -171,6 +180,32 @@ def anchor_path(root: Path) -> Path:
 def queue_dir(root: Path) -> Path:
     """Return the queue directory (``queue/``)."""
     return root / QUEUE_DIR
+
+
+def archive_dir(root: Path) -> Path:
+    """Return the live queue's archive directory (``queue/archive/``).
+
+    Named here, beside :func:`queue_dir`, because the archive is the queue's own
+    sub-layout: the per-plan moves that write it and the readers that must see a
+    row treated as archived both address it through this one resolver. The
+    directory is created on first use by the archive verb and is never
+    scaffolded.
+    """
+    return root / QUEUE_DIR / ARCHIVE_SUBDIR
+
+
+def archived_row_path(root: Path, plan_id: str) -> Path:
+    """Return the archived row file path for ``plan_id``, refusing an id outside the grammar.
+
+    Raises:
+        LedgerPathError: when ``plan_id`` does not match the plan-id grammar, so a
+            path-shaped or otherwise malformed id never becomes a filename.
+    """
+    if not is_valid_row_id(plan_id):
+        raise LedgerPathError(
+            f'plan id {plan_id!r} does not match the plan-id grammar; refusing to use it as a filename'
+        )
+    return archive_dir(root) / f'{plan_id}{ROW_SUFFIX}'
 
 
 def view_path(root: Path) -> Path:
@@ -415,6 +450,17 @@ def read_anchor(root: Path) -> tuple[str, str]:
     return (text[:-1] if text.endswith('\n') else text), ''
 
 
+def read_row_file(path: Path) -> tuple[dict[str, Any] | None, str]:
+    """Read ONE queue row file, returning ``(row, reason)``; ``row`` is ``None`` when unreadable.
+
+    The public single-row read every caller outside this module uses, so no
+    reader outside the layout module decodes a row file itself: a row the live
+    queue would reject is rejected the same way here. ``reason`` is the empty
+    string on success.
+    """
+    return _read_row_file(path)
+
+
 def _read_row_file(path: Path) -> tuple[dict[str, Any] | None, str]:
     """Read one row file, returning ``(row, reason)``; ``row`` is ``None`` when unreadable."""
     try:
@@ -446,7 +492,22 @@ def read_rows(root: Path) -> QueueRead:
     establishes nothing. A row file that cannot be read lands in
     ``unreadable_rows`` with its file name and the reason, never in ``rows``.
     """
-    directory = queue_dir(root)
+    return _read_row_directory(queue_dir(root))
+
+
+def read_archived_rows(root: Path) -> QueueRead:
+    """List ``queue/archive/`` and read every archived row, ``(seq, id)`` ordered.
+
+    The catch-up reader for a queue whose terminal rows have been relocated. It
+    answers exactly what :func:`read_rows` answers, over the archive directory,
+    so the two cannot disagree about what an unreadable row file is: an absent
+    archive is a measured empty archive, an unlistable one establishes nothing,
+    and an unreadable row file is named rather than treated as absent.
+    """
+    return _read_row_directory(archive_dir(root))
+
+
+def _read_row_directory(directory: Path) -> QueueRead:
     try:
         entries = sorted(path for path in directory.iterdir() if path.name.endswith(ROW_SUFFIX))
     except FileNotFoundError:
@@ -617,11 +678,22 @@ def create_row(root: Path, row: Mapping[str, Any], *, epic_slug: str | None = No
     * ``epic_slug`` — the row slug equals the epic slug; decided before any lock.
     * ``duplicate`` — a row file for this id already exists (the existing row, or
       ``{'id': ...}`` when that file cannot be read).
-    * ``duplicate_slug`` — a readable row already carries this slug.
-    * ``queue_unlistable`` — ``queue/`` could not be listed, so the slug check
-      could not run; nothing written.
+    * ``duplicate_slug`` — a readable LIVE row already carries this slug.
+    * ``archived_id`` — a row file for this id exists under ``queue/archive/``, so
+      the id was staged, landed and archived; nothing written.
+    * ``archived_slug`` — a readable ARCHIVED row carries this slug; nothing
+      written.
+    * ``queue_unlistable`` / ``archive_unlistable`` — the live queue or its
+      archive could not be listed, so a check could not run; nothing written.
 
-    The slug scan, the ``seq`` allocation and the publish share one critical
+    The checks cover BOTH directories. Reading only the live queue made an
+    archived id re-stageable in silence and let ``seq`` regress below a value the
+    archive had already used, so the archive is read beside the queue: an
+    archived id or slug is refused with its own code, and ``seq`` is allocated
+    above the maximum of the two populations. The archive check runs only when
+    one of its directories exists, so a queue with no archive costs no listing.
+
+    The slug scans, the ``seq`` allocation and the publish share one critical
     section scoped to the queue, so two local sessions staging different plans
     get distinct ``seq`` values and two staging one slug cannot both pass the
     scan. The publish is itself the atomic id check.
@@ -632,6 +704,7 @@ def create_row(root: Path, row: Mapping[str, Any], *, epic_slug: str | None = No
     if epic_slug is not None and row.get('slug') == epic_slug:
         return {'epic_slug': epic_slug}
     path = row_path(root, plan_id)
+    archived_path = archived_row_path(root, plan_id)
     with held_guard(root / QUEUE_GUARD_FILE):
         if path.exists():
             existing, _ = _read_row_file(path)
@@ -639,12 +712,21 @@ def create_row(root: Path, row: Mapping[str, Any], *, epic_slug: str | None = No
         listing = read_rows(root)
         if listing.state == QUEUE_UNLISTABLE:
             return {'queue_unlistable': listing.detail}
+        archived = read_archived_rows(root)
+        if archived_path.exists():
+            existing, _ = _read_row_file(archived_path)
+            return {'archived_id': existing if existing is not None else {'id': plan_id}}
+        if archived.state == QUEUE_UNLISTABLE:
+            return {'archive_unlistable': archived.detail}
         for existing_row in listing.rows:
             if existing_row.get('slug') == row.get('slug'):
                 return {'duplicate_slug': existing_row}
+        for existing_row in archived.rows:
+            if existing_row.get('slug') == row.get('slug'):
+                return {'archived_slug': existing_row}
         seqs = [
             value
-            for value in (existing_row.get('seq') for existing_row in listing.rows)
+            for value in (existing_row.get('seq') for existing_row in (*listing.rows, *archived.rows))
             if isinstance(value, int) and not isinstance(value, bool)
         ]
         record = _ordered_row({**row, 'seq': max(seqs, default=0) + 1})
@@ -663,6 +745,11 @@ def mutate_row(root: Path, plan_id: str, apply: Callable[[dict[str, Any]], Any])
     * ``invalid_id`` — the id does not match the plan-id grammar.
     * ``available_plans`` — no row file exists for the id; every readable row id,
       in queue order.
+    * ``archived`` — no LIVE row file exists, but the id is present under
+      ``queue/archive/``. The plan exists, it is just terminal and relocated, so
+      the two outcomes are kept apart: the caller names the archive path and the
+      ``--restore`` form rather than reporting a live plan set the id is absent
+      from.
     * ``unreadable`` — the row file exists but is not a readable JSON object. It is
       refused rather than mutated, because the shared read-modify-write reads an
       unreadable file as empty and would commit that empty object over it.
@@ -671,6 +758,9 @@ def mutate_row(root: Path, plan_id: str, apply: Callable[[dict[str, Any]], Any])
         return {'invalid_id': plan_id}
     path = row_path(root, plan_id)
     if not path.exists():
+        archived_path = archived_row_path(root, plan_id)
+        if archived_path.exists():
+            return {'archived': str(archived_path)}
         return {'available_plans': [str(row.get('id', '')) for row in read_rows(root).rows]}
     existing, reason = _read_row_file(path)
     if existing is None:
