@@ -197,9 +197,9 @@ There is no internal soft-timeout, polling cap, or partial-progress checkpoint i
 
 ### Result-bearing wait calls and the Bash timeout
 
-Every wait of the review-bot family this document issues — `pr wait-for-comments` and each `github_re_review re-review` await — is a **result-bearing call**: it returns the TOON the next step branches on. **A result-bearing call the host moves to the background is a contract violation**, and a leaf that sees its own wait backgrounded reports it as such — in its return, to its dispatcher — instead of reporting on it as a completed wait or waiting for the background notification. The completion-aware `github_pr bot_completion` poll is the different, already-safe case: the verb clamps its own bound and returns before the host's per-call limit, so it is issued with the host's maximum per-call timeout (§ "Completion-aware poll"), not by the rule below.
+Every wait of the review-bot family this document issues — `pr wait-for-comments` and each `github_re_review re-review` await — is a **result-bearing call**: it returns the TOON the next step branches on. **A result-bearing call the host moves to the background is a contract violation**, and a leaf that sees its own wait backgrounded reports it as such — in its return, to its dispatcher — instead of reporting on it as a completed wait or waiting for the background notification. The completion-aware `github_pr bot_completion` poll is the different case: the verb owns an internal clamp of 480 s — a full read plus a serialisation margin below the 600 s reference target's ceiling — so on that target it returns before the host's per-call limit and is issued with the host's maximum per-call timeout (§ "Completion-aware poll"). That clamp is relative to 600 s and does not save a call on a host it exceeds: on OpenCode's 120 s ceiling, pass `--wait-seconds` below the ceiling and re-issue the same call until the budget is spent, exactly as that poll step already prescribes, rather than issuing it with the host maximum.
 
-Issue each of the two calls above with an explicit Bash tool `timeout` of the value that call passes as `--timeout` plus a 60-second teardown margin, and keep the pair inside the seam-resolved `harness bash-timeout-ceiling` (seconds; the Bash tool's `timeout` parameter takes milliseconds). Both verbs poll for up to their `--timeout` with no internal clamp, so a Bash timeout at or below the wait lets the host background the call. The configured waits can exceed the ceiling — the shipped `re_review_await_timeout_seconds` default of 600 s plus the margin is above the Claude target's 600 s ceiling, and the 180 s `review_bot_buffer_seconds` default is above OpenCode's 120 s — so where the value a call would pass plus the margin exceeds the ceiling, pass that call `--timeout` = ceiling − margin instead. The Bash timeout is always the value the call ACTUALLY passes plus the margin, never a second, independent wait constant; the shorter await still returns its own `timed_out: true`, which the `re_review_on_timeout` policy disposes of, and is never read as a backgrounded call.
+Issue each of the two calls above with an explicit Bash tool `timeout` of the value that call passes as `--timeout` plus a 60-second teardown margin, and keep the pair inside the seam-resolved `harness bash-timeout-ceiling` (seconds; the Bash tool's `timeout` parameter takes milliseconds, ×1000). Both verbs poll for up to their `--timeout` with no internal clamp, so a Bash timeout at or below the wait lets the host background the call. The configured waits can exceed the ceiling — the shipped `re_review_await_timeout_seconds` default of 600 s plus the margin is above the Claude target's 600 s ceiling, and the 180 s `review_bot_buffer_seconds` default is above OpenCode's 120 s — so where the value a call would pass plus the margin exceeds the ceiling, pass that call `--timeout` = ceiling − margin instead. The Bash timeout is always the value the call ACTUALLY passes plus the margin, never a second, independent wait constant. A shortened await is still a result-bearing call: a `github_re_review` await returns its own `timed_out: true`, which the `re_review_on_timeout` policy disposes of, and a `pr wait-for-comments` settle returns its own `timed_out: true`, which its settle table disposes of (proceed to the completion-aware poll) — neither is ever read as a backgrounded call.
 
 ## Inputs
 
@@ -302,9 +302,9 @@ Read `re_review_on_loopback` (default: `false`) off the returned `params` object
      --pr-number {pr_number} --bot-kind {trigger_bot_kind} --head-sha {head_sha} --push-time {push_time} --timeout {re_review_await_timeout_seconds} --plan-id {plan_id}
    ```
 
-   **Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, clamped to the
-   seam-resolved `harness bash-timeout-ceiling` (it is the value this call passes as `--timeout`, never a
-   second wait constant); a call the host backgrounds is a contract violation
+   **Bash tool timeout**: `{re_review_await_timeout_seconds}` — the value this call passes as `--timeout`,
+   lowered to ceiling − margin where the pair would not fit — plus the 60-second margin, within the
+   seam-resolved `harness bash-timeout-ceiling`; a call the host backgrounds is a contract violation
    (§ "Result-bearing wait calls and the Bash timeout").
 
    Read `matched`, **`head_sha_verified`**, AND `timed_out` from the returned TOON. `head_sha_verified` is load-bearing and MUST be consulted: `await_fresh_review` matches on EITHER the **review** signal OR the **issue comment** signal, and `head_sha_verified` is decided independently of which one fired. The match conditions AND the rule that decides `head_sha_verified` are stated ONCE, by the producer — see [`workflow-integration-github` SKILL.md § Workflow 3](../workflow-integration-github/SKILL.md#workflow-3-re-review-after-a-head-advancing-branch-operation) signal table; do not restate them here, because a copy left behind is a consumer acting on a predicate the producer no longer implements. ⛔ In particular, do NOT pair a signal with a verdict: pinning the comment signal to a fixed negative verdict is exactly the copy that went stale, and it manufactured a decline for a bot whose only publish shape is a comment naming its reviewed commit. Branch on `head_sha_verified` itself — it is the field that says whether this HEAD was reviewed. Reading `matched` alone credits a review that never happened — see [`standards/bot-participation-contract.md`](standards/bot-participation-contract.md) § "Detecting a decline — the bot answered without reviewing this commit".
@@ -390,9 +390,9 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci --project-
   --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
 ```
 
-**Bash tool timeout**: `{review_bot_buffer_seconds}` plus the 60-second margin, clamped to the
-seam-resolved `harness bash-timeout-ceiling` (it is the value this call passes as `--timeout`, never a
-second wait constant); a call the host backgrounds is a contract violation
+**Bash tool timeout**: `{review_bot_buffer_seconds}` — the value this call passes as `--timeout`,
+lowered to ceiling − margin where the pair would not fit — plus the 60-second margin, within the
+seam-resolved `harness bash-timeout-ceiling`; a call the host backgrounds is a contract violation
 (§ "Result-bearing wait calls and the Bash timeout").
 
 `{review_bot_buffer_seconds}` is the `plan-marshall:automatic-review` step's `review_bot_buffer_seconds` param, read from the plan-local execution-manifest step-params snapshot in a single one-stop call: `manage-execution-manifest step-params get --plan-id {plan_id} --phase 6-finalize --step-id plan-marshall:automatic-review` (then read `review_bot_buffer_seconds` off the returned `params` object; default: 180; max-wait ceiling, not a fixed delay). The polling subcommand exits as soon as a new review-bot comment is posted. This wait is the initial settle AND the fallback wait for any bot that publishes no completion check-run; bots that DO publish one are additionally awaited to completion by the completion-aware poll below.
@@ -726,9 +726,9 @@ The selector returns one of these:
     --timeout {re_review_await_timeout_seconds} --plan-id {plan_id}
   ```
 
-  **Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, clamped to the
-  seam-resolved `harness bash-timeout-ceiling` (it is the value this call passes as `--timeout`, never a
-  second wait constant); a call the host backgrounds is a contract violation
+  **Bash tool timeout**: `{re_review_await_timeout_seconds}` — the value this call passes as `--timeout`,
+  lowered to ceiling − margin where the pair would not fit — plus the 60-second margin, within the
+  seam-resolved `harness bash-timeout-ceiling`; a call the host backgrounds is a contract violation
   (§ "Result-bearing wait calls and the Bash timeout").
 
   A `status: refused` return posted nothing — the guard found a window open since the read — so claim
@@ -996,9 +996,9 @@ discouraged: the `request_fresh_review` guard refuses it in code.
      --timeout {re_review_await_timeout_seconds} --plan-id {plan_id}
    ```
 
-   **Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, clamped to the
-   seam-resolved `harness bash-timeout-ceiling` (it is the value this call passes as `--timeout`, never a
-   second wait constant); a call the host backgrounds is a contract violation
+   **Bash tool timeout**: `{re_review_await_timeout_seconds}` — the value this call passes as `--timeout`,
+   lowered to ceiling − margin where the pair would not fit — plus the 60-second margin, within the
+   seam-resolved `harness bash-timeout-ceiling`; a call the host backgrounds is a contract violation
    (§ "Result-bearing wait calls and the Bash timeout").
 
    ⛔ **Branch on the return BEFORE the log — a refused post is not a generated event, and an
@@ -1247,9 +1247,9 @@ it. Route on the returned `action`:
     --timeout {re_review_await_timeout_seconds} --escalated --plan-id {plan_id}
   ```
 
-  **Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, clamped to the
-  seam-resolved `harness bash-timeout-ceiling` (it is the value this call passes as `--timeout`, never a
-  second wait constant); a call the host backgrounds is a contract violation
+  **Bash tool timeout**: `{re_review_await_timeout_seconds}` — the value this call passes as `--timeout`,
+  lowered to ceiling − margin where the pair would not fit — plus the 60-second margin, within the
+  seam-resolved `harness bash-timeout-ceiling`; a call the host backgrounds is a contract violation
   (§ "Result-bearing wait calls and the Bash timeout").
 
   The verb posts the command at most once per reply and never into an open rate window; both rules are
@@ -1492,9 +1492,9 @@ Read `participation_complete`, `pending_bots`, `unproven_bots`, `bot_states`, `k
        --pr-number {pr_number} --bot-kind {bot_kind} --head-sha {head_sha} --push-time {push_time} --timeout {re_review_await_timeout_seconds} --plan-id {plan_id}
      ```
 
-     **Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, clamped to the
-     seam-resolved `harness bash-timeout-ceiling` (it is the value this call passes as `--timeout`, never a
-     second wait constant); a call the host backgrounds is a contract violation
+     **Bash tool timeout**: `{re_review_await_timeout_seconds}` — the value this call passes as `--timeout`,
+     lowered to ceiling − margin where the pair would not fit — plus the 60-second margin, within the
+     seam-resolved `harness bash-timeout-ceiling`; a call the host backgrounds is a contract violation
      (§ "Result-bearing wait calls and the Bash timeout").
 
      Read `matched`, **`head_sha_verified`**, AND `timed_out` from each returned TOON, and record ALL THREE outcomes explicitly. `head_sha_verified` is load-bearing here for the same reason it is at trigger B: `matched: true` alone does not say the bot reviewed this HEAD, only that it answered, so reading it alone credits a review that never referenced the commit it was awaited for.

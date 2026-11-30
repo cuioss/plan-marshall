@@ -52,6 +52,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from conftest import get_skill_dir
 
 _AUTOMATIC_REVIEW = get_skill_dir('plan-marshall', 'automatic-review') / 'SKILL.md'
@@ -189,7 +191,7 @@ def _violations(sites: list[tuple[tuple[str, ...], str]]) -> list[str]:
         missing = [value for value in values if value not in paragraph]
         if missing:
             problems.append(f'statement omits the wait value(s) {missing}: {paragraph[:120]!r}')
-        if 'plus' not in paragraph or 'margin' not in paragraph:
+        if not ('plus' in paragraph or 'added' in paragraph) or 'margin' not in paragraph:
             problems.append(f'statement does not add the margin to the wait: {paragraph[:120]!r}')
         if _CEILING not in paragraph:
             problems.append(f'statement does not name {_CEILING!r}: {paragraph[:120]!r}')
@@ -343,6 +345,16 @@ def test_the_detector_reports_a_statement_that_subtracts_the_margin():
 
     assert len(violations) == 1, violations
     assert 'does not add the margin' in violations[0]
+
+
+def test_the_block_reader_raises_on_an_unclosed_fence():
+    """An unclosed fence must fail the reader rather than truncate the population silently."""
+    unclosed = (
+        '```bash\npython3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-for-comments \\\n'
+    )
+
+    with pytest.raises(ValueError, match='unclosed fenced block'):
+        _blocks_with_following_paragraph(unclosed)
 
 
 # ---------------------------------------------------------------------------
