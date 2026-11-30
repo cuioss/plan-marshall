@@ -262,8 +262,9 @@ def _candidates(raw: str, allowed: tuple[str, ...], quoted: bool = False) -> lis
 
     A QUOTED value is LITERAL: the shell hands argparse exactly the characters
     between the quotes, so it is graded as one value — no trimming, no brace
-    reading, no alternative splitting. ``--severity " warning "`` therefore fails,
-    because the argument carries the spaces.
+    reading, no alternative splitting, and no discarding of an empty one.
+    ``--severity " warning "`` therefore fails because the argument carries the
+    spaces, and ``--severity ""`` fails because the argument is empty.
 
     An unquoted value is a literal, a braced or pipe-separated enumeration (each
     alternative is a claim), a bare single-token placeholder (no claim), or an
@@ -271,7 +272,7 @@ def _candidates(raw: str, allowed: tuple[str, ...], quoted: bool = False) -> lis
     in which case it is a case-drift value and is graded).
     """
     if quoted:
-        return [raw] if raw else []
+        return [raw]
     normalised = _normalise(raw)
     if not normalised:
         return []
@@ -571,6 +572,17 @@ def test_whitespace_inside_a_quoted_value_is_part_of_the_value():
     assert checked['severity'] == 1
     assert len(violations) == 1, violations
     assert "' warning '" in violations[0]
+
+
+def test_an_empty_quoted_value_is_an_argument_the_script_rejects():
+    """``--severity ""`` is an explicit empty argument, not a placeholder."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --type triage --severity ""\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['severity'] == 1
+    assert len(violations) == 1, violations
+    assert "''" in violations[0]
 
 
 def test_an_equals_form_value_is_read_the_way_argparse_reads_it():
