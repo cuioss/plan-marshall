@@ -916,7 +916,7 @@ After all tasks are created, scan each `task.description` for structural tokens 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase 4-plan --source qgate \
-  --type warning \
+  --type triage --severity warning \
   --title "Description drift: TASK-{N} uses structural token '{token}' not present in deliverable outline" \
   --detail "{description excerpt}; deliverable {deliverable_number} outline does not mention '{token}'"
 ```
@@ -990,7 +990,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 
 **Signal the validator requirement**.
 
-When phase-4-plan completes successfully, the phase records the requirement by setting `qgate_validation_required: true` in the return TOON (see Step 10 § Output below). The orchestrator (`plan-marshall:plan-marshall/workflow/planning-outline.md`) reads that flag after the phase returns and dispatches `plan-marshall:plan-marshall/workflow/q-gate-validation.md` as a sibling top-level `Task: plan-marshall:{target}` invocation — the phase body does not dispatch it directly; a top-level dispatch belongs to the orchestrator. The orchestrator-dispatched validator agent reads `solution_outline.md` (for the deliverables and their `success_criterion`/`affected_files` blocks) and the just-written `TASK-*.json` files (for `module_testing` task targets), runs the `module-mapping-validator` and `scope-criterion-validator` detection logic, and emits findings using `--source qgate-module-mapping` / `--source qgate-scope-criterion`. Aggregation of the validator's `qgate_pending_count` into the phase aggregate also moves to the orchestrator; this step only signals intent. See `plan-marshall/workflow/q-gate-validation.md` for the canonical detection logic and finding emission templates.
+When phase-4-plan completes successfully, the phase records the requirement by setting `qgate_validation_required: true` in the return TOON (see Step 10 § Output below). The orchestrator (`plan-marshall:plan-marshall/workflow/planning-outline.md`) reads that flag after the phase returns and dispatches `plan-marshall:plan-marshall/workflow/q-gate-validation.md` as a sibling top-level `Task: plan-marshall:{target}` invocation — the phase body does not dispatch it directly; a top-level dispatch belongs to the orchestrator. The orchestrator-dispatched validator agent reads `solution_outline.md` (for the deliverables and their `success_criterion`/`affected_files` blocks) and the just-written `TASK-*.json` files (for `module_testing` task targets), runs the `module-mapping-validator` and `scope-criterion-validator` detection logic, and emits findings using `--source qgate`. Aggregation of the validator's `qgate_pending_count` into the phase aggregate also moves to the orchestrator; this step only signals intent. See `plan-marshall/workflow/q-gate-validation.md` for the canonical detection logic and finding emission templates.
 
 Log the intent so the run record shows the activation:
 
