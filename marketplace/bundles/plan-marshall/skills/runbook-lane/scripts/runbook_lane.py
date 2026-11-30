@@ -1473,6 +1473,23 @@ def _footprint_opt_in(lines: list[str]) -> bool:
     return False
 
 
+def _delegates_to_reusable_workflow(lines: list[str]) -> bool:
+    """Whether *lines* call a reusable workflow through a job-level ``uses:``.
+
+    A job-level reusable-workflow call sits at four spaces (``jobs.<id>.uses``); a
+    STEP action is a list item (``- uses:``) or a deeper indent inside a step. The
+    distinction matters because a delegating workflow's footprint rule lives in a
+    workflow this checkout does not hold: reading the delegating file as "no rule"
+    would fall back to the architecture and decide the delta by a rule the CI never
+    applied.
+    """
+    for line in lines:
+        stripped = line.lstrip(' ')
+        if stripped.startswith('uses:') and len(line) - len(stripped) == 4:
+            return True
+    return False
+
+
 def _scalar_tokens(text: str) -> list[str]:
     """Split one scalar line into glob tokens, dropping comments and wrapping quotes.
 
@@ -1529,7 +1546,10 @@ def _read_footprint_rule(project_dir: Path) -> tuple[list[str] | None, list[str]
     means the opting-in workflow declares none — the usual cause being a ``uses:``
     delegation to a reusable workflow the checkout does not hold. It is never a
     fall-back to a second rule: ``_classify_paths`` builds every path and names the
-    delegation, because a docs-only answer there would skip a build the CI runs.
+    delegation, because a docs-only answer there would skip a build the CI runs. A
+    workflow that delegates WITHOUT the literal opt-in is a third shape with the same
+    answer: it names the delegation in ``reason`` and returns ``None`` for the rule,
+    so the architecture fallback never decides a delta the delegated CI owns.
     """
     workflows = _iter_workflow_files(project_dir)
     directory_problem = _workflow_directory_problem(project_dir)
@@ -1538,6 +1558,7 @@ def _read_footprint_rule(project_dir: Path) -> tuple[list[str] | None, list[str]
     problem = _workflow_discovery_problem(project_dir, workflows)
     if problem is not None:
         return [], None, problem
+    delegating: list[str] = []
     for workflow in workflows:
         try:
             text = workflow.read_text(encoding='utf-8')
@@ -1545,8 +1566,21 @@ def _read_footprint_rule(project_dir: Path) -> tuple[list[str] | None, list[str]
             return [], None, f'{workflow.name}: {type(exc).__name__}'
         lines = text.splitlines()
         if not _footprint_opt_in(lines):
+            if _delegates_to_reusable_workflow(lines):
+                delegating.append(workflow.name)
             continue
         return _extra_buildable_globs(lines), _paths_ignore_globs(lines), ''
+    if delegating:
+        # A `uses:` delegation carries its footprint rule in a workflow this checkout
+        # does not hold. Without even the literal opt-in, falling through to the
+        # architecture would decide the delta by a rule the CI never applied — a
+        # docs-only answer there can skip a build the delegated CI runs.
+        return (
+            None,
+            None,
+            'the CI delegates its footprint rule to a reusable workflow this checkout does not hold '
+            f'({", ".join(delegating)}) and carries no literal opt-in, so every path builds',
+        )
     return None, None, ''
 
 

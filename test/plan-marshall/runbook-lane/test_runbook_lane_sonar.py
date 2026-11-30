@@ -1418,3 +1418,36 @@ def test_the_combined_cap_runs_before_the_status_line_supplement_is_built(monkey
     assert findings == []
     assert stop is not None and 'findings in one body' in stop, stop
     assert calls == [], 'the status-line supplement was built before the combined cap check'
+
+
+def test_a_delegating_workflow_without_the_literal_opt_in_builds_every_path(tmp_path: Path) -> None:
+    """A `uses:` delegation with no literal opt-in is not an architecture rule."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    (workflows / 'ci.yml').write_text(
+        'on: pull_request\njobs:\n  call:\n    uses: org/repo/.github/workflows/ci.yml@v1\n',
+        encoding='utf-8',
+    )
+
+    rows, source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
+
+    assert [row['kind'] for row in rows] == ['buildable'], rows
+    assert 'delegates' in reason, reason
+    assert source == 'architecture'
+
+
+def test_a_step_level_uses_is_not_a_reusable_workflow_delegation(tmp_path: Path) -> None:
+    """A step-level `uses:` action is not a delegation the classifier must honour."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    (workflows / 'ci.yml').write_text(
+        'on: pull_request\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n',
+        encoding='utf-8',
+    )
+
+    _rows, source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
+
+    assert reason == '', 'a step-level action must not be read as a reusable-workflow delegation'
+    assert source == 'architecture'

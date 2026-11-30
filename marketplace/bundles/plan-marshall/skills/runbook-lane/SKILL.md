@@ -780,9 +780,14 @@ publishes no test part supplies no `{build.module-tests}`:
   `kind: buildable` runs the gate below as usual. The classifier applies the
   PROJECT's own footprint rule rather than assuming a `.py` file is the only thing that builds. Its
   non-building class is the project's CI rule where the checkout HOLDS it: a `paths-ignore` block in
-  the workflow that carries the `skip-on-docs-only` opt-in. Where it does not — the rule lives in a
-  reusable workflow the checkout does not hold — the narrow fallback is the architecture's
-  documentation module prefix AND that module's own `doc` extensions, matched case-sensitively.
+  the workflow that carries the `skip-on-docs-only` opt-in. Where the workflow delegates the body to a
+  reusable workflow with a job-level `uses:` — with or without the literal opt-in line — the rule lives
+  in a workflow this checkout does not hold, so the classifier does NOT fall back to the architecture:
+  every path builds and the delegation is the `reason`. Reading it as an absent rule and applying the
+  architecture's documentation prefix would decide the delta by a rule the CI never applied. The
+  architecture fallback therefore applies only to a project whose workflows carry NEITHER the opt-in
+  NOR a `uses:` delegation, and there its non-building class is the documentation module prefix AND
+  that module's own `doc` extensions, matched case-sensitively.
   `extra-buildable` globs force a build ahead of either. A path the classifier cannot place, and any
   rule it could not read (reported as `reason`), builds — the fail-closed direction, so a wrong
   answer costs a local build and never skips one the CI would run. Pass the same `--project-dir`
