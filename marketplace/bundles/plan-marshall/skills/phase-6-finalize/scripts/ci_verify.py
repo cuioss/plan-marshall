@@ -219,6 +219,41 @@ _MERGE_STATE_DIRTY: frozenset[str] = frozenset({'dirty', 'cannot_be_merged', 'ca
 #: GitLab's two not-yet-computed states.
 _MERGE_STATE_UNREADABLE: frozenset[str] = frozenset({'', 'unknown', 'checking', 'unchecked'})
 
+#: The merge states that are READ and are not a conflict. Anything outside
+#: ``_MERGE_STATE_DIRTY`` / ``_MERGE_STATE_UNREADABLE`` / this set is an
+#: unrecognised value, and an unrecognised state is refused rather than passed:
+#: the check exists to prove the state was READ, and a value no arm can place
+#: proves the opposite.
+_MERGE_STATE_ACCEPTED: frozenset[str] = frozenset(
+    {
+        # GitHub mergeable_state values that are read and are not a conflict.
+        'clean',
+        'blocked',
+        'behind',
+        'unstable',
+        'has_hooks',
+        'draft',
+        # GitLab merge_status / detailed_merge_status values that are read and
+        # are not a conflict.
+        'can_be_merged',
+        'commits_status',
+        'discussions_not_resolved',
+        'draft_status',
+        'mergeable',
+        'need_rebase',
+        'not_approved',
+        'not_open',
+        'preparing',
+        'requested_changes',
+        'security_policy_pipeline_checking',
+        'security_policy_violations',
+        'status_checks_must_pass',
+        'ci_must_pass',
+        'ci_still_running',
+        'approvals_syncing',
+    }
+)
+
 #: The sentinel a check row carries when the provider reports no workflow name.
 _NO_WORKFLOW_SENTINEL: str = '-'
 
@@ -546,6 +581,10 @@ def _green_gate_refusal(
     if merge_state in _MERGE_STATE_DIRTY:
         return _SUBTYPE_MERGE_STATE_DIRTY, (
             f'the pull request merge state is {merge_state.upper()} — it conflicts with its base branch'
+        )
+    if merge_state not in _MERGE_STATE_ACCEPTED:
+        return _SUBTYPE_MERGE_STATE_UNREADABLE, (
+            f'the pull request reported an unrecognised merge state ({merge_state})'
         )
 
     if not evaluated_checks:
@@ -1204,7 +1243,16 @@ def verify(
     # checks read, an unreadable roster, an unreadable or conflicting merge
     # state, and a population carrying no workflow-run check each refuse.
     population_verdict = _population_verdict(evaluated_all)
-    would_be_green = final_status == 'success' and not threaded_failing
+    # A red RUN whose only non-passing rows are configured review bots is NOT a CI
+    # failure: the bots' own status contexts are set aside from the evaluated
+    # population, so with that population passing and no threaded failing CI check
+    # there is nothing to triage. Reading the threaded run verdict as the final
+    # verdict in that state produced `needs_triage` with an empty failing set.
+    bot_only_red = (
+        final_status == 'failure' and not threaded_failing and bool(bot_rows) and population_verdict == 'passing'
+    )
+    effective_status = 'success' if bot_only_red else final_status
+    would_be_green = effective_status == 'success' and not threaded_failing
     refusal: tuple[str, str] | None = None
     if would_be_green and population_verdict == 'pending':
         refusal = (
@@ -1297,6 +1345,7 @@ def verify(
             'status': 'success',
             'plan_id': plan_id,
             'final_status': final_status,
+            'evaluated_final_status': effective_status,
             'outcome': green_outcome,
             'run_id': run_id,
             'head_sha': head_sha,
@@ -1304,6 +1353,7 @@ def verify(
             **({'persist_skipped_reason': persist_skipped_reason} if persist_skipped_reason else {}),
             'findings_filed': 0,
             'step_marked_done': step_marked_done,
+            **({'bot_only_red': True} if bot_only_red else {}),
             **population,
             **decision_extra,
         }

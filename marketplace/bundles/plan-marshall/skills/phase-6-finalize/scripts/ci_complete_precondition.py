@@ -636,6 +636,34 @@ def _is_lapse_over_running_checks(wait_outcome: str, failing_checks: list) -> bo
     return True
 
 
+def _all_failing_are_review_bot_checks(failing_checks: list) -> bool:
+    """True when every listed non-passing row is a registered review-bot status.
+
+    A reviewer's own commit status is the review gate's concern, not CI's, so a red
+    run made up entirely of those contexts owes no triage. The names come from the
+    bot registry's ``completion_check_name`` — the same source ``ci wait`` splits
+    its population on — and an EMPTY list is never this case: an empty failing set
+    proves nothing about what failed.
+    """
+    if not failing_checks:
+        return False
+    try:
+        import bot_registry
+    except Exception:  # an unreadable registry must not excuse a red run
+        return False
+    names = {str(bot_registry.completion_check_name(kind) or '').strip().lower() for kind in bot_registry.bot_kinds()}
+    names.discard('')
+    if not names:
+        return False
+    for check in failing_checks:
+        if not isinstance(check, dict):
+            return False
+        name = str(check.get('name') or check.get('job_name') or '').strip().lower()
+        if name not in names:
+            return False
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -826,6 +854,19 @@ def resolve(
         }
 
     if envelope_status == 'success' and final_status == 'failure':
+        # A red run whose non-passing rows are ALL registered review-bot status
+        # contexts is not a CI failure — the review gate owns those, and reporting
+        # it red sends the dispatcher into a triage pass with nothing to triage.
+        if _all_failing_are_review_bot_checks(failing_checks):
+            _write_cache(plan_id, head_sha, 'success')
+            return {
+                'status': 'wait_succeeded',
+                'head_sha': head_sha,
+                'ci_final_status': 'success',
+                'review_bot_checks': failing_checks,
+                'bot_only_red': True,
+                **clamp_state,
+            }
         # CI ran to completion and failed. Do not cache.
         return {
             'status': 'wait_failed',
