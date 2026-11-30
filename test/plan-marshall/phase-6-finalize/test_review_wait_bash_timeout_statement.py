@@ -19,10 +19,13 @@ the document side of the repair:
   contract covers, never listed — so a wait call added later to either of them, in the
   documented fenced-command shape, fails on arrival;
 * every derived invocation is accompanied by a ``**Bash tool timeout**`` statement that
-  names the SAME value the call passes as ``--timeout`` (never a second wait constant),
-  records that the stated 60-second margin is ADDED to it (a timeout at or below the
-  wait is backgrounded),
-  and names the seam-resolved ``harness bash-timeout-ceiling`` the pair must stay inside;
+  names the SAME value the call passes as ``--timeout`` as a whole token (never a second
+  wait constant, and never a value that merely shares its prefix), records that the
+  stated 60-second margin is ADDED to it (a timeout at or below the wait is backgrounded,
+  and no addition word elsewhere in the paragraph rescues a subtracted margin), and names
+  the seam-resolved ``harness bash-timeout-ceiling`` the pair must stay inside;
+* shell line continuations are folded before the subcommand is read, so a documented call
+  split across lines is not silently skipped;
 * the workflow states that a result-bearing call moved to the background is a contract
   violation the leaf reports as such.
 
@@ -100,6 +103,11 @@ _FENCE_OPEN = re.compile(r'(?P<fence>`{3,}|~{3,})')
 #: is the defect this guard exists for — cannot pass on the words "margin" and "plus".
 _MARGIN = '60-second margin'
 
+#: Words that say the margin is TAKEN AWAY. A statement carrying one of them subtracts
+#: the margin from the Bash timeout however many addition words it also contains, so it
+#: is refused outright: an addition word elsewhere in the paragraph cannot rescue it.
+_SUBTRACTION = re.compile(r'\b(?:minus|subtracts?|subtracted|subtracting|less than)\b', re.IGNORECASE)
+
 
 def _fence_marker(line: str) -> str:
     """The fence marker this line opens, or the empty string for a non-fence line."""
@@ -167,20 +175,28 @@ def _blocks_with_following_paragraph(text: str) -> list[tuple[str, str]]:
 def _wait_segments(block: str) -> list[str]:
     """The wait invocations in one fenced block, one string per executor call.
 
-    A block may document more than one call, so each ``execute-script.py`` occurrence
-    opens a segment that runs to the next one. Each segment is trimmed at ``--message``
-    before it is tested: a logging call whose message merely names a wait is not a wait
-    call. The trim is PER SEGMENT so a logging call earlier in the same block cannot
-    swallow a wait call that follows it.
+    Shell line continuations are folded FIRST: a documented ``github_re_review \\``
+    followed by ``re-review`` on the next line is the same subcommand, and a reader that
+    matched the raw text would skip that call silently. Each segment is then trimmed at
+    ``--message`` before it is tested, so a logging call whose message merely names a
+    wait is not a wait call; the trim is PER SEGMENT so a logging call earlier in the
+    same block cannot swallow a wait call that follows it.
     """
-    starts = [match.start() for match in re.finditer(re.escape(_EXEC_MARKER), block)]
+    folded = re.sub(r'\\\s*\n\s*', ' ', block)
+    starts = [match.start() for match in re.finditer(re.escape(_EXEC_MARKER), folded)]
     segments: list[str] = []
     for position, start in enumerate(starts):
-        end = starts[position + 1] if position + 1 < len(starts) else len(block)
-        segment = block[start:end].split(' --message ', 1)[0]
+        end = starts[position + 1] if position + 1 < len(starts) else len(folded)
+        segment = folded[start:end].split(' --message ', 1)[0]
         if _WAIT_INVOCATION.search(segment):
             segments.append(segment)
     return segments
+
+
+def _mentions(paragraph: str, value: str) -> bool:
+    """True when *value* appears as a WHOLE token, so `180` is not satisfied by `1800`."""
+    pattern = rf'(?<![A-Za-z0-9_]){re.escape(value)}(?![A-Za-z0-9_])'
+    return re.search(pattern, paragraph) is not None
 
 
 def _sites(text: str) -> list[tuple[tuple[str, ...], str]]:
@@ -223,10 +239,12 @@ def _violations(sites: list[tuple[tuple[str, ...], str]]) -> list[str]:
         if not paragraph.startswith(_STATEMENT_LEAD):
             problems.append(f'no {_STATEMENT_LEAD!r} statement follows the call: {paragraph[:60]!r}')
             continue
-        missing = [value for value in values if value not in paragraph]
+        missing = [value for value in values if not _mentions(paragraph, value)]
         if missing:
             problems.append(f'statement omits the wait value(s) {missing}: {paragraph[:120]!r}')
-        if not ('plus' in paragraph or 'added' in paragraph) or _MARGIN not in paragraph:
+        if _SUBTRACTION.search(paragraph):
+            problems.append(f'statement subtracts from the wait: {paragraph[:120]!r}')
+        elif not ('plus' in paragraph or 'added' in paragraph) or _MARGIN not in paragraph:
             problems.append(f'statement does not add the stated {_MARGIN} to the wait: {paragraph[:120]!r}')
         if _CEILING not in paragraph:
             problems.append(f'statement does not name {_CEILING!r}: {paragraph[:120]!r}')
@@ -305,6 +323,31 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-fo
 ```
 
 **Bash tool timeout**: `{review_bot_buffer_seconds}` minus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+"""
+
+_SYNTHETIC_ADDITION_ELSEWHERE = """\
+```bash
+python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-for-comments \\
+  --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
+```
+
+**Bash tool timeout**: `{review_bot_buffer_seconds}` minus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`; extra waiting is added after this call.
+"""
+
+_SYNTHETIC_PREFIX_VALUE = """\
+```bash
+python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-for-comments \\
+  --pr-number {pr_number} --timeout 180
+```
+
+**Bash tool timeout**: 1800 plus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+"""
+
+_SYNTHETIC_CONTINUED_SUBCOMMAND = """\
+```bash
+python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github_re_review \\
+  re-review --pr-number {pr_number} --timeout 600
+```
 """
 
 _SYNTHETIC_ZERO_MARGIN = """\
@@ -404,7 +447,31 @@ def test_the_detector_reports_a_statement_that_subtracts_the_margin():
     violations = _violations(_sites(_SYNTHETIC_SUBTRACTED_MARGIN))
 
     assert len(violations) == 1, violations
-    assert 'does not add the stated 60-second margin' in violations[0]
+    assert 'subtracts from the wait' in violations[0]
+
+
+def test_a_subtraction_is_refused_even_when_an_addition_word_appears_later():
+    """An addition word elsewhere in the paragraph cannot rescue a subtracted margin."""
+    violations = _violations(_sites(_SYNTHETIC_ADDITION_ELSEWHERE))
+
+    assert len(violations) == 1, violations
+    assert 'subtracts from the wait' in violations[0]
+
+
+def test_the_detector_reports_a_timeout_value_that_only_shares_a_prefix():
+    """`1800` does not name the call's `180`; the value is matched as a whole token."""
+    violations = _violations(_sites(_SYNTHETIC_PREFIX_VALUE))
+
+    assert len(violations) == 1, violations
+    assert 'omits the wait value' in violations[0]
+
+
+def test_a_continued_wait_subcommand_is_still_a_site():
+    """A backslash-newline between the script and its subcommand must not hide the call."""
+    sites = _sites(_SYNTHETIC_CONTINUED_SUBCOMMAND)
+
+    assert len(sites) == 1, sites
+    assert 'no ' in _violations(sites)[0]
 
 
 def test_the_block_reader_raises_on_an_unclosed_fence():
