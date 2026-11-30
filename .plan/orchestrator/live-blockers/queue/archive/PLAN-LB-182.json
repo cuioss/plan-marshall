@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-182",
+  "slug": "mark-step-done-restamp-fails-closed",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-182-mark-step-done-restamp-fails-closed",
+  "pr": "2061",
+  "landing": "landings/PLAN-LB-182.md",
+  "seq": 182
+}

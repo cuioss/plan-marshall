@@ -167,8 +167,20 @@ def _undeclared_shape_pairs() -> list[tuple[str, str]]:
     ]
 
 
-def _seed(plan_id: str, bot_kind: str, resolution: str = 'pending', detail: str | None = None) -> str:
+def _seed(
+    plan_id: str,
+    bot_kind: str,
+    resolution: str = 'pending',
+    detail: str | None = None,
+    resolution_detail: str | None = None,
+) -> str:
     """File one pr-comment finding for ``bot_kind`` and optionally resolve it.
+
+    ``resolution_detail`` is the disposition's rationale — the text the RESPOND pass
+    transmits. Defaulted here to a non-empty rationale whenever the row is resolved,
+    because a disposed answer with nothing to say is a different population: the
+    respond pass reports it ``no_resolution_detail`` and never marks it. A case that
+    is ABOUT the missing rationale passes ``resolution_detail=''``.
 
     Returns the finding's hash_id. When ``resolution`` is not ``pending`` the
     finding is immediately resolved to that value so it counts as handled.
@@ -184,7 +196,8 @@ def _seed(plan_id: str, bot_kind: str, resolution: str = 'pending', detail: str 
     assert result['status'] == 'success', result
     hash_id: str = result['hash_id']
     if resolution != 'pending':
-        resolved = fc.resolve_finding(plan_id, hash_id, resolution)
+        rationale = f'{resolution} rationale for {hash_id}' if resolution_detail is None else resolution_detail
+        resolved = fc.resolve_finding(plan_id, hash_id, resolution, detail=rationale or None)
         assert resolved['status'] == 'success', resolved
     return hash_id
 
@@ -681,6 +694,167 @@ def test_the_serialized_check_response_carries_the_foreign_findings_count(plan_c
     captured = capsys.readouterr()
     assert exit_code == 0
     assert 'foreign_stored_findings: 1' in captured.out, captured.out
+
+
+class TestTheReplacedPullRequestsOrphans:
+    """A finding filed for the PR a close-and-reopen replaced is named, and holds the verdict.
+
+    ``automatic-review`` Branch 5 closes a pull request and opens a replacement, which
+    re-binds the run's PR number. Every finding already filed for the closed PR then
+    belongs to a different PR than the one the read is scoped to, and the respond pass's
+    PR-scoped join skips it by design — so a disposition decided before the reopen reached
+    no provider. Counting those rows and blocking nothing is how the step reported a
+    handled verdict over five unanswered findings, including a rejection and a fix.
+    """
+
+    #: The PR the run responds to (the replacement) and the PR it replaced.
+    CURRENT_PR = 102
+    REPLACED_PR = 101
+
+    def _detail(self, pr_number: int, kind: str = 'inline') -> str:
+        return f'pr_number: {pr_number}\nkind: {kind}\nauthor: coderabbit\n'
+
+    def test_the_unanswered_rows_are_named_with_the_pr_they_must_be_answered_on(self, plan_context):
+        """The ids travel with the PR, so the set is answerable and not merely counted."""
+        plan_id = 'rc-foreign-replaced-unanswered'
+        plan_context.plan_dir_for(plan_id)
+        own = _seed(plan_id, 'coderabbit', 'accepted', detail=self._detail(self.CURRENT_PR))
+        rejected = _seed(plan_id, 'coderabbit', 'rejected', detail=self._detail(self.REPLACED_PR))
+        fixed = _seed(plan_id, 'coderabbit', 'fixed', detail=self._detail(self.REPLACED_PR, 'review_body'))
+
+        result = rc.check_completeness(
+            plan_id,
+            ['coderabbit'],
+            participated_bots={'coderabbit': 'inline'},
+            pr_number=self.CURRENT_PR,
+        )
+
+        assert result['participation_complete'] is False
+        assert sorted(result['foreign_stored_finding_ids']) == sorted([rejected, fixed])
+        assert sorted(result['foreign_unanswered_finding_ids']) == sorted([rejected, fixed])
+        assert {(row['hash_id'], row['pr_number']) for row in result['foreign_unanswered_finding_rows']} == {
+            (rejected, str(self.REPLACED_PR)),
+            (fixed, str(self.REPLACED_PR)),
+        }
+        # The current PR's own row is joined, never reported as foreign.
+        assert own not in result['foreign_stored_finding_ids']
+
+    def test_the_current_prs_findings_are_classified_exactly_as_before(self, plan_context):
+        """The orphan set holds the verdict; it changes nothing about this PR's own rows."""
+        plan_id = 'rc-foreign-replaced-own-unchanged'
+        plan_context.plan_dir_for(plan_id)
+        _seed(plan_id, 'coderabbit', 'accepted', detail=self._detail(self.CURRENT_PR))
+        _seed(plan_id, 'sourcery', 'rejected', detail=self._detail(self.REPLACED_PR))
+
+        result = rc.check_completeness(
+            plan_id,
+            ['coderabbit'],
+            participated_bots={'coderabbit': 'inline'},
+            pr_number=self.CURRENT_PR,
+        )
+
+        assert _state_of(result, 'coderabbit') == 'participated'
+        assert result['unproven_bots'] == []
+        assert result['pending_bots'] == []
+        assert result['store_scope'] == 'pr'
+
+    def test_an_answered_foreign_row_no_longer_holds_the_verdict(self, plan_context):
+        """Matched negative control: the same rows, with the respond marker they earn on send."""
+        plan_id = 'rc-foreign-replaced-answered'
+        plan_context.plan_dir_for(plan_id)
+        _seed(plan_id, 'coderabbit', 'accepted', detail=self._detail(self.CURRENT_PR))
+        for resolution in ('rejected', 'fixed'):
+            hash_id = _seed(plan_id, 'coderabbit', resolution, detail=self._detail(self.REPLACED_PR))
+            assert fc.mark_finding_responded(plan_id, hash_id)['status'] == 'success'
+
+        result = rc.check_completeness(
+            plan_id,
+            ['coderabbit'],
+            participated_bots={'coderabbit': 'inline'},
+            pr_number=self.CURRENT_PR,
+        )
+
+        assert result['participation_complete'] is True
+        assert result['foreign_stored_findings'] == 2
+        assert result['foreign_unanswered_findings'] == 0
+        assert result['foreign_unanswered_finding_ids'] == []
+
+    def test_a_pending_foreign_row_is_not_unanswered(self, plan_context):
+        """Only a DISPOSED answer can be lost; an untriaged row has decided nothing yet."""
+        plan_id = 'rc-foreign-replaced-pending'
+        plan_context.plan_dir_for(plan_id)
+        _seed(plan_id, 'coderabbit', 'accepted', detail=self._detail(self.CURRENT_PR))
+        pending = _seed(plan_id, 'sourcery', detail=self._detail(self.REPLACED_PR))
+
+        result = rc.check_completeness(
+            plan_id,
+            ['coderabbit'],
+            participated_bots={'coderabbit': 'inline'},
+            pr_number=self.CURRENT_PR,
+        )
+
+        assert result['participation_complete'] is True
+        assert result['foreign_stored_finding_ids'] == [pending]
+        assert result['foreign_unanswered_finding_ids'] == []
+
+    def test_a_foreign_row_with_no_rationale_is_named_but_does_not_gate(self, plan_context):
+        """Matched control: no respond pass can transmit an answer nobody wrote.
+
+        The row is still NAMED by the id field — an unanswered finding is never silently
+        dropped — but it cannot hold the verdict on a remedy no pass can perform.
+        """
+        plan_id = 'rc-foreign-replaced-no-rationale'
+        plan_context.plan_dir_for(plan_id)
+        _seed(plan_id, 'coderabbit', 'accepted', detail=self._detail(self.CURRENT_PR))
+        orphan = _seed(
+            plan_id,
+            'sourcery',
+            'rejected',
+            detail=self._detail(self.REPLACED_PR),
+            resolution_detail='',
+        )
+
+        result = rc.check_completeness(
+            plan_id,
+            ['coderabbit'],
+            participated_bots={'coderabbit': 'inline'},
+            pr_number=self.CURRENT_PR,
+        )
+
+        assert result['participation_complete'] is True
+        assert result['foreign_stored_finding_ids'] == [orphan]
+        assert result['foreign_unanswered_finding_ids'] == []
+
+    def test_the_serialized_check_response_carries_the_orphan_ids(self, plan_context, capsys):
+        """``pre_merge_gate`` reads the SERIALIZED response, so the ids must be emitted."""
+        plan_id = 'rc-check-foreign-ids-emitted'
+        plan_context.plan_dir_for(plan_id)
+        _seed(plan_id, 'coderabbit', 'accepted', detail=self._detail(self.CURRENT_PR))
+        orphan = _seed(plan_id, 'sourcery', 'rejected', detail=self._detail(self.REPLACED_PR))
+
+        exit_code = rc.main(
+            [
+                'check',
+                '--plan-id',
+                plan_id,
+                '--required-bots',
+                'coderabbit',
+                '--participated-bots',
+                'coderabbit:inline',
+                '--pr-number',
+                str(self.CURRENT_PR),
+            ]
+        )
+
+        captured = capsys.readouterr()
+        assert exit_code == 0
+        parsed = parse_toon(captured.out)
+        assert parsed['participation_complete'] is False, captured.out
+        assert parsed['foreign_stored_finding_ids'] == [orphan], captured.out
+        assert parsed['foreign_unanswered_finding_ids'] == [orphan], captured.out
+        assert parsed['foreign_unanswered_finding_rows'] == [{'hash_id': orphan, 'pr_number': str(self.REPLACED_PR)}], (
+            captured.out
+        )
 
 
 def _trigger_bot(*argv: str) -> dict:

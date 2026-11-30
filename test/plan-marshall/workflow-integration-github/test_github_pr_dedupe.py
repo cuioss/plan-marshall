@@ -34,7 +34,7 @@ from _github_pr_fixtures import (
     guard_non_empty,
 )
 
-from conftest import get_script_path, get_skill_dir, load_script_module, run_script
+from conftest import get_script_path, get_skill_dir, load_script_module, parse_ns, run_script
 
 PLAN_IDS: tuple[str, ...] = (
     'gh-pr-bare-flags',
@@ -351,8 +351,13 @@ def _stage_respondable(plan_id, *, pr_number, comment_id, thread_id, resolution_
 
 
 def _run_post_responses(pr_number, plan_id):
-    args = argparse.Namespace(pr_number=pr_number, plan_id=plan_id)
-    return github_pr.cmd_post_responses(args)
+    """Run the RESPOND verb through its own parser — see :func:`_post_responses`.
+
+    Every respond case in this module goes through one helper, so a renamed flag or a
+    changed parser default is exercised by the whole family rather than by the newest
+    test alone.
+    """
+    return _post_responses(pr_number, plan_id)
 
 
 class _PostSpy:
@@ -756,6 +761,73 @@ def test_post_responses_does_not_reply_to_foreign_threads(monkeypatch):
     assert {entry['hash_id'] for entry in result['skipped']} == {'foreign-thread'}
     # No threadless rows survived the gate, so no batched comment was posted.
     assert posted == []
+
+
+def _post_responses(pr_number, plan_id):
+    """Run the RESPOND verb on a namespace built by its OWN parser.
+
+    The parser is what the production call goes through, so a renamed flag or a
+    changed default is exercised here instead of being papered over by a hand-built
+    ``argparse.Namespace``. ``register=False``: this file already holds its own
+    ``github_pr`` reference, and a second registration would put two copies in play.
+    """
+    namespace = parse_ns(
+        'plan-marshall',
+        'workflow-integration-github',
+        'github_pr.py',
+        'post_responses',
+        '--pr-number',
+        str(pr_number),
+        '--plan-id',
+        plan_id,
+        register=False,
+    )
+    return github_pr.cmd_post_responses(namespace)
+
+
+def test_a_replaced_prs_rows_are_skipped_by_id_and_answerable_on_that_pr(monkeypatch):
+    """A close-and-reopen leaves the closed PR's dispositions answerable, not lost.
+
+    ``automatic-review`` Branch 5 closes a pull request and opens a replacement, which
+    re-binds the PR number every later pass is called with. Findings already decided for
+    the closed PR then belong to a different PR, and the deliberate PR-scoped join skips
+    them — but it skips them BY ID, so the caller holds the set. A second pass scoped to
+    that PR answers them: the thread-bearing row through its global thread id, the
+    threadless one in that PR's own batched comment. Neither is re-homed onto the
+    replacement, and the replacement PR's own row is transmitted exactly as before.
+
+    This is a REGRESSION PIN on behaviour the join already had — the new surfacing that
+    holds the verdict is pinned by ``test_review_completeness_cli`` — so it passes both
+    before and after the change and is not the failing evidence for that deliverable.
+    """
+    # Arrange — one row for the replacement PR, two decided for the PR it replaced.
+    findings = [
+        _resolved_pr_comment_finding('replacement-own', 1037, comment_id='a'),
+        _resolved_pr_comment_finding('orphan-inline', 1036, thread_id='PRRT_REPLACED', comment_id='o1'),
+        _resolved_pr_comment_finding('orphan-body', 1036, comment_id='o2'),
+    ]
+    posted, replied = [], []
+    _patch_respond_surface(monkeypatch, findings, posted, replied)
+
+    # Act — the ordinary pass, against the replacement PR.
+    replacement_pass = _post_responses(1037, 'gh-pr-replaced-pr')
+
+    # Assert — the orphans are named, with the PR they must be answered on.
+    assert {entry['hash_id'] for entry in replacement_pass['skipped']} == {'orphan-inline', 'orphan-body'}
+    assert {entry['reason'] for entry in replacement_pass['skipped']} == {'belongs_to_pr_1036'}
+    assert {entry['hash_id'] for entry in replacement_pass['responded']} == {'replacement-own'}
+    assert 'PRRT_REPLACED' not in replied
+
+    # Act — the pass scoped to the replaced PR answers them there.
+    replaced_pass = _post_responses(1036, 'gh-pr-replaced-pr')
+
+    # Assert — both are answered, and only the threadless one joins that PR's batch.
+    assert replaced_pass['status'] == 'success'
+    assert {entry['hash_id'] for entry in replaced_pass['responded']} == {'orphan-inline', 'orphan-body'}
+    assert replied.count('PRRT_REPLACED') == 2  # reply, then resolve
+    assert [pr for pr, _body in posted] == [1037, 1036]
+    assert 'comment_id: `o2`' in posted[1][1]
+    assert 'comment_id: `o1`' not in posted[1][1]
 
 
 def test_post_responses_skips_a_row_whose_pr_number_was_never_recorded(monkeypatch):
