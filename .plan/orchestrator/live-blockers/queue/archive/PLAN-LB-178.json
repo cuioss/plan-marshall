@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-178",
+  "slug": "phase-4-qgate-type-drift-and-guard",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-178-phase-4-qgate-type-drift-and-guard",
+  "pr": "2065",
+  "landing": "landings/PLAN-LB-178.md",
+  "seq": 178
+}

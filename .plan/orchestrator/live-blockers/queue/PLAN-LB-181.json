@@ -2,7 +2,7 @@
   "id": "PLAN-LB-181",
   "slug": "review-wait-verbs-explicit-bash-timeout",
   "workstream": "WS-05",
-  "status": "staged",
+  "status": "running",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",
