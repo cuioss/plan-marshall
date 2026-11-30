@@ -44,9 +44,8 @@ tests, the safety constraints, or the fall-back clause.
   `[DISPATCH]` line and its paired decision-log record). The leaf loads
   [`../standards/condense-leaf.md`](../standards/condense-leaf.md), which carries the classification
   method, the absolute read-only limits and the shape its rows take; that document is the leaf's ONLY
-  instruction document, because this verb document also carries `git mv`, the `epic.md` write, the
-  `archive-plan` sweep, the compaction and the `manage-status` writes, and would hand a read-only leaf
-  the verb's own write steps. Return shape:
+  instruction document, because this verb document also owns the verb's own file moves and ledger
+  mutations, and would otherwise hand a read-only leaf steps it must never run. Return shape:
   `sections[N]{heading,entry_count,live_count,closed_count,digest}` — one row per section, where
   `digest` is the drafted forward-facing summary and each of its entries names the `history.md` line
   range it stands in for. The orchestrator performs every resulting write itself: the leaf writes

@@ -1411,7 +1411,12 @@ def test_the_combined_cap_runs_before_the_status_line_supplement_is_built(monkey
     )
     monkeypatch.setattr(lane, '_inline_status_count', lambda body, bot_kind: 5)
     calls: list[tuple] = []
-    monkeypatch.setattr(lane, '_numbered_findings', lambda *a, **k: calls.append(a) or [])
+
+    def _spy(*args, **kwargs):
+        calls.append(args)
+        return []
+
+    monkeypatch.setattr(lane, '_numbered_findings', _spy)
 
     findings, stop = lane._body_findings('coderabbit', 'a body', 'coderabbit')
 
