@@ -281,7 +281,7 @@ class TestWorktreeSignal:
 
         assert row['verdict'] == INDETERMINATE
         assert row['verdict'] != NOT_READY
-        assert row['population'] == 'git: not readable'
+        assert row['population'].startswith('git: not readable')
 
     def test_an_unreadable_status_is_indeterminate_even_when_head_resolves(self, plan_context, monkeypatch):
         # Half an observation is not an observation: knowing the sha without

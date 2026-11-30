@@ -102,6 +102,8 @@ The drain semantics — enumeration order, the report-never-skip rule for a malf
 
    A `live` lifecycle falls through to the routing table. Both rules above still **archive**, so both dispositions count inside `messages_archived` and the closure equation in § Output holds unchanged.
 
+   **A `stream-end` closure unblocks the archive the sender's own queue deferred.** When a plan's landing was refused as `landing_message_pending` on the strength of a message still queued from that sender, consuming the sender's `stream-end` marker here is the event that clears it. Retry `archive-plan --slug {slug} --plan-id {plan_id}` for every reconciled plan whose earlier attempt carried that refusal from this sender, then regenerate the view; report an Open Defect only if the refusal survives the retry, and never leave the plan's pair live merely because the first attempt was refused.
+
    Then, for each remaining (`lifecycle: live`) message **in the returned order**, map its `kind` to a branch. The three `kind` values are exhaustively routed — no kind is left unhandled:
 
    | `kind` | Branch |
@@ -119,11 +121,11 @@ The drain semantics — enumeration order, the report-never-skip rule for a malf
      --slug {slug} --message {name}
    ```
 
-   The order is **persist-then-archive, never the reverse**. An interrupted drain therefore re-processes at most the one in-flight message, and a completed drain is a no-op on re-scan.
+   The order is **persist-then-archive, never the reverse**. An interrupted drain therefore re-processes at most the one in-flight message, and a completed drain is a no-op on re-scan. For a `kind: landing` message with a `reconciled` disposition, the reconciliation's LAST act — the `archive-plan` call in [Step 4 item 8](#step-4-full-ship--landing-report--full-reconciliation) — runs immediately AFTER this successful archival, because a mutation of an archived row is refused and the row must stay live until its message is consumed.
 
    4a. **Read the returned TOON `status`. On `status: error` the message is NOT counted as archived.** Record it as an Open Defect in `{epic_dir}/epic.md` naming the message filename and the returned `error` code (one of `archive_conflict`, `archive_dir_unavailable`, `file_not_found`, `invalid_message_name`), and log the disposition through the same `manage-logging decision --store orchestrator` line Step 5b uses, naming the filename and the `archive_failed` disposition. **Apply the same dedup discipline items 3 and 5b carry**: a message already tracked by an existing Open Defect FOLDS into that entry as a recurrence rather than becoming a second one.
 
-   4b. **A message whose archival failed retains its already-persisted disposition, and that disposition MUST NOT be re-applied on a later drain.** The Open Defect is the record that the message is awaiting operator recovery — `inbox archive --as-name` retires it under a non-colliding, sender-preserving archived name — not a signal to re-consume it. Without this rule the message stays schema-valid in `inbox/`, item 3's leave-un-archived path does not catch it, and every subsequent drain re-runs its full branch.
+   4b. **A message whose archival failed retains its already-persisted disposition, and that disposition MUST NOT be re-applied on a later drain.** The Open Defect is the record that the message is awaiting operator recovery — `inbox archive --as-name` retires it under a non-colliding, sender-preserving archived name — not a signal to re-consume it. Without this rule the message stays schema-valid in `inbox/`, item 3's leave-un-archived path does not catch it, and every subsequent drain re-runs its full branch. ⛔ **The Open Defect names the PLAN ID and the archive step it deferred.** Item 8 had not run when the archival failed, so the recovery record carries the plan id and instructs the operator to run `archive-plan --slug {slug} --plan-id {plan_id}` after `inbox archive --as-name` succeeds — once the message is gone, no later drain can see it and re-invoke item 8, so the record is the only path that finishes the pair move. The landing writes are never replayed for it.
 
 ### Step 4: Full ship — landing report + full reconciliation
 
@@ -236,6 +238,15 @@ The report's `## Three-Layer Analysis` verdict line names every layer that carri
    The regenerated `queue-view.md` is committed together with the queue change it renders, as `git -C {store_checkout}`. A `row_unreadable` or `ledger_unreadable` refusal writes nothing: resolve the named source file first, then regenerate.
 
 7. **Conclude with the proactive emit.** Run the [`orchestrate.md` `next` selection](orchestrate.md) — its `parallelization_scope` read, `N − R` slot count, admission tests and overlap prompt govern; do not restate them — and emit the resulting queue-filling copy-paste block. An overlap prompt asked during this emit is recorded exactly as [`orchestrate.md`](orchestrate.md) Step 4 § The overlap prompt requires: each answer rides this verb's Step 6 log line and the `overlap_prompts[]` rows of its Output. When nothing qualifies, state "nothing emittable, blocked on {X}" instead, enumerating each unemittable candidate and its blocking reason. The emit-only rule holds: the block is handed to the operator, never launched. The [`orchestrate.md` Step 5 `auto_emit` gate](orchestrate.md) applies unchanged: under `orchestrator.auto_emit == true` the emitted block's `launched` transitions are auto-recorded; under `false` (default) they stay operator-confirmed — and under **both** values the started/`running` transition remains operator-owned (emit≠running).
+
+8. **Archive the reconciled plan — the LAST step of the reconciliation.** The row is terminal and stamped, the landing file is written and the plan's inbox message has been consumed, so the pair is moved out of the live surface now:
+
+   ```bash
+   python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator archive-plan \
+     --slug {slug} --plan-id PLAN-NN
+   ```
+
+   It moves `queue/PLAN-NN.json` and the matching `plans/PLAN-NN-*.md` into `queue/archive/` and `plans/archive/` as ONE unit, and moves the workstream charter once the workstream has no live row left. Read its report; a refusal (`live_row`, `shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`, `inbox_unreadable`) is SURFACED as an Open Defect and never worked around by hand. **Regenerate the view after a successful move** — `archive-plan` does it itself, through the same writer `regenerate-view` uses, and reports `view_written`. That is a render PER MOVE, and the Step 4 item 6 call is a no-op (`written: false`) over a current view; a drain therefore renders once per archived plan, not once per drain, and a batch form is not claimed. A `view_refusal` (an unreadable ledger) is surfaced as an Open Defect, and a repeat call after the repair regenerates — the verb's `already_archived` branch retries the writer, so a stale view is never left behind by a repaired refusal. ⛔ **The ordering is load-bearing, and under inbox scan this call is deferred to Step 3 item 4.** A mutation of an archived row is refused, so the archive must follow BOTH the item 1–3 writes and the message's archival: when the drain loop consumes this landing's message, it runs this call immediately AFTER `inbox archive` and before moving to the next message. In the three single-item modes there is no inbox message, so item 8 runs here, last.
 
 ### Step 5: Mid-flight observation — minimal reconciliation
 

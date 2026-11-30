@@ -147,6 +147,7 @@ _NUMBER_WORDS = {
     'eleven': 11,
     'twelve': 12,
     'thirteen': 13,
+    'fourteen': 14,
 }
 
 

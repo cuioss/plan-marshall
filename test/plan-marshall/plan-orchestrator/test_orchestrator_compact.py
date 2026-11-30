@@ -234,7 +234,8 @@ class TestCompactShape:
 
         assert result['status'] == 'success'
         assert result['operation'] == 'compact'
-        assert result['relocation_target'] == 'settled.md'
+        assert result['relocation_target'] == 'history.md'
+        assert result['legacy_relocation_target'] == 'settled.md'
         assert result['view'] == 'queue-view.md'
         assert result['view_written'] is True
 
@@ -514,7 +515,7 @@ class TestPointerReachability:
 
         row = _invariant(result, 'relocated_pointer_reachable')
         assert row['verdict'] == 'violated'
-        assert 'settled.md is absent' in row['evidence']
+        assert 'settled.md' in row['evidence'] and 'absent' in row['evidence']
 
     def test_a_pointer_to_a_missing_heading_is_violated(self, plan_context):
         _live_epic(plan_context, pointer_line=_POINTER)
@@ -544,7 +545,7 @@ class TestCompactCli:
         assert result.returncode == 0
         assert 'status: success' in result.stdout
         assert 'operation: compact' in result.stdout
-        assert 'relocation_target: settled.md' in result.stdout
+        assert 'relocation_target: history.md' in result.stdout
         assert 'view_written: true' in result.stdout
 
     def test_refuses_a_closed_epic_through_cli(self, plan_context):

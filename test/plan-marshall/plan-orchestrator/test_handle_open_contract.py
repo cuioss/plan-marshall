@@ -60,8 +60,9 @@ CONTRACT_HEADING = 'Handle-Open Contract'
 #: The concrete document the analysis leaf loads, as the dispatch resolve's
 #: `--workflow` names it. A placeholder (`{the doc the leaf loads}`) would satisfy
 #: the flag-presence pin while leaving the [DISPATCH] record unable to say what
-#: the leaf read.
-DISPATCH_WORKFLOW_DOC = 'plan-marshall:plan-orchestrator/workflow/handle-open.md'
+#: the leaf read. It is the leaf's OWN document, split out of the verb document so
+#: a dispatched leaf is never handed the verb's write steps and operator walk.
+DISPATCH_WORKFLOW_DOC = 'plan-marshall:plan-orchestrator/standards/handle-open-leaf.md'
 
 #: The knob the threshold is read through.
 KNOB = 'decision_confidence_threshold'

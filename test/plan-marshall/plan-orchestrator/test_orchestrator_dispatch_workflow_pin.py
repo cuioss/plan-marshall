@@ -500,7 +500,7 @@ _SANCTIONED_INDEX_RE = re.compile(
 #: whose "(6)" is followed by "returns" and must NOT be double-counted as a
 #: second occurrence of entry 6).
 _PAREN_ENTRY_RE = re.compile(r'\((\d+)\)\s*(?=`|the\s)')
-_INDEX_NUMBER_WORDS = {'two': 2, 'five': 5, 'seven': 7, 'eight': 8, 'nine': 9}
+_INDEX_NUMBER_WORDS = {'two': 2, 'five': 5, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10}
 
 #: A top-level dispatchable-declaring bullet in a verb doc's Step 2 section:
 #: "- **Dispatchable**" (the read) or "- **Two-stage for untrusted third-party

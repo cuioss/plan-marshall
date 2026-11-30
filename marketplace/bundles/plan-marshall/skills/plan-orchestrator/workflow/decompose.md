@@ -63,6 +63,8 @@ For each shippable unit inside a workstream, instantiate `{epic_dir}/plans/PLAN-
 
 Author every per-plan carry — claim labels, expected surface, re-grounding instruction, adjacency and overlap notes, verify-first clauses — **into the spec file itself**, never into a hand-off block. The spec MUST be self-sufficient: the emitted command is a one-line pointer to the spec path and carries no brief, so anything absent from the spec is lost to the executing plan.
 
+⛔ **A pointer you author names a LIVE `plans/PLAN-NN-{plan_slug}.md` path.** A terminal plan's spec is relocated to `plans/archive/` when its landing is reconciled, and nothing live-side readers enumerate reaches it there; a pointer (a `source_id`, a hand-off command, a cross-reference) that names an archived spec is resolved only through `archive-plan --restore --plan-id PLAN-NN`.
+
 ### Step 5: Stage the queue rows
 
 Record the `workstreams[]` list in the epic header, then stage one queue row file, `queue/{plan_id}.json`, per staged spec. The `workstreams[]` list is a header field and is written through `update-field`:
@@ -81,7 +83,7 @@ python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator que
   --slug {slug} --add-row {plan_id} --slug-value {plan_slug} --workstream {workstream_id} --status staged
 ```
 
-Repeat the call once per staged spec, substituting `{plan_id}`, `{plan_slug}`, and `{workstream_id}` per row, in the order the queue should run — each row's `seq` is allocated at staging time, so staging order is queue order. The `--slug-value` is the plan's own short slug, unique within the queue, never the epic slug. Each call creates exactly one new row file and touches no other row, and it runs the duplicate-id, duplicate-slug, and epic-slug admission checks before creating anything. A refused append writes nothing — repair the row and retry.
+Repeat the call once per staged spec, substituting `{plan_id}`, `{plan_slug}`, and `{workstream_id}` per row, in the order the queue should run — each row's `seq` is allocated at staging time, so staging order is queue order. The `--slug-value` is the plan's own short slug, unique within the queue, never the epic slug. Each call creates exactly one new row file and touches no other row, and it runs the duplicate-id, duplicate-slug, epic-slug AND archived-id/archived-slug admission checks before creating anything, allocating `seq` above the maximum of the live queue and its archive. A refused append writes nothing — repair the row and retry.
 
 Advance the epic phase:
 
@@ -89,6 +91,15 @@ Advance the epic phase:
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status update-field \
   --plan-id {slug} --field phase --value orchestrating --store orchestrator
 ```
+
+**A row this run retires or supersedes ends with the archive call.** When a decomposition absorbs an existing row into a successor (`superseded`) or withdraws it (`retired`) — a terminal status recorded with no landing of its own — the pair is archived in the same pass, after the transition:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator archive-plan \
+  --slug {slug} --plan-id {plan_id}
+```
+
+Read its report and name the move in the run's decision line. A refusal (`live_row`, `shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`, `inbox_unreadable`) is recorded with its reason and never worked around by hand.
 
 ### Step 6: Log decisions and set the resume anchor
 
