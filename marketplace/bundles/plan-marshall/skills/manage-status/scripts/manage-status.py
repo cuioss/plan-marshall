@@ -745,6 +745,16 @@ def main() -> int:
             '--operator-answer is supplied; compared after whitespace/case normalisation.'
         ),
     )
+    merge_authorization_grant_parser.add_argument(
+        '--covered-finding-ids',
+        dest='covered_finding_ids',
+        default=None,
+        help=(
+            'Comma-separated foreign finding ids this grant covers. A review-barrier gap '
+            'grant must name every unanswered foreign finding it is meant to cover; the '
+            'pre-merge barrier requires that coverage before admitting a merge.'
+        ),
+    )
     merge_authorization_grant_parser.set_defaults(func=cmd_merge_authorization_grant)
 
     merge_authorization_check_parser = merge_authorization_subparsers.add_parser(
@@ -773,6 +783,17 @@ def main() -> int:
             'kinds are granted at earlier sites at the same HEAD over a different '
             'gap. Every record is still reported regardless of class; this narrows '
             'the routing, never the report.'
+        ),
+    )
+    merge_authorization_check_parser.add_argument(
+        '--require-covered-finding-ids',
+        dest='require_covered_finding_ids',
+        default=None,
+        help=(
+            'Comma-separated foreign finding ids the caller is reporting as unanswered. A '
+            'record is admissible only when it covers EVERY one of them, so a grant made '
+            'over some other set cannot admit a merge the operator never saw. Omitted or '
+            'empty leaves the class-only reading.'
         ),
     )
     merge_authorization_check_parser.set_defaults(func=cmd_merge_authorization_check)

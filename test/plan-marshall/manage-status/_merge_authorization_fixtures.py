@@ -94,6 +94,7 @@ def _grant_args(
     reason: str = 'operator accepted the gap',
     operator_answer: str | None = None,
     override_label: str | None = None,
+    covered_finding_ids: str | None = None,
 ) -> Namespace:
     # A ``barrier-ask-override`` grant exists only for the option the operator
     # selected: the verb refuses one minted without an answer, so the helper supplies
@@ -111,11 +112,19 @@ def _grant_args(
         reason=reason,
         operator_answer=operator_answer,
         override_label=override_label,
+        covered_finding_ids=covered_finding_ids,
     )
 
 
-def _check_args(plan_id: str, head: str, gap_class: str = BARRIER_GAP) -> Namespace:
-    return Namespace(plan_id=plan_id, head=head, gap_class=gap_class)
+def _check_args(
+    plan_id: str, head: str, gap_class: str = BARRIER_GAP, require_covered_finding_ids: str | None = None
+) -> Namespace:
+    return Namespace(
+        plan_id=plan_id,
+        head=head,
+        gap_class=gap_class,
+        require_covered_finding_ids=require_covered_finding_ids,
+    )
 
 
 def _record_for(result: dict, kind: str) -> dict | None:

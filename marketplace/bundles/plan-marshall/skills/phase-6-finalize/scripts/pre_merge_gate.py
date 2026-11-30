@@ -264,7 +264,7 @@ class StatusRead(NamedTuple):
 StatusReader = Callable[[str], 'StatusRead | dict[str, Any] | None']
 HeadReader = Callable[[str], str | None]
 ParticipationCheck = Callable[[str, int, str], dict[str, Any]]
-AuthorizationCheck = Callable[[str, str], dict[str, Any]]
+AuthorizationCheck = Callable[[str, str, list[str]], dict[str, Any]]
 MarkDoneRunner = Callable[[list[str]], dict[str, Any]]
 HeadDependenceReader = Callable[[str], tuple[bool, str | None]]
 ClassifierRunner = Callable[[str, str, str], dict[str, Any]]
@@ -1655,20 +1655,29 @@ def _incomplete_reason(checked: dict[str, Any]) -> str | None:
     return 'the predicate ' + '; and it '.join(parts)
 
 
-def _read_merge_authorization(plan_id: str, head: str) -> dict[str, Any]:
-    """Read the HEAD-bound authorizations admissible at ``head`` for the barrier gap."""
+def _read_merge_authorization(plan_id: str, head: str, required_finding_ids: list[str] | None = None) -> dict[str, Any]:
+    """Read the HEAD-bound authorizations admissible at ``head`` for the barrier gap.
+
+    ``required_finding_ids`` is the unanswered foreign finding set the caller is
+    reporting. The grant names the ids it covers, and a record is admissible only
+    when it covers EVERY required id — a grant made over some other gap's ids
+    cannot admit a merge over a set the operator never saw.
+    """
+    argv = [
+        'merge-authorization',
+        'check',
+        '--plan-id',
+        plan_id,
+        '--head',
+        head,
+        '--gap-class',
+        REVIEW_BARRIER_GAP_CLASS,
+    ]
+    if required_finding_ids:
+        argv.extend(['--require-covered-finding-ids', ','.join(required_finding_ids)])
     return _run_verb(
         _MANAGE_STATUS_NOTATION,
-        [
-            'merge-authorization',
-            'check',
-            '--plan-id',
-            plan_id,
-            '--head',
-            head,
-            '--gap-class',
-            REVIEW_BARRIER_GAP_CLASS,
-        ],
+        argv,
         silent_error='authorization_unreadable',
         unparseable_error='authorization_unreadable',
     )
@@ -1737,6 +1746,7 @@ def _participation_verdict(
             'foreign_unanswered_finding_rows': list(verdict.get('foreign_unanswered_finding_rows') or []),
             'authorization_kind': None,
             'authorizable': False,
+            'authorization_uncovered_finding_ids': [],
             'code': None,
             'detail': None,
             'authorization': None,
@@ -1752,10 +1762,17 @@ def _participation_verdict(
     authorization: dict[str, Any] | None = None
     authorization_kind: str | None = None
     if known_gap and head:
-        authorization = (authorization_check or _read_merge_authorization)(plan_id, head)
+        required_finding_ids = list(verdict.get('foreign_unanswered_finding_ids') or [])
+        authorization = (authorization_check or _read_merge_authorization)(plan_id, head, required_finding_ids)
         kinds = [str(kind) for kind in (authorization.get('admissible_kinds') or [])]
         if authorization.get('status') == 'success' and authorization.get('any_admissible') is True and kinds:
             authorization_kind = kinds[0]
+    covered_finding_ids: list[str] = []
+    if authorization_kind is not None:
+        for record in (authorization or {}).get('records') or []:
+            if isinstance(record, dict) and record.get('kind') == authorization_kind:
+                covered_finding_ids = [str(finding_id) for finding_id in (record.get('covered_finding_ids') or [])]
+                break
 
     return {
         'allowed': authorization_kind is not None,
@@ -1771,6 +1788,8 @@ def _participation_verdict(
         'foreign_unanswered_finding_rows': list(verdict.get('foreign_unanswered_finding_rows') or []),
         'authorization_kind': authorization_kind,
         'authorizable': known_gap,
+        'authorization_covered_finding_ids': covered_finding_ids,
+        'authorization_uncovered_finding_ids': list((authorization or {}).get('uncovered_finding_ids') or []),
         'code': code,
         'detail': detail,
         'authorization': authorization,
@@ -1878,6 +1897,7 @@ def _participation_refusal(plan_id: str, head: str | None, verdict: dict[str, An
         'foreign_stored_findings': int(verdict.get('foreign_stored_findings') or 0),
         'foreign_unanswered_finding_ids': list(verdict.get('foreign_unanswered_finding_ids') or []),
         'foreign_unanswered_finding_rows': list(verdict.get('foreign_unanswered_finding_rows') or []),
+        'authorization_uncovered_finding_ids': list(verdict.get('authorization_uncovered_finding_ids') or []),
         'dispatched': False,
         'message': (
             'The pre-merge participation gate is not proven on the merge candidate'
@@ -2573,12 +2593,16 @@ def merge(
     if participation['authorization_kind'] is not None:
         result['merge_authorization_kind'] = participation['authorization_kind']
         result['merge_authorization_gap'] = REVIEW_BARRIER_GAP_CLASS
+        result['merge_authorization_covered_finding_ids'] = list(
+            participation.get('authorization_covered_finding_ids') or []
+        )
         result['unproven_bots'] = participation['unproven_bots']
     # The provenance disclosure travels with a CLEAN participation verdict too, so a
     # reader of the merge record sees that the plan's store also holds findings filed
     # for earlier pull requests. It is a disclosure, never a gate input.
     if participation.get('foreign_stored_findings'):
         result['foreign_stored_findings'] = participation['foreign_stored_findings']
+        result['foreign_stored_finding_ids'] = participation['foreign_stored_finding_ids']
     # An unanswered foreign finding is what the authorization covered, so the record
     # names the rows rather than leaving the gap to the reader's memory of the prompt.
     if participation.get('foreign_unanswered_finding_ids'):

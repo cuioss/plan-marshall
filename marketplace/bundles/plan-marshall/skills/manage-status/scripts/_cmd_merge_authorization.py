@@ -110,6 +110,28 @@ def normalize_option(text: str) -> str:
     return ' '.join(text.split()).strip().strip('"“”').casefold()
 
 
+def _parse_finding_id_list(raw: Any) -> list[str]:
+    """Parse a comma-separated finding-id list, preserving first-seen order.
+
+    An empty or absent value is the answered absence (no ids), never an error: the
+    grant command's flag is optional and an omitted list means the grant covers no
+    foreign finding. A repeated id collapses so a caller's duplicate cannot inflate
+    the covered set.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        parts = [str(part) for part in raw]
+    else:
+        parts = str(raw).split(',')
+    ids: list[str] = []
+    for part in parts:
+        value = part.strip()
+        if value and value not in ids:
+            ids.append(value)
+    return ids
+
+
 def cmd_merge_authorization_grant(args: argparse.Namespace) -> dict | None:
     """Persist a HEAD-bound merge authorization into status.metadata."""
     status = require_status(args)
@@ -206,6 +228,9 @@ def cmd_merge_authorization_grant(args: argparse.Namespace) -> dict | None:
         'reason': args.reason,
         'granted_at': now_utc_iso(),
     }
+    covered_finding_ids = _parse_finding_id_list(getattr(args, 'covered_finding_ids', None))
+    if covered_finding_ids:
+        record['covered_finding_ids'] = covered_finding_ids
     if answer is not None and label is not None:
         record['operator_answer'] = answer
         record['override_label'] = label
@@ -222,6 +247,8 @@ def cmd_merge_authorization_grant(args: argparse.Namespace) -> dict | None:
         'reason': record['reason'],
         'granted_at': record['granted_at'],
     }
+    if covered_finding_ids:
+        result['covered_finding_ids'] = list(covered_finding_ids)
     if previous_head is not None:
         result['previous_head'] = previous_head
     return result
@@ -246,11 +273,13 @@ def cmd_merge_authorization_check(args: argparse.Namespace) -> dict | None:
     metadata = status.get('metadata') or {}
     stored = metadata.get('merge_authorizations')
     authorizations: dict[str, Any] = stored if isinstance(stored, dict) else {}
+    required_finding_ids = _parse_finding_id_list(getattr(args, 'require_covered_finding_ids', None))
 
     authorized_kinds: list[str] = []
     lapsed_kinds: list[str] = []
     admissible_kinds: list[str] = []
     inadmissible_kinds: list[str] = []
+    uncovered_finding_ids: list[str] = []
     records: list[dict[str, Any]] = []
     for kind in sorted(authorizations):
         # Fail-closed: only a well-formed record whose head equals the supplied
@@ -269,6 +298,17 @@ def cmd_merge_authorization_check(args: argparse.Namespace) -> dict | None:
         # caller can name it when explaining the refusal. A record carrying no
         # `gap_class` matches no class — fail-closed, never a wildcard.
         admissible = verdict == VERDICT_VALID and bool(granted_class) and granted_class == gap_class
+        # The grant names the foreign finding ids it covers. A caller that reports
+        # the unanswered foreign set requires EVERY one of them to be covered: a
+        # grant made over some other gap's ids does not admit a merge over a set
+        # the operator never saw. An empty required set leaves the old reading.
+        covered = _parse_finding_id_list(entry.get('covered_finding_ids'))
+        missing = [finding_id for finding_id in required_finding_ids if finding_id not in covered]
+        if admissible and missing:
+            admissible = False
+            uncovered_finding_ids.extend(
+                finding_id for finding_id in missing if finding_id not in uncovered_finding_ids
+            )
         if verdict == VERDICT_VALID:
             authorized_kinds.append(kind)
             (admissible_kinds if admissible else inadmissible_kinds).append(kind)
@@ -284,6 +324,8 @@ def cmd_merge_authorization_check(args: argparse.Namespace) -> dict | None:
                 'granted_over': entry.get('granted_over'),
                 'reason': entry.get('reason'),
                 'granted_at': entry.get('granted_at'),
+                'covered_finding_ids': covered,
+                'uncovered_finding_ids': missing,
             }
         )
 
@@ -292,11 +334,13 @@ def cmd_merge_authorization_check(args: argparse.Namespace) -> dict | None:
         'plan_id': args.plan_id,
         'head': head,
         'gap_class': gap_class,
+        'required_finding_ids': required_finding_ids,
         'any_authorized': bool(authorized_kinds),
         'any_admissible': bool(admissible_kinds),
         'authorized_kinds': authorized_kinds,
         'lapsed_kinds': lapsed_kinds,
         'admissible_kinds': admissible_kinds,
         'inadmissible_kinds': inadmissible_kinds,
+        'uncovered_finding_ids': uncovered_finding_ids,
         'records': records,
     }
