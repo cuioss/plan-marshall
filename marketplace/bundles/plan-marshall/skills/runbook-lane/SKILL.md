@@ -124,6 +124,13 @@ workflow this checkout does not hold: every path builds too, and the delegation 
 Reading either as "no CI rule" and falling back to the architecture's module surfaces would decide the
 delta by a rule the CI never applied — and a wrong `docs-only` skips a build the CI runs.
 
+⛔ **A workflow DIRECTORY that is a symlink, or that exists but cannot be listed, is `undecidable`.**
+It is neither `buildable` (which asserts a rule was applied) nor "no workflow" (which asserts an empty
+one was observed): the rule was never read, so `kind: undecidable` names the cause in `reason` and
+every path still builds. Following the symlink would apply a rule living outside the verified
+checkout; reading the unreadable directory as empty would decide the delta by a rule the project may
+have. The lane never answers either shape with a confident verdict.
+
 ### sonar-gate
 
 ```bash

@@ -1344,3 +1344,77 @@ def test_an_unplaceable_path_stays_undecidable_with_the_real_classifier(tmp_path
     assert verdict['carry_forward'] is False
     assert verdict['reason'] == 'undecidable_read'
     assert verdict['buildable_paths'] == ['mystery/file.xyz']
+
+
+# =============================================================================
+# A symlinked or unlistable workflow DIRECTORY
+# =============================================================================
+
+
+def _classify_args(project_dir: Path, paths: str):
+    from argparse import Namespace
+
+    return Namespace(project_dir=str(project_dir), paths=paths)
+
+
+def test_a_symlinked_workflow_directory_is_undecidable(tmp_path: Path) -> None:
+    """Following the link would apply a rule living outside the checkout."""
+    outside = tmp_path / 'outside-workflows'
+    outside.mkdir()
+    (outside / 'ci.yml').write_text(
+        'on: pull_request\nskip-on-docs-only: true\npaths-ignore:\n  - "**/*.md"\n', encoding='utf-8'
+    )
+    repo = tmp_path / 'repo'
+    (repo / '.github').mkdir(parents=True)
+    (repo / '.github' / 'workflows').symlink_to(outside, target_is_directory=True)
+
+    verdict = lane.cmd_build_classify(_classify_args(repo, 'doc/one.adoc'))
+
+    assert verdict['kind'] == 'undecidable', verdict
+    assert 'symlink' in verdict['reason'], verdict
+    assert verdict['buildable'] is True
+    assert verdict['paths'] == [{'path': 'doc/one.adoc', 'kind': 'undecidable'}]
+
+
+def test_an_unlistable_workflow_directory_is_undecidable(tmp_path: Path, monkeypatch) -> None:
+    """A directory nobody can list is never read as 'no workflow'."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    real_iterdir = Path.iterdir
+
+    def _iterdir(self):
+        if self == workflows:
+            raise PermissionError('denied')
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, 'iterdir', _iterdir)
+
+    verdict = lane.cmd_build_classify(_classify_args(repo, 'doc/one.adoc'))
+
+    assert verdict['kind'] == 'undecidable', verdict
+    assert 'could not be listed' in verdict['reason'], verdict
+    assert verdict['buildable'] is True
+
+
+def test_the_combined_cap_runs_before_the_status_line_supplement_is_built(monkeypatch) -> None:
+    """The supplement is a count, not an allocation ahead of the cap."""
+    monkeypatch.setattr(lane, '_MAX_ENUMERATED_FINDINGS', 10)
+    monkeypatch.setattr(
+        lane,
+        '_count_body_headings',
+        lambda *a, **k: (
+            [{'reviewer': 'coderabbit', 'section': 'nitpick', 'id': f'nitpick-{i}'} for i in range(1, 9)],
+            0,
+            None,
+        ),
+    )
+    monkeypatch.setattr(lane, '_inline_status_count', lambda body, bot_kind: 5)
+    calls: list[tuple] = []
+    monkeypatch.setattr(lane, '_numbered_findings', lambda *a, **k: calls.append(a) or [])
+
+    findings, stop = lane._body_findings('coderabbit', 'a body', 'coderabbit')
+
+    assert findings == []
+    assert stop is not None and 'findings in one body' in stop, stop
+    assert calls == [], 'the status-line supplement was built before the combined cap check'

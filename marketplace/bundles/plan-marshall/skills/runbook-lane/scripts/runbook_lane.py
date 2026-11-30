@@ -1318,8 +1318,13 @@ def _iter_workflow_files(project_dir: Path) -> list[Path]:
     does not carry, or at an ignored path — so following it would decide the delta by
     bytes the graded tree never contained. Every link is skipped; the caller reports
     a discovery that found only links as an unreadable rule rather than as "no rule".
+    A symlinked WORKFLOW DIRECTORY is refused the same way (see
+    :func:`_workflow_directory_problem`): following it would apply a rule that lives
+    outside the checkout.
     """
     directory = project_dir.joinpath(*_CI_WORKFLOW_DIR)
+    if directory.is_symlink():
+        return []
     try:
         entries = sorted(directory.iterdir())
     except OSError:
@@ -1332,6 +1337,45 @@ def _iter_workflow_files(project_dir: Path) -> list[Path]:
             continue
         discovered.append(entry)
     return discovered
+
+
+#: Marks a discovery reason whose cause is the DIRECTORY, not one workflow file. A
+#: directory that is a symlink or cannot be listed leaves the project's rule
+#: UNREADABLE — neither "buildable" (which asserts a rule was applied) nor "no
+#: workflow" (which asserts an empty one) — so the classifier answers
+#: ``undecidable`` and names the cause.
+_UNDECIDABLE_DIR_PREFIX = 'workflow-directory-unreadable: '
+
+
+def _workflow_directory_problem(project_dir: Path) -> str | None:
+    """Why the project's workflow DIRECTORY cannot be trusted, or ``None``.
+
+    Two shapes, each named with the directory:
+
+    * it is a symlink — following it would apply a rule that lives outside the
+      verified checkout, so the lane refuses rather than reads it;
+    * it exists but cannot be listed — an unreadable directory is a failed read,
+      never "no workflow": reading the two alike would decide the delta by an
+      empty rule.
+
+    An ABSENT directory is ``None``: that is a measurable answer ("this checkout
+    has no CI workflow directory"), not a failed one.
+    """
+    directory = project_dir.joinpath(*_CI_WORKFLOW_DIR)
+    relative = '/'.join(_CI_WORKFLOW_DIR)
+    if directory.is_symlink():
+        return (
+            f'{_UNDECIDABLE_DIR_PREFIX}the CI workflow directory {relative} is a symlink, and the lane never follows it'
+        )
+    if not directory.exists():
+        return None
+    if not directory.is_dir():
+        return f'{_UNDECIDABLE_DIR_PREFIX}{relative} exists but is not a directory'
+    try:
+        list(directory.iterdir())
+    except OSError as exc:
+        return f'{_UNDECIDABLE_DIR_PREFIX}{relative} could not be listed ({exc.__class__.__name__}: {exc})'
+    return None
 
 
 def _workflow_discovery_problem(project_dir: Path, discovered: list[Path]) -> str | None:
@@ -1357,8 +1401,9 @@ def _workflow_discovery_problem(project_dir: Path, discovered: list[Path]) -> st
     directory = project_dir.joinpath(*_CI_WORKFLOW_DIR)
     try:
         entries = sorted(entry for entry in directory.iterdir() if entry.suffix.lower() in _WORKFLOW_SUFFIXES)
-    except OSError:
-        return None
+    except OSError as exc:
+        relative = '/'.join(_CI_WORKFLOW_DIR)
+        return f'{_UNDECIDABLE_DIR_PREFIX}{relative} could not be listed ({exc.__class__.__name__}: {exc})'
     problems: list[str] = []
     for entry in entries:
         if not entry.is_symlink():
@@ -1487,6 +1532,9 @@ def _read_footprint_rule(project_dir: Path) -> tuple[list[str] | None, list[str]
     delegation, because a docs-only answer there would skip a build the CI runs.
     """
     workflows = _iter_workflow_files(project_dir)
+    directory_problem = _workflow_directory_problem(project_dir)
+    if directory_problem is not None:
+        return [], None, directory_problem
     problem = _workflow_discovery_problem(project_dir, workflows)
     if problem is not None:
         return [], None, problem
@@ -1811,6 +1859,15 @@ def _classify_paths(project_dir: Path, paths: list[str]) -> tuple[list[dict[str,
     doc_surfaces = _architecture_documentation_surfaces(project_dir)
 
     if reason:
+        if reason.startswith(_UNDECIDABLE_DIR_PREFIX):
+            # The workflow DIRECTORY could not be trusted: neither "buildable" (a
+            # rule was not applied) nor "no workflow" (an empty one was not
+            # observed). The verdict says so, and every path still builds.
+            return (
+                [{'path': path, 'kind': 'undecidable'} for path in paths],
+                source,
+                reason[len(_UNDECIDABLE_DIR_PREFIX) :],
+            )
         return [{'path': path, 'kind': 'buildable'} for path in paths], source, reason
     if source == 'ci-workflow' and skip is None:
         # The workflow opts in but holds no rule: it DELEGATES the footprint rule to a
@@ -1860,12 +1917,13 @@ def cmd_build_classify(args: argparse.Namespace) -> dict[str, Any]:
         return {'status': 'error', 'error': 'no_paths', 'message': 'no changed paths to classify'}
 
     rows, source, reason = _classify_paths(project_dir, paths)
-    buildable = any(row['kind'] == 'buildable' for row in rows)
+    undecidable = any(row['kind'] == 'undecidable' for row in rows)
+    buildable = any(row['kind'] in ('buildable', 'undecidable') for row in rows)
     result: dict[str, Any] = {
         'status': 'success',
         'operation': 'build-classify',
         'source': source,
-        'kind': 'buildable' if buildable else 'docs-only',
+        'kind': 'undecidable' if undecidable else ('buildable' if buildable else 'docs-only'),
         'buildable': buildable,
         'paths': rows,
     }
@@ -4389,11 +4447,15 @@ def _body_findings(
             f'{supplement} inline findings declared by the status line, above the '
             f'{_MAX_ENUMERATED_FINDINGS} this gate will enumerate'
         )
-    findings.extend(_numbered_findings(reviewer, 'inline', supplement, counters))
-    if len(findings) > _MAX_ENUMERATED_FINDINGS:
+    # The COMBINED cap is checked BEFORE the supplement is minted: allocating it
+    # first and testing the total afterwards built the very row list the cap exists
+    # to bound. The count is the same either way; only the allocation moves.
+    if len(findings) + supplement > _MAX_ENUMERATED_FINDINGS:
         return [], (
-            f'{len(findings)} findings in one body, above the {_MAX_ENUMERATED_FINDINGS} this gate will enumerate'
+            f'{len(findings) + supplement} findings in one body, above the '
+            f'{_MAX_ENUMERATED_FINDINGS} this gate will enumerate'
         )
+    findings.extend(_numbered_findings(reviewer, 'inline', supplement, counters))
     return findings, None
 
 
