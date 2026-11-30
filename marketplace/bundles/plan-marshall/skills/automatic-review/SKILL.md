@@ -529,7 +529,7 @@ Pass `--window-expired` and `--attempts-remaining` only once a claim exists to r
 | `action` | Branch |
 |----------|--------|
 | `escalate_structural` | **Branch 0** — escalate, do not await, do not generate |
-| `escalate_not_awaitable` | **Branch 1** — escalate, do not await, do not generate |
+| `escalate_not_awaitable` | **Branch 1** — escalate; do not generate an event. The hard-quota and unknown classes do not await. An `account` scope reaches here too, and its window DOES reopen, so "Wait another" stays a productive option there |
 | `await_window` (and `unmeasured` with `reason: no_window_observation` or `reason: no_attempt_budget_observation`, which are what an unclaimed window reads as here) | **Branch 2** — read this plan's own claim first; claim the window and hand the wait back to the main context, or enter Branch 3 when the claim is already this plan's and has elapsed |
 | `escalate_exhausted` | Branch 2's `recovery_cap_exhausted` arm — `escalate_ask{reason: rate_window_exhausted}` |
 | `settle_stale_notice` | Branch 2's "A stale notice claims no window" arm — claim nothing, wait for nothing, proceed to "Producer: FIND" (reached from the Branch 2 first-pass consult, which forwards the record's `stale`) |
@@ -611,11 +611,13 @@ wait is worthless — "Wait another" is a productive choice, and it is why this 
 RELEASES this plan's elapsed claim before returning (see below). ⚠ **Say what the re-dispatch will do,
 too.** This arm is reached only when no review by the bot is credited or stale for the merge candidate.
 With the review state observed ABSENT, the post-release pass posts the bot's ordinary trigger and then
-claims the window, so the wait is armed. With the review state UNDECIDED or unobserved, the stale-notice
-arm settles the notice instead of waiting a second time — the fail-closed direction, because an
-unobserved review must not be read as a licence to wait — and "Merge anyway" / "Defer merge" remain the
-operator's options. Generating an event (a rebase, a fresh trigger) is still not offered for the wait
-itself: the bot has not refused for want of an event.
+claims the window, but that claim does NOT hand the wait back — the same pass proceeds to "Producer:
+FIND" (the `trigger_stale_notice` row), so the operator's "Wait another" re-arms the claim the NEXT
+pass meets rather than blocking this one. With the review state UNDECIDED or unobserved, the
+stale-notice arm settles the notice instead of waiting a second time — the fail-closed direction,
+because an unobserved review must not be read as a licence to wait — and "Merge anyway" / "Defer
+merge" remain the operator's options. Generating an event (a rebase, a fresh trigger) is still not
+offered for the wait itself: the bot has not refused for want of an event.
 
 Do NOT generate an event here. Decision-log, then return `status: escalate_ask` with
 `reason: rate_window_not_awaitable` (see "Output" below). Whether the non-participation is tolerable is
@@ -1646,17 +1648,19 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
   --head-at-completion {sha}
 ```
 
-**Branch C — loop-back recorded** (intermediate pass; used when a non-terminal iteration must be surfaced and the dispatcher must re-fire this step on the next phase-6-finalize entry): `{iteration}` is this step's own loop-back round, forwarded by the dispatcher — it counts the rounds this step has requested, not a total shared with other steps, and has no fixed upper bound; `{loop_back_target}` is the granularity classification determined by the D3 participation guard (this step is FIND-only and dispatches no triage subagent of its own): `6-finalize` for an inline re-poll of not-yet-complete review comments (the common case), or `5-execute` when the participation guard surfaces a gap requiring fix-task re-execution. This branch records `--outcome loop_back --loop-back-target {value}` so the Step 3 dispatcher table (and the Resumability table below) re-fires the step as a fresh dispatch on next entry AND the continuation hook (§ 7b) routes deterministically. The terminal pass still uses Branch A when review eventually goes clean. Never record `--outcome done` for an intermediate iteration — `done` is terminal and will cause the dispatcher to skip the step on re-entry. The `loop_back` branch does NOT need `--head-at-completion` but DOES require `--loop-back-target` (per the manage-status validation contract — omitting it returns `error: missing_loop_back_target`).
+**Branch C — loop-back recorded** (intermediate pass; used when a non-terminal iteration must be surfaced and the dispatcher must re-fire this step on the next phase-6-finalize entry): `{iteration}` is this step's own loop-back round, forwarded by the dispatcher — it counts the rounds this step has requested, not a total shared with other steps, and its ceiling is the cause's budget (`max_wait_iterations` for a `6-finalize` wait, `max_iterations` for a `5-execute` fix round); `{loop_back_target}` is the granularity classification determined by the D3 participation guard (this step is FIND-only and dispatches no triage subagent of its own): `6-finalize` for an inline re-poll of not-yet-complete review comments (the common case), or `5-execute` when the participation guard surfaces a gap requiring fix-task re-execution. This branch records `--outcome loop_back --loop-back-target {value}` so the Step 3 dispatcher table (and the Resumability table below) re-fires the step as a fresh dispatch on next entry AND the continuation hook (§ 7b) routes deterministically. The terminal pass still uses Branch A when review eventually goes clean. Never record `--outcome done` for an intermediate iteration — `done` is terminal and will cause the dispatcher to skip the step on re-entry. The `loop_back` branch does NOT need `--head-at-completion` but DOES require `--loop-back-target` (per the manage-status validation contract — omitting it returns `error: missing_loop_back_target`).
 
-⛔ **Every loop-back this step records carries `--loop-back-cause await`.** Both of its Branch C sites wait on something external rather than fixing anything of their own: the participation guard is awaiting a required reviewer whose participation is unproven, and the UNKNOWN-verdict path is re-running a gate whose call failed. Neither produces a fix commit, so neither may spend the source's fix-and-recheck budget — a wait that did would leave the fix budget exhausted by rounds that reviewed no fix, which is exactly the halt this classification removes. A fix-and-recheck round is recorded by whoever advances HEAD with a fix (the dispatcher-owned unified triage, under its own source), and the dispatcher reads the persisted cause to choose the budget and its ceiling (`max_wait_iterations` here, `max_iterations` for a fix round).
+⛔ **The recorded cause follows the TARGET, not the site.** A `6-finalize` target is a re-poll: it waits on an external quota, fixes nothing, and carries `--loop-back-cause await`, so it spends the wait budget and never consumes the rounds the step holds for reviewing its last fixes. A `5-execute` target is fix-bearing — the participation guard surfaced a gap (a stale or absent review whose remedy is a fix task, or a required finding a fix must answer) — and carries `--loop-back-cause fix`, because a round that opens fix work must be charged to the budget that reviews it, not to a wait budget it never spent. The UNKNOWN-verdict retry is a wait: it re-runs a gate whose call failed. The dispatcher reads the persisted cause to choose the budget and its ceiling (`max_wait_iterations` for a wait, `max_iterations` for a fix round).
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
   --plan-id {plan_id} --phase 6-finalize --step plan-marshall:automatic-review --outcome loop_back \
   --loop-back-target {5-execute|6-finalize} \
-  --loop-back-cause await \
+  --loop-back-cause {fix|await} \
   --display-detail "loop-back iteration {iteration} (target={5-execute|6-finalize})"
 ```
+
+`--loop-back-cause` is `await` for a `6-finalize` target and `fix` for a `5-execute` target; the two must be passed together, and the dispatcher charges the round to the cause's own key.
 
 ## Resumability
 
