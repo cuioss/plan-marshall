@@ -226,7 +226,7 @@ def _mask_quoted_arguments(command: str) -> str:
     return ''.join(masked)
 
 
-def _flag_value_matches(invocation: Invocation, flag: str) -> list[tuple[str, int]]:
+def _flag_value_matches(invocation: Invocation, flag: str) -> list[tuple[str, int, bool]]:
     """Return ``(value, offset)`` for every ``--{flag}`` inside one invocation.
 
     Both spellings argparse accepts are read: ``--flag value`` and ``--flag=value``.
@@ -236,7 +236,7 @@ def _flag_value_matches(invocation: Invocation, flag: str) -> list[tuple[str, in
     """
     pattern = re.compile(rf'(?<![\w-])--{flag}(?:\s+|=)(?:"(?P<double>[^"]*)"|\'(?P<single>[^\']*)\'|(?P<bare>\S+))')
     masked = _mask_quoted_arguments(invocation.command)
-    found: list[tuple[str, int]] = []
+    found: list[tuple[str, int, bool]] = []
     for match in pattern.finditer(masked):
         group = (
             'double'
