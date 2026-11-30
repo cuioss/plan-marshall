@@ -243,13 +243,13 @@ def _flag_value_matches(invocation: Invocation, flag: str) -> list[tuple[str, in
             if match.group('double') is not None
             else ('single' if match.group('single') is not None else 'bare')
         )
-        found.append((match.group(group), match.start(group)))
+        found.append((match.group(group), match.start(group), group != 'bare'))
     return found
 
 
 def _flag_values(invocation: Invocation, flag: str) -> list[str]:
     """Return every value given to ``--{flag}`` inside one invocation."""
-    return [value for value, _ in _flag_value_matches(invocation, flag)]
+    return [value for value, _, _ in _flag_value_matches(invocation, flag)]
 
 
 def _normalise(raw: str) -> str:
@@ -257,14 +257,21 @@ def _normalise(raw: str) -> str:
     return raw.strip().strip(_VALUE_EDGES)
 
 
-def _candidates(raw: str, allowed: tuple[str, ...]) -> list[str]:
+def _candidates(raw: str, allowed: tuple[str, ...], quoted: bool = False) -> list[str]:
     """Return the values one documented flag value contributes to the check.
 
-    A literal is its own candidate; a braced or pipe-separated enumeration
-    contributes each alternative; a bare single-token placeholder contributes
-    nothing; an ALL-CAPS slot name contributes nothing unless it case-folds to a
-    member of ``allowed``, in which case it is a case-drift value and is graded.
+    A QUOTED value is LITERAL: the shell hands argparse exactly the characters
+    between the quotes, so it is graded as one value — no trimming, no brace
+    reading, no alternative splitting. ``--severity " warning "`` therefore fails,
+    because the argument carries the spaces.
+
+    An unquoted value is a literal, a braced or pipe-separated enumeration (each
+    alternative is a claim), a bare single-token placeholder (no claim), or an
+    ALL-CAPS slot name (no claim unless it case-folds to a member of ``allowed``,
+    in which case it is a case-drift value and is graded).
     """
+    if quoted:
+        return [raw] if raw else []
     normalised = _normalise(raw)
     if not normalised:
         return []
@@ -290,8 +297,8 @@ def _violations(invocations: list[Invocation]) -> tuple[list[str], dict[str, int
     checked = dict.fromkeys(_VOCABULARIES, 0)
     for invocation in invocations:
         for flag, (allowed, vocabulary_name) in _VOCABULARIES.items():
-            for raw, offset in _flag_value_matches(invocation, flag):
-                candidates = _candidates(raw, allowed)
+            for raw, offset, quoted in _flag_value_matches(invocation, flag):
+                candidates = _candidates(raw, allowed, quoted)
                 checked[flag] += len(candidates)
                 number = invocation.line_of_offset[offset]
                 violations.extend(
@@ -320,7 +327,7 @@ def _documents_with_graded_values(invocations: list[Invocation]) -> set[Path]:
     documents: set[Path] = set()
     for invocation in invocations:
         for flag, (allowed, _) in _VOCABULARIES.items():
-            if any(_candidates(raw, allowed) for raw, _ in _flag_value_matches(invocation, flag)):
+            if any(_candidates(raw, allowed, quoted) for raw, _, quoted in _flag_value_matches(invocation, flag)):
                 documents.add(invocation.path)
                 break
     return documents
@@ -553,6 +560,17 @@ def test_a_quoted_value_is_graded_whole_not_by_its_first_word():
     assert checked['severity'] == 1
     assert len(violations) == 1, violations
     assert "'warning high'" in violations[0]
+
+
+def test_whitespace_inside_a_quoted_value_is_part_of_the_value():
+    """The shell hands argparse the spaces too, so ``" warning "`` is not ``warning``."""
+    text = 'manage-findings qgate add --plan-id p --phase 4-plan --type triage --severity " warning "\n'
+
+    violations, checked = _violations(documented_qgate_add_invocations(text))
+
+    assert checked['severity'] == 1
+    assert len(violations) == 1, violations
+    assert "' warning '" in violations[0]
 
 
 def test_an_equals_form_value_is_read_the_way_argparse_reads_it():
