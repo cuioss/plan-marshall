@@ -1,11 +1,11 @@
 {
-  "id": "PLAN-LB-184",
-  "slug": "open-major-defects-correction",
-  "workstream": "WS-05",
+  "id": "PLAN-LB-185",
+  "slug": "epic-md-compaction-detector",
+  "workstream": "WS-03",
   "status": "staged",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",
   "landing": "",
-  "seq": 184
+  "seq": 185
 }
