@@ -12,6 +12,7 @@ import os
 import sys
 from argparse import Namespace
 from types import SimpleNamespace
+from typing import Any
 
 from conftest import load_script_module
 
@@ -131,7 +132,7 @@ def _answer_via_production(
     phase: str = '6-finalize',
     step: str = 'pre-push-quality-gate',
     selected: str | None = None,
-) -> dict:
+) -> Any:
     """Answer the recorded escalation through the PRODUCTION ``halt answer`` path.
 
     ``_record_override_answer`` writes the answer dict itself, which never runs

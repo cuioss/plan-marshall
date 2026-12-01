@@ -160,10 +160,11 @@ the handler reads the ledger's ``kind=build`` rows through the STRICT reader
 :func:`_ledger_core.read_entries_strict` — not the tolerant one, whose prefix
 would retire a later red row — and applies ONE rule to the rows stamped against
 the plan worktree's current currency hash
-(``worktree_sha.compute_worktree_sha``): a row is superseded only by a LATER row
-of the SAME arm and scope, and every row not superseded must carry a readable
-``success``. Reading only the newest row hid a scoped red behind a newer narrower
-green (see :func:`_unsuperseded_failure`). The row is selected by the tree it
+(``worktree_sha.compute_worktree_sha``): a READABLE row is superseded only by a
+LATER row of the SAME arm and scope, an UNREADABLE row (one whose command
+arguments name no arm or scope) by ANY later row, and every row not superseded
+must carry a readable ``success``. Reading only the newest row hid a scoped red
+behind a newer narrower green (see :func:`_unsuperseded_failure`). The row is selected by the tree it
 observed, the arm it ran and the scope it claimed, never by the plan that ran the
 build — one shared ledger, and a build row is evidence about a tree; a green
 narrower arm (``module-tests``) at the same tree is not a green gate, and a gate
@@ -1777,15 +1778,16 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # a tree the gate vetted, the dispatcher's instrumentation then committed that
     # step's own auto-fixes, and no build ran against the commit it made, so no row
     # can exist for it. The exemption is admitted only when this plan's build history
-    # was green at its newest point: its newest WHOLE-TREE GATE row is green and no
-    # later own observation of any arm is red or status-less. A red, status-less or
-    # hashless one refuses with its own code, because neither another plan's row nor
-    # "an older green row" is an observation of the tree being staked, and a newer red
-    # narrower arm of this plan describes its build history just as surely as a red
-    # gate row does. The exemption is therefore "no whole-tree gate observed this tree
-    # AND this plan's newest observations were green", never "the record already says
-    # done" — the broader reading let a re-fire record completion for a tree whose
-    # build went red.
+    # was green at its newest point: its newest WHOLE-TREE GATE row is green and every
+    # later own observation NOT superseded by a later own row of the same arm and scope
+    # is green (the supersession rule the first-completion path applies). A red,
+    # status-less or hashless unsuperseded row refuses with its own code, because
+    # neither another plan's row nor "an older green row" is an observation of the tree
+    # being staked, and a newer red narrower arm of this plan describes its build
+    # history just as surely as a red gate row does. The exemption is therefore "no
+    # whole-tree gate observed this tree AND this plan's unsuperseded observations were
+    # green", never "the record already says done" — the broader reading let a re-fire
+    # record completion for a tree whose build went red.
     build_verdict_override: dict[str, Any] | None = None
     # Set when an admitted override newly stamped the halt answer's ``consumed``
     # marking. That marking must reach disk even on the unchanged-entry path below,

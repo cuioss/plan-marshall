@@ -3,20 +3,23 @@
 
 A completion claim — ``done`` or ``skipped`` — on a build-gated phase-6 step says
 the tree passed its build gate, so the handler reads the change-ledger's
-``kind=build`` rows and requires the last GATE-ARM WHOLE-TREE row stamped against the
-plan worktree's CURRENT currency hash to carry ``status: success``. The row is
-selected by the tree it observed, the arm it ran and the scope it claimed: a green
-narrower arm at the same tree is not a green gate, and a gate scoped to one module is
-not a green whole tree (the one exception is the shape a project whose whole-tree arm
-cannot run leaves behind — no whole-tree gate row anywhere, where the per-bundle rows
-are its gate evidence). An unreadable ledger, an absent row, no gate arm among the
-rows, a row for another tree, a row whose tree is unrecorded and an unresolvable
-tree hash are each a refusal with its own code, as is every non-success status.
+``kind=build`` rows stamped against the plan worktree's CURRENT currency hash and
+applies ONE supersession rule: a readable row is superseded only by a later row of
+the same arm and scope (an unreadable row by any later row), and every row not
+superseded must carry a readable ``success``. The row is selected by the tree it
+observed, the arm it ran and the scope it claimed: a green narrower arm at the same
+tree is not a green gate, and a gate scoped to one module is not a green whole tree
+(the one exception is the shape a project whose whole-tree arm cannot run leaves
+behind — no whole-tree gate row anywhere, where each scope's per-bundle row is its
+own evidence). An unreadable ledger, an absent row, no gate arm among the rows, a
+row for another tree, a row whose tree is unrecorded and an unresolvable tree hash
+are each a refusal with its own code, as is every unsuperseded non-success status.
 The operator's explicit ``--build-verdict-override`` admits the write, is recorded
 on the entry, and requires a RECORDED operator answer on the step's answered halt —
 the label alone mints nothing. The item-5f re-stamp admits an anchor move over a
 tree no build observed only when this plan's newest whole-tree gate row is green and
-no later own observation of any arm is red, status-less or of unreadable arm.
+every later own observation not superseded by a later own row of the same arm and
+scope is green.
 
 The ledger is pinned in memory and the current-tree hash is a fixed literal, so
 these tests exercise the verdict logic rather than the machine they run on.
@@ -1171,6 +1174,33 @@ def test_the_phase6_restamp_refusal_list_names_every_table_code():
     )
 
 
+def test_no_document_states_the_superseded_scope_or_tree_rules():
+    """The decided rules replace the old sentences, and the owner states them once.
+
+    No document may say the newest row at the tree decides across scopes, nor that every
+    refusal but one carries its tree. The per-scope and unknown-tree rules now live once
+    in the manage-status tie section; the other documents cross-reference it.
+    """
+    repo_root = Path(__file__).parents[3]
+    superseded = (
+        'the newest one at the tree decides',
+        'every waivable refusal except `build_worktree_sha_unresolvable`',
+    )
+    docs = [
+        repo_root / 'marketplace/bundles/plan-marshall/skills/manage-status/SKILL.md',
+        repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/SKILL.md',
+        repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/pre-push-quality-gate.md',
+    ]
+    for doc in docs:
+        text = doc.read_text(encoding='utf-8')
+        for claim in superseded:
+            assert claim not in text, f'{doc.name} still states the superseded rule: {claim!r}'
+
+    owner = docs[0].read_text(encoding='utf-8')
+    assert 'newest row of EVERY distinct scope' in owner
+    assert 'An unknown tree is never the same tree' in owner
+
+
 def test_a_loop_back_on_a_gated_step_is_not_gated_on_the_build_verdict(plan_context, monkeypatch):
     """Only ``done`` is a completion claim; a loop-back records further trouble."""
     plan_id = 'mark-step-build-loop-back'
@@ -1231,7 +1261,7 @@ def test_a_newer_red_narrower_arm_refuses_a_green_gate_row(plan_context, monkeyp
 
 
 def test_a_newer_row_with_an_unreadable_arm_refuses(plan_context, monkeypatch):
-    """A row whose arm cannot be parsed is still the newest observation of the tree."""
+    """A newest row whose arm cannot be parsed and whose status is red conceals a red."""
     _make_plan(_PLAN)
     _seed_build_rows(
         monkeypatch,
@@ -1273,6 +1303,9 @@ def test_a_scoped_red_behind_a_newer_narrower_green_still_refuses(plan_context, 
     assert result['error'] == 'build_verdict_not_success'
     assert result['build_status'] == 'error'
     assert _persisted_step(plan_id) is None
+
+
+def test_a_module_scoped_green_gate_does_not_override_a_red_whole_tree_gate(plan_context, monkeypatch):
     """A green ``quality-gate {module}`` row is a scoped green, not the whole-tree gate."""
     plan_id = 'mark-step-build-verdict-scoped-gate'
     _make_plan(plan_id)
