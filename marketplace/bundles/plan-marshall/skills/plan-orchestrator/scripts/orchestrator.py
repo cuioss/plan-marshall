@@ -3426,7 +3426,21 @@ def _retry_charter(
             return
         try:
             conflict = _move_ledger_file(archived_charter, dest)
-        except OSError:
+        except OSError as exc:
+            # The pair is already live; the charter is the only thing left, so the
+            # failure is REPORTED as its own row rather than dropped — the operator
+            # sees an unfinished charter beside an `already_live` pair.
+            moved.append(
+                {
+                    'kind': 'charter',
+                    'plan': '',
+                    'workstream': workstream,
+                    'outcome': ARCHIVE_SKIP_MOVE_FAILED,
+                    'source': str(archived_charter),
+                    'destination': str(dest),
+                    'detail': f'{exc.__class__.__name__}: {exc}',
+                }
+            )
             return
         if not conflict:
             moved.append(
