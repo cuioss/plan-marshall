@@ -39,6 +39,8 @@ _CLEANUP_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'clea
 #: Step 8 — the fence is the shape, Step 8 is the obligation that produces it.
 _RELOCATION_FIELDS = (
     'compaction_epic_md_bytes',
+    'compaction_relocation_archive_state',
+    'compaction_relocation_archive_unreadable_count',
     'compaction_relocation_candidate_count',
     'compaction_relocation_unclassified_count',
     'compaction_relocation_population',

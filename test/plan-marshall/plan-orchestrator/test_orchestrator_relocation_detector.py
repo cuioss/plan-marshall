@@ -576,6 +576,22 @@ class TestPopulation:
 
         assert result['relocation_archive_state'] == 'unlistable'
 
+    def test_an_unreadable_archived_row_is_counted(self, plan_context, monkeypatch):
+        # One row at a time, the same fact the archive state reports in bulk: an id
+        # that could not be resolved is not an id that was ruled out.
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(SETTLED_ENTRY,))
+        monkeypatch.setattr(
+            _orch,
+            'read_archived_rows',
+            lambda root: _orch.QueueRead(
+                state='present', unreadable_rows=({'row': 'PLAN-09.json', 'error': 'unreadable'},)
+            ),
+        )
+
+        result = _run()
+
+        assert result['relocation_archive_unreadable_count'] == 1
+
     def test_an_archived_row_is_terminal(self, plan_context):
         # An archived row lives in queue/archive/ and carries no live status at
         # all, so the detector reads the archive too rather than calling the id

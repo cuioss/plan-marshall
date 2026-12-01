@@ -8639,6 +8639,7 @@ def _compact_stage(args: argparse.Namespace) -> dict[str, Any]:
         'relocation_scan': RELOCATION_SCAN_EXAMINED,
         'relocation_scan_reason': '',
         'relocation_archive_state': archived_rows.state,
+        'relocation_archive_unreadable_count': len(archived_rows.unreadable_rows),
         'relocation_candidate_count': sum(1 for row in candidates if row['disposition'] == DISPOSITION_CANDIDATE),
         'relocation_unclassified_count': sum(1 for row in candidates if row['disposition'] == DISPOSITION_UNCLASSIFIED),
         'relocation_population': population,
