@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-185",
+  "slug": "epic-md-compaction-detector",
+  "workstream": "WS-03",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-185-epic-md-compaction-detector",
+  "pr": "2081",
+  "landing": "landings/PLAN-LB-185.md",
+  "seq": 185
+}
