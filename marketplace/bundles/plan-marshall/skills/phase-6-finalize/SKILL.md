@@ -1424,8 +1424,8 @@ FOR each step_id in manifest.phase_6.steps:
           The re-stamp can be REFUSED. The build-verdict tie reads the change-ledger
           before it moves the anchor, and every refusal writes NOTHING — the record keeps
           its pre-commit SHA. The anchor move itself is admitted only when THIS plan's
-          newest own whole-tree gate row is green AND no later own observation of any arm
-          is red or status-less, so the re-anchor refusals are
+          newest gate evidence row is green AND no later own observation of any arm is
+          red, status-less or of unreadable arm, so the re-anchor refusals are
           `build_verdict_restamp_not_success`, `build_verdict_restamp_unreadable` and
           `build_verdict_newest_row_unhashed`; the same read can refuse before any row is
           judged with `build_ledger_unreadable`, `build_verdict_absent`,

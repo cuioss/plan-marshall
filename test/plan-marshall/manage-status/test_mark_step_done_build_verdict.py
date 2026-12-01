@@ -16,7 +16,7 @@ The operator's explicit ``--build-verdict-override`` admits the write, is record
 on the entry, and requires a RECORDED operator answer on the step's answered halt —
 the label alone mints nothing. The item-5f re-stamp admits an anchor move over a
 tree no build observed only when this plan's newest whole-tree gate row is green and
-no later own observation of any arm is red.
+no later own observation of any arm is red, status-less or of unreadable arm.
 
 The ledger is pinned in memory and the current-tree hash is a fixed literal, so
 these tests exercise the verdict logic rather than the machine they run on.
@@ -443,6 +443,37 @@ def test_a_fresh_answer_admits_the_next_refusal(plan_context, monkeypatch):
 
     assert second['status'] == 'success', second
     assert _persisted_step(plan_id)['build_verdict_override']['worktree_sha'] == moved_tree
+
+
+def test_a_store_refusal_answer_is_bound_to_its_tree(plan_context, monkeypatch):
+    """A row-less refusal now names the tree too, so its answer cannot be spent twice."""
+    plan_id = 'mark-step-build-override-consumed-absent'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [])
+    _record_override_answer(plan_id)
+
+    first = _mark(
+        plan_id,
+        build_verdict_override='the ledger was not written, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+    assert _persisted_step(plan_id)['build_verdict_override']['worktree_sha'] == CURRENT_TREE_SHA
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(monkeypatch, [], current_sha=moved_tree)
+    second = _mark(
+        plan_id,
+        display_detail='gate green at the committed head',
+        build_verdict_override='the ledger was not written, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert second['status'] == 'error', second
+    assert second['error'] == 'build_verdict_override_answer_consumed'
+    assert second['consumed_for'] == {'refused': 'build_verdict_absent', 'worktree_sha': CURRENT_TREE_SHA}
 
 
 def test_blank_override_is_refused(plan_context, monkeypatch):
@@ -1037,6 +1068,29 @@ def test_a_tree_observed_only_by_a_narrower_arm_is_refused(plan_context, monkeyp
     assert result['status'] == 'error', result
     assert result['error'] == 'build_verdict_no_whole_tree_gate_row'
     assert _persisted_step(plan_id) is None
+
+
+def test_a_restamp_over_a_tree_observed_only_narrowly_is_refused(plan_context, monkeypatch):
+    """The re-stamp path refuses the same state: a narrower observation is not the gate."""
+    plan_id = 'mark-step-build-restamp-narrow-only'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='module-tests', status='success', worktree_sha=moved_tree),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_no_whole_tree_gate_row'
 
 
 def test_a_green_verify_row_admits_the_gate(plan_context, monkeypatch):
