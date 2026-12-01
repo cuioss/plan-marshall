@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-186",
+  "slug": "build-verdict-tie-residue",
+  "workstream": "WS-05",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-186-build-verdict-tie-residue",
+  "pr": "2082",
+  "landing": "landings/PLAN-LB-186.md",
+  "seq": 186
+}
