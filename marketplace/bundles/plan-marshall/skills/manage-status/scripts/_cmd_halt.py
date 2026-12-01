@@ -22,7 +22,13 @@ The record shape is::
         "escalate_ask": true | false,
         "recorded_at":  "<iso-8601 UTC>",
         "options":      ["<option label>", ...],   # present only on an escalated halt
-        "answer":       null | {"selected": "<offered option label>", "answered_at": "<iso>"},
+        "answer":       null | {
+            "selected":     "<offered option label>",
+            "answered_at":  "<iso>",
+            # Written by ``mark-step-done``, not by ``halt answer``: the refusal an
+            # override spent this answer on. A fresh answer clears it.
+            "consumed":     null | {"refused": "<refusal code>", "worktree_sha": "<tree or null>"},
+        },
     }
 
 ``outcome`` is the two-value halt vocabulary, distinct from
