@@ -918,33 +918,6 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
                 "--build-verdict-override with the operator's stated reason."
             ),
         }
-    # An observation of this tree whose ARM cannot be read is unknown, and an unknown
-    # refuses wherever it sits: an earlier green gate row must not pass a build of this
-    # tree that merely spells its command arguments in a form the scope reader rejects.
-    # This is checked over EVERY row of the tree, not only the newest, because the
-    # honest-degradation reader selects scoped gate rows and a rejected-arm whole-tree
-    # row before them would otherwise become invisible.
-    unreadable_arm = next(
-        (row for row in rows if row.get('worktree_sha') == current_sha and _build_row_arm(row) is None), None
-    )
-    if unreadable_arm is not None:
-        unreadable_status = unreadable_arm.get('status')
-        unreadable_log = unreadable_arm.get('log_file')
-        return {
-            **default,
-            'code': 'build_verdict_unreadable',
-            'worktree_sha': current_sha,
-            'recorded_worktree_sha': current_sha,
-            'build_status': unreadable_status if isinstance(unreadable_status, str) else None,
-            'log_file': unreadable_log if isinstance(unreadable_log, str) else None,
-            'message': (
-                f'Step {step!r} is build-gated and a kind=build observation of the current tree '
-                f'{current_sha!r} records command arguments whose arm cannot be read, so which arm '
-                'it ran is unknown and no green row can stand in for it. Nothing was written. '
-                'Re-record the build with a readable canonical, or pass --build-verdict-override '
-                "with the operator's stated reason."
-            ),
-        }
     # A NEWER red observation at the same tree still describes that tree. A green gate
     # row does not erase a later red narrower arm: the step's own all-arm rule requires
     # every arm that ran at the tree to be green, so the newest tree observation is read
@@ -954,6 +927,41 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         newest_tree = tree_rows[-1]
         newest_tree_status = newest_tree.get('status')
         newest_tree_log = newest_tree.get('log_file')
+        # An observation of this tree whose ARM cannot be read is unknown, and an unknown
+        # refuses. WHICH rows are inspected differs by reader, because the two differ:
+        #
+        #   * the ordinary reader follows the newest observation, so only a LATER
+        #     unparseable build can hide behind it — an older one is history and must not
+        #     make the tree permanently unwritable (a build tool that flags its own
+        #     canonical, e.g. Maven's ``verify -Ppre-commit``, writes such rows beside a
+        #     perfectly readable ``verify`` row);
+        #   * the honest-degradation reader picks scoped gate rows out of a ledger with no
+        #     whole-tree gate row, so a rejected-arm row may BE the whole-tree run it went
+        #     looking for. There every observation of the tree must be readable, or a newer
+        #     scoped green would step over it.
+        unreadable_arm = (
+            next((row for row in tree_rows if _build_row_arm(row) is None), None)
+            if not whole_tree_gate_rows
+            else (newest_tree if _build_row_arm(newest_tree) is None else None)
+        )
+        if unreadable_arm is not None:
+            unreadable_status = unreadable_arm.get('status')
+            unreadable_log = unreadable_arm.get('log_file')
+            return {
+                **default,
+                'code': 'build_verdict_unreadable',
+                'worktree_sha': current_sha,
+                'recorded_worktree_sha': current_sha,
+                'build_status': unreadable_status if isinstance(unreadable_status, str) else None,
+                'log_file': unreadable_log if isinstance(unreadable_log, str) else None,
+                'message': (
+                    f'Step {step!r} is build-gated and a kind=build observation of the current tree '
+                    f'{current_sha!r} records command arguments whose arm cannot be read, so which '
+                    'arm it ran is unknown and no green row can stand in for it. Nothing was '
+                    'written. Re-record the build with a readable canonical, or pass '
+                    "--build-verdict-override with the operator's stated reason."
+                ),
+            }
         if not isinstance(newest_tree_status, str) or not newest_tree_status:
             return {
                 **default,
@@ -1063,8 +1071,9 @@ def _override_provenance(
 
     Args:
         refused: The refusal code this override waives; part of the consumed pair.
-        worktree_sha: The tree the refusal was observed at, or ``None`` when the
-            refusal named no tree (an underivable build-evidence set).
+        worktree_sha: The tree the refusal was observed at — the same value the caller
+            stamps on the entry, so the halt record and the step record agree. ``None``
+            only when the plan's own tree could not be resolved.
 
     Returns:
         ``(refusal, None)`` when the recorded answer does not hold, or
@@ -1754,20 +1763,21 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                         'recorded operator answer it requires.'
                     ),
                 }
+            gate_set_tree = _build_current_tree_sha(args.plan_id)
             provenance_refusal, recorded_answer = _override_provenance(
                 args.plan_id,
                 phase,
                 step,
                 status,
                 'build_gate_set_unreadable',
-                _build_current_tree_sha(args.plan_id),
+                gate_set_tree,
                 override_answer,
                 override_label,
             )
             if provenance_refusal is not None:
                 return provenance_refusal
             build_verdict_override = _recorded_override(
-                override_reason, 'build_gate_set_unreadable', None, None, recorded_answer
+                override_reason, 'build_gate_set_unreadable', gate_set_tree, None, recorded_answer
             )
         elif step in gated_steps:
             build_verdict = _build_verdict_at_head(args.plan_id, step)

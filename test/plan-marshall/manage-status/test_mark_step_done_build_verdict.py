@@ -841,11 +841,46 @@ def test_the_override_waives_an_underivable_gate_set(plan_context, monkeypatch):
     assert persisted['build_verdict_override'] == {
         'reason': 'the declaration is broken, gate re-run manually',
         'refused': 'build_gate_set_unreadable',
-        'worktree_sha': None,
+        'worktree_sha': CURRENT_TREE_SHA,
         'build_status': None,
         'operator_answer': _OVERRIDE_ANSWER,
         'answered_at': '2025-01-01T00:00:00+00:00',
     }
+
+
+def test_the_gate_set_refusal_answer_is_bound_to_its_tree(plan_context, monkeypatch):
+    """A store-shaped refusal names the tree too, so its answer is spent where it was used."""
+    plan_id = 'mark-step-build-set-override-consumed'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [])
+    monkeypatch.setattr(
+        _mark_step,
+        '_build_gated_step_set',
+        lambda: (None, 'the phase-6 build-evidence step set could not be read (boom)'),
+    )
+    _record_override_answer(plan_id)
+
+    first = _mark(
+        plan_id,
+        build_verdict_override='the declaration is broken, gate re-run manually',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(monkeypatch, [], current_sha=moved_tree)
+    second = _mark(
+        plan_id,
+        display_detail='gate green at the committed head',
+        build_verdict_override='the declaration is broken, gate re-run manually',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert second['status'] == 'error', second
+    assert second['error'] == 'build_verdict_override_answer_consumed'
+    assert second['consumed_for'] == {'refused': 'build_gate_set_unreadable', 'worktree_sha': CURRENT_TREE_SHA}
 
 
 _OVERRIDE_ARGUMENT = re.compile(r'--(?:operator-answer|override-label|option|selected)\s+"([^"]+)"')
@@ -1051,6 +1086,30 @@ def test_a_scoped_red_gate_row_refuses_in_the_degraded_shape(plan_context, monke
     assert _persisted_step(plan_id) is None
 
 
+def test_the_degraded_reader_refuses_over_an_unreadable_arm_row(plan_context, monkeypatch):
+    """In the degraded shape every observation of the tree must be readable.
+
+    There the reader goes looking for a whole-tree gate row among scoped ones, so a row
+    whose arm does not parse may be that very run: a newer scoped green must not step
+    over it.
+    """
+    plan_id = 'mark-step-build-verdict-degraded-unreadable'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate --fix', status='error'),
+            _build_row(plan_id, command_args='quality-gate plan-marshall', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
 def test_a_tree_observed_only_by_a_narrower_arm_is_refused(plan_context, monkeypatch):
     """A scoped observation of the tree is not a whole-tree gate verdict for it."""
     plan_id = 'mark-step-build-verdict-narrow-only'
@@ -1091,6 +1150,30 @@ def test_a_restamp_over_a_tree_observed_only_narrowly_is_refused(plan_context, m
 
     assert result['status'] == 'error', result
     assert result['error'] == 'build_verdict_no_whole_tree_gate_row'
+
+
+def test_an_older_unreadable_arm_row_does_not_block_a_later_green_gate_row(plan_context, monkeypatch):
+    """An old unparseable row is history: only a LATER unknown may pass an earlier green.
+
+    A build tool can flag its own canonical (Maven's ``quality-gate`` IS ``verify
+    -Ppre-commit``), so its rows parse to no arm. Refusing on any such row would make a
+    tree that a readable whole-tree gate later passed permanently unwritable, which is
+    why the ordinary reader inspects the NEWEST observation only.
+    """
+    plan_id = 'mark-step-build-verdict-old-unreadable'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate -Ppre-commit', status='error'),
+            _build_row(plan_id, command_args='verify', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
 
 
 def test_a_green_verify_row_admits_the_gate(plan_context, monkeypatch):
