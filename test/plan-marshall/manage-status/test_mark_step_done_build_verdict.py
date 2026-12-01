@@ -37,6 +37,7 @@ from _mark_step_done_fixtures import (
     _seed_build_rows,
     cmd_mark_step_done,
     read_status,
+    write_status,
 )
 
 _GATED_STEP = 'pre-push-quality-gate'
@@ -511,6 +512,45 @@ def test_a_ledger_refusal_answer_is_bound_to_its_tree(plan_context, monkeypatch)
     assert second['status'] == 'error', second
     assert second['error'] == 'build_verdict_override_answer_consumed'
     assert second['consumed_for'] == {'refused': 'build_ledger_unreadable', 'worktree_sha': CURRENT_TREE_SHA}
+
+
+def test_the_unchanged_replay_persists_a_new_consumption_mark(plan_context, monkeypatch):
+    """An identical re-call writes the marking it added, even though the entry did not move.
+
+    A record written before the marking existed (or one restored by another writer)
+    leaves the answer reusable; the replay is the one call that can still stamp it.
+    """
+    plan_id = 'mark-step-build-override-consumed-replay'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
+    first = _mark(
+        plan_id,
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+    assert first['changed'] is True
+
+    # Simulate a pre-marking record: the answer is stored without `consumed`.
+    status = read_status(plan_id)
+    del status['metadata']['halts']['6-finalize'][_GATED_STEP]['answer']['consumed']
+    write_status(plan_id, status)
+
+    replay = _mark(
+        plan_id,
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert replay['status'] == 'success', replay
+    assert replay['changed'] is False
+    assert _halt_answer(plan_id)['consumed'] == {
+        'refused': 'build_verdict_not_success',
+        'worktree_sha': CURRENT_TREE_SHA,
+    }
 
 
 def test_blank_override_is_refused(plan_context, monkeypatch):

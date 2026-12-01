@@ -865,10 +865,12 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             }
         # A later own observation governs when it is not a readable green: the anchor move
         # rests on this plan's build history being green, not on one green row early in it.
+        # The NEWEST such observation governs, so the message and payload name the latest
+        # divergence rather than the earliest one.
         offending = next(
             (
                 rows[index]
-                for index in own_positions
+                for index in reversed(own_positions)
                 if index > gate_index and not _build_row_readable_green(rows[index])
             ),
             None,
@@ -885,7 +887,11 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         # state the first-completion path refuses. The flag keeps that distinction, since
         # the status alone cannot carry it.
         governing_arm_unreadable = offending is not None and _build_row_arm(offending) is None
-        observation_label = 'newest own build observation' if offending is not None else 'newest gate evidence row'
+        observation_label = (
+            'the newest own build observation that is not green'
+            if offending is not None
+            else 'the newest gate evidence row'
+        )
         return {
             **default,
             'code': 'build_verdict_other_head',
@@ -895,7 +901,7 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             'log_file': governing_log,
             'observation_arm_unreadable': governing_arm_unreadable,
             'message': (
-                f"Step {step!r} is build-gated and this plan's {observation_label} was stamped against "
+                f'Step {step!r} is build-gated and {observation_label} was stamped against '
                 f'{governing_sha!r}, not the current tree {current_sha!r} — the recorded build '
                 'never observed the code being marked done'
                 + (f' (build log: {governing_log})' if governing_log else '')
@@ -1049,6 +1055,17 @@ def _recorded_override(
         'operator_answer': (recorded_answer or {}).get('selected'),
         'answered_at': (recorded_answer or {}).get('answered_at'),
     }
+
+
+def _halt_consumption(status: dict[str, Any], phase: str, step: str) -> Any:
+    """The halt answer's ``consumed`` marking for ``(phase, step)``, or ``None``.
+
+    Read-only. Used to tell whether an admitted override newly stamped the answer, which
+    must be persisted even when the step entry itself is unchanged.
+    """
+    record = read_halt_record(status, phase, step)
+    answer = record.get('answer') if isinstance(record, dict) else None
+    return answer.get('consumed') if isinstance(answer, dict) else None
 
 
 def _override_provenance(
@@ -1740,6 +1757,11 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # done" — the broader reading let a re-fire record completion for a tree whose
     # build went red.
     build_verdict_override: dict[str, Any] | None = None
+    # Set when an admitted override newly stamped the halt answer's ``consumed``
+    # marking. That marking must reach disk even on the unchanged-entry path below,
+    # which otherwise returns without writing: a marker left in memory would leave the
+    # answer reusable for a second, different refusal.
+    consumption_marked = False
     if phase == _BUILD_GATE_PHASE and outcome in _BUILD_GATED_OUTCOMES:
         existing_phase_steps = ((status.get('metadata') or {}).get('phase_steps') or {}).get(phase)
         existing_record, _existing_key = (
@@ -1786,6 +1808,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     ),
                 }
             gate_set_tree = _build_current_tree_sha(args.plan_id)
+            consumption_before = _halt_consumption(status, phase, step)
             provenance_refusal, recorded_answer = _override_provenance(
                 args.plan_id,
                 phase,
@@ -1798,6 +1821,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             )
             if provenance_refusal is not None:
                 return provenance_refusal
+            consumption_marked = _halt_consumption(status, phase, step) != consumption_before
             build_verdict_override = _recorded_override(
                 override_reason, 'build_gate_set_unreadable', gate_set_tree, None, recorded_answer
             )
@@ -1828,6 +1852,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     # a refusal: over a green verdict there is nothing to waive, and a
                     # leftover override argument must not manufacture a refusal of a
                     # completion the build itself admits.
+                    consumption_before = _halt_consumption(status, phase, step)
                     provenance_refusal, recorded_answer = _override_provenance(
                         args.plan_id,
                         phase,
@@ -1840,6 +1865,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     )
                     if provenance_refusal is not None:
                         return provenance_refusal
+                    consumption_marked = _halt_consumption(status, phase, step) != consumption_before
                     build_verdict_override = _recorded_override(
                         override_reason,
                         build_verdict['code'],
@@ -1930,6 +1956,13 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             and existing_facts == facts
             and existing_build_verdict_override == build_verdict_override
         ):
+            # The entry did not move, but the answer's consumption marking may have been
+            # stamped by this very call (a record written before the marking existed, or
+            # one restored by another writer). Persist it: a marker left in memory would
+            # let the same answer authorize a second, different refusal. The reported
+            # result still says `changed: false`, because the STEP ENTRY is unchanged.
+            if consumption_marked:
+                write_status(args.plan_id, status)
             return _with_warning(
                 {
                     'status': 'success',
