@@ -8696,9 +8696,7 @@ def _relocation_candidates(
         plan_ids = _plan_ids_in(entry['text'])
         if not plan_ids:
             continue
-        unresolvable = _unresolvable_id(
-            plan_ids, terminal_ids, live_ids, known_ids, archive_complete=archive_complete
-        )
+        unresolvable = _unresolvable_id(plan_ids, terminal_ids, live_ids, known_ids, archive_complete=archive_complete)
         if unresolvable is not None:
             candidates.append(_candidate_row(entry, plan_ids, DISPOSITION_UNCLASSIFIED, unresolvable[0], ''))
             continue
@@ -8727,9 +8725,9 @@ def _relocation_candidates(
                 entry,
                 plan_ids,
                 disposition,
-                '' if disposition != DISPOSITION_UNCLASSIFIED else _unclassified_reason(
-                    entry['text'], carried_only=carried_only
-                ),
+                ''
+                if disposition != DISPOSITION_UNCLASSIFIED
+                else _unclassified_reason(entry['text'], carried_only=carried_only),
                 reason if disposition == DISPOSITION_KEPT else '',
             )
         )
