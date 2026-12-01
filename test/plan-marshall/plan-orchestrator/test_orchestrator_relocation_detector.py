@@ -120,7 +120,13 @@ def _write_spec(plan_context, plan_id: str, body: str = '') -> Path:
     return path
 
 
-def _epic_md(*, open_defects: tuple[str, ...] = (), watches: tuple[str, ...] = (), omit_watches: bool = False) -> str:
+def _epic_md(
+    *,
+    open_defects: tuple[str, ...] = (),
+    watches: tuple[str, ...] = (),
+    omit_watches: bool = False,
+    extra_sections: str = '',
+) -> str:
     """A narrative-only ``epic.md`` whose two examined sections hold ``open_defects`` / ``watches``."""
     lines = [
         '# Epic: Fixture Relocation Epic',
@@ -138,6 +144,8 @@ def _epic_md(*, open_defects: tuple[str, ...] = (), watches: tuple[str, ...] = (
     ]
     if not omit_watches:
         lines.extend(['## Watches', '', *watches, ''])
+    if extra_sections:
+        lines.append(extra_sections)
     return '\n'.join(lines) + '\n'
 
 
@@ -253,6 +261,20 @@ class TestScanState:
         assert result['relocation_scan'] == 'not_examined'
         assert result['relocation_scan_reason'] == 'legacy_layout'
 
+    def test_an_undecodable_epic_md_reports_not_examined(self, plan_context):
+        # An unreadable file is refused, not raised: the scan state is stamped like
+        # every other refusal.
+        _write_ledger(plan_context, [_row('PLAN-01')])
+        _write_spec(plan_context, 'PLAN-01')
+        (_epic_dir(plan_context) / 'epic.md').write_bytes(b'\xff\xfe not utf-8 \xff')
+
+        result = _run()
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'epic_unreadable'
+        assert result['relocation_scan'] == 'not_examined'
+        assert result['relocation_scan_reason'] == 'epic_unreadable'
+
     def test_epic_md_bytes_is_the_file_length(self, plan_context):
         epic_path = _live_epic(plan_context, open_defects=(SETTLED_ENTRY,))
 
@@ -360,7 +382,7 @@ class TestDispositions:
         assert [row['disposition'] for row in _candidates(result)] == ['kept']
 
     def test_a_pointer_only_origin_after_a_blank_line_is_its_own_entry(self, plan_context):
-        # A blank line is a block boundary: an unrelocated bullet above it must not
+        # A blank line is a POSSIBLE boundary: an unrelocated bullet above it must not
         # swallow the next origin's pointer, which would report the bullet as
         # relocated and lose the pointer's own entry entirely.
         bullet = '- **PLAN-01 settled** — nothing was moved for this one'
@@ -379,6 +401,35 @@ class TestDispositions:
         dispositions = [row['disposition'] for row in _candidates(result)]
         assert dispositions == ['candidate', 'relocated']
         assert result['relocation_candidate_count'] == 1
+
+    def test_an_indented_marker_after_a_blank_line_belongs_to_its_entry(self, plan_context):
+        # The other half of the boundary rule: an INDENTED line below a blank line is
+        # still the entry's continuation, so a marker written that way is read.
+        entry = f'{SETTLED_ENTRY}\n\n  [keep: owed_outside — the action remains]'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['kept']
+        assert rows[0]['keep_reason'] == 'owed_outside'
+
+    def test_a_level_one_heading_ends_the_section(self, plan_context):
+        # An appendix is not a continuation of `## Open Defects`, so its bullets are
+        # not that section's entries.
+        appendix = '- **PLAN-02 landed and shipped** — an appendix bullet'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-01', 'shipped'), _row('PLAN-02', 'shipped')],
+            open_defects=(SETTLED_ENTRY,),
+            extra_sections=f'\n# Appendix\n\n{appendix}\n',
+        )
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['plan_ids'] for row in rows] == ['PLAN-01']
+        assert _population(result, 'Open Defects')['entries_examined'] == 1
 
 
 # =============================================================================

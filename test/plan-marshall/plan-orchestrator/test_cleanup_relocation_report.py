@@ -40,6 +40,7 @@ _CLEANUP_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'clea
 _RELOCATION_FIELDS = (
     'compaction_epic_md_bytes',
     'compaction_relocation_candidate_count',
+    'compaction_relocation_unclassified_count',
     'compaction_relocation_population',
     'compaction_relocation_candidates',
     'relocation_scan',
@@ -189,6 +190,18 @@ class TestCandidateCount:
 
         assert result['relocation_candidate_count'] == 1
         assert {row['disposition'] for row in result['relocation_candidates']} == {'kept', 'candidate'}
+
+    def test_unclassified_rows_are_counted_apart_from_candidates(self, plan_context):
+        # An unreadable marker is a DIFFERENT defect from an unperformed relocation,
+        # so it is its own number: folding it into the candidate count would make a
+        # marker to repair read as a relocation to perform.
+        unreadable = '- **PLAN-01 settled** — a marker nobody can read\n[keep: because]'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(unreadable,))
+
+        result = _run()
+
+        assert result['relocation_candidate_count'] == 0
+        assert result['relocation_unclassified_count'] == 1
 
 
 # =============================================================================

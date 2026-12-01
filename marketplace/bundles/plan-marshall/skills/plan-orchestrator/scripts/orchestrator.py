@@ -8291,6 +8291,11 @@ _ENTRY_BULLET_RE = re.compile(r'^- (?P<body>.*)$')
 #: starting a new entry there would report the same subject twice.
 _ENTRY_QUOTE_RE = re.compile(r'^> ?')
 
+#: A LEVEL-ONE heading. It ends the current ``##`` section: an appendix or a new
+#: top-level part is not a continuation of ``## Open Defects``, so a bullet under it
+#: must never be reported as one of that section's entries.
+_LEVEL_ONE_HEADING_RE = re.compile(r'^ {0,3}#(?:[ \t]|$)')
+
 #: Width the report's ``entry`` cell is capped at. The cell locates the entry; the
 #: full text is in ``epic.md`` at the reported ``line``.
 _ENTRY_LABEL_WIDTH = 160
@@ -8301,13 +8306,18 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
 
     An entry starts at a column-0 bullet of a section named in
     :data:`RELOCATION_SECTIONS` and runs through its continuation lines — nested
-    bullets, blockquote pointer lines, keep markers — until the next column-0
-    bullet, the next heading, or the end of the document. A column-0 block quote
-    OPENS an entry when none is open: that is the shape a relocated origin is left
-    in when nothing but the pointer remains, and it is the entry the detector must
-    be able to report ``relocated``. A heading BELOW the ``##`` level ends an entry
-    without changing the section, so an annotation subsection folds back into the
-    section that carries it.
+    bullets, blockquote pointer lines, keep markers — until the next entry, a
+    heading, or the end of the document. A column-0 block quote OPENS an entry when
+    none is open: that is the shape a relocated origin is left in when nothing but
+    the pointer remains, and it is the entry the detector must be able to report
+    ``relocated``.
+
+    A blank line is a POSSIBLE boundary, so the decision waits for the next line:
+    an INDENTED line below it is still that entry's continuation (a keep marker
+    written under a blank line belongs to its entry), while a column-0 line below
+    it starts something new. A heading BELOW the ``##`` level ends an entry without
+    changing the section, so an annotation subsection folds back into the section
+    that carries it; a LEVEL-ONE heading ends the section itself.
 
     Returns ``(entries, present_sections)``: one ``{section, line, text}`` row per
     entry, with ``section`` in the canonical spelling :data:`RELOCATION_SECTIONS`
@@ -8322,6 +8332,7 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
     present: set[str] = set()
     section = ''
     current: dict[str, Any] | None = None
+    after_blank = False
     for index, line in enumerate(lines):
         if fenced[index]:
             continue
@@ -8331,33 +8342,37 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
             present.add(title.casefold())
             section = canonical.get(title.casefold(), '')
             current = None
+            after_blank = False
             continue
         if _HEADING_RE.match(line):
             current = None
+            after_blank = False
+            if _LEVEL_ONE_HEADING_RE.match(line):
+                # An appendix is not a continuation of the section above it.
+                section = ''
             continue
-        bullet = _ENTRY_BULLET_RE.match(line)
-        if bullet:
+        if not line.strip():
+            after_blank = current is not None
+            continue
+        if _ENTRY_BULLET_RE.match(line):
+            # A column-0 bullet ALWAYS starts an entry: it is never a continuation.
             current = None
+            after_blank = False
             if section:
                 current = {'section': section, 'line': index + 1, 'lines': [line]}
                 entries.append(current)
             continue
-        if not line.strip():
-            # A blank line CLOSES an entry: it is a block boundary in markdown, so a
-            # pointer-only origin below it is its own entry rather than a tail of the
-            # bullet above — which would otherwise swallow a second origin's pointer
-            # into the first entry and lose it.
-            current = None
+        if current is not None and (not after_blank or line[:1].isspace()):
+            current['lines'].append(line)
+            after_blank = False
             continue
-        if current is None and section and _ENTRY_QUOTE_RE.match(line):
-            # A relocated origin can be left holding nothing but its pointer. It is
-            # an entry — the one the detector must be able to report `relocated` —
-            # and only a quote with NO entry open can be its start.
+        current = None
+        after_blank = False
+        if not section:
+            continue
+        if _ENTRY_QUOTE_RE.match(line):
             current = {'section': section, 'line': index + 1, 'lines': [line]}
             entries.append(current)
-            continue
-        if current is not None:
-            current['lines'].append(line)
     return (
         [{'section': entry['section'], 'line': entry['line'], 'text': '\n'.join(entry['lines'])} for entry in entries],
         present,
@@ -8535,15 +8550,18 @@ def cmd_compact(args: argparse.Namespace) -> dict[str, Any]:
     strictly (never the archived read-fallback), so an archived tree is never
     mutated at the active path. Refuses a monolithic-layout ledger with
     ``legacy_layout`` and an unreadable one — header, anchor, queue directory or
-    a single row file — writing nothing.
+    a single row file — writing nothing, and refuses an ``epic.md`` that cannot be
+    decoded as UTF-8 (``epic_unreadable``) rather than raising.
 
     The report names ``view_written`` (whether ``queue-view.md`` changed — a
     second run over an unchanged ledger reports ``false``), ``invariants[]`` (each
     with its verdict, evidence, and population), and ``abstained[]`` (every
     ``##`` section of ``epic.md``, each preserved verbatim). The measurement is
     ``epic_md_bytes``, ``relocation_candidates[]`` (one row per entry that
-    QUALIFIED for relocation, with its disposition) and ``relocation_population[]``
-    (the entries examined per section, so a zero states which zero it is).
+    QUALIFIED for relocation, with its disposition), ``relocation_candidate_count``
+    and ``relocation_unclassified_count`` (the two defects, counted apart), and
+    ``relocation_population[]`` (the entries examined per section, so a zero states
+    which zero it is).
 
     ``relocation_scan`` says whether the detector ran at all: ``examined`` on a
     successful pass, and ``not_examined`` with the refusal code in
@@ -8588,8 +8606,13 @@ def _compact_stage(args: argparse.Namespace) -> dict[str, Any]:
             'the frozen record is never mutated',
             phase=phase,
         )
-    epic_text = epic_path.read_text(encoding='utf-8')
-    epic_md_bytes = epic_path.stat().st_size
+    try:
+        epic_text = epic_path.read_text(encoding='utf-8')
+        epic_md_bytes = epic_path.stat().st_size
+    except (OSError, UnicodeDecodeError):
+        # A file that cannot be decoded is unreadable, not absent: the refusal is
+        # returned (never raised) so the scan state is stamped like any other.
+        return _error(args.slug, 'epic_unreadable', 'epic.md could not be read as UTF-8')
     invariants = [
         _invariant_queue_spec(args.slug),
         _invariant_pointers_reachable(epic_text, root),
@@ -8617,6 +8640,7 @@ def _compact_stage(args: argparse.Namespace) -> dict[str, Any]:
         'relocation_scan_reason': '',
         'relocation_archive_state': archived_rows.state,
         'relocation_candidate_count': sum(1 for row in candidates if row['disposition'] == DISPOSITION_CANDIDATE),
+        'relocation_unclassified_count': sum(1 for row in candidates if row['disposition'] == DISPOSITION_UNCLASSIFIED),
         'relocation_population': population,
         'relocation_candidates': candidates,
     }
