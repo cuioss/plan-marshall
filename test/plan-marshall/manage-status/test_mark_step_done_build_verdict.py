@@ -342,6 +342,106 @@ def test_override_provenance_is_compared_case_and_whitespace_insensitively(plan_
     assert _persisted_step(plan_id)['build_verdict_override']['operator_answer'] == _OVERRIDE_LABEL
 
 
+def _halt_answer(plan_id: str) -> dict:
+    """The halt's recorded answer for the gated step, or an empty mapping."""
+    metadata = read_status(plan_id).get('metadata') or {}
+    record = (metadata.get('halts') or {}).get('6-finalize', {}).get(_GATED_STEP) or {}
+    return record.get('answer') or {}
+
+
+def test_an_override_answer_does_not_carry_to_a_later_tree(plan_context, monkeypatch):
+    """One operator decision waives one refusal: it is spent at the tree it answered."""
+    plan_id = 'mark-step-build-override-consumed'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
+
+    first = _mark(
+        plan_id,
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [_build_row(plan_id, worktree_sha=moved_tree, status='error')],
+        current_sha=moved_tree,
+    )
+    second = _mark(
+        plan_id,
+        display_detail='gate green at the committed head',
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert second['status'] == 'error', second
+    assert second['error'] == 'build_verdict_override_answer_consumed'
+    assert second['consumed_for'] == {'refused': 'build_verdict_not_success', 'worktree_sha': CURRENT_TREE_SHA}
+
+
+def test_the_admitted_override_spends_the_answer(plan_context, monkeypatch):
+    """The answer itself carries the refusal it waived, which is what binds it."""
+    plan_id = 'mark-step-build-override-spends-answer'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
+    assert 'consumed' not in _halt_answer(plan_id)
+
+    result = _mark(
+        plan_id,
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert result['status'] == 'success', result
+    assert _halt_answer(plan_id)['consumed'] == {
+        'refused': 'build_verdict_not_success',
+        'worktree_sha': CURRENT_TREE_SHA,
+    }
+
+
+def test_a_fresh_answer_admits_the_next_refusal(plan_context, monkeypatch):
+    """A re-recorded answer is a new decision, so it is not spent by the earlier one.
+
+    The fixture re-records the same option at the same timestamp on purpose: what
+    releases the second override is the fresh ANSWER, not a clock reading.
+    """
+    plan_id = 'mark-step-build-override-fresh-answer'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
+    first = _mark(
+        plan_id,
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [_build_row(plan_id, worktree_sha=moved_tree, status='error')],
+        current_sha=moved_tree,
+    )
+    _record_override_answer(plan_id)
+    second = _mark(
+        plan_id,
+        display_detail='gate green at the committed head',
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert second['status'] == 'success', second
+    assert _persisted_step(plan_id)['build_verdict_override']['worktree_sha'] == moved_tree
+
+
 def test_blank_override_is_refused(plan_context, monkeypatch):
     """An override with no stated reason records no decision and is refused."""
     _make_plan(_PLAN)

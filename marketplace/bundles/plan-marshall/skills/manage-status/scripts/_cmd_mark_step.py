@@ -181,7 +181,11 @@ was waived for, the status it overrode, and the ``operator_answer`` /
 ``answered_at`` the halt's recorded answer carries). The reason alone is refused
 (``build_verdict_override_provenance_required``) — free text is never a selection
 — and the answer must be the option ``halt answer`` stored on this step's
-answered escalation. The tie binds every completion
+answered escalation. A recorded answer is SPENT by the first override it admits:
+the answer then carries the refusal code and the tree it waived, and a later
+override on the same answer for a different refusal is refused
+(``build_verdict_override_answer_consumed``), so one operator decision cannot
+authorise a second, later build. The tie binds every completion
 claim, including a re-fire: a re-fired step that ran a build leaves an observable
 row and is judged by it. One narrow exemption covers the item-5f
 ``head_at_completion`` re-anchor — the dispatcher committed that step's own
@@ -943,6 +947,8 @@ def _override_provenance(
     phase: str,
     step: str,
     status: dict[str, Any],
+    refused: str,
+    worktree_sha: str | None,
     operator_answer: Any,
     override_label: Any,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -956,12 +962,30 @@ def _override_provenance(
     both must be present and name the recorded selection, so a stale pair cannot
     ride a newer answer.
 
+    **The answer is BOUND to the refusal it answered, by CONSUMPTION.** An answer
+    exists because an operator was asked about ONE refusal — one code, at one tree —
+    and nothing clears an answered halt: not a later ``failed`` outcome (that writer
+    never overwrites an existing record), and not the passage of time. Unbound, an
+    answer given for a red build at tree X admits the override again at a later red
+    tree Y, which is a decision the operator never made. So the first override an
+    answer admits records ``{refused, worktree_sha}`` on the answer, and any later
+    attempt on that same answer naming a different pair is refused
+    (``build_verdict_override_answer_consumed``). Repeating the identical admission
+    is admitted, so an idempotent re-call still reports ``changed: false`` instead of
+    turning into a refusal. A fresh decision — ``halt answer`` again, or a re-recorded
+    halt — carries no consumption, so the operator's new answer works.
+
     A halt the store cannot read refuses (:data:`_cmd_halt.MALFORMED`), never
     reads as "no escalation": a store nobody can parse must not admit an override.
     An absent halt, a halt that raised no escalation, or one whose escalation is
     still unanswered is ``build_verdict_override_provenance_required``; a recorded
     selection outside :data:`BUILD_OVERRIDE_LABELS` is
     ``operator_answer_not_the_override_option``.
+
+    Args:
+        refused: The refusal code this override waives; part of the consumed pair.
+        worktree_sha: The tree the refusal was observed at, or ``None`` when the
+            refusal named no tree (an underivable build-evidence set).
 
     Returns:
         ``(refusal, None)`` when the recorded answer does not hold, or
@@ -984,7 +1008,8 @@ def _override_provenance(
             ),
         }, None
     answer = record.get('answer') if isinstance(record, dict) else None
-    selected = answer.get('selected') if isinstance(answer, dict) else None
+    recorded = answer if isinstance(answer, dict) else {}
+    selected = recorded.get('selected')
     if not isinstance(selected, str) or not selected.strip():
         return {
             'status': 'error',
@@ -1031,8 +1056,11 @@ def _override_provenance(
                     'Nothing was written.'
                 ),
             }, None
-        recorded = normalize_option(selected)
-        if normalize_option(str(operator_answer)) != recorded or normalize_option(str(override_label)) != recorded:
+        normalized_recorded = normalize_option(selected)
+        if (
+            normalize_option(str(operator_answer)) != normalized_recorded
+            or normalize_option(str(override_label)) != normalized_recorded
+        ):
             return {
                 'status': 'error',
                 'plan_id': plan_id,
@@ -1049,7 +1077,35 @@ def _override_provenance(
                     'the witness, so a stale or invented pair mints nothing. Nothing was written.'
                 ),
             }, None
-    return None, answer
+    consumed = recorded.get('consumed')
+    if isinstance(consumed, dict):
+        same_refusal = consumed.get('refused') == refused
+        same_tree = consumed.get('worktree_sha') == (worktree_sha if worktree_sha else None)
+        if not (same_refusal and same_tree):
+            return {
+                'status': 'error',
+                'plan_id': plan_id,
+                'error': 'build_verdict_override_answer_consumed',
+                'phase': phase,
+                'step': step,
+                'recorded_answer': selected,
+                'answered_at': recorded.get('answered_at'),
+                'consumed_for': {
+                    'refused': consumed.get('refused'),
+                    'worktree_sha': consumed.get('worktree_sha'),
+                },
+                'message': (
+                    f'The recorded operator answer ({selected!r}) has already been spent on a '
+                    f'different refusal ({consumed.get("refused")!r} at tree '
+                    f'{consumed.get("worktree_sha")!r}), so it does not carry over to '
+                    f'{refused!r} at tree {worktree_sha!r}. An answer is given for ONE refusal: '
+                    'ask the operator again — re-record the escalation with `halt record '
+                    '--escalate-ask`, answer it with `halt answer --selected`, then retry the '
+                    'override. Nothing was written.'
+                ),
+            }, None
+    recorded['consumed'] = {'refused': refused, 'worktree_sha': worktree_sha if worktree_sha else None}
+    return None, recorded
 
 
 def _restamp_anchor_refusal(
@@ -1544,10 +1600,11 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     #
     # ``--build-verdict-override`` is the operator's explicit override: it admits
     # the write and is recorded on the entry, so a waived refusal is visible on the
-    # record that claims completion. It is admitted only with the same
-    # operator-answer provenance the merge-authorization grant requires — the option
-    # the operator SELECTED and the option label they were shown, matching after
-    # normalization — so a leaf's free text can never mint an override.
+    # record that claims completion. It is admitted only beside a RECORDED operator
+    # answer — the option ``halt answer`` stored on this step's answered escalation,
+    # which is the one writer of ``answer`` — where a command-line pair is read only
+    # as corroboration. A leaf's free text can never mint an override, and the answer
+    # is spent by the first refusal it waives, so it cannot authorise a later one.
     #
     # ONE narrow exemption, and it is scoped to the fact that distinguishes it: a
     # re-stamp whose current tree has NO whole-tree gate row at all
@@ -1611,7 +1668,14 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     ),
                 }
             provenance_refusal, recorded_answer = _override_provenance(
-                args.plan_id, phase, step, status, override_answer, override_label
+                args.plan_id,
+                phase,
+                step,
+                status,
+                'build_gate_set_unreadable',
+                None,
+                override_answer,
+                override_label,
             )
             if provenance_refusal is not None:
                 return provenance_refusal
@@ -1646,7 +1710,14 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     # leftover override argument must not manufacture a refusal of a
                     # completion the build itself admits.
                     provenance_refusal, recorded_answer = _override_provenance(
-                        args.plan_id, phase, step, status, override_answer, override_label
+                        args.plan_id,
+                        phase,
+                        step,
+                        status,
+                        build_verdict['code'],
+                        build_verdict['worktree_sha'],
+                        override_answer,
+                        override_label,
                     )
                     if provenance_refusal is not None:
                         return provenance_refusal
