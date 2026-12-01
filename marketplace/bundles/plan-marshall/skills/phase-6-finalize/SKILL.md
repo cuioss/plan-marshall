@@ -1429,8 +1429,9 @@ FOR each step_id in manifest.phase_6.steps:
           `build_verdict_restamp_not_success`, `build_verdict_restamp_unreadable` and
           `build_verdict_newest_row_unhashed`; the same read can refuse before any row is
           judged with `build_ledger_unreadable`, `build_verdict_absent`,
-          `build_verdict_no_gate_arm`, `build_worktree_sha_unresolvable` and
-          `build_verdict_no_own_gate_row`; and the tree-scoped verdict adds
+          `build_verdict_no_gate_arm`, `build_worktree_sha_unresolvable`,
+          `build_verdict_no_whole_tree_gate_row` and `build_verdict_no_own_gate_row`;
+          and the tree-scoped verdict adds
           `build_verdict_unreadable` and `build_verdict_not_success`. Do not swallow a
           refusal: re-run the step's build gate and record its row, then re-stamp, or hand
           the decision to the operator (record an escalated halt with

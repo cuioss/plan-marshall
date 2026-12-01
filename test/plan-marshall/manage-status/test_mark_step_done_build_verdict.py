@@ -3,10 +3,13 @@
 
 A completion claim — ``done`` or ``skipped`` — on a build-gated phase-6 step says
 the tree passed its build gate, so the handler reads the change-ledger's
-``kind=build`` rows and requires the last GATE-ARM row stamped against the plan
-worktree's CURRENT currency hash to carry ``status: success``. The row is selected
-by the tree it observed and the arm it ran: a green narrower arm at the same tree
-is not a green gate. An unreadable ledger, an absent row, no gate arm among the
+``kind=build`` rows and requires the last GATE-ARM WHOLE-TREE row stamped against the
+plan worktree's CURRENT currency hash to carry ``status: success``. The row is
+selected by the tree it observed, the arm it ran and the scope it claimed: a green
+narrower arm at the same tree is not a green gate, and a gate scoped to one module is
+not a green whole tree (the one exception is the shape a project whose whole-tree arm
+cannot run leaves behind — no whole-tree gate row anywhere, where the per-bundle rows
+are its gate evidence). An unreadable ledger, an absent row, no gate arm among the
 rows, a row for another tree, a row whose tree is unrecorded and an unresolvable
 tree hash are each a refusal with its own code, as is every non-success status.
 The operator's explicit ``--build-verdict-override`` admits the write, is recorded
@@ -980,6 +983,62 @@ def test_a_green_whole_tree_gate_admits_beside_a_scoped_row(plan_context, monkey
     assert _persisted_step(plan_id)['outcome'] == 'done'
 
 
+def test_a_scoped_gate_row_admits_where_the_ledger_holds_no_whole_tree_gate_row(plan_context, monkeypatch):
+    """The honest-degradation shape: per-bundle rows ARE the gate where no whole-tree arm can run.
+
+    ``pre-push-quality-gate`` completes the step on its per-bundle ``quality-gate``
+    rows when the whole-tree invocation cannot run in the project, so a ledger whose
+    only gate rows are scoped ones must still admit the completion — the shape has no
+    whole-tree row to be narrower than.
+    """
+    plan_id = 'mark-step-build-verdict-degraded-gate'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate plan-marshall', status='success'),
+            _build_row(plan_id, command_args='module-tests', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_a_scoped_red_gate_row_refuses_in_the_degraded_shape(plan_context, monkeypatch):
+    """The negative control: the degradation exception is not a green, it is a reader."""
+    plan_id = 'mark-step-build-verdict-degraded-red'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, command_args='quality-gate plan-marshall', status='error')])
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_not_success'
+    assert _persisted_step(plan_id) is None
+
+
+def test_a_tree_observed_only_by_a_narrower_arm_is_refused(plan_context, monkeypatch):
+    """A scoped observation of the tree is not a whole-tree gate verdict for it."""
+    plan_id = 'mark-step-build-verdict-narrow-only'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success', worktree_sha=_OTHER_TREE_SHA),
+            _build_row(plan_id, command_args='module-tests', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_no_whole_tree_gate_row'
+    assert _persisted_step(plan_id) is None
+
+
 def test_a_green_verify_row_admits_the_gate(plan_context, monkeypatch):
     """``verify`` chains the quality gate, so a green whole-tree run is the gate."""
     _make_plan(_PLAN)
@@ -1128,6 +1187,29 @@ def test_the_restamp_refuses_when_the_later_observation_is_a_red_scoped_gate(pla
 
     assert result['status'] == 'error', result
     assert result['error'] == 'build_verdict_restamp_not_success'
+
+
+def test_the_restamp_refuses_a_later_observation_whose_arm_cannot_be_read(plan_context, monkeypatch):
+    """A green status with no readable arm is unknown, exactly as the completion path reads it."""
+    plan_id = 'mark-step-build-restamp-unreadable-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='quality-gate --fix', status='success'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_unreadable'
 
 
 def test_the_verdict_refuses_when_this_plan_has_no_gate_row(plan_context, monkeypatch):

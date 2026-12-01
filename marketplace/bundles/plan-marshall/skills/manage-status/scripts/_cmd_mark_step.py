@@ -164,14 +164,19 @@ stamped against the plan worktree's current currency hash
 selected by the tree it observed, the arm it ran and the scope it claimed, never
 by the plan that ran the build — one shared ledger, and a build row is evidence
 about a tree; a green narrower arm (``module-tests``) at the same tree is not a
-green gate, and a gate scoped to one module is not a green whole tree. Every
+green gate, and a gate scoped to one module is not a green whole tree. The one
+exception is the honest-degradation shape ``pre-push-quality-gate`` documents: a
+project whose whole-tree arm cannot run records only per-bundle rows, so when the
+ledger holds NO whole-tree gate row at all those scoped rows are its gate evidence.
+Every
 unknown is refused fail-closed with its own error
 code, so an unknown verdict is never read as a pass: an unreadable ledger
 (``build_ledger_unreadable``), no row at all (``build_verdict_absent``), no gate
 arm among the rows (``build_verdict_no_gate_arm``), an unresolvable current tree
-(``build_worktree_sha_unresolvable``), no whole-tree gate row for this tree and none
-of this plan's own (``build_verdict_no_own_gate_row``), no whole-tree gate row for
-this tree (``build_verdict_other_head``), this plan's newest whole-tree gate row
+(``build_worktree_sha_unresolvable``), rows that observed this tree but no
+whole-tree gate row among them (``build_verdict_no_whole_tree_gate_row``), no
+whole-tree gate row for this tree and none of this plan's own
+(``build_verdict_no_own_gate_row``), no whole-tree gate row for this tree (``build_verdict_other_head``), this plan's newest whole-tree gate row
 with no tree hash (``build_verdict_newest_row_unhashed``), a whole-tree gate row for
 this tree with no readable status (``build_verdict_unreadable``) and a non-success
 status (``build_verdict_not_success``). ``--build-verdict-override REASON`` is the
@@ -564,6 +569,11 @@ def _build_row_covers_whole_tree(entry: dict[str, Any]) -> bool:
     ``False`` for a row nobody can read: an unreadable row asserts no blast
     radius at all, and reading it as the widest possible one is exactly the
     false green this check exists to remove.
+
+    The caller does not treat a scoped row as worthless, only as narrower than the
+    whole tree: it reads scoped rows as the gate's evidence solely where the ledger
+    holds no whole-tree gate row at all, which is the shape a project whose
+    whole-tree arm cannot run leaves behind.
     """
     scope = parse_row_scope(entry)
     return scope is not None and not scope.scope_tokens
@@ -612,6 +622,11 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
       arm, so no row can be read as the gate's verdict.
     * ``build_worktree_sha_unresolvable`` — the current tree hash could not be
       computed, so no row can be matched to it.
+    * ``build_verdict_no_whole_tree_gate_row`` — build rows observed this tree, but
+      none is a WHOLE-TREE gate row: a narrower arm (or a module-scoped gate run)
+      is the only observation here, and a scoped observation cannot speak for the
+      gate. Reached only when the ledger holds a whole-tree gate row somewhere, so
+      the honest-degradation shape is not mistaken for it.
     * ``build_verdict_no_own_gate_row`` — no whole-tree gate row matches this tree
       and THIS plan has recorded no whole-tree gate row at all, so neither a
       completion nor a re-anchor has an own observation to rest on.
@@ -669,10 +684,17 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             ),
         }
     rows = [entry for entry in entries if isinstance(entry, dict) and entry.get('kind') == KIND_BUILD]
+    # The current tree is read here, before any row-shaped refusal, so every refusal a
+    # caller may waive carries the tree it observed. The provenance binding (see
+    # :func:`_override_provenance`) keys the operator's answer on exactly that value:
+    # a refusal that reported ``None`` for a resolvable tree would let one answer be
+    # spent twice, once per tree.
+    current_sha = _build_current_tree_sha(plan_id)
     if not rows:
         return {
             **default,
             'code': 'build_verdict_absent',
+            'worktree_sha': current_sha,
             'message': (
                 f'Step {step!r} is build-gated and the change-ledger records no kind=build row, '
                 'so the build verdict for the tree being marked done is unknown. Nothing '
@@ -692,6 +714,7 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         return {
             **default,
             'code': 'build_verdict_no_gate_arm',
+            'worktree_sha': current_sha,
             'message': (
                 f'Step {step!r} is build-gated and the change-ledger records no kind=build row '
                 f'for a gate arm ({", ".join(sorted(BUILD_GATE_ARMS))}), so no row can be read '
@@ -701,7 +724,6 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             ),
         }
 
-    current_sha = _build_current_tree_sha(plan_id)
     if current_sha is None:
         return {
             **default,
@@ -714,9 +736,43 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             ),
         }
 
-    matching = [
-        row for row in gate_rows if row.get('worktree_sha') == current_sha and _build_row_covers_whole_tree(row)
-    ]
+    # WHICH gate rows can speak for the tree. A whole-tree gate row is the gate's own
+    # verdict; a module-scoped one speaks for its own scope only. The one exception is
+    # the honest-degradation shape `pre-push-quality-gate` documents: a project whose
+    # whole-tree arm cannot run completes the step on its per-bundle rows, so when the
+    # ledger holds NO whole-tree gate row at all those scoped rows are the only gate
+    # evidence there is, and they are read. The exception is keyed on the whole ledger,
+    # not on this plan: one whole-tree gate row anywhere proves the arm can run, and
+    # from then on a scoped green never stands in for it.
+    whole_tree_gate_rows = [row for row in gate_rows if _build_row_covers_whole_tree(row)]
+    gate_evidence = whole_tree_gate_rows or gate_rows
+
+    matching = [row for row in gate_evidence if row.get('worktree_sha') == current_sha]
+    if not matching and whole_tree_gate_rows:
+        # Some build observed this tree, but no whole-tree gate did. That is not the
+        # item-5f shape (a tree no build observed) and it is not a gated tree either:
+        # a narrower arm's row says nothing about the gate, so the completion has no
+        # whole-tree verdict to rest on.
+        observed_here = [row for row in rows if row.get('worktree_sha') == current_sha]
+        if observed_here:
+            observation = observed_here[-1]
+            observation_status = observation.get('status')
+            observation_log = observation.get('log_file')
+            return {
+                **default,
+                'code': 'build_verdict_no_whole_tree_gate_row',
+                'worktree_sha': current_sha,
+                'recorded_worktree_sha': current_sha,
+                'build_status': observation_status if isinstance(observation_status, str) else None,
+                'log_file': observation_log if isinstance(observation_log, str) else None,
+                'message': (
+                    f'Step {step!r} is build-gated and the kind=build rows for the current tree '
+                    f'{current_sha!r} record no whole-tree gate run — a narrower arm observed this '
+                    'tree, and a scoped observation cannot speak for the gate. Nothing was written. '
+                    'Run the whole-tree gate and record its row, or pass --build-verdict-override '
+                    "with the operator's stated reason."
+                ),
+            }
     if not matching:
         # The re-anchor consults THIS plan's own rows only. The ledger is one shared
         # file per repository, so another plan's newest row says nothing about whether
@@ -732,11 +788,8 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         #      exactly as it refuses a first completion. Reading only the gate arms let a
         #      plan re-anchor out of a tree whose newest observation was red.
         own_positions = [index for index, row in enumerate(rows) if row.get('plan_id') == plan_id]
-        gate_positions = [
-            index
-            for index in own_positions
-            if _build_row_arm(rows[index]) in BUILD_GATE_ARMS and _build_row_covers_whole_tree(rows[index])
-        ]
+        evidence_ids = {id(row) for row in gate_evidence}
+        gate_positions = [index for index in own_positions if id(rows[index]) in evidence_ids]
         if not gate_positions:
             return {
                 **default,
@@ -795,8 +848,13 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         governing_status = governing.get('status')
         governing_status = governing_status if isinstance(governing_status, str) and governing_status else None
         governing_log = governing.get('log_file')
-        governing_log = governing_log if isinstance(governing_log, str) and governing_log else None
-        observation = 'newest own build observation' if offending is not None else 'newest whole-tree gate row'
+        governing_log = governing_log if isinstance(governing_log, str) else None
+        # An observation whose ARM cannot be read is unknown, not green: its status may
+        # say ``success`` while nothing says which arm produced it, which is exactly the
+        # state the first-completion path refuses. The flag keeps that distinction, since
+        # the status alone cannot carry it.
+        governing_arm_unreadable = offending is not None and _build_row_arm(offending) is None
+        observation_label = 'newest own build observation' if offending is not None else 'newest whole-tree gate row'
         return {
             **default,
             'code': 'build_verdict_other_head',
@@ -804,8 +862,9 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             'recorded_worktree_sha': governing_sha,
             'build_status': governing_status,
             'log_file': governing_log,
+            'observation_arm_unreadable': governing_arm_unreadable,
             'message': (
-                f"Step {step!r} is build-gated and this plan's {observation} was stamped against "
+                f"Step {step!r} is build-gated and this plan's {observation_label} was stamped against "
                 f'{governing_sha!r}, not the current tree {current_sha!r} — the recorded build '
                 'never observed the code being marked done'
                 + (f' (build log: {governing_log})' if governing_log else '')
@@ -1118,20 +1177,28 @@ def _restamp_anchor_refusal(
     """Judge the item-5f re-anchor's newest-own-observation condition; ``None`` admits it.
 
     The exemption admits an anchor move over a tree no build observed only when this
-    plan's build history was green at its newest point: its newest whole-tree gate row
-    is green AND no later own observation of any arm is red or unreadable. A red or
-    status-less observation refuses with a re-stamp code of its own, so "an older row
-    was green" can never stand in for an observation of the tree being staked; another
-    plan's row is not consulted at all, and a narrower arm's green cannot speak for the
-    gate.
+    plan's build history was green at its newest point: its newest gate row is green
+    AND no later own observation of any arm is red, status-less or of unreadable arm.
+    A red, status-less or unreadable observation refuses with a re-stamp code of its
+    own, so "an older row was green" can never stand in for an observation of the tree
+    being staked; another plan's row is not consulted at all, and a narrower arm's
+    green cannot speak for the gate.
     """
     newest_status = build_verdict.get('build_status')
-    if newest_status == 'success':
+    arm_unreadable = bool(build_verdict.get('observation_arm_unreadable'))
+    if newest_status == 'success' and not arm_unreadable:
         return None
-    code = 'build_verdict_restamp_not_success' if newest_status else 'build_verdict_restamp_unreadable'
+    code = (
+        'build_verdict_restamp_unreadable'
+        if arm_unreadable or not newest_status
+        else 'build_verdict_restamp_not_success'
+    )
     recorded_sha = build_verdict.get('recorded_worktree_sha')
     log_file = build_verdict.get('log_file')
-    detail = f'status {newest_status!r}' if newest_status else 'no readable status'
+    if arm_unreadable:
+        detail = 'its command arguments name no readable arm'
+    else:
+        detail = f'status {newest_status!r}' if newest_status else 'no readable status'
     return {
         'status': 'error',
         'plan_id': plan_id,
