@@ -1448,6 +1448,37 @@ def test_the_restamp_refuses_a_later_observation_whose_arm_cannot_be_read(plan_c
     assert result['error'] == 'build_verdict_restamp_unreadable'
 
 
+def test_a_later_green_observation_does_not_clear_an_earlier_red_one(plan_context, monkeypatch):
+    """The refusal names the non-green observation even when a green row follows it.
+
+    Switching arms does not supersede a failure: the red row is still this plan's newest
+    non-green observation, so the anchor move is refused and the payload names that row.
+    """
+    plan_id = 'mark-step-build-restamp-red-then-green'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='module-tests', status='error', log_file='.plan/temp/red.log'),
+            _build_row(plan_id, command_args='coverage', status='success'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_not_success'
+    assert result['build_status'] == 'error'
+    assert result['log_file'] == '.plan/temp/red.log'
+    assert 'newest non-green own build observation' in result['message']
+
+
 def test_the_verdict_refuses_when_this_plan_has_no_gate_row(plan_context, monkeypatch):
     """Without an own gate observation, neither a completion nor a re-anchor rests on anything."""
     plan_id = 'mark-step-build-restamp-no-own'

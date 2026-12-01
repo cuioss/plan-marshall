@@ -1280,8 +1280,8 @@ def _restamp_anchor_refusal(
         'log_file': log_file,
         'message': (
             f"Step {step!r} is build-gated and already holds a 'done' record, but this plan's "
-            f'newest own build observation (stamped against {recorded_sha!r}, {detail}) is not '
-            'a green observation of a tree'
+            f'newest non-green own build observation (stamped against {recorded_sha!r}, {detail}) '
+            'describes a build that did not pass'
             + (f' (build log: {log_file})' if log_file else '')
             + '. The re-stamp anchor move is admitted only over a green newest own observation '
             'of a whole tree; nothing was written. Re-run the gate and record its row, or pass '
