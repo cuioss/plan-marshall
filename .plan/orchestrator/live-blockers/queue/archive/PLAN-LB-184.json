@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-184",
+  "slug": "open-major-defects-correction",
+  "workstream": "WS-05",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-184-open-major-defects-correction",
+  "pr": "2077",
+  "landing": "landings/PLAN-LB-184.md",
+  "seq": 184
+}
