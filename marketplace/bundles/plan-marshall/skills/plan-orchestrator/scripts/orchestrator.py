@@ -8279,6 +8279,12 @@ _PLAN_ID_PROSE_RE = re.compile(PLAN_ID_PREFIXED_SEGMENT)
 #: would split one entry into several and count the same subject twice.
 _ENTRY_BULLET_RE = re.compile(r'^- (?P<body>.*)$')
 
+#: A top-level block quote, at COLUMN 0 — the shape a relocated origin can be left
+#: in when nothing but the pointer remains. It opens an entry ONLY when none is
+#: open: a pointer appended UNDER its bullet is that entry's continuation, and
+#: starting a new entry there would report the same subject twice.
+_ENTRY_QUOTE_RE = re.compile(r'^> ?')
+
 #: Width the report's ``entry`` cell is capped at. The cell locates the entry; the
 #: full text is in ``epic.md`` at the reported ``line``.
 _ENTRY_LABEL_WIDTH = 160
@@ -8290,9 +8296,12 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
     An entry starts at a column-0 bullet of a section named in
     :data:`RELOCATION_SECTIONS` and runs through its continuation lines — nested
     bullets, blockquote pointer lines, keep markers — until the next column-0
-    bullet, the next heading, or the end of the document. A heading BELOW the
-    ``##`` level ends an entry without changing the section, so an annotation
-    subsection folds back into the section that carries it.
+    bullet, the next heading, or the end of the document. A column-0 block quote
+    OPENS an entry when none is open: that is the shape a relocated origin is left
+    in when nothing but the pointer remains, and it is the entry the detector must
+    be able to report ``relocated``. A heading BELOW the ``##`` level ends an entry
+    without changing the section, so an annotation subsection folds back into the
+    section that carries it.
 
     Returns ``(entries, present_sections)``: one ``{section, line, text}`` row per
     entry, with ``section`` in the canonical spelling :data:`RELOCATION_SECTIONS`
@@ -8326,6 +8335,13 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
             if section:
                 current = {'section': section, 'line': index + 1, 'lines': [line]}
                 entries.append(current)
+            continue
+        if current is None and section and _ENTRY_QUOTE_RE.match(line):
+            # A relocated origin can be left holding nothing but its pointer. It is
+            # an entry — the one the detector must be able to report `relocated` —
+            # and only a quote with NO entry open can be its start.
+            current = {'section': section, 'line': index + 1, 'lines': [line]}
+            entries.append(current)
             continue
         if current is not None:
             current['lines'].append(line)
