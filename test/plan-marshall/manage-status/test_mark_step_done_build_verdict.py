@@ -12,7 +12,8 @@ tree hash are each a refusal with its own code, as is every non-success status.
 The operator's explicit ``--build-verdict-override`` admits the write, is recorded
 on the entry, and requires a RECORDED operator answer on the step's answered halt —
 the label alone mints nothing. The item-5f re-stamp admits an anchor move over a
-tree no build observed only when THIS plan's newest gate-arm row is green.
+tree no build observed only when this plan's newest whole-tree gate row is green and
+no later own observation of any arm is red.
 
 The ledger is pinned in memory and the current-tree hash is a fixed literal, so
 these tests exercise the verdict logic rather than the machine they run on.
@@ -951,8 +952,15 @@ def test_the_restamp_refuses_when_this_plans_own_gate_row_is_red(plan_context, m
     assert result['build_status'] == 'error'
 
 
-def test_the_restamp_ignores_this_plans_newest_narrower_arm_row(plan_context, monkeypatch):
-    """A narrower arm's red row is not the gate's red row."""
+def test_the_restamp_reads_this_plans_newest_narrower_arm_row(plan_context, monkeypatch):
+    """A newer red narrower arm of this plan refuses the anchor move.
+
+    The earlier reading — that a narrower arm's red row "is not the gate's red row" —
+    let a plan re-anchor out of a tree whose newest observation was red, while the
+    first-completion path refuses on exactly that state through the all-arm rule. The
+    two paths now judge the same facts: the newest whole-tree gate row must be green,
+    and nothing observed after it may be red or unreadable.
+    """
     plan_id = 'mark-step-build-restamp-narrow-arm'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
@@ -970,8 +978,56 @@ def test_the_restamp_ignores_this_plans_newest_narrower_arm_row(plan_context, mo
 
     result = _mark(plan_id, display_detail='gate green at the committed head')
 
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_not_success'
+    assert result['build_status'] == 'error'
+    assert _persisted_step(plan_id)['display_detail'] == 'gate green'
+
+
+def test_the_restamp_admits_when_the_later_own_observation_is_green(plan_context, monkeypatch):
+    """The positive control: a newer green narrower arm is not a red, so it blocks nothing."""
+    plan_id = 'mark-step-build-restamp-narrow-arm-green'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='module-tests', status='success'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
     assert result['status'] == 'success', result
     assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_the_restamp_refuses_when_the_later_observation_is_a_red_scoped_gate(plan_context, monkeypatch):
+    """A later module-scoped gate row is an observation too: a red one refuses the move."""
+    plan_id = 'mark-step-build-restamp-scoped-red'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='quality-gate plan-marshall', status='error'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_not_success'
 
 
 def test_the_verdict_refuses_when_this_plan_has_no_gate_row(plan_context, monkeypatch):

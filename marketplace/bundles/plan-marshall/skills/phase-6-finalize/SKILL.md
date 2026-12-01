@@ -1421,7 +1421,23 @@ FOR each step_id in manifest.phase_6.steps:
 
           This re-stamp is a no-op for a `mutates_source: true` step that is NOT head-dependent — skip it whenever the step's own `head_dependent` fact is absent or false. Resolve that fact per step rather than inferring it from any example: `mutates_source` and `head_dependent` are independent facts, and the pairing that makes the re-stamp load-bearing is a step declaring BOTH.
 
-          The re-stamp can be REFUSED. The build-verdict tie admits an anchor move over a tree no build observed only when THIS plan's newest GATE-ARM `kind=build` row is green, so a red, status-less or hashless newest own gate row answers `build_verdict_restamp_not_success`, `build_verdict_restamp_unreadable` or `build_verdict_newest_row_unhashed` and writes NOTHING — the record keeps its pre-commit SHA. Do not swallow that refusal: re-run the step's build gate and record its row, then re-stamp, or hand the decision to the operator (record an escalated halt with `halt record --escalate-ask`, answer it with `halt answer --selected`, then pass `--build-verdict-override` with the stated reason). The tie and its codes are owned by [`../manage-status/SKILL.md`](../manage-status/SKILL.md) § "Build-verdict tie (build-gated phase-6 steps)".
+          The re-stamp can be REFUSED. The build-verdict tie reads the change-ledger
+          before it moves the anchor, and every refusal writes NOTHING — the record keeps
+          its pre-commit SHA. The anchor move itself is admitted only when THIS plan's
+          newest own whole-tree gate row is green AND no later own observation of any arm
+          is red or status-less, so the re-anchor refusals are
+          `build_verdict_restamp_not_success`, `build_verdict_restamp_unreadable` and
+          `build_verdict_newest_row_unhashed`; the same read can refuse before any row is
+          judged with `build_ledger_unreadable`, `build_verdict_absent`,
+          `build_verdict_no_gate_arm`, `build_worktree_sha_unresolvable` and
+          `build_verdict_no_own_gate_row`; and the tree-scoped verdict adds
+          `build_verdict_unreadable` and `build_verdict_not_success`. Do not swallow a
+          refusal: re-run the step's build gate and record its row, then re-stamp, or hand
+          the decision to the operator (record an escalated halt with
+          `halt record --escalate-ask`, answer it with `halt answer --selected`, then pass
+          `--build-verdict-override` with the stated reason). The tie and its codes are
+          owned by [`../manage-status/SKILL.md`](../manage-status/SKILL.md) § "Build-verdict
+          tie (build-gated phase-6 steps)".
 
       (c) IF the porcelain output is empty, the mutating step produced no net change — record nothing and proceed to item 6. The step's pre-commit `head_at_completion` already equals the live HEAD (no commit was made), so no re-stamp is needed.
 
