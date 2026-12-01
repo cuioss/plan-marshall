@@ -1016,6 +1016,85 @@ class TestArchivePlanCorrectnessMinors:
 
         assert [row['reason'] for row in result['skipped']] == ['archive_conflict']
         assert 'spec rollback was refused' in result['skipped'][0]['detail']
+        spec_moves = [row for row in result['moved'] if row['kind'] == 'spec']
+        assert len(spec_moves) == 1, result['moved']
+        assert result['population']['files_moved'] == 1
+
+    def test_the_charter_retry_takes_the_queue_guard(self, plan_context, monkeypatch):
+        """The already-archived retry decides membership under the queue guard."""
+        slug = 'archive-plan-minors-retry-guard-queue'
+        epic = _seed(plan_context, slug, [])
+        archived = epic / 'queue' / 'archive'
+        archived.mkdir(parents=True, exist_ok=True)
+        (archived / 'PLAN-01.json').write_text(json.dumps(_plan('PLAN-01')), encoding='utf-8')
+        archived_plans = epic / 'plans' / 'archive'
+        archived_plans.mkdir(parents=True, exist_ok=True)
+        (archived_plans / 'PLAN-01-plan-01.md').write_text('# PLAN-01\n', encoding='utf-8')
+        seen: list[Path] = []
+        real_guard = _orch.held_guard
+
+        def _spy(path):
+            seen.append(Path(path))
+            return real_guard(path)
+
+        monkeypatch.setattr(_orch, 'held_guard', _spy)
+
+        cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, plan_id='PLAN-01'))
+
+        assert epic / _orch.QUEUE_GUARD_FILE in seen, 'the charter retry did not take the queue guard'
+
+    def test_a_charter_move_failure_on_restore_keeps_the_completed_moves(self, plan_context, monkeypatch):
+        """A charter failure after both pair moves is reported and the moves are kept."""
+        slug = 'archive-plan-minors-restore-charter'
+        epic = _seed(plan_context, slug, [])
+        archived = epic / 'queue' / 'archive'
+        archived.mkdir(parents=True, exist_ok=True)
+        (archived / 'PLAN-01.json').write_text(json.dumps(_plan('PLAN-01')), encoding='utf-8')
+        archived_plans = epic / 'plans' / 'archive'
+        archived_plans.mkdir(parents=True, exist_ok=True)
+        (archived_plans / 'PLAN-01-plan-01.md').write_text('# PLAN-01\n', encoding='utf-8')
+        charters = epic / 'workstreams' / 'archive'
+        charters.mkdir(parents=True, exist_ok=True)
+        (charters / 'WS-01-charter.md').write_text('# WS-01\n', encoding='utf-8')
+        (epic / 'workstreams' / 'WS-01-charter.md').unlink()
+        calls = {'count': 0}
+
+        def _move(source, destination):
+            calls['count'] += 1
+            if calls['count'] <= 2:
+                Path(destination).parent.mkdir(parents=True, exist_ok=True)
+                Path(source).rename(destination)
+                return False
+            raise OSError('charter restore denied')
+
+        monkeypatch.setattr(_orch, '_move_ledger_file', _move)
+
+        result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, restore=True, plan_id='PLAN-01'))
+
+        assert [row['kind'] for row in result['moved']] == ['spec', 'row'], result['moved']
+        assert result['population']['files_moved'] == 2
+        assert [row['reason'] for row in result['skipped']] == ['move_failed']
+        assert 'charter remains archived' in result['skipped'][0]['detail']
+
+    def test_a_failed_charter_move_is_counted_as_skipped(self):
+        """A charter row that did not move is never counted as moved."""
+        rows = _orch._archive_directory_report(
+            [
+                {
+                    'kind': 'charter',
+                    'plan': '',
+                    'workstream': 'WS-01',
+                    'outcome': _orch.ARCHIVE_SKIP_MOVE_FAILED,
+                    'detail': 'boom',
+                }
+            ],
+            [],
+            [],
+        )
+
+        charter_row = next(row for row in rows if row['directory'].endswith('workstreams/archive'))
+        assert charter_row['moved'] == 0
+        assert charter_row['skipped'] == 1
 
     def test_a_restore_failure_keeps_the_completed_spec_move(self, plan_context, monkeypatch):
         """A row-move failure after the spec move reports both, and counts the move."""

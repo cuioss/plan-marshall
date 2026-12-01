@@ -46,14 +46,14 @@ tests, the safety constraints, or the fall-back clause.
   method, the absolute read-only limits and the shape its rows take; that document is the leaf's ONLY
   instruction document, because this verb document also owns the verb's own file moves and ledger
   mutations, and would otherwise hand a read-only leaf steps it must never run. Return shape:
-  `sections[N]{heading,entry_count,live_count,closed_count,unclassified_count,digest}` — one row per
-  section, where `digest` is the drafted forward-facing summary, each of its entries names the
-  `history.md` line range it stands in for, and `unclassified_count` carries the entries whose state
-  the leaf could not establish (the orchestrator holds such a section for the operator rather than
-  applying a digest whose partition does not close). The orchestrator performs every resulting write
-  itself: the leaf writes nothing and never moves, appends or edits a file. `## Decisions` is one of
-  the four sections the leaf classifies, and its `digest` is deliberately NOT written — that section
-  is preserved verbatim (see Step 3 item 5).
+  `sections[N]{heading,entry_count,live_count,closed_count,unclassified_count,unreadable,digest}` — one
+  row per section, where `digest` is the drafted forward-facing summary, each of its entries names the
+  `history.md` line range it stands in for, `unclassified_count` carries the entries whose state the
+  leaf could not establish, and `unreadable` marks a section the leaf could not read at all. The
+  orchestrator holds a section with `unreadable: true` or a partition that does not close (it writes
+  nothing over it) and performs every other write itself: the leaf writes nothing and never moves,
+  appends or edits a file. `## Decisions` is one of the four sections the leaf classifies, and its
+  `digest` is deliberately NOT written — that section is preserved verbatim (see Step 3 item 5).
 - **Inline-only** — the `git mv` snapshot, the `history.md` header write, the digest spot check, the
   new `epic.md` write, Phase B, and Phase C. Each fails **write-freedom** (they write the ledger) or
   **fork-freedom** (the digest's "still live" call is the judgement this verb exists to make).
@@ -158,6 +158,11 @@ result links — it never had a PR or a landing record — so it is not a precon
    snapshot and is NOT re-digested: its digest is discarded and the original section text is carried
    over unchanged. The annotation zone (`## Queue annotations`) is a working
    surface, not narrative: its LIVE entries stay in `{epic_dir}/epic.md`, and only the closed ones are digested.
+   **A section the leaf marks `unreadable: true`, and any section whose partition does not close
+   (`entry_count != live_count + closed_count + unclassified_count`), is HELD, never written.** Its
+   original text is carried over verbatim and the run reports the held section; writing the leaf's
+   zero-count error note over the section would replace narrative nobody read with a sentence about
+   the failure.
    **Every other `##` heading is carried too.** The four classified sections are the ones the digest
    covers, not the whole population: enumerate the ACTUAL `##` headings of the snapshot (an
    epic-specific `## Lesson Sweeps` is an ordinary case) and carry each unclassified section VERBATIM

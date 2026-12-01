@@ -800,6 +800,25 @@ def test_a_newer_red_narrower_arm_refuses_a_green_gate_row(plan_context, monkeyp
     assert _persisted_step() is None
 
 
+def test_a_newer_row_with_an_unreadable_arm_refuses(plan_context, monkeypatch):
+    """A row whose arm cannot be parsed is still the newest observation of the tree."""
+    _make_plan(_PLAN)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(_PLAN, command_args='quality-gate', status='success'),
+            _build_row(_PLAN, command_args='quality-gate --fix', status='error'),
+        ],
+    )
+
+    result = _mark()
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert result['build_status'] == 'error'
+    assert _persisted_step() is None
+
+
 def test_a_green_verify_row_admits_the_gate(plan_context, monkeypatch):
     """``verify`` chains the quality gate, so a green whole-tree run is the gate."""
     _make_plan(_PLAN)

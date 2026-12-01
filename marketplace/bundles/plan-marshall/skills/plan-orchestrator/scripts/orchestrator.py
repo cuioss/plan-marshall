@@ -2891,7 +2891,11 @@ def _archive_one_plan(
                             'archived and must be moved back by hand'
                         )
                     )
-            return [], {
+            # The spec move COMPLETED before the row failed. Report it with the
+            # failure when the rollback did not undo it, so the report and the view
+            # regeneration count a move that happened.
+            failed_rollback = 'remains archived' in rollback_note
+            return (moved if failed_rollback else []), {
                 'plan': plan_id,
                 'reason': ARCHIVE_SKIP_MOVE_FAILED,
                 'detail': f'the row move raised {exc.__class__.__name__}: {exc}; {rollback_note}',
@@ -2905,7 +2909,7 @@ def _archive_one_plan(
             try:
                 rollback_conflict = _move_ledger_file(spec_dest, spec)
             except OSError as rollback_exc:
-                return [], {
+                return moved, {
                     'plan': plan_id,
                     'reason': conflict,
                     'detail': (
@@ -2915,7 +2919,7 @@ def _archive_one_plan(
                     ),
                 }
             if rollback_conflict:
-                return [], {
+                return moved, {
                     'plan': plan_id,
                     'reason': conflict,
                     'detail': (
@@ -3111,7 +3115,18 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
     if archived_charter is not None:
         charter_dest = root / WORKSTREAMS_SUBDIR / archived_charter.name
         if not charter_dest.exists():
-            if not _move_ledger_file(archived_charter, charter_dest):
+            try:
+                charter_conflict = _move_ledger_file(archived_charter, charter_dest)
+            except OSError as exc:
+                return moved, {
+                    'plan': plan_id,
+                    'reason': ARCHIVE_SKIP_MOVE_FAILED,
+                    'detail': (
+                        f'the charter move raised {exc.__class__.__name__}: {exc}; the completed moves were kept '
+                        'and the charter remains archived — re-run --restore to finish'
+                    ),
+                }
+            if not charter_conflict:
                 moved.append(
                     {
                         'kind': 'charter',
@@ -3312,10 +3327,13 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
                     dry_run=dry_run,
                     charter_allowed=charter_allowed and not dry_run,
                 )
+            if preview_moved:
+                # A completed spec move is reported even when the row was refused, so
+                # `files_moved` and the view regeneration count it.
+                moved.extend(preview_moved)
             if skip is not None:
                 skipped.append(skip)
                 continue
-            moved.extend(preview_moved)
             workstream = str(fresh.get('workstream', ''))
             if workstream:
                 preview_workstreams.add(workstream)
@@ -3454,16 +3472,25 @@ def _retry_charter(
                 }
             )
         return
-    charter = _charter_after_move(root, workstream, live_rows)
-    if charter is None:
-        return
-    if charter['outcome'] == 'moved':
-        try:
-            if _move_ledger_file(Path(charter['source']), Path(charter['destination'])):
-                charter = {**charter, 'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT}
-        except OSError as exc:
-            charter = {**charter, 'outcome': ARCHIVE_SKIP_MOVE_FAILED, 'detail': f'{exc.__class__.__name__}: {exc}'}
-    moved.append(charter)
+    # The ARCHIVE decision and move run under the queue guard, with membership
+    # re-read inside it: the caller's `live_rows` is a pre-guard snapshot, and a
+    # session that stages a readable row of this workstream between the snapshot and
+    # the move would otherwise lose its charter.
+    with held_guard(root / QUEUE_GUARD_FILE):
+        membership = read_rows(root)
+        if membership.unreadable_rows:
+            return
+        fresh_live = [row for row in membership.rows if isinstance(row, dict)]
+        charter = _charter_after_move(root, workstream, fresh_live)
+        if charter is None:
+            return
+        if charter['outcome'] == 'moved':
+            try:
+                if _move_ledger_file(Path(charter['source']), Path(charter['destination'])):
+                    charter = {**charter, 'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT}
+            except OSError as exc:
+                charter = {**charter, 'outcome': ARCHIVE_SKIP_MOVE_FAILED, 'detail': f'{exc.__class__.__name__}: {exc}'}
+        moved.append(charter)
 
 
 def _archive_directory_report(
@@ -3489,13 +3516,17 @@ def _archive_directory_report(
     rows: list[dict[str, Any]] = []
     for directory, kind in directories:
         moved_here = sum(
-            1 for entry in moved if entry['kind'] == kind and entry.get('outcome') != ARCHIVE_SKIP_ARCHIVE_CONFLICT
+            1
+            for entry in moved
+            if entry['kind'] == kind
+            and entry.get('outcome') not in (ARCHIVE_SKIP_ARCHIVE_CONFLICT, ARCHIVE_SKIP_MOVE_FAILED)
         )
         if kind == 'charter':
             skipped_here = sum(
                 1
                 for entry in moved
-                if entry['kind'] == 'charter' and entry.get('outcome') == ARCHIVE_SKIP_ARCHIVE_CONFLICT
+                if entry['kind'] == 'charter'
+                and entry.get('outcome') in (ARCHIVE_SKIP_ARCHIVE_CONFLICT, ARCHIVE_SKIP_MOVE_FAILED)
             )
             stayed_here = 0
         else:

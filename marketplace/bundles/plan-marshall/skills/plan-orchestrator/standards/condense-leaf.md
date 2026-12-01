@@ -57,15 +57,18 @@ classify all four; do not re-inventory the epic and do not add a section the pro
 
 ## What you return
 
-Return the `sections[N]{heading,entry_count,live_count,closed_count,unclassified_count,digest}` shape
-the verb document's Dispatch step declares — one row per named section, in the order the prompt lists
-them. Its columns are defined there and are not restated here.
+Return the `sections[N]{heading,entry_count,live_count,closed_count,unclassified_count,unreadable,digest}`
+shape the verb document's Dispatch step declares — one row per named section, in the order the prompt
+lists them. Its columns are defined there and are not restated here.
 
 - `entry_count` is every entry the section carries; `live_count`, `closed_count` and
   `unclassified_count` partition it. An entry whose state you could not establish is counted
   `unclassified` and named in the digest note — never guessed into `live` or `closed`, and never
   allowed to make the two counts claim a partition they do not have. The orchestrator holds such a
   section for the operator; it never applies a digest whose partition does not close.
+- `unreadable` is `true` only when the whole section could not be read. Its counts are zero and its
+  digest says why, but the orchestrator HOLDS the section and writes nothing over it: a zero-count
+  row is not a claim that the section is empty.
 - `digest` is the drafted forward-facing summary, or an empty value for `## Decisions` and for a
   section with no closed entries to fold.
 - A section you could not read at all is returned with its counts zero and a digest naming why. Never
