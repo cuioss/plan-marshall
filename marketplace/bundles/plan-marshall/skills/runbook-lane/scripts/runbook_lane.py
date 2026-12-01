@@ -1594,15 +1594,21 @@ def _read_footprint_rule(project_dir: Path) -> tuple[list[str] | None, list[str]
         except (OSError, UnicodeDecodeError) as exc:
             return [], None, f'{workflow.name}: {type(exc).__name__}'
         lines = text.splitlines()
-        # Delegation is scanned across EVERY workflow before any opted-in rule is
-        # returned: a workflow that delegates its footprint rule owns part of the
-        # decision even when a SIBLING opts in, so discovery order can never let an
-        # opted-in paths-ignore skip a path the delegated CI builds.
+        # Delegation and opt-in are recorded INDEPENDENTLY: a workflow may both
+        # opt in with a literal line and call a reusable workflow, and the held
+        # rule is still the project's own. Only when NO workflow opts in does the
+        # delegation answer win over the architecture.
         if _delegates_to_reusable_workflow(lines):
             delegating.append(workflow.name)
-            continue
         if opted_lines is None and _footprint_opt_in(lines):
             opted_lines = lines
+    # An opted-in workflow that HOLDS its paths-ignore rule is the project's own
+    # declared rule, and a sibling's reusable-workflow call does not erase it: this
+    # repository is itself that shape (a reusable-workflow caller beside the
+    # opted-in verify workflow). The delegation answer is the fall-through only
+    # when NO workflow opts in — which is the architecture-branch leak D8 fixes.
+    if opted_lines is not None:
+        return _extra_buildable_globs(opted_lines), _paths_ignore_globs(opted_lines), ''
     if delegating:
         # A `uses:` delegation carries its footprint rule in a workflow this checkout
         # does not hold. Without even the literal opt-in, falling through to the
@@ -1614,8 +1620,6 @@ def _read_footprint_rule(project_dir: Path) -> tuple[list[str] | None, list[str]
             'the CI delegates its footprint rule to a reusable workflow this checkout does not hold '
             f'({", ".join(delegating)}) and carries no literal opt-in, so every path builds',
         )
-    if opted_lines is not None:
-        return _extra_buildable_globs(opted_lines), _paths_ignore_globs(opted_lines), ''
     return None, None, ''
 
 

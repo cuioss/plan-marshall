@@ -1485,8 +1485,8 @@ def test_an_eight_space_job_level_uses_is_a_delegation(tmp_path: Path) -> None:
     assert 'delegates' in reason, reason
 
 
-def test_an_opted_in_sibling_cannot_bypass_a_delegating_workflow(tmp_path: Path) -> None:
-    """Discovery order never lets an opted-in paths-ignore skip a delegated build."""
+def test_an_opted_in_rule_still_wins_beside_a_delegating_sibling(tmp_path: Path) -> None:
+    """A held rule is the project's own; a sibling delegation does not erase it."""
     repo = tmp_path / 'repo'
     workflows = repo / '.github' / 'workflows'
     workflows.mkdir(parents=True)
@@ -1498,7 +1498,8 @@ def test_an_opted_in_sibling_cannot_bypass_a_delegating_workflow(tmp_path: Path)
         encoding='utf-8',
     )
 
-    rows, _source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
+    rows, source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
 
-    assert [row['kind'] for row in rows] == ['buildable'], rows
-    assert 'delegates' in reason, reason
+    assert source == 'ci-workflow', rows
+    assert reason == ''
+    assert [row['kind'] for row in rows] == ['docs-only'], rows
