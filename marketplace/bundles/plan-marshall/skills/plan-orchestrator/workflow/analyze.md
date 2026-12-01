@@ -257,7 +257,7 @@ python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator com
   --slug {slug}
 ```
 
-Report its `epic_md_bytes`, `relocation_candidate_count`, `relocation_unclassified_count` and `relocation_population[]` in this verb's output, and name `cleanup` as the remedy when either count is non-zero — an `unclassified` entry is a marker to repair, so a scan whose only rows are unclassified must not read as a clean zero. ⛔ **`analyze` relocates nothing** — relocation stays `cleanup`'s act, and this is the stage's READ-ONLY half: the one thing the call writes is `queue-view.md`, through the same deterministic renderer item 6 already ran, so over a current view it writes nothing at all. A `relocation_scan` of `not_examined` means the read did not happen — the stage refused — and then `relocation_scan_reason` carries the refusal code: report that state, never a zero candidate count nobody measured. The size flag itself is `resume-summary`'s (`epic_md_compaction_flag`), not this read's; a Step 4 that finds no candidate still leaves a raised flag to the queue read that reports it.
+Report its `epic_md_bytes`, `relocation_candidate_count`, `relocation_unclassified_count`, `relocation_archive_state`, `relocation_archive_unreadable_count` and `relocation_population[]` in this verb's output, and name `cleanup` as the remedy when either count is non-zero — an `unclassified` entry is a record to repair, so a scan whose only rows are unclassified must not read as a clean zero, and an archive state other than `present` (or a non-zero unreadable count) qualifies that zero because an archived plan id may exist that the read could not resolve. ⛔ **`analyze` relocates nothing** — relocation stays `cleanup`'s act, and this is the stage's READ-ONLY half: the one thing the call writes is `queue-view.md`, through the same deterministic renderer item 6 already ran, so over a current view it writes nothing at all. A `relocation_scan` of `not_examined` means the read did not happen — the stage refused — and then `relocation_scan_reason` carries the refusal code: report that state, never a zero candidate count nobody measured. The size flag itself is `resume-summary`'s (`epic_md_compaction_flag`), not this read's; a Step 4 that finds no candidate still leaves a raised flag to the queue read that reports it.
 
 ### Step 5: Mid-flight observation — minimal reconciliation
 
@@ -376,6 +376,8 @@ watches_added: {N}
 epic_md_bytes: {N} | unknown
 relocation_candidate_count: {N} | unknown
 relocation_unclassified_count: {N} | unknown
+relocation_archive_state: present | absent | unlistable
+relocation_archive_unreadable_count: {N}
 relocation_scan: examined | not_examined
 relocation_scan_reason: "refused_closed"
 relocation_population[P]{section,section_present,entries_examined,candidates}:
@@ -399,6 +401,6 @@ The block carries a singular half and a plural half, and `mode` says which half 
 
 This is a clean break, not a shim: there is one Output block, and a consumer reads `mode` to know which half to trust.
 
-`epic_md_bytes`, `relocation_candidate_count`, `relocation_unclassified_count`, `relocation_scan` and `relocation_scan_reason` carry the Step 4 relocation-candidate read through: the measured size of `epic.md`, the number of entries that qualified and were neither relocated nor kept, the number whose marker could not be read through, whether that read happened at all, and — when it did not — the refusal code that stopped it. `not_examined` is an ANSWERED absence and is never reported as a zero candidate count.
+`epic_md_bytes`, `relocation_candidate_count`, `relocation_unclassified_count`, `relocation_archive_state`, `relocation_archive_unreadable_count`, `relocation_scan` and `relocation_scan_reason` carry the Step 4 relocation-candidate read through: the measured size of `epic.md`, the number of entries that qualified and were neither relocated nor kept, the number the detector could not classify, the archive's own read state beside the count of its unreadable rows, whether that read happened at all, and — when it did not — the refusal code that stopped it. `not_examined` is an ANSWERED absence and is never reported as a zero candidate count, and an archive state other than `present` (or a non-zero unreadable count) qualifies the zero: an archived plan id may exist that the read could not resolve.
 
 `overlap_prompts[]`, `emitted[]` and `shortfall[]` mirror the `orchestrate.md` `next` verb output shape (see there, which owns the row schemas) for every mode, with one blocking reason per unemittable candidate and one `overlap_prompts[]` row per overlap prompt the proactive emit asked — empty when it asked none.
