@@ -8235,8 +8235,9 @@ DISPOSITION_KEPT = 'kept'
 #: relocated nor kept, so a pass that should have moved it did not.
 DISPOSITION_CANDIDATE = 'candidate'
 #: A keep marker the detector cannot read through. NEVER ``kept``: no disposition
-#: is inferred from silence, and a marker naming a reason outside the closed
-#: vocabulary is a marker nobody defined.
+#: is inferred from silence, so a marker naming a reason outside the closed
+#: vocabulary — or one whose reason CONTRADICTS the entry's own qualification —
+#: resolves here rather than to a disposition nobody wrote.
 DISPOSITION_UNCLASSIFIED = 'unclassified'
 RELOCATION_DISPOSITIONS = (
     DISPOSITION_RELOCATED,
@@ -8245,13 +8246,18 @@ RELOCATION_DISPOSITIONS = (
     DISPOSITION_UNCLASSIFIED,
 )
 
+#: The one keep reason a CARRIER-ONLY qualification can contradict: an entry that
+#: qualified precisely by being carried cannot be kept for a live plan that has not
+#: carried it. Named so the contradiction is checked against one spelling.
+KEEP_REASON_LIVE_PLAN_NOT_CARRYING = 'live_plan_not_carrying'
+
 #: The closed vocabulary a keep marker's reason is drawn from, sorted so the
 #: report and the documents state one order. Each reason names WHY a qualifying
 #: entry was not relocated: ``open_item`` — its subject is still open even though
 #: its plan ids are terminal; ``owed_outside`` — it carries a fact that appears
 #: nowhere else and is still owed outside the ledger; ``live_plan_not_carrying`` —
 #: a live plan it names has not absorbed it yet.
-KEEP_REASONS = ('live_plan_not_carrying', 'open_item', 'owed_outside')
+KEEP_REASONS = (KEEP_REASON_LIVE_PLAN_NOT_CARRYING, 'open_item', 'owed_outside')
 
 #: The two scan states the detector reports. ``not_examined`` is the ANSWERED
 #: absence — the stage refused before it read ``epic.md`` — and it is never a
@@ -8336,6 +8342,13 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
                 current = {'section': section, 'line': index + 1, 'lines': [line]}
                 entries.append(current)
             continue
+        if not line.strip():
+            # A blank line CLOSES an entry: it is a block boundary in markdown, so a
+            # pointer-only origin below it is its own entry rather than a tail of the
+            # bullet above — which would otherwise swallow a second origin's pointer
+            # into the first entry and lose it.
+            current = None
+            continue
         if current is None and section and _ENTRY_QUOTE_RE.match(line):
             # A relocated origin can be left holding nothing but its pointer. It is
             # an entry — the one the detector must be able to report `relocated` —
@@ -8379,19 +8392,28 @@ def _keep_reason(text: str) -> str | None:
     return words[0] if words and words[0] in KEEP_REASONS else ''
 
 
-def _disposition(text: str) -> str:
+def _disposition(text: str, *, carried_only: bool) -> str:
     """Grade one qualifying entry's own text into a disposition.
 
     A relocation pointer wins over a keep marker: the pointer is the record of an
     act already performed, and a marker beside it contradicts it. With no pointer,
     the marker decides — and a marker the detector cannot read through is
     ``unclassified``, never a disposition nobody wrote.
+
+    ``carried_only`` says the entry qualified ONLY because a live plan already
+    carries it. Such an entry cannot be kept for
+    :data:`KEEP_REASON_LIVE_PLAN_NOT_CARRYING` — that reason says the live plan has
+    NOT absorbed it, which is the opposite of how the entry qualified — so the
+    contradictory marker is ``unclassified`` rather than a ``kept`` that would hide
+    a relocation the carrier has already absorbed.
     """
     if _RELOCATION_POINTER_RE.search(text):
         return DISPOSITION_RELOCATED
     reason = _keep_reason(text)
     if reason is None:
         return DISPOSITION_CANDIDATE
+    if carried_only and reason == KEEP_REASON_LIVE_PLAN_NOT_CARRYING:
+        return DISPOSITION_UNCLASSIFIED
     return DISPOSITION_KEPT if reason else DISPOSITION_UNCLASSIFIED
 
 
@@ -8458,9 +8480,9 @@ def _relocation_candidates(
         plan_ids = _plan_ids_in(entry['text'])
         if not plan_ids:
             continue
-        if not all(plan_id in terminal_ids for plan_id in plan_ids) and not _carried_by_live_plan(
-            root, plan_ids[0], plan_ids, live_ids
-        ):
+        all_terminal = all(plan_id in terminal_ids for plan_id in plan_ids)
+        carried_only = not all_terminal and _carried_by_live_plan(root, plan_ids[0], plan_ids, live_ids)
+        if not all_terminal and not carried_only:
             continue
         qualified[entry['section']] += 1
         reason = _keep_reason(entry['text'])
@@ -8469,7 +8491,7 @@ def _relocation_candidates(
                 'section': entry['section'],
                 'line': entry['line'],
                 'plan_ids': '; '.join(plan_ids),
-                'disposition': _disposition(entry['text']),
+                'disposition': _disposition(entry['text'], carried_only=carried_only),
                 'keep_reason': reason or '',
                 'entry': _entry_label(entry['text']),
             }

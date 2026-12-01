@@ -331,6 +331,55 @@ class TestDispositions:
 
         assert [row['disposition'] for row in _candidates(result)] == ['relocated']
 
+    def test_a_carrier_only_entry_cannot_be_kept_for_an_uncarried_plan(self, plan_context):
+        # The marker says the live plan has NOT absorbed it; the qualification says it
+        # HAS. `kept` would hide a relocation the carrier already performed, so the
+        # contradiction resolves to `unclassified`.
+        entry = (
+            '- **PLAN-02 carries this residue** — it also names PLAN-03\n[keep: live_plan_not_carrying — contradictory]'
+        )
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-02'), _row('PLAN-03')],
+            spec_bodies={'PLAN-03': '\n## Objective\n\nAbsorbs the PLAN-02 residue.\n'},
+            open_defects=(entry,),
+        )
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['unclassified']
+
+    def test_the_same_marker_is_kept_when_the_ids_are_terminal(self, plan_context):
+        # The matched control: the marker is only contradictory for a CARRIER-ONLY
+        # qualification. With terminal ids the reason is ordinary and reads `kept`.
+        entry = f'{SETTLED_ENTRY}\n[keep: live_plan_not_carrying — the successor has not absorbed it]'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['kept']
+
+    def test_a_pointer_only_origin_after_a_blank_line_is_its_own_entry(self, plan_context):
+        # A blank line is a block boundary: an unrelocated bullet above it must not
+        # swallow the next origin's pointer, which would report the bullet as
+        # relocated and lose the pointer's own entry entirely.
+        bullet = '- **PLAN-01 settled** — nothing was moved for this one'
+        pointer = '> ↪ Archived to history.md § "PLAN-02 residue" — the settled narrative'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-01', 'shipped'), _row('PLAN-02', 'shipped')],
+            open_defects=(f'{bullet}\n\n{pointer}',),
+        )
+        (_epic_dir(plan_context) / 'history.md').write_text(
+            '# History\n\n## PLAN-02 residue\n\nThe residue, verbatim.\n', encoding='utf-8'
+        )
+
+        result = _run()
+
+        dispositions = [row['disposition'] for row in _candidates(result)]
+        assert dispositions == ['candidate', 'relocated']
+        assert result['relocation_candidate_count'] == 1
+
 
 # =============================================================================
 # Which entries qualify

@@ -233,13 +233,21 @@ class TestKnob:
 
 
 class TestDocuments:
+    def _output_fence_after(self, text: str, marker: str) -> str:
+        """The single ```toon fence that follows ``marker``, and nothing else.
+
+        Slicing to the end of the document would let prose elsewhere supply the
+        field names, so the test would pass with the field removed from the block it
+        is meant to guard.
+        """
+        start = text.index(marker)
+        fence_start = text.index('```toon', start)
+        return text[fence_start : text.index('```', fence_start + len('```toon'))]
+
     def test_orchestrate_documents_the_flag_in_both_verbs_output_blocks(self):
-        # The two fences are sliced separately, so a field dropped from ONE verb's
-        # block fails here — the shared-verb doc is the only place the two blocks
-        # live, and a doc test can pin structure but not a composed report.
         text = _ORCHESTRATE_DOC.read_text(encoding='utf-8')
-        status_block = text[text.index('`status` verb:') : text.index('`next` verb:')]
-        next_block = text[text.index('`next` verb:') :]
+        status_block = self._output_fence_after(text, '`status` verb:')
+        next_block = self._output_fence_after(text, '`next` verb:')
 
         for label, block in (('status', status_block), ('next', next_block)):
             assert 'epic_md_compaction_flag' in block, f'the {label} output block never names the flag'

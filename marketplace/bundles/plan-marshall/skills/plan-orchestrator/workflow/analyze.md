@@ -376,6 +376,7 @@ watches_added: {N}
 epic_md_bytes: {N} | unknown
 relocation_candidate_count: {N} | unknown
 relocation_scan: examined | not_examined
+relocation_scan_reason: "refused_closed"
 relocation_population[P]{section,section_present,entries_examined,candidates}:
   Open Defects,true,14,3
   Watches,true,9,1
@@ -397,6 +398,6 @@ The block carries a singular half and a plural half, and `mode` says which half 
 
 This is a clean break, not a shim: there is one Output block, and a consumer reads `mode` to know which half to trust.
 
-`epic_md_bytes`, `relocation_candidate_count` and `relocation_scan` carry the Step 4 relocation-candidate read through: the measured size of `epic.md`, the number of entries that qualified for relocation and were neither relocated nor kept, and whether that read happened at all. `not_examined` is an ANSWERED absence — the stage refused, and the reason is in its own payload — and it is never reported as a zero candidate count.
+`epic_md_bytes`, `relocation_candidate_count`, `relocation_scan` and `relocation_scan_reason` carry the Step 4 relocation-candidate read through: the measured size of `epic.md`, the number of entries that qualified for relocation and were neither relocated nor kept, whether that read happened at all, and — when it did not — the refusal code that stopped it. `not_examined` is an ANSWERED absence and is never reported as a zero candidate count.
 
 `overlap_prompts[]`, `emitted[]` and `shortfall[]` mirror the `orchestrate.md` `next` verb output shape (see there, which owns the row schemas) for every mode, with one blocking reason per unemittable candidate and one `overlap_prompts[]` row per overlap prompt the proactive emit asked — empty when it asked none.
