@@ -29,6 +29,10 @@ Known scalar fields:
         must STRICTLY exceed before the ``handle-open`` verb decides it; ``100``
         means nothing is decided without the operator. Unset reads carry the
         seeded default from ``DEFAULT_ORCHESTRATOR`` with ``set: false``.
+    ``epic_md_warn_bytes``  int >= 1 — the ``epic.md`` byte size above which the
+        orchestrator's read verbs raise the advisory compaction flag naming
+        ``cleanup``. Advisory only: it never blocks a verb. Unset reads carry the
+        seeded default from ``DEFAULT_ORCHESTRATOR`` with ``set: false``.
 
 ``use_worktree`` is anchored on the MAIN checkout for both directions, so every
 checkout agrees on it. ``get`` reports the main-anchored effective value — the
@@ -120,6 +124,34 @@ def _coerce_decision_confidence_threshold(raw_value: object) -> tuple[bool, int 
         return False, None, 'decision_confidence_threshold must be an integer 0 to 100'
     if value < 0 or value > 100:
         return False, None, 'decision_confidence_threshold must be an integer 0 to 100'
+    return True, value, None
+
+
+def _coerce_epic_md_warn_bytes(raw_value: object) -> tuple[bool, int | None, str | None]:
+    """Coerce and validate ``epic_md_warn_bytes``, an int >= 1.
+
+    A byte count, so ``bool`` is rejected explicitly even though it is an ``int``
+    subclass, and a ``float`` — a real one or the string form ``'90000.5'`` — is
+    rejected rather than truncated: a threshold silently rounded from ``90000.5``
+    would read as a deliberate setting, which it is not. A string must parse as a
+    whole integer.
+
+    Returns ``(ok, value, error)`` — ``error`` is ``None`` exactly when ``ok``.
+    """
+    message = 'epic_md_warn_bytes must be an integer >= 1'
+    if isinstance(raw_value, bool):
+        return False, None, message
+    if isinstance(raw_value, int):
+        value = raw_value
+    elif isinstance(raw_value, str):
+        try:
+            value = int(raw_value.strip())
+        except ValueError:
+            return False, None, message
+    else:
+        return False, None, message
+    if value < 1:
+        return False, None, message
     return True, value, None
 
 
@@ -447,6 +479,11 @@ def cmd_orchestrator_set(args) -> dict:
         if not ok:
             return error_exit(err or 'invalid decision_confidence_threshold')
         coerced = threshold
+    elif field == 'epic_md_warn_bytes':
+        ok, warn_bytes, err = _coerce_epic_md_warn_bytes(raw_value)
+        if not ok:
+            return error_exit(err or 'invalid epic_md_warn_bytes')
+        coerced = warn_bytes
     else:
         # Unreachable while the whitelist is fully enumerated above; the branch
         # keeps the coercion contract explicit as further fields are added.

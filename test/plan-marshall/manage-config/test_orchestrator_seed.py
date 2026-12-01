@@ -213,12 +213,14 @@ def test_seed_surfaces_every_orchestrator_knob():
     assert set(orch) == set(_config_defaults_mod.ORCHESTRATOR_KNOWN_KEYS)
     # Effective-default assertions, kept separate from the field-set check:
     # auto_emit safe-posture False, effort an empty (behaviourally-inert) object,
-    # scope its default of 1, use_worktree off, and the handle-open confidence
-    # boundary at the orchestrator's standing figure.
+    # scope its default of 1, use_worktree off, the handle-open confidence
+    # boundary at the orchestrator's standing figure, and the advisory compaction
+    # threshold at the figure the compaction report's own measurements bound.
     assert orch == {
         'auto_emit': False,
         'decision_confidence_threshold': 90,
         'effort': {},
+        'epic_md_warn_bytes': 80000,
         'parallelization_scope': 1,
         'use_worktree': False,
     }

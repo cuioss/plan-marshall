@@ -248,6 +248,17 @@ The report's `## Three-Layer Analysis` verdict line names every layer that carri
 
    It moves `queue/PLAN-NN.json` and the matching `plans/PLAN-NN-*.md` into `queue/archive/` and `plans/archive/` as ONE unit, and moves the workstream charter once the workstream has no live row left. Read its report; a refusal (`live_row`, `shipped_unstamped`, `landing_message_pending`, `half_archived`, `ambiguous_spec`, `archive_unlistable`, `archive_conflict`, `move_failed`, `row_unreadable`, `inbox_unreadable`) is SURFACED as an Open Defect and never worked around by hand. A `--restore` additionally reports `already_live` for a pair already back in the live queue. **Regenerate the view after a successful move** — `archive-plan` does it itself, through the same writer `regenerate-view` uses, and reports `view_written`. That is a render PER MOVE, and the Step 4 item 6 call is a no-op (`written: false`) over a current view; a drain therefore renders once per archived plan, not once per drain, and a batch form is not claimed. A `view_refusal` (an unreadable ledger) is surfaced as an Open Defect, and a repeat call after the repair regenerates — the verb's `already_archived` branch retries the writer, so a stale view is never left behind by a repaired refusal. ⛔ **The ordering is load-bearing, and under inbox scan this call is deferred to Step 3 item 4.** A mutation of an archived row is refused, so the archive must follow BOTH the item 1–3 writes and the message's archival: when the drain loop consumes this landing's message, it runs this call immediately AFTER `inbox archive` and before moving to the next message. In the three single-item modes there is no inbox message, so item 8 runs here, last.
 
+#### The relocation-candidate read — the last act of Step 4
+
+A landing is where an epic's `epic.md` grows: retired queue items, folded decisions and new defects all land in this reconciliation, and nothing measures whether the next `cleanup` moves the settled ones out. Close Step 4 with the ledger stage's own read:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator compact \
+  --slug {slug}
+```
+
+Report its `epic_md_bytes`, `relocation_candidate_count`, `relocation_unclassified_count` and `relocation_population[]` in this verb's output, and name `cleanup` as the remedy when either count is non-zero — an `unclassified` entry is a marker to repair, so a scan whose only rows are unclassified must not read as a clean zero. ⛔ **`analyze` relocates nothing** — relocation stays `cleanup`'s act, and this is the stage's READ-ONLY half: the one thing the call writes is `queue-view.md`, through the same deterministic renderer item 6 already ran, so over a current view it writes nothing at all. A `relocation_scan` of `not_examined` means the read did not happen — the stage refused — and then `relocation_scan_reason` carries the refusal code: report that state, never a zero candidate count nobody measured. The size flag itself is `resume-summary`'s (`epic_md_compaction_flag`), not this read's; a Step 4 that finds no candidate still leaves a raised flag to the queue read that reports it.
+
 ### Step 5: Mid-flight observation — minimal reconciliation
 
 1. **Classify before writing anything.** Decide whether the observation is answered in full by a ledger entry (**absorb**) or warrants new work (**escalate**) — the branch is chosen before any write.
@@ -362,6 +373,14 @@ drained[D]{message,kind,disposition}:
 queue_items_retired: {N}
 defects_added: {N}
 watches_added: {N}
+epic_md_bytes: {N} | unknown
+relocation_candidate_count: {N} | unknown
+relocation_unclassified_count: {N} | unknown
+relocation_scan: examined | not_examined
+relocation_scan_reason: "refused_closed"
+relocation_population[P]{section,section_present,entries_examined,candidates}:
+  Open Defects,true,14,3
+  Watches,true,9,1
 overlap_prompts[P]{plan,candidate,shared_file_count,answer}:
   PLAN-NN,PLAN-KK,2,emit
 emitted[E]{plan,command}:
@@ -379,5 +398,7 @@ The block carries a singular half and a plural half, and `mode` says which half 
 - **Inbox scan** (`inbox_scan`) — the singular fields `granularity`, `plan`, and `landing_report` carry `-`, and the per-message outcomes ride `drained[]`. `messages_scanned` counts every enumerated message, `messages_archived` counts those consumed and retired, `messages_invalid` counts those reported invalid and deliberately left un-archived, and `messages_archive_failed` counts those whose disposition was persisted but whose archival was refused (item 4a). `landings_incomplete` counts the `kind: landing` messages the drain-completeness check (Step 4) reported `complete: false` — the landings that carried only narrative or a partial facts block, each recorded as an Open Defect. A zero-drain with `landings_incomplete: 0` is what establishes that every REQUIRED fact drained — not that nothing whatsoever is outstanding, since the optional keys lie outside the check; a non-zero value names exactly the plans whose manual paste may still surface a required fact the inbox did not get. `messages_archived + messages_invalid + messages_archive_failed == messages_scanned` at a clean exit; a gap means a message was neither consumed nor recorded as a defect, and the epic ledger carries the discrepancy as an open defect. **The two lifecycle dispositions (item 2) are counted inside `messages_archived`**, because both archive — so the closure equation is unchanged by them and needs no fourth term. Each `drained[]` row's `disposition` is one of: the recorded Step 5b disposition (`promoted` / `folded` / `staged` / `discarded`); `reconciled` for a landing; `observed` for a finding absorbed by Step 5; `retired_by_successor` for a `lifecycle: superseded` row recorded as retired without running its `kind` branch (item 2); `stream_end_noted` for a `lifecycle: stream-end` control record noted as the sender's closure without being absorbed as an observation (item 2); `invalid` for an unprocessed message; or `archive_failed` for a processed message whose archival was refused.
 
 This is a clean break, not a shim: there is one Output block, and a consumer reads `mode` to know which half to trust.
+
+`epic_md_bytes`, `relocation_candidate_count`, `relocation_unclassified_count`, `relocation_scan` and `relocation_scan_reason` carry the Step 4 relocation-candidate read through: the measured size of `epic.md`, the number of entries that qualified and were neither relocated nor kept, the number whose marker could not be read through, whether that read happened at all, and — when it did not — the refusal code that stopped it. `not_examined` is an ANSWERED absence and is never reported as a zero candidate count.
 
 `overlap_prompts[]`, `emitted[]` and `shortfall[]` mirror the `orchestrate.md` `next` verb output shape (see there, which owns the row schemas) for every mode, with one blocking reason per unemittable candidate and one `overlap_prompts[]` row per overlap prompt the proactive emit asked — empty when it asked none.

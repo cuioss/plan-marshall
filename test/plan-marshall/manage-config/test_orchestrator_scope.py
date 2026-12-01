@@ -753,6 +753,31 @@ def test_threshold_set_refuses_a_real_bool_and_a_real_float(plan_context):
         assert _THRESHOLD_FIELD not in _read_marshal(plan_context.fixture_dir).get('orchestrator', {})
 
 
+def test_epic_md_warn_bytes_set_coerces_to_an_int_and_refuses_a_bad_count(plan_context):
+    """The knob is a byte count: an int >= 1, coerced from the CLI string.
+
+    A byte count is compared against a measured file size, so a stored string would
+    make every comparison a type error the reader has to guess about — and a
+    silently truncated float would read as a deliberate threshold.
+    """
+    _write_marshal(plan_context.fixture_dir, {})
+
+    result = cmd_orchestrator_set(Namespace(field='epic_md_warn_bytes', value=' 90000 '))
+
+    assert result['status'] == 'success', f'the byte count was refused: {result}'
+    assert result['value'] == 90_000
+    assert isinstance(result['value'], int)
+    assert _read_marshal(plan_context.fixture_dir)['orchestrator']['epic_md_warn_bytes'] == 90_000
+
+    for value in ('0', '-1', 'true', '90000.5', 'many', True, 0):
+        _write_marshal(plan_context.fixture_dir, {})
+
+        refused = cmd_orchestrator_set(Namespace(field='epic_md_warn_bytes', value=value))
+
+        assert refused['status'] == 'error', f'--value {value!r} was accepted: {refused}'
+        assert 'epic_md_warn_bytes' not in _read_marshal(plan_context.fixture_dir).get('orchestrator', {})
+
+
 def test_threshold_typo_is_refused_as_an_unknown_field(plan_context):
     """`decision_confidence_thresholds` is a typo, refused by the whitelist."""
     _write_marshal(plan_context.fixture_dir, {})

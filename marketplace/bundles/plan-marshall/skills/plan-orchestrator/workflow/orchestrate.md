@@ -50,6 +50,8 @@ python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator res
 
 The `queue` read returns the queue rows from `queue/{PLAN-ID}.json` in `(seq, id)` order, plus `unreadable_rows` naming any row file it could not read. The `manage-status read` returns the header and the anchor from `resume_anchor.md`. `resume-summary` renders START HERE and the Ordered Queue from the same ledger and writes nothing; its `view_current` says whether the committed `queue-view.md` still matches. A `legacy_layout` refusal from any of the three means the ledger was never migrated — run `orchestrator migrate-layout --slug {slug}` (see [`plan-orchestrator/SKILL.md`](../SKILL.md) § Canonical invocations → `migrate-layout`) before continuing.
 
+**Carry the advisory compaction flag into BOTH reports.** The `resume-summary` payload carries `epic_md_bytes`, `epic_md_warn_bytes`, `epic_md_compaction_flag` and `epic_md_compaction_reason`; report them in the `status` block and in the `next` block alike. `cleanup` names the remedy and is the whole point of the field — a grown `epic.md` gets no other prompt — while `none` means it is at or below the `orchestrator.epic_md_warn_bytes` knob and `unknown` means a figure could not be read (the reason names which). ⛔ The flag is ADVISORY: it never blocks a verb, never suppresses a candidate and never changes an admission test. A closed epic is never flagged, because `cleanup` refuses a frozen tree.
+
 The on-query epic discovery / store scan enumerates BOTH `.plan/orchestrator/` and `.plan/archived-orchestrators/` — each root resolved through the orchestrator store seam, so with `orchestrator.use_worktree` on both are the shared ledger worktree's roots rather than the current checkout's — and the `read` verb resolves an archived epic transparently via the read-fallback — so a slug naming an archived (closed-and-relocated) epic is still discoverable and reportable here without re-anchoring.
 
 `corpus cross-check`'s SIBLING population (Step 4) walks those same two roots and then drops one further entry beyond the queried epic itself: the queried epic's own dated archive snapshot, as defined at [`plan-orchestrator/SKILL.md`](../SKILL.md) § Canonical invocations → `corpus cross-check`. That narrowing belongs to the duplicate-work comparison only — the epic lookup above still resolves such a directory by its own name like any other archived epic.
@@ -244,6 +246,10 @@ status: success | error
 display_detail: "epic {slug}: {S} staged, {L} launched, {D} shipped"
 slug: {slug}
 verb: status
+epic_md_bytes: {N} | unknown
+epic_md_warn_bytes: {N} | unknown
+epic_md_compaction_flag: cleanup | none | unknown
+epic_md_compaction_reason: "epic.md is {N} bytes, above the {K}-byte orchestrator.epic_md_warn_bytes knob — run `cleanup` to relocate settled narrative to history.md"
 resume_anchor: "{anchor}"
 ```
 
@@ -254,6 +260,10 @@ status: success | error
 display_detail: "epic {slug}: emitted {E} of {N-R} slots"
 slug: {slug}
 verb: next
+epic_md_bytes: {N} | unknown
+epic_md_warn_bytes: {N} | unknown
+epic_md_compaction_flag: cleanup | none | unknown
+epic_md_compaction_reason: "epic.md is {N} bytes, above the {K}-byte orchestrator.epic_md_warn_bytes knob — run `cleanup` to relocate settled narrative to history.md"
 parallelization_scope: {N}
 launched_count: {R}
 specs_scanned: {P}
@@ -323,6 +333,8 @@ stale_verdicts[T]{plan,claim_index,sha,staleness_basis}:
 `display_detail` is ≤80 chars, ASCII, no trailing period. `emitted[]` is empty when no candidate qualifies; `shortfall[]` is empty when the block fills every slot, and otherwise names one blocking reason per unemittable candidate — every reason is derived from its blocking row (a `corpus verdicts` row for prep-readiness; a `corpus surfaces` row, a `spec_comparisons[]` row or the overlap row the operator declined for disjointness), never hand-typed. `overlap_prompts[]` carries one row per overlap prompt asked this round — the candidate plan, the plan or spec it shares files with, the shared-file count and the operator's answer — and is empty when no candidate shared more than one file with in-flight work or with a candidate selected earlier in the round. An `emit` answer leaves the candidate in `emitted[]`; a `hold_back` answer puts it in `shortfall[]`. `stale_verdicts[]` reports every row the parser flagged stale and carries no admission consequence: a candidate with stale verdicts and no blocking row is emitted normally. Each row carries the `staleness_basis` the flag was computed on, forwarded verbatim from its `corpus verdicts` row, so a row flagged because the spec's declared surface actually moved (`declared_surface_touched`) is distinguishable from one flagged because the comparison could not be made at all (`surface_not_declarative`, `tree_diff_unavailable`) — the fail-closed bases, which say the grounding was never checked rather than that it moved.
 
 `specs_scanned`, `claim_section_states[]` and `unreadable_claim_section_count` are forwarded from the same `corpus verdicts` read, so the reader sees how much of each section the parser could read and over what population that was computed. The tally spans the whole four-member vocabulary, so a state no spec is in reports a stated zero rather than being absent — `unreadable_claim_section_count: 0` beside a non-zero `specs_scanned` is a measured "nothing unreadable", never an unasked question.
+
+`epic_md_bytes`, `epic_md_warn_bytes`, `epic_md_compaction_flag` and `epic_md_compaction_reason` are forwarded from the Step 2 `resume-summary` read and appear in BOTH verbs' blocks: they are the advisory compaction prompt, and a reader looking at the queue is the one who can act on it. `cleanup` names the remedy; `none` means `epic.md` is at or below the `orchestrator.epic_md_warn_bytes` knob (or the epic is closed, where `cleanup` refuses); `unknown` means a figure could not be read, and then the reason names which one. ⛔ The flag is ADVISORY: it never blocks a verb, never suppresses a candidate and never changes an admission test.
 
 `surface_states[]`, `surface_admitting_count` and `surface_indeterminate_count` are the disjointness half of the same disclosure, forwarded from the `corpus surfaces` read. The tally likewise spans its whole five-member vocabulary, so a class no spec is in reports a stated zero. Together they are what makes a `shortfall[]` of zero legible: a round that emitted every slot with `surface_indeterminate_count: 0` checked every candidate's surface, whereas the same empty shortfall beside a non-zero indeterminate count means some candidate's disjointness was never checkable — and only the published population tells those two apart.
 
