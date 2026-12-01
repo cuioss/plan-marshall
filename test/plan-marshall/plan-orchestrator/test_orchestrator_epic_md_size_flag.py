@@ -46,6 +46,7 @@ _RESUME_ARGS = parse_ns(
 )
 
 _SKILL_DIR = Path(_orch.__file__).resolve().parent.parent
+_REPO_ROOT = Path(_orch.__file__).resolve().parents[6]
 _ORCHESTRATE_DOC = _SKILL_DIR / 'workflow' / 'orchestrate.md'
 _ANALYZE_DOC = _SKILL_DIR / 'workflow' / 'analyze.md'
 _DATA_MODEL_DOC = _SKILL_DIR.parent / 'manage-config' / 'standards' / 'data-model.md'
@@ -322,3 +323,20 @@ class TestDocuments:
 
         assert '### `orchestrator.epic_md_warn_bytes`' in text
         assert '"epic_md_warn_bytes"' in text
+
+    def test_both_configuration_tables_carry_the_knob_row(self):
+        # A knob an operator can only discover by reading the code is not surfaced:
+        # the extension reference's Orchestrator paths table and the user
+        # configuration table are the two places a project's settings are looked up.
+        documents = (
+            _SKILL_DIR.parent / 'extension-api' / 'standards' / 'marshal-json-reference.md',
+            _REPO_ROOT / 'doc' / 'user' / 'configuration.adoc',
+        )
+
+        for document in documents:
+            rows = [
+                line
+                for line in document.read_text(encoding='utf-8').split('\n')
+                if line.startswith('| `orchestrator.epic_md_warn_bytes`')
+            ]
+            assert rows, f'{document} has no orchestrator.epic_md_warn_bytes table row'
