@@ -52,7 +52,9 @@ tests, the safety constraints, or the fall-back clause.
   leaf could not establish, and `unreadable` marks a section the leaf could not read at all. The
   orchestrator holds a section with `unreadable: true` or a partition that does not close (it writes
   nothing over it) and performs every other write itself: the leaf writes nothing and never moves,
-  appends or edits a file. `## Decisions` is one of the four sections the leaf classifies, and its
+  appends or edits a file. The orchestrator performs every resulting write itself: the classification
+  and the digest are a PROPOSAL, and the leaf has no write path. `## Decisions` is one of the four
+  sections the leaf classifies, and its
   `digest` is deliberately NOT written — that section is preserved verbatim (see Step 3 item 5).
 - **Inline-only** — the `git mv` snapshot, the `history.md` header write, the digest spot check, the
   new `epic.md` write, Phase B, and Phase C. Each fails **write-freedom** (they write the ledger) or
