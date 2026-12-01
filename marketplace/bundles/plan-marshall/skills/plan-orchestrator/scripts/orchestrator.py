@@ -1048,17 +1048,19 @@ def _end_marker(name: str) -> str:
 #: target changed still resolves against the file it names.
 #:
 #: ⛔ The match is ANCHORED on the pointer marker — the ``↪`` glyph, or the
-#: ``Archived to`` / ``Relocated to`` phrasing — because ``epic.md`` legitimately
-#: discusses ``history.md`` in prose and every ``condense`` digest CITES it. A
-#: bare ``{file} § "{heading}"`` match would turn a quoted subsection name in
-#: ordinary prose into a ``violated`` invariant, which is the false-positive
+#: ``Archived to`` / ``Relocated to`` phrasing — AND on a line of its own, because
+#: ``epic.md`` legitimately discusses ``history.md`` in prose and every ``condense``
+#: digest CITES it. A bare ``{file} § "{heading}"`` match would turn a quoted
+#: subsection name in ordinary prose into a ``violated`` invariant, and a marker
+#: quoted mid-sentence into a spurious ``relocated`` disposition: the false-positive
 #: class this anchor removes.
 #: The relocation itself is the orchestrator's judgement act; this regex is only
-#: the reachability check's parser.
+#: the reachability check's parser and the disposition's reader.
 _RELOCATION_POINTER_RE = re.compile(
-    r'(?:↪[^\n]*?(?P<target_a>settled\.md|history\.md)'
+    r'^[ \t]*(?:>[ \t]*)?(?:↪[^\n]*?(?P<target_a>settled\.md|history\.md)'
     r'|(?:Archived|Relocated)\s+to\s+`?(?P<target_b>settled\.md|history\.md))'
-    r'[^"\n]*§\s*"(?P<heading>[^"]+)"'
+    r'[^"\n]*§\s*"(?P<heading>[^"]+)"',
+    re.MULTILINE,
 )
 
 #: Cell separator for a rendered Ordered Queue row's Surface list. A markdown
@@ -2291,9 +2293,9 @@ def _epic_slug_rows(status_doc: dict[str, Any], epic_slug: str) -> tuple[list[di
 
 # --- the advisory epic.md size flag -----------------------------------------
 #
-# ``cleanup`` Phase B relocates settled narrative out of ``epic.md``, and nothing
-# prompted the next pass: an epic whose narrative had grown past a hundred
-# kilobytes sat there until an operator asked why. This flag is that prompt. It is
+# ``cleanup`` Phase B relocates settled narrative out of ``epic.md``, and this flag
+# is what names that remedy to a reader: an epic whose narrative has grown past the
+# configured threshold is reported above it, so the next pass has a prompt. It is
 # ADVISORY — it never blocks a verb — and it is raised by the READ verbs, because
 # the operator meets it while reading the queue rather than in a report nobody
 # opens.
@@ -2318,16 +2320,21 @@ def _epic_md_bytes(root: Path) -> int | None:
         return None
 
 
-def _epic_md_warn_bytes() -> int | None:
+def _epic_md_warn_bytes(project_dir: Path | None = None) -> int | None:
     """The configured compaction threshold, or ``None`` when it cannot be read.
 
     ``project_config=True``: the knob is project CONFIGURATION, so it is read from
     the checkout's ``marshal.json`` even when a store override redirects the
-    ledger. A failed read, or a value that is not a positive integer, resolves to
-    ``None`` — an unreadable setting is never a licence to guess a threshold.
+    ledger. ``project_dir`` names the checkout to read; with none, the calling
+    process's own checkout is read. A failed read, or a value that is not a
+    positive integer, resolves to ``None`` — an unreadable setting is never a
+    licence to guess a threshold.
     """
     payload = _script_payload(
-        _CONFIG_NOTATION, ['orchestrator', 'get', '--field', EPIC_MD_WARN_BYTES_FIELD], project_config=True
+        _CONFIG_NOTATION,
+        ['orchestrator', 'get', '--field', EPIC_MD_WARN_BYTES_FIELD],
+        project_config=True,
+        cwd=project_dir,
     )
     if payload is None or payload.get('status') != 'success':
         return None
@@ -2341,9 +2348,11 @@ def _epic_md_size_flag(epic_bytes: int | None, warn_bytes: int | None, phase: st
     """Grade the epic's ``epic.md`` size into the advisory compaction flag.
 
     A CLOSED epic is never flagged: ``cleanup`` refuses a frozen tree, so naming it
-    as the remedy would name an act the verb itself declines to perform. With a
-    live epic, an unreadable size or an unreadable threshold is ``unknown`` — a
-    failed read is reported as one, never as a clean "below the knob".
+    as the remedy would name an act the verb itself declines to perform. Its
+    threshold is therefore not read at all, and ``epic_md_warn_bytes`` reports
+    ``unknown`` — the answered absence of a measurement nobody took. With a live
+    epic, an unreadable size or an unreadable threshold is ``unknown`` — a failed
+    read is reported as one, never as a clean "below the knob".
     """
     measured: dict[str, Any] = {
         'epic_md_bytes': epic_bytes if epic_bytes is not None else 'unknown',
@@ -2441,10 +2450,15 @@ def cmd_resume_summary(args: argparse.Namespace) -> dict[str, Any]:
     contradictions, ratio_claims_scanned = _rendering_contradictions(summary)
     shared_slugs, slugs_scanned, slug_scan_state = _shared_slug_rows(status_doc)
     epic_slug_matches, epic_slug_scanned, epic_slug_scan_state = _epic_slug_rows(status_doc, args.slug)
+    phase = str(status_doc.get('phase', '')).strip()
+    # A closed epic's threshold is never read: `cleanup` refuses a frozen tree, so
+    # the configuration subprocess would buy a figure nothing uses — and a hung
+    # executor would stall a READ verb on an epic whose phase already settles it.
+    warn_bytes = None if phase == CLOSED_PHASE else _epic_md_warn_bytes()
     size_flag = _epic_md_size_flag(
         _epic_md_bytes(root),
-        _epic_md_warn_bytes(),
-        str(status_doc.get('phase', '')).strip(),
+        warn_bytes,
+        phase,
     )
     return {
         'status': 'success',
@@ -3175,7 +3189,21 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
                 ),
             }
         if conflict:
-            rollback = _move_ledger_file(spec_dest, archived_spec)
+            try:
+                rollback = _move_ledger_file(spec_dest, archived_spec)
+            except OSError as exc:
+                # The row move was refused and the spec is now LIVE: a raising
+                # rollback would propagate as an uncaught crash over a half state
+                # the caller still has to report, so the completed move is KEPT in
+                # the report and the failure is named beside it.
+                return moved, {
+                    'plan': plan_id,
+                    'reason': ARCHIVE_SKIP_MOVE_FAILED,
+                    'detail': (
+                        f'{row_dest} already exists and the spec rollback raised '
+                        f'{exc.__class__.__name__}: {exc}; the spec is live — repair by hand'
+                    ),
+                }
             return [], {
                 'plan': plan_id,
                 'reason': conflict,
@@ -5300,6 +5328,7 @@ def _script_payload(
     arguments: list[str],
     *,
     project_config: bool = False,
+    cwd: Path | None = None,
 ) -> dict[str, Any] | None:
     """Run one sibling script verb and return its parsed TOON payload.
 
@@ -5311,13 +5340,18 @@ def _script_payload(
     redirects a *store* (a test fixture's, a plan-local one), and the domain
     configuration this verb reports is the one in the checkout's ``.plan/`` —
     never a store's.
+
+    ``cwd`` runs the child in a given directory, which is what lets a caller read
+    a FIXTURE checkout's configuration instead of the one the calling process
+    happens to sit in. The executor path stays the caller's own: it is resolved
+    absolutely, so the child keeps dispatching through the same script map.
     """
     env = None
     if project_config:
         env = {key: value for key, value in os.environ.items() if key != 'PLAN_BASE_DIR'}
     argv = [sys.executable, _executor_path(), notation, *arguments]
     try:
-        completed = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env)
+        completed = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env, cwd=cwd)
     except (OSError, subprocess.SubprocessError):
         return None
     if completed.returncode != 0 or not completed.stdout.strip():
@@ -8246,6 +8280,28 @@ RELOCATION_DISPOSITIONS = (
     DISPOSITION_UNCLASSIFIED,
 )
 
+#: Why a row the detector could not grade is ``unclassified`` — the row's
+#: ``unclassified_reason`` field. It is a closed vocabulary so the report is
+#: machine-readable and a reader is not left to parse prose: ``no_row`` (the entry
+#: names an id with neither a live nor an archived row), ``status_unknown`` (the
+#: row exists at a status in neither the live nor the terminal set), and the two
+#: carrier states below. ``keep_marker_unreadable`` is the marker case.
+UNCLASSIFIED_NO_ROW = 'no_row'
+UNCLASSIFIED_STATUS_UNKNOWN = 'status_unknown'
+UNCLASSIFIED_CARRIER_AMBIGUOUS = 'carrier_ambiguous'
+UNCLASSIFIED_CARRIER_UNREADABLE = 'carrier_unreadable'
+UNCLASSIFIED_KEEP_MARKER_UNREADABLE = 'keep_marker_unreadable'
+
+#: The four verdicts :func:`_carrier_verdict` answers. ``carried`` and
+#: ``not_carried`` are answered facts; ``ambiguous`` (more than one live plan
+#: carries the entry, or a live plan's spec matches more than one file) and
+#: ``unreadable`` (a live plan's spec is absent or undecodable) are the two states
+#: in which the detector does not know, and neither is read as ``not_carried``.
+CARRIER_CARRIED = 'carried'
+CARRIER_NOT_CARRIED = 'not_carried'
+CARRIER_AMBIGUOUS = 'ambiguous'
+CARRIER_UNREADABLE = 'unreadable'
+
 #: The one keep reason a CARRIER-ONLY qualification can contradict: an entry that
 #: qualified precisely by being carried cannot be kept for a live plan that has not
 #: carried it. Named so the contradiction is checked against one spelling.
@@ -8267,11 +8323,15 @@ RELOCATION_SCAN_EXAMINED = 'examined'
 RELOCATION_SCAN_NOT_EXAMINED = 'not_examined'
 
 #: The keep marker the ORCHESTRATOR writes at an entry it decides to retain:
-#: ``[keep: {reason} — {why}]``, in the entry's own text so a reader of
-#: ``epic.md`` sees the decision beside the entry it is about. The reason is the
-#: first word after ``keep:`` and must be a member of :data:`KEEP_REASONS`; the
-#: prose after the em dash is free text and is never parsed.
-_KEEP_MARKER_RE = re.compile(r'\[keep:(?P<reason>[^\]\n]*)\]')
+#: ``[keep: {reason} — {why}]``, on a line of its OWN inside the entry so a reader
+#: of ``epic.md`` sees the decision beside the entry it is about. The reason is
+#: the first word after ``keep:`` and must be a member of :data:`KEEP_REASONS`;
+#: the prose after the em dash is free text and is never parsed.
+#:
+#: The match is ANCHORED to a line of its own — only leading whitespace may precede
+#: the marker — because an entry legitimately QUOTES the marker shape while
+#: discussing it, and a prose quotation is not the orchestrator's decision.
+_KEEP_MARKER_RE = re.compile(r'^[ \t]*\[keep:(?P<reason>[^\]\n]*)\]', re.MULTILINE)
 
 #: A plan id as PROSE carries it — the ``PLAN-``-prefixed half only. The bare
 #: ``{SLUG}-{DIGITS}`` half is worn by the external citations this epic's entries
@@ -8279,16 +8339,19 @@ _KEEP_MARKER_RE = re.compile(r'\[keep:(?P<reason>[^\]\n]*)\]')
 #: would read a standards citation as a plan.
 _PLAN_ID_PROSE_RE = re.compile(PLAN_ID_PREFIXED_SEGMENT)
 
-#: A top-level list bullet, at COLUMN 0. The 0-3 space CommonMark allowance is
-#: deliberately NOT applied: an indented bullet is a CHILD of the entry above it
-#: (this epic's Open Defects carry nested notes that way), so admitting one here
-#: would split one entry into several and count the same subject twice.
-_ENTRY_BULLET_RE = re.compile(r'^- (?P<body>.*)$')
+#: A top-level list item, at COLUMN 0, in any of the three bullet markers or the
+#: two ordered-list markers ``epic.md`` may be written with. The 0-3 space
+#: CommonMark allowance is deliberately NOT applied: an indented item is a CHILD
+#: of the entry above it (this epic's Open Defects carry nested notes that way),
+#: so admitting one here would split one entry into several and count the same
+#: subject twice.
+_ENTRY_BULLET_RE = re.compile(r'^(?P<marker>[-*+]|\d+[.)]) (?P<body>.*)$')
 
 #: A top-level block quote, at COLUMN 0 — the shape a relocated origin can be left
-#: in when nothing but the pointer remains. It opens an entry ONLY when none is
-#: open: a pointer appended UNDER its bullet is that entry's continuation, and
-#: starting a new entry there would report the same subject twice.
+#: in when nothing but the pointer remains. A column-0 quote ALWAYS opens its own
+#: entry: a pointer line placed directly under a bullet belongs to the origin it
+#: points FROM, and folding it into the entry above would report that entry as
+#: ``relocated`` while losing the pointer's own origin entirely.
 _ENTRY_QUOTE_RE = re.compile(r'^> ?')
 
 #: A LEVEL-ONE heading. It ends the current ``##`` section: an appendix or a new
@@ -8304,20 +8367,22 @@ _ENTRY_LABEL_WIDTH = 160
 def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
     """Split ``epic.md`` into the entries of the examined sections, fence-aware.
 
-    An entry starts at a column-0 bullet of a section named in
-    :data:`RELOCATION_SECTIONS` and runs through its continuation lines — nested
-    bullets, blockquote pointer lines, keep markers — until the next entry, a
-    heading, or the end of the document. A column-0 block quote OPENS an entry when
-    none is open: that is the shape a relocated origin is left in when nothing but
-    the pointer remains, and it is the entry the detector must be able to report
-    ``relocated``.
+    An entry starts at a column-0 list item — ``-``, ``*``, ``+`` or an ordered
+    ``1.`` / ``1)`` marker — of a section named in :data:`RELOCATION_SECTIONS` and
+    runs through its continuation lines — nested bullets, blockquote pointer lines,
+    keep markers — until the next entry, a heading, or the end of the document. A
+    column-0 block quote ALWAYS opens an entry of its own: that is the shape a
+    relocated origin is left in when nothing but the pointer remains, and a pointer
+    line written directly under a bullet must not be absorbed into the bullet above
+    it.
 
     A blank line is a POSSIBLE boundary, so the decision waits for the next line:
-    an INDENTED line below it is still that entry's continuation (a keep marker
-    written under a blank line belongs to its entry), while a column-0 line below
-    it starts something new. A heading BELOW the ``##`` level ends an entry without
-    changing the section, so an annotation subsection folds back into the section
-    that carries it; a LEVEL-ONE heading ends the section itself.
+    an INDENTED line below it is still that entry's continuation, as is a keep
+    marker written at column 0 on a line of its own (the marker is written under
+    its bullet even when the blank line separates them), while any other column-0
+    line below it starts something new. A heading BELOW the ``##`` level ends an
+    entry without changing the section, so an annotation subsection folds back
+    into the section that carries it; a LEVEL-ONE heading ends the section itself.
 
     Returns ``(entries, present_sections)``: one ``{section, line, text}`` row per
     entry, with ``section`` in the canonical spelling :data:`RELOCATION_SECTIONS`
@@ -8355,24 +8420,29 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
             after_blank = current is not None
             continue
         if _ENTRY_BULLET_RE.match(line):
-            # A column-0 bullet ALWAYS starts an entry: it is never a continuation.
+            # A column-0 list item ALWAYS starts an entry: it is never a continuation.
             current = None
             after_blank = False
             if section:
                 current = {'section': section, 'line': index + 1, 'lines': [line]}
                 entries.append(current)
             continue
-        if current is not None and (not after_blank or line[:1].isspace()):
+        if _ENTRY_QUOTE_RE.match(line):
+            # A column-0 quote ALWAYS opens its own origin: a pointer written
+            # under a bullet points FROM that bullet, and reading it as the
+            # bullet's continuation would report the bullet as relocated.
+            current = None
+            after_blank = False
+            if section:
+                current = {'section': section, 'line': index + 1, 'lines': [line]}
+                entries.append(current)
+            continue
+        if current is not None and (not after_blank or line[:1].isspace() or _own_line_keep_marker(line)):
             current['lines'].append(line)
             after_blank = False
             continue
         current = None
         after_blank = False
-        if not section:
-            continue
-        if _ENTRY_QUOTE_RE.match(line):
-            current = {'section': section, 'line': index + 1, 'lines': [line]}
-            entries.append(current)
     return (
         [{'section': entry['section'], 'line': entry['line'], 'text': '\n'.join(entry['lines'])} for entry in entries],
         present,
@@ -8380,9 +8450,10 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
 
 
 def _entry_label(text: str) -> str:
-    """The entry's first line, without its bullet, capped at the report width."""
+    """The entry's first line, without its list marker, capped at the report width."""
     first = text.split('\n', 1)[0]
-    body = first[2:].strip() if first.startswith('- ') else first.strip()
+    item = _ENTRY_BULLET_RE.match(first)
+    body = item.group('body').strip() if item else first.strip()
     if len(body) <= _ENTRY_LABEL_WIDTH:
         return body
     return body[: _ENTRY_LABEL_WIDTH - 1].rstrip() + '…'
@@ -8391,6 +8462,11 @@ def _entry_label(text: str) -> str:
 def _plan_ids_in(text: str) -> list[str]:
     """The distinct plan ids an entry names, in first-mention order."""
     return list(dict.fromkeys(_PLAN_ID_PROSE_RE.findall(text)))
+
+
+def _own_line_keep_marker(line: str) -> bool:
+    """Whether ``line`` is a keep marker on a line of its own."""
+    return _KEEP_MARKER_RE.match(line) is not None
 
 
 def _keep_reason(text: str) -> str | None:
@@ -8442,25 +8518,95 @@ def _names_plan_id(text: str, plan_id: str) -> bool:
     return re.search(rf'{re.escape(plan_id)}(?![0-9A-Za-z])', text) is not None
 
 
-def _carried_by_live_plan(root: Path, first_id: str, plan_ids: list[str], live_ids: set[str]) -> bool:
+def _carrier_verdict(root: Path, first_id: str, plan_ids: list[str], live_ids: set[str]) -> tuple[str, str]:
     """Whether a LIVE plan the entry names already carries the entry's subject.
 
     The reference check the report used: take the entry's FIRST plan id, then test
-    whether the spec of any OTHER live plan the entry names contains that id. The
+    whether the spec of any OTHER live plan the entry names CONTAINS that id. The
     first id is excluded because a spec names its own plan id by construction, so
-    including it would qualify every entry that mentions any live plan at all. A
-    spec that cannot be read carries nothing: an unobserved spec is not a carrier.
+    including it would qualify every entry that mentions any live plan at all.
+
+    A mention is the carrier test, deliberately: a spec that names the id is the
+    plan's own statement of the work it absorbs, and a stricter rule — a named
+    section, a citation shape — would be a second grammar no document defines.
+
+    Returns ``(verdict, detail)`` with verdict one of :data:`CARRIER_CARRIED`,
+    :data:`CARRIER_NOT_CARRIED`, :data:`CARRIER_AMBIGUOUS` or
+    :data:`CARRIER_UNREADABLE`. An unobserved spec is NOT a carrier and NOT a
+    silent no: a live plan whose spec is missing, ambiguous or undecodable leaves
+    its contribution to the entry unknown, so the entry is reported
+    ``carrier_unreadable`` / ``carrier_ambiguous`` rather than dropped. More than
+    one carrier is ambiguous too — the entry is carried twice, which the detector
+    cannot grade.
     """
+    carriers: list[str] = []
+    ambiguous: list[str] = []
+    unreadable: list[str] = []
     for plan_id in plan_ids:
         if plan_id == first_id or plan_id not in live_ids:
             continue
-        spec, _ = _spec_for_row(root, plan_id)
+        spec, state = _spec_for_row(root, plan_id)
+        if state == 'ambiguous':
+            ambiguous.append(plan_id)
+            continue
         if spec is None:
+            unreadable.append(plan_id)
             continue
         spec_text, _ = _read_spec(spec)
-        if spec_text is not None and _names_plan_id(spec_text, first_id):
-            return True
-    return False
+        if spec_text is None:
+            unreadable.append(plan_id)
+            continue
+        if _names_plan_id(spec_text, first_id):
+            carriers.append(plan_id)
+    if len(carriers) > 1:
+        return CARRIER_AMBIGUOUS, ', '.join(carriers)
+    if carriers:
+        return CARRIER_CARRIED, carriers[0]
+    if ambiguous:
+        return CARRIER_AMBIGUOUS, ', '.join(ambiguous)
+    if unreadable:
+        return CARRIER_UNREADABLE, ', '.join(unreadable)
+    return CARRIER_NOT_CARRIED, ''
+
+
+def _unresolvable_id(
+    plan_ids: list[str], terminal_ids: set[str], live_ids: set[str], known_ids: set[str]
+) -> tuple[str, str] | None:
+    """The first plan id the ledger cannot place, with the reason, or ``None``.
+
+    An id with neither a live nor an archived row is ``no_row``; an id whose row
+    exists but sits at a status in neither :data:`LIVE_PLAN_STATUSES` nor
+    :data:`TERMINAL_PLAN_STATUSES` is ``status_unknown``. Both make the entry
+    UNCLASSIFIABLE rather than unqualified: the detector cannot tell whether the
+    subject is settled, so it reports the entry instead of dropping it. When the
+    archive could not be listed, an id only the archive might hold reads ``no_row``
+    — the fail-closed direction, since the report's ``relocation_archive_state``
+    qualifies that state rather than the detector inventing a fourth one.
+    """
+    for plan_id in plan_ids:
+        if plan_id in terminal_ids or plan_id in live_ids:
+            continue
+        return (UNCLASSIFIED_STATUS_UNKNOWN if plan_id in known_ids else UNCLASSIFIED_NO_ROW), plan_id
+    return None
+
+
+def _candidate_row(
+    entry: dict[str, Any],
+    plan_ids: list[str],
+    disposition: str,
+    unclassified_reason: str,
+    keep_reason: str,
+) -> dict[str, Any]:
+    """One ``relocation_candidates`` row."""
+    return {
+        'section': entry['section'],
+        'line': entry['line'],
+        'plan_ids': '; '.join(plan_ids),
+        'disposition': disposition,
+        'keep_reason': keep_reason,
+        'unclassified_reason': unclassified_reason,
+        'entry': _entry_label(entry['text']),
+    }
 
 
 def _relocation_candidates(
@@ -8474,19 +8620,34 @@ def _relocation_candidates(
     An entry QUALIFIES when it names at least one plan id and either every named
     plan id is terminal — a live row at a terminal status, or an archived row,
     which is terminal by construction — or a live plan it names already carries
-    its first id (:func:`_carried_by_live_plan`). Qualification is the population
-    the report's dispositions are computed over, so an entry nobody can judge yet
-    is counted as examined and never as an unrelocated candidate.
+    its first id (:func:`_carrier_verdict`). Qualification is the population the
+    report's dispositions are computed over.
+
+    An entry the detector cannot CLASSIFY is reported, never dropped: one whose
+    plan id has no row at all (``no_row``), whose row sits at an unknown status
+    (``status_unknown``), or whose carrier spec is ambiguous or unreadable
+    (``carrier_ambiguous`` / ``carrier_unreadable``) is a row with disposition
+    ``unclassified`` and that token in its ``unclassified_reason`` field, counted
+    in ``relocation_unclassified_count``. An entry whose live plan simply has not
+    absorbed it yet is neither qualified nor unclassified: that plan is still
+    working, and nothing has been dropped.
 
     Returns ``(candidates, population)``. Each candidate row carries ``section``,
-    ``line``, ``plan_ids``, ``disposition``, ``keep_reason`` and ``entry``; each
-    population row carries ``section``, ``section_present``, ``entries_examined``
-    and ``candidates``, so a zero says which zero it is.
+    ``line``, ``plan_ids``, ``disposition``, ``keep_reason``,
+    ``unclassified_reason`` and ``entry``; ``keep_reason`` is empty on every row
+    whose disposition is not ``kept``, and ``unclassified_reason`` is empty on
+    every row whose disposition is not ``unclassified``. Each population row
+    carries ``section``, ``section_present``, ``entries_examined`` and
+    ``candidates``, so a zero says which zero it is. ``candidates`` counts every
+    entry that QUALIFIED — all four dispositions — while the report's
+    ``relocation_candidate_count`` counts the ``candidate`` disposition alone.
     """
     entries, present = _narrative_entries(epic_text)
     terminal_ids = {str(row.get('id', '')) for row in rows if str(row.get('status', '')) in TERMINAL_PLAN_STATUSES}
     live_ids = {str(row.get('id', '')) for row in rows if str(row.get('status', '')) in LIVE_PLAN_STATUSES}
+    known_ids = {str(row.get('id', '')) for row in rows}
     terminal_ids.update(str(row.get('id', '')) for row in archived_rows.rows)
+    known_ids.update(str(row.get('id', '')) for row in archived_rows.rows)
     examined = dict.fromkeys(RELOCATION_SECTIONS, 0)
     qualified = dict.fromkeys(RELOCATION_SECTIONS, 0)
     candidates: list[dict[str, Any]] = []
@@ -8495,21 +8656,38 @@ def _relocation_candidates(
         plan_ids = _plan_ids_in(entry['text'])
         if not plan_ids:
             continue
-        all_terminal = all(plan_id in terminal_ids for plan_id in plan_ids)
-        carried_only = not all_terminal and _carried_by_live_plan(root, plan_ids[0], plan_ids, live_ids)
-        if not all_terminal and not carried_only:
+        unresolvable = _unresolvable_id(plan_ids, terminal_ids, live_ids, known_ids)
+        if unresolvable is not None:
+            candidates.append(_candidate_row(entry, plan_ids, DISPOSITION_UNCLASSIFIED, unresolvable[0], ''))
             continue
+        all_terminal = all(plan_id in terminal_ids for plan_id in plan_ids)
+        carried_only = False
+        if not all_terminal:
+            verdict, _detail = _carrier_verdict(root, plan_ids[0], plan_ids, live_ids)
+            if verdict == CARRIER_AMBIGUOUS:
+                candidates.append(
+                    _candidate_row(entry, plan_ids, DISPOSITION_UNCLASSIFIED, UNCLASSIFIED_CARRIER_AMBIGUOUS, '')
+                )
+                continue
+            if verdict == CARRIER_UNREADABLE:
+                candidates.append(
+                    _candidate_row(entry, plan_ids, DISPOSITION_UNCLASSIFIED, UNCLASSIFIED_CARRIER_UNREADABLE, '')
+                )
+                continue
+            if verdict != CARRIER_CARRIED:
+                continue
+            carried_only = True
         qualified[entry['section']] += 1
-        reason = _keep_reason(entry['text'])
+        disposition = _disposition(entry['text'], carried_only=carried_only)
+        reason = _keep_reason(entry['text']) or ''
         candidates.append(
-            {
-                'section': entry['section'],
-                'line': entry['line'],
-                'plan_ids': '; '.join(plan_ids),
-                'disposition': _disposition(entry['text'], carried_only=carried_only),
-                'keep_reason': reason or '',
-                'entry': _entry_label(entry['text']),
-            }
+            _candidate_row(
+                entry,
+                plan_ids,
+                disposition,
+                '' if disposition != DISPOSITION_UNCLASSIFIED else UNCLASSIFIED_KEEP_MARKER_UNREADABLE,
+                reason if disposition == DISPOSITION_KEPT else '',
+            )
         )
     population = [
         {
@@ -8558,8 +8736,10 @@ def cmd_compact(args: argparse.Namespace) -> dict[str, Any]:
     with its verdict, evidence, and population), and ``abstained[]`` (every
     ``##`` section of ``epic.md``, each preserved verbatim). The measurement is
     ``epic_md_bytes``, ``relocation_candidates[]`` (one row per entry that
-    QUALIFIED for relocation, with its disposition), ``relocation_candidate_count``
-    and ``relocation_unclassified_count`` (the two defects, counted apart), and
+    QUALIFIED for relocation, with its disposition — and one per entry the
+    detector could not CLASSIFY, with the ``unclassified_reason`` that says which
+    state stopped it), ``relocation_candidate_count`` and
+    ``relocation_unclassified_count`` (the two defects, counted apart), and
     ``relocation_population[]`` (the entries examined per section, so a zero states
     which zero it is).
 
@@ -8609,10 +8789,18 @@ def _compact_stage(args: argparse.Namespace) -> dict[str, Any]:
     try:
         epic_text = epic_path.read_text(encoding='utf-8')
         epic_md_bytes = epic_path.stat().st_size
-    except (OSError, UnicodeDecodeError):
-        # A file that cannot be decoded is unreadable, not absent: the refusal is
+    except UnicodeDecodeError:
+        # A file that cannot be DECODED is unreadable, not absent: the refusal is
         # returned (never raised) so the scan state is stamped like any other.
         return _error(args.slug, 'epic_unreadable', 'epic.md could not be read as UTF-8')
+    except OSError as exc:
+        # An I/O failure is a different cause from a decode failure, and naming it
+        # as one hides a permission or filesystem problem behind a UTF-8 message.
+        return _error(
+            args.slug,
+            'epic_unreadable',
+            f'epic.md could not be read: {exc.__class__.__name__}: {exc}',
+        )
     invariants = [
         _invariant_queue_spec(args.slug),
         _invariant_pointers_reachable(epic_text, root),
