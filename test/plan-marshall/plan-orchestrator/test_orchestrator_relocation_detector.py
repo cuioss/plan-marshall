@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for the relocation-candidate detector of the ``compact`` verb.
+
+The ledger-compaction stage relocates a settled narrative entry to the end of
+``history.md``, and until the detector existed nothing measured whether a pass
+delivered that: an entry whose referenced plan ids are all terminal could sit in
+``epic.md`` for months with no report naming it. The detector is the read-only
+half of the stage — it measures ``epic.md`` and enumerates the entries that
+qualify for relocation, each with a disposition:
+
+- ``relocated`` — the entry carries a relocation pointer.
+- ``kept`` — the entry carries the orchestrator's own keep marker, with a reason
+  from a closed vocabulary.
+- ``candidate`` — neither: the under-delivery signal, an entry that qualified and
+  was not acted on.
+- ``unclassified`` — a keep marker the detector cannot read through. Never
+  ``kept``: no disposition is inferred from silence.
+
+Everything runs against a SCAFFOLDED FIXTURE EPIC under ``PLAN_BASE_DIR``
+isolation — never a live epic tree.
+"""
+
+import argparse
+import copy
+from pathlib import Path
+from typing import Any
+
+import pytest
+from _ledger_fixtures import write_ledger
+
+from conftest import get_script_path, load_script_module, parse_ns, run_script
+
+#: The orchestrator script's address, as module-level string constants so the
+#: ``parse_ns`` call below stays statically resolvable.
+_ORCH_BUNDLE = 'plan-marshall'
+_ORCH_SKILL = 'plan-orchestrator'
+_ORCH_SCRIPT = 'orchestrator.py'
+
+SCRIPT_PATH = get_script_path(_ORCH_BUNDLE, _ORCH_SKILL, _ORCH_SCRIPT)
+
+_orch = load_script_module(_ORCH_BUNDLE, _ORCH_SKILL, _ORCH_SCRIPT, 'orchestrator_relocation_detector_script')
+
+cmd_compact = _orch.cmd_compact
+
+SLUG = 'fixture-relocation-epic'
+FIXED_TIMESTAMP = '2020-01-01T00:00:00Z'
+
+#: A settled landing record: the residue of a shipped plan, which is exactly what
+#: ``cleanup`` Phase B relocates. It names one plan id and nothing else.
+SETTLED_ENTRY = '- **PLAN-01 landed and shipped** — the residue this entry records.'
+
+#: The relocation pointer ``cleanup`` leaves at an origin it relocated, naming the
+#: destination heading in double quotes so the reachability invariant resolves it.
+POINTER = '> ↪ Archived to history.md § "PLAN-01 residue" — the subject is closed'
+
+_COMPACT_ARGS = parse_ns(
+    _ORCH_BUNDLE,
+    _ORCH_SKILL,
+    _ORCH_SCRIPT,
+    'compact',
+    '--slug',
+    SLUG,
+    register=False,
+)
+
+
+def _variant(base: argparse.Namespace, **overrides: Any) -> argparse.Namespace:
+    """Derive a namespace from the hoisted parser-derived base."""
+    derived = copy.copy(base)
+    for field, value in overrides.items():
+        setattr(derived, field, value)
+    return derived
+
+
+# =============================================================================
+# Fixture builders
+# =============================================================================
+
+
+def _epic_dir(plan_context) -> Path:
+    return Path(plan_context.fixture_dir) / 'orchestrator' / SLUG
+
+
+def _row(plan_id: str, status: str = 'staged') -> dict:
+    return {
+        'id': plan_id,
+        'slug': plan_id.lower(),
+        'workstream': 'WS-01',
+        'status': status,
+        'plan_marshall_plan_id': '',
+        'pr': '',
+        'landing': '',
+    }
+
+
+def _write_ledger(plan_context, rows: list[dict]) -> Path:
+    root = _epic_dir(plan_context)
+    write_ledger(
+        root,
+        {
+            'kind': 'orchestrator',
+            'title': 'Fixture Relocation Epic',
+            'phase': 'orchestrating',
+            'workstreams': ['WS-01'],
+            'plans': rows,
+            'resume_anchor': 'await nothing',
+            'metadata': {},
+            'created': FIXED_TIMESTAMP,
+        },
+    )
+    return root
+
+
+def _write_spec(plan_context, plan_id: str, body: str = '') -> Path:
+    """Write one staged spec named ``{plan_id}-fixture.md``, carrying ``body``."""
+    path = _epic_dir(plan_context) / 'plans' / f'{plan_id}-fixture.md'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'# {plan_id}: Fixture spec\n\n## Claim Labels\n\n- OBSERVED: a claim\n{body}', encoding='utf-8')
+    return path
+
+
+def _epic_md(*, open_defects: tuple[str, ...] = (), watches: tuple[str, ...] = (), omit_watches: bool = False) -> str:
+    """A narrative-only ``epic.md`` whose two examined sections hold ``open_defects`` / ``watches``."""
+    lines = [
+        '# Epic: Fixture Relocation Epic',
+        '',
+        f'slug: {SLUG}',
+        '',
+        '## Vision',
+        '',
+        'A fixture epic exercising the relocation detector.',
+        '',
+        '## Open Defects',
+        '',
+        *open_defects,
+        '',
+    ]
+    if not omit_watches:
+        lines.extend(['## Watches', '', *watches, ''])
+    return '\n'.join(lines) + '\n'
+
+
+def _write_epic(plan_context, **kwargs) -> Path:
+    path = _epic_dir(plan_context) / 'epic.md'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_epic_md(**kwargs), encoding='utf-8')
+    return path
+
+
+def _live_epic(
+    plan_context,
+    *,
+    rows: list[dict] | None = None,
+    spec_bodies: dict[str, str] | None = None,
+    **epic_kwargs,
+) -> Path:
+    """Materialize a live epic: one spec per row, then the narrative ``epic.md``."""
+    rows = rows if rows is not None else [_row('PLAN-01')]
+    _write_ledger(plan_context, rows)
+    bodies = spec_bodies or {}
+    for row in rows:
+        _write_spec(plan_context, str(row['id']), bodies.get(str(row['id']), ''))
+    return _write_epic(plan_context, **epic_kwargs)
+
+
+def _run() -> dict:
+    return cmd_compact(_COMPACT_ARGS)
+
+
+def _candidates(result: dict) -> list[dict]:
+    return [dict(row) for row in result['relocation_candidates']]
+
+
+def _population(result: dict, section: str) -> dict:
+    rows = [row for row in result['relocation_population'] if row['section'] == section]
+    assert len(rows) == 1, f'expected exactly one {section!r} population row, got {rows}'
+    return dict(rows[0])
+
+
+# =============================================================================
+# The measurement and the scan state
+# =============================================================================
+
+
+class TestScanState:
+    def test_a_successful_pass_reports_the_scan_as_examined(self, plan_context):
+        _live_epic(plan_context, open_defects=(SETTLED_ENTRY,))
+
+        result = _run()
+
+        assert result['status'] == 'success'
+        assert result['relocation_scan'] == 'examined'
+        assert result['relocation_scan_reason'] == ''
+
+    def test_an_absent_epic_md_reports_not_examined_with_its_reason(self, plan_context):
+        _write_ledger(plan_context, [_row('PLAN-01')])
+        _write_spec(plan_context, 'PLAN-01')
+
+        result = _run()
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'file_not_found'
+        assert result['relocation_scan'] == 'not_examined'
+        assert result['relocation_scan_reason'] == 'file_not_found'
+
+    def test_a_closed_epic_reports_not_examined(self, plan_context):
+        _live_epic(plan_context, open_defects=(SETTLED_ENTRY,))
+        header = _epic_dir(plan_context) / 'status.json'
+        header.write_text(header.read_text(encoding='utf-8').replace('orchestrating', 'closed'), encoding='utf-8')
+
+        result = _run()
+
+        assert result['error'] == 'refused_closed'
+        assert result['relocation_scan'] == 'not_examined'
+        assert result['relocation_scan_reason'] == 'refused_closed'
+
+    def test_epic_md_bytes_is_the_file_length(self, plan_context):
+        epic_path = _live_epic(plan_context, open_defects=(SETTLED_ENTRY,))
+
+        result = _run()
+
+        assert result['epic_md_bytes'] == len(epic_path.read_bytes())
+
+
+# =============================================================================
+# The dispositions
+# =============================================================================
+
+
+class TestDispositions:
+    def test_a_settled_landing_record_is_a_candidate(self, plan_context):
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(SETTLED_ENTRY,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert len(rows) == 1
+        assert rows[0]['section'] == 'Open Defects'
+        assert rows[0]['disposition'] == 'candidate'
+        assert rows[0]['keep_reason'] == ''
+        assert rows[0]['plan_ids'] == 'PLAN-01'
+        assert rows[0]['line'] == 11
+
+    def test_a_relocated_record_reports_relocated_and_compact_stays_green(self, plan_context):
+        entry = f'{SETTLED_ENTRY}\n{POINTER}'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+        (_epic_dir(plan_context) / 'history.md').write_text(
+            '# History\n\n## PLAN-01 residue\n\nThe residue, verbatim.\n', encoding='utf-8'
+        )
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['relocated']
+        assert {row['invariant']: row['verdict'] for row in result['invariants']} == {
+            'queue_spec_bidirectional': 'ok',
+            'relocated_pointer_reachable': 'ok',
+        }
+
+    @pytest.mark.parametrize('reason', ['open_item', 'owed_outside', 'live_plan_not_carrying'])
+    def test_a_keep_marker_reports_kept_with_its_reason(self, plan_context, reason):
+        entry = f'{SETTLED_ENTRY}\n[keep: {reason} — the entry carries a fact that appears nowhere else]'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['kept']
+        assert rows[0]['keep_reason'] == reason
+
+    def test_a_keep_marker_with_an_unknown_reason_is_unclassified(self, plan_context):
+        entry = f'{SETTLED_ENTRY}\n[keep: because the operator said so]'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['unclassified']
+        assert rows[0]['keep_reason'] == ''
+
+    def test_a_pointer_wins_over_no_marker_and_a_marker_wins_over_a_pointer(self, plan_context):
+        # An entry can carry BOTH — a relocated entry the orchestrator also marked.
+        # The relocation is the fact the detector reports: the marker is a decision
+        # not to relocate, which a pointer beside it contradicts.
+        entry = f'{SETTLED_ENTRY}\n{POINTER}\n[keep: open_item — contradictory]'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+        (_epic_dir(plan_context) / 'history.md').write_text(
+            '# History\n\n## PLAN-01 residue\n\nThe residue, verbatim.\n', encoding='utf-8'
+        )
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['relocated']
+
+
+# =============================================================================
+# Which entries qualify
+# =============================================================================
+
+
+class TestQualification:
+    def test_all_referenced_plan_ids_terminal_qualifies(self, plan_context):
+        entry = '- **PLAN-01 and PLAN-02 landed** — two shipped residues'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-01', 'shipped'), _row('PLAN-02', 'retired')],
+            open_defects=(entry,),
+        )
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['candidate']
+
+    def test_a_live_plan_whose_spec_names_the_entry_makes_it_a_candidate(self, plan_context):
+        entry = '- **PLAN-02 carries this residue** — it also names PLAN-03'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-02'), _row('PLAN-03')],
+            spec_bodies={'PLAN-03': '\n## Objective\n\nAbsorbs the PLAN-02 residue.\n'},
+            open_defects=(entry,),
+        )
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['candidate']
+
+    def test_a_live_plan_that_does_not_name_the_entry_leaves_it_out(self, plan_context):
+        # The matched negative control: the same entry shape, the same live plans,
+        # and only the carrier sentence removed. A qualification that fired on both
+        # would be reading the presence of a live plan id, not the carrier.
+        entry = '- **PLAN-02 carries this residue** — it also names PLAN-03'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-02'), _row('PLAN-03')],
+            spec_bodies={'PLAN-03': '\n## Objective\n\nAbsorbs nothing in particular.\n'},
+            open_defects=(entry,),
+        )
+
+        result = _run()
+
+        assert _candidates(result) == []
+        assert _population(result, 'Open Defects')['entries_examined'] == 1
+
+    def test_an_entry_with_no_plan_id_is_examined_but_never_a_candidate(self, plan_context):
+        _live_epic(plan_context, open_defects=('- a defect no plan owns — source: observation',))
+
+        result = _run()
+
+        assert _candidates(result) == []
+        assert _population(result, 'Open Defects')['entries_examined'] == 1
+
+    def test_a_nested_bullet_is_part_of_the_entry_above_it(self, plan_context):
+        # Both ids are terminal, so the entry qualifies either way; what the single
+        # candidate row pins is that the indented bullet was folded INTO the entry
+        # rather than counted as an entry of its own.
+        entry = f'{SETTLED_ENTRY}\n  - PLAN-02: a nested note naming another id'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped'), _row('PLAN-02', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert len(rows) == 1
+        assert rows[0]['plan_ids'] == 'PLAN-01; PLAN-02'
+
+    def test_an_entry_inside_a_fenced_block_is_not_examined(self, plan_context):
+        fenced = f'```text\n{SETTLED_ENTRY}\n```'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(fenced,))
+
+        result = _run()
+
+        assert _candidates(result) == []
+        assert _population(result, 'Open Defects')['entries_examined'] == 0
+
+
+# =============================================================================
+# The population
+# =============================================================================
+
+
+class TestPopulation:
+    def test_both_examined_sections_report_a_population(self, plan_context):
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-01', 'shipped')],
+            open_defects=(SETTLED_ENTRY, '- a defect no plan owns'),
+            watches=('- **PLAN-01 watch** — a second settled record',),
+        )
+
+        result = _run()
+
+        assert {row['section'] for row in result['relocation_population']} == {'Open Defects', 'Watches'}
+        assert _population(result, 'Open Defects')['entries_examined'] == 2
+        assert _population(result, 'Open Defects')['candidates'] == 1
+        assert _population(result, 'Watches')['entries_examined'] == 1
+        assert _population(result, 'Watches')['candidates'] == 1
+        assert _population(result, 'Watches')['section_present'] is True
+
+    def test_an_absent_section_reports_section_present_false(self, plan_context):
+        _live_epic(plan_context, open_defects=(SETTLED_ENTRY,), omit_watches=True)
+
+        result = _run()
+
+        assert _population(result, 'Watches')['section_present'] is False
+        assert _population(result, 'Watches')['entries_examined'] == 0
+        assert _population(result, 'Open Defects')['section_present'] is True
+
+    def test_the_archive_state_rides_beside_the_population(self, plan_context):
+        _live_epic(plan_context, open_defects=(SETTLED_ENTRY,))
+
+        result = _run()
+
+        assert result['relocation_archive_state'] == 'absent'
+
+    def test_an_archived_row_is_terminal(self, plan_context):
+        # An archived row lives in queue/archive/ and carries no live status at
+        # all, so the detector reads the archive too rather than calling the id
+        # unknown.
+        _live_epic(plan_context, rows=[_row('PLAN-02')], open_defects=(SETTLED_ENTRY,))
+        archive = _epic_dir(plan_context) / 'queue' / 'archive'
+        archive.mkdir(parents=True, exist_ok=True)
+        (archive / 'PLAN-01.json').write_text(
+            '{"id": "PLAN-01", "slug": "plan-01", "workstream": "WS-01", "status": "shipped", '
+            '"lane": "plan-marshall", "plan_marshall_plan_id": "", "pr": "1", "landing": '
+            '"landings/PLAN-01.md", "seq": 1}',
+            encoding='utf-8',
+        )
+
+        result = _run()
+
+        assert result['relocation_archive_state'] == 'present'
+        assert [row['disposition'] for row in _candidates(result)] == ['candidate']
+
+
+# =============================================================================
+# CLI boundary
+# =============================================================================
+
+
+class TestDetectorCli:
+    def test_reports_the_detector_fields_through_cli(self, plan_context):
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(SETTLED_ENTRY,))
+        env = {'PLAN_BASE_DIR': str(plan_context.fixture_dir)}
+
+        result = run_script(SCRIPT_PATH, 'compact', '--slug', SLUG, env_overrides=env)
+
+        assert result.returncode == 0
+        assert 'relocation_scan: examined' in result.stdout
+        assert 'epic_md_bytes:' in result.stdout
+        assert 'relocation_candidates[1]' in result.stdout
+
+
+# =============================================================================
+# The keep-marker encoding is documented where the orchestrator writes it
+# =============================================================================
+
+_CLEANUP_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'cleanup.md'
+_MODEL_DOC = (
+    Path(_orch.__file__).resolve().parent.parent.parent
+    / 'persona-plan-orchestrator'
+    / 'standards'
+    / 'orchestration-model.md'
+)
+
+
+class TestKeepMarkerDocumented:
+    """The marker is a WRITE the orchestrator performs, so its encoding is stated.
+
+    A detector reading a marker no document defines would be reading a private
+    convention; the two documents below are where the orchestrator looks when it
+    decides to keep an entry.
+    """
+
+    @pytest.mark.parametrize('document', [_CLEANUP_DOC, _MODEL_DOC], ids=['cleanup', 'orchestration-model'])
+    def test_the_marker_and_its_reasons_are_stated(self, document):
+        text = document.read_text(encoding='utf-8')
+
+        assert '[keep:' in text
+        for reason in _orch.KEEP_REASONS:
+            assert reason in text, f'{document.name} never names the {reason!r} keep reason'
+
+    def test_the_marker_grammar_matches_the_documented_one(self):
+        # The documented form is `[keep: {reason} — {why}]`; this pins that the
+        # parser accepts it rather than some other shape the prose does not show.
+        entry = '- an entry\n[keep: owed_outside — the PR link appears nowhere else]'
+
+        assert _orch._keep_reason(entry) == 'owed_outside'

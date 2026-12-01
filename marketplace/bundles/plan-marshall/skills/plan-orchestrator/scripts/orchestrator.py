@@ -233,6 +233,7 @@ from _orchestrator_ledger import (
     write_layout,
 )
 from epic_spec_parser import (
+    PLAN_ID_PREFIXED_SEGMENT,
     PLAN_ID_SEGMENT,
     SpecClaim,
     UnclassifiableSpecError,
@@ -8114,21 +8115,273 @@ def _abstained_sections(text: str) -> list[dict[str, str]]:
     ]
 
 
+# --- the relocation-candidate detector ---------------------------------------
+#
+# ``cleanup`` Phase B relocates every ``epic.md`` entry whose subject is CLOSED
+# to the end of ``history.md``, and until this detector existed nothing measured
+# whether a pass delivered that: an entry whose referenced plan ids are all
+# terminal could sit in ``epic.md`` for months with no report naming it. The
+# detector is READ-ONLY and is the stage's whole answer to that — the stage still
+# writes nothing to ``epic.md``, and the relocation, the split of a mixed entry
+# and the keep marker stay the orchestrator's inline acts under the
+# direct-file-write carve-out.
+
+#: The narrative sections whose entries the detector examines, in report order.
+#: They are the two sections ``cleanup`` Phase B relocates a settled entry out
+#: of, so they are the only ones where an unrelocated settled entry is a defect.
+RELOCATION_SECTIONS = ('Open Defects', 'Watches')
+
+#: The disposition an entry that already carries a relocation pointer has.
+DISPOSITION_RELOCATED = 'relocated'
+#: The disposition an entry the orchestrator deliberately retained has, carrying
+#: its reason from :data:`KEEP_REASONS`.
+DISPOSITION_KEPT = 'kept'
+#: The under-delivery signal: the entry qualified for relocation and was neither
+#: relocated nor kept, so a pass that should have moved it did not.
+DISPOSITION_CANDIDATE = 'candidate'
+#: A keep marker the detector cannot read through. NEVER ``kept``: no disposition
+#: is inferred from silence, and a marker naming a reason outside the closed
+#: vocabulary is a marker nobody defined.
+DISPOSITION_UNCLASSIFIED = 'unclassified'
+RELOCATION_DISPOSITIONS = (
+    DISPOSITION_RELOCATED,
+    DISPOSITION_KEPT,
+    DISPOSITION_CANDIDATE,
+    DISPOSITION_UNCLASSIFIED,
+)
+
+#: The closed vocabulary a keep marker's reason is drawn from, sorted so the
+#: report and the documents state one order. Each reason names WHY a qualifying
+#: entry was not relocated: ``open_item`` — its subject is still open even though
+#: its plan ids are terminal; ``owed_outside`` — it carries a fact that appears
+#: nowhere else and is still owed outside the ledger; ``live_plan_not_carrying`` —
+#: a live plan it names has not absorbed it yet.
+KEEP_REASONS = ('live_plan_not_carrying', 'open_item', 'owed_outside')
+
+#: The two scan states the detector reports. ``not_examined`` is the ANSWERED
+#: absence — the stage refused before it read ``epic.md`` — and it is never a
+#: zero candidate count, because a pass that did not look and a pass that looked
+#: and found nothing are different facts.
+RELOCATION_SCAN_EXAMINED = 'examined'
+RELOCATION_SCAN_NOT_EXAMINED = 'not_examined'
+
+#: The keep marker the ORCHESTRATOR writes at an entry it decides to retain:
+#: ``[keep: {reason} — {why}]``, in the entry's own text so a reader of
+#: ``epic.md`` sees the decision beside the entry it is about. The reason is the
+#: first word after ``keep:`` and must be a member of :data:`KEEP_REASONS`; the
+#: prose after the em dash is free text and is never parsed.
+_KEEP_MARKER_RE = re.compile(r'\[keep:(?P<reason>[^\]\n]*)\]')
+
+#: A plan id as PROSE carries it — the ``PLAN-``-prefixed half only. The bare
+#: ``{SLUG}-{DIGITS}`` half is worn by the external citations this epic's entries
+#: routinely carry (``CWE-1333``, ``RFC-8259``), so a prose scan keyed on it
+#: would read a standards citation as a plan.
+_PLAN_ID_PROSE_RE = re.compile(PLAN_ID_PREFIXED_SEGMENT)
+
+#: A top-level list bullet, at COLUMN 0. The 0-3 space CommonMark allowance is
+#: deliberately NOT applied: an indented bullet is a CHILD of the entry above it
+#: (this epic's Open Defects carry nested notes that way), so admitting one here
+#: would split one entry into several and count the same subject twice.
+_ENTRY_BULLET_RE = re.compile(r'^- (?P<body>.*)$')
+
+#: Width the report's ``entry`` cell is capped at. The cell locates the entry; the
+#: full text is in ``epic.md`` at the reported ``line``.
+_ENTRY_LABEL_WIDTH = 160
+
+
+def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
+    """Split ``epic.md`` into the entries of the examined sections, fence-aware.
+
+    An entry starts at a column-0 bullet of a section named in
+    :data:`RELOCATION_SECTIONS` and runs through its continuation lines — nested
+    bullets, blockquote pointer lines, keep markers — until the next column-0
+    bullet, the next heading, or the end of the document. A heading BELOW the
+    ``##`` level ends an entry without changing the section, so an annotation
+    subsection folds back into the section that carries it.
+
+    Returns ``(entries, present_sections)``: one ``{section, line, text}`` row per
+    entry, with ``section`` in the canonical spelling :data:`RELOCATION_SECTIONS`
+    carries, and the case-folded titles of every ``##`` heading the document
+    holds — so a section with no entry is told apart from a section the document
+    does not have. Headings and bullets inside a fenced block are neither.
+    """
+    canonical = {name.casefold(): name for name in RELOCATION_SECTIONS}
+    lines = text.split('\n')
+    fenced = _fenced_mask(lines)
+    entries: list[dict[str, Any]] = []
+    present: set[str] = set()
+    section = ''
+    current: dict[str, Any] | None = None
+    for index, line in enumerate(lines):
+        if fenced[index]:
+            continue
+        heading = _SECTION_HEADING_RE.match(line)
+        if heading:
+            title = heading.group('title').strip()
+            present.add(title.casefold())
+            section = canonical.get(title.casefold(), '')
+            current = None
+            continue
+        if _HEADING_RE.match(line):
+            current = None
+            continue
+        bullet = _ENTRY_BULLET_RE.match(line)
+        if bullet:
+            current = None
+            if section:
+                current = {'section': section, 'line': index + 1, 'lines': [line]}
+                entries.append(current)
+            continue
+        if current is not None:
+            current['lines'].append(line)
+    return (
+        [{'section': entry['section'], 'line': entry['line'], 'text': '\n'.join(entry['lines'])} for entry in entries],
+        present,
+    )
+
+
+def _entry_label(text: str) -> str:
+    """The entry's first line, without its bullet, capped at the report width."""
+    first = text.split('\n', 1)[0]
+    body = first[2:].strip() if first.startswith('- ') else first.strip()
+    if len(body) <= _ENTRY_LABEL_WIDTH:
+        return body
+    return body[: _ENTRY_LABEL_WIDTH - 1].rstrip() + '…'
+
+
+def _plan_ids_in(text: str) -> list[str]:
+    """The distinct plan ids an entry names, in first-mention order."""
+    return list(dict.fromkeys(_PLAN_ID_PROSE_RE.findall(text)))
+
+
+def _keep_reason(text: str) -> str | None:
+    """The keep reason an entry declares, or ``None`` when it declares none.
+
+    ``''`` is the third answer and it is load-bearing: a marker whose reason is
+    outside :data:`KEEP_REASONS` is a marker the detector cannot read through, and
+    it resolves the entry to ``unclassified`` rather than to a guessed ``kept``.
+    """
+    match = _KEEP_MARKER_RE.search(text)
+    if match is None:
+        return None
+    words = match.group('reason').split()
+    return words[0] if words and words[0] in KEEP_REASONS else ''
+
+
+def _disposition(text: str) -> str:
+    """Grade one qualifying entry's own text into a disposition.
+
+    A relocation pointer wins over a keep marker: the pointer is the record of an
+    act already performed, and a marker beside it contradicts it. With no pointer,
+    the marker decides — and a marker the detector cannot read through is
+    ``unclassified``, never a disposition nobody wrote.
+    """
+    if _RELOCATION_POINTER_RE.search(text):
+        return DISPOSITION_RELOCATED
+    reason = _keep_reason(text)
+    if reason is None:
+        return DISPOSITION_CANDIDATE
+    return DISPOSITION_KEPT if reason else DISPOSITION_UNCLASSIFIED
+
+
+def _carried_by_live_plan(root: Path, first_id: str, plan_ids: list[str], live_ids: set[str]) -> bool:
+    """Whether a LIVE plan the entry names already carries the entry's subject.
+
+    The reference check the report used: take the entry's FIRST plan id, then test
+    whether the spec of any OTHER live plan the entry names contains that id. The
+    first id is excluded because a spec names its own plan id by construction, so
+    including it would qualify every entry that mentions any live plan at all. A
+    spec that cannot be read carries nothing: an unobserved spec is not a carrier.
+    """
+    for plan_id in plan_ids:
+        if plan_id == first_id or plan_id not in live_ids:
+            continue
+        spec, _ = _spec_for_row(root, plan_id)
+        if spec is None:
+            continue
+        spec_text, _ = _read_spec(spec)
+        if spec_text is not None and first_id in spec_text:
+            return True
+    return False
+
+
+def _relocation_candidates(
+    epic_text: str,
+    root: Path,
+    rows: list[dict[str, Any]],
+    archived_rows: QueueRead,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Enumerate the entries that qualify for relocation, with their dispositions.
+
+    An entry QUALIFIES when it names at least one plan id and either every named
+    plan id is terminal — a live row at a terminal status, or an archived row,
+    which is terminal by construction — or a live plan it names already carries
+    its first id (:func:`_carried_by_live_plan`). Qualification is the population
+    the report's dispositions are computed over, so an entry nobody can judge yet
+    is counted as examined and never as an unrelocated candidate.
+
+    Returns ``(candidates, population)``. Each candidate row carries ``section``,
+    ``line``, ``plan_ids``, ``disposition``, ``keep_reason`` and ``entry``; each
+    population row carries ``section``, ``section_present``, ``entries_examined``
+    and ``candidates``, so a zero says which zero it is.
+    """
+    entries, present = _narrative_entries(epic_text)
+    terminal_ids = {str(row.get('id', '')) for row in rows if str(row.get('status', '')) in TERMINAL_PLAN_STATUSES}
+    live_ids = {str(row.get('id', '')) for row in rows if str(row.get('status', '')) in LIVE_PLAN_STATUSES}
+    terminal_ids.update(str(row.get('id', '')) for row in archived_rows.rows)
+    examined = dict.fromkeys(RELOCATION_SECTIONS, 0)
+    qualified = dict.fromkeys(RELOCATION_SECTIONS, 0)
+    candidates: list[dict[str, Any]] = []
+    for entry in entries:
+        examined[entry['section']] += 1
+        plan_ids = _plan_ids_in(entry['text'])
+        if not plan_ids:
+            continue
+        if not all(plan_id in terminal_ids for plan_id in plan_ids) and not _carried_by_live_plan(
+            root, plan_ids[0], plan_ids, live_ids
+        ):
+            continue
+        qualified[entry['section']] += 1
+        reason = _keep_reason(entry['text'])
+        candidates.append(
+            {
+                'section': entry['section'],
+                'line': entry['line'],
+                'plan_ids': '; '.join(plan_ids),
+                'disposition': _disposition(entry['text']),
+                'keep_reason': reason or '',
+                'entry': _entry_label(entry['text']),
+            }
+        )
+    population = [
+        {
+            'section': section,
+            'section_present': section.casefold() in present,
+            'entries_examined': examined[section],
+            'candidates': qualified[section],
+        }
+        for section in RELOCATION_SECTIONS
+    ]
+    return candidates, population
+
+
 def cmd_compact(args: argparse.Namespace) -> dict[str, Any]:
-    """Compact the epic ledger: verify the invariants, regenerate the view, report.
+    """Compact the epic ledger: verify the invariants, measure, regenerate, report.
 
     The ledger-compaction stage ``workflow/cleanup.md`` Phase B calls. It verifies
     the invariants — ``queue_spec_bidirectional`` (the queue rows and the staged
     specs reconcile in both directions) and ``relocated_pointer_reachable`` (every
-    settled-narrative pointer in ``epic.md`` resolves to a ``settled.md``
-    heading) — and then regenerates ``queue-view.md`` through
-    :func:`_write_queue_view`, the SAME writer ``regenerate-view`` uses. It makes
-    NO ``epic.md`` write: ``epic.md`` is hand-written narrative, so a retraction,
-    a refutation, a do-not-re-derive note, or an operator-confirmed running note
-    survives a pass verbatim because nothing here writes that file at all. The
-    narrative-versus-settled RELOCATION judgement is NOT here — it stays with the
-    orchestrator; this stage only VERIFIES that whatever was relocated is
-    reachable from its pointer.
+    settled-narrative pointer in ``epic.md`` resolves to a heading of the file it
+    names) — then regenerates ``queue-view.md`` through
+    :func:`_write_queue_view`, the SAME writer ``regenerate-view`` uses, and
+    finally runs the READ-ONLY relocation-candidate detector
+    (:func:`_relocation_candidates`). It makes NO ``epic.md`` write: ``epic.md`` is
+    hand-written narrative, so a retraction, a refutation, a do-not-re-derive
+    note, or an operator-confirmed running note survives a pass verbatim because
+    nothing here writes that file at all. The narrative-versus-settled RELOCATION
+    judgement is NOT here — it stays with the orchestrator; this stage VERIFIES
+    that whatever was relocated is reachable from its pointer and MEASURES what
+    was not relocated at all.
 
     No invariant guards the rendered table against a terminal row: the renderer
     excludes terminal rows by construction (:func:`_build_ordered_queue`), which a
@@ -8144,7 +8397,31 @@ def cmd_compact(args: argparse.Namespace) -> dict[str, Any]:
     The report names ``view_written`` (whether ``queue-view.md`` changed — a
     second run over an unchanged ledger reports ``false``), ``invariants[]`` (each
     with its verdict, evidence, and population), and ``abstained[]`` (every
-    ``##`` section of ``epic.md``, each preserved verbatim).
+    ``##`` section of ``epic.md``, each preserved verbatim). The measurement is
+    ``epic_md_bytes``, ``relocation_candidates[]`` (one row per entry that
+    QUALIFIED for relocation, with its disposition) and ``relocation_population[]``
+    (the entries examined per section, so a zero states which zero it is).
+
+    ``relocation_scan`` says whether the detector ran at all: ``examined`` on a
+    successful pass, and ``not_examined`` with the refusal code in
+    ``relocation_scan_reason`` on EVERY refusal path — a caller that reports the
+    stage's outcome must be able to tell a pass that found no candidate from one
+    that never looked, and an error envelope carrying no such field would read as
+    the former.
+    """
+    result = _compact_stage(args)
+    if result.get('status') != 'success':
+        result['relocation_scan'] = RELOCATION_SCAN_NOT_EXAMINED
+        result['relocation_scan_reason'] = str(result.get('error', 'unknown'))
+    return result
+
+
+def _compact_stage(args: argparse.Namespace) -> dict[str, Any]:
+    """The body behind :func:`cmd_compact`; the refusal paths return their envelope.
+
+    Split out so the scan state can be stamped on EVERY refusal at ONE seam:
+    a caller reading ``relocation_scan`` must never see a missing key on an error
+    path and take it for a pass that examined and found nothing.
     """
     invalid = _validate_slug(args.slug)
     if invalid:
@@ -8169,6 +8446,7 @@ def cmd_compact(args: argparse.Namespace) -> dict[str, Any]:
             phase=phase,
         )
     epic_text = epic_path.read_text(encoding='utf-8')
+    epic_md_bytes = epic_path.stat().st_size
     invariants = [
         _invariant_queue_spec(args.slug),
         _invariant_pointers_reachable(epic_text, root),
@@ -8176,6 +8454,8 @@ def cmd_compact(args: argparse.Namespace) -> dict[str, Any]:
     view = _write_queue_view(args.slug, root)
     if view.refusal is not None:
         return view.refusal
+    archived_rows = read_archived_rows(root)
+    candidates, population = _relocation_candidates(epic_text, root, _ordered_plans(ledger.document), archived_rows)
     abstained = _abstained_sections(epic_text)
     return {
         'status': 'success',
@@ -8189,6 +8469,13 @@ def cmd_compact(args: argparse.Namespace) -> dict[str, Any]:
         'invariants': invariants,
         'abstained_count': len(abstained),
         'abstained': abstained,
+        'epic_md_bytes': epic_md_bytes,
+        'relocation_scan': RELOCATION_SCAN_EXAMINED,
+        'relocation_scan_reason': '',
+        'relocation_archive_state': archived_rows.state,
+        'relocation_candidate_count': sum(1 for row in candidates if row['disposition'] == DISPOSITION_CANDIDATE),
+        'relocation_population': population,
+        'relocation_candidates': candidates,
     }
 
 
