@@ -178,7 +178,9 @@ whole-tree gate row among them (``build_verdict_no_whole_tree_gate_row``), no
 whole-tree gate row for this tree and none of this plan's own
 (``build_verdict_no_own_gate_row``), no whole-tree gate row for this tree (``build_verdict_other_head``), this plan's newest whole-tree gate row
 with no tree hash (``build_verdict_newest_row_unhashed``), a whole-tree gate row for
-this tree with no readable status (``build_verdict_unreadable``) and a non-success
+this tree with no readable status (``build_verdict_unreadable``), a row of this tree
+whose command arguments name no readable arm and no readable success (the same code),
+and a non-success
 status (``build_verdict_not_success``). ``--build-verdict-override REASON`` is the
 explicit operator override: it admits the write and is recorded on the step entry
 as the sibling key ``build_verdict_override`` (the refusal it waived, the tree it
@@ -594,6 +596,21 @@ def _build_row_readable_green(entry: dict[str, Any]) -> bool:
     return isinstance(status, str) and status == 'success'
 
 
+def _build_row_conceals_a_red(entry: dict[str, Any]) -> bool:
+    """Whether a row is an observation this reader cannot vouch for.
+
+    An unreadable ARM alone does not: the unknown arm may be the gate, a scoped gate or
+    a narrower arm, and a readable ``success`` says the build passed whichever it was.
+    Only an unreadable arm WITHOUT a readable success can hide a failed build, so only
+    that state refuses — a fully green tree is never refused for a row whose canonical
+    merely spells itself in a form the scope reader rejects.
+    """
+    if _build_row_arm(entry) is not None:
+        return False
+    status = entry.get('status')
+    return not (isinstance(status, str) and status == 'success')
+
+
 def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     """Judge the ledger's build verdict for the plan's current tree.
 
@@ -639,8 +656,10 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     * ``build_verdict_newest_row_unhashed`` — no row matches this tree AND this
       plan's newest whole-tree gate row carries no tree hash, so which tree it
       observed is unknown and an earlier green row may not stand in for it.
-    * ``build_verdict_unreadable`` — a whole-tree gate row for this tree carries no
-      readable ``status``.
+    * ``build_verdict_unreadable`` — a gate evidence row for this tree carries no
+      readable ``status``, or an observation of the tree records command arguments
+      whose arm cannot be read AND carries no readable ``success`` (the unreadable
+      arm may conceal a failed build; a readable success rules that out).
     * ``build_verdict_not_success`` — a whole-tree gate row for this tree carries a
       readable status that is not ``success`` (a red, timed-out, killed or
       undetermined build).
@@ -927,8 +946,9 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         newest_tree = tree_rows[-1]
         newest_tree_status = newest_tree.get('status')
         newest_tree_log = newest_tree.get('log_file')
-        # An observation of this tree whose ARM cannot be read is unknown, and an unknown
-        # refuses. WHICH rows are inspected differs by reader, because the two differ:
+        # An observation whose ARM cannot be read and whose status is not a readable
+        # success can hide a failed build, and that refuses. WHICH rows are inspected
+        # differs by reader, because the two differ:
         #
         #   * the ordinary reader follows the newest observation, so only a LATER
         #     unparseable build can hide behind it — an older one is history and must not
@@ -937,12 +957,14 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         #     perfectly readable ``verify`` row);
         #   * the honest-degradation reader picks scoped gate rows out of a ledger with no
         #     whole-tree gate row, so a rejected-arm row may BE the whole-tree run it went
-        #     looking for. There every observation of the tree must be readable, or a newer
-        #     scoped green would step over it.
+        #     looking for. There every observation of the tree must be vouched for, or a
+        #     newer scoped green would step over it.
+        # A rejected-arm row that carries ``success`` is vouched for by its own status —
+        # whichever arm it ran, the build passed — so it never refuses.
         unreadable_arm = (
-            next((row for row in tree_rows if _build_row_arm(row) is None), None)
+            next((row for row in tree_rows if _build_row_conceals_a_red(row)), None)
             if not whole_tree_gate_rows
-            else (newest_tree if _build_row_arm(newest_tree) is None else None)
+            else (newest_tree if _build_row_conceals_a_red(newest_tree) else None)
         )
         if unreadable_arm is not None:
             unreadable_status = unreadable_arm.get('status')
@@ -956,10 +978,10 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
                 'log_file': unreadable_log if isinstance(unreadable_log, str) else None,
                 'message': (
                     f'Step {step!r} is build-gated and a kind=build observation of the current tree '
-                    f'{current_sha!r} records command arguments whose arm cannot be read, so which '
-                    'arm it ran is unknown and no green row can stand in for it. Nothing was '
-                    'written. Re-record the build with a readable canonical, or pass '
-                    "--build-verdict-override with the operator's stated reason."
+                    f'{current_sha!r} records command arguments whose arm cannot be read and no '
+                    'readable success, so it may conceal a failed build and no green row can stand '
+                    'in for it. Nothing was written. Re-record the build with a readable canonical, '
+                    "or pass --build-verdict-override with the operator's stated reason."
                 ),
             }
         if not isinstance(newest_tree_status, str) or not newest_tree_status:

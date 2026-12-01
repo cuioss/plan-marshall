@@ -476,6 +476,43 @@ def test_a_store_refusal_answer_is_bound_to_its_tree(plan_context, monkeypatch):
     assert second['consumed_for'] == {'refused': 'build_verdict_absent', 'worktree_sha': CURRENT_TREE_SHA}
 
 
+def test_a_ledger_refusal_answer_is_bound_to_its_tree(plan_context, monkeypatch):
+    """A ledger that cannot be read still names its tree, so its answer is spent once."""
+    plan_id = 'mark-step-build-override-consumed-ledger'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [])
+
+    def _partial_read():
+        raise _mark_step.LedgerReadError('the ledger could not be read whole')
+
+    monkeypatch.setattr(_mark_step, 'read_entries_strict', _partial_read)
+    _record_override_answer(plan_id)
+
+    first = _mark(
+        plan_id,
+        build_verdict_override='the ledger is being repaired, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+    assert _persisted_step(plan_id)['build_verdict_override']['worktree_sha'] == CURRENT_TREE_SHA
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(monkeypatch, [], current_sha=moved_tree)
+    monkeypatch.setattr(_mark_step, 'read_entries_strict', _partial_read)
+    second = _mark(
+        plan_id,
+        display_detail='gate green at the committed head',
+        build_verdict_override='the ledger is being repaired, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert second['status'] == 'error', second
+    assert second['error'] == 'build_verdict_override_answer_consumed'
+    assert second['consumed_for'] == {'refused': 'build_ledger_unreadable', 'worktree_sha': CURRENT_TREE_SHA}
+
+
 def test_blank_override_is_refused(plan_context, monkeypatch):
     """An override with no stated reason records no decision and is refused."""
     _make_plan(_PLAN)
@@ -1167,6 +1204,28 @@ def test_an_older_unreadable_arm_row_does_not_block_a_later_green_gate_row(plan_
         [
             _build_row(plan_id, command_args='quality-gate -Ppre-commit', status='error'),
             _build_row(plan_id, command_args='verify', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_an_unreadable_arm_beside_a_green_status_admits(plan_context, monkeypatch):
+    """A rejected canonical beside ``success`` is vouched for by that status.
+
+    The unknown arm could be the gate, a scoped gate or a narrower arm; every one of
+    those is green at this tree, so refusing would refuse a tree nothing contradicts.
+    """
+    plan_id = 'mark-step-build-verdict-unreadable-arm-green'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='quality-gate --fix', status='success'),
         ],
     )
 
