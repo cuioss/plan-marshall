@@ -157,7 +157,8 @@ def _register_rows(text: str) -> list[str]:
 
 
 def _run() -> dict:
-    return cmd_compact(_COMPACT_ARGS)
+    result: dict = cmd_compact(_COMPACT_ARGS)
+    return result
 
 
 # =============================================================================

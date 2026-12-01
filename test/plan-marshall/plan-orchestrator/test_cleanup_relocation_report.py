@@ -132,7 +132,8 @@ def _live_epic(plan_context, *, rows: list[dict] | None = None, **epic_kwargs) -
 
 
 def _run() -> dict:
-    return cmd_compact(_COMPACT_ARGS)
+    result: dict = cmd_compact(_COMPACT_ARGS)
+    return result
 
 
 # =============================================================================

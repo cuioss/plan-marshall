@@ -112,7 +112,8 @@ def _live_epic(plan_context, *, phase: str = 'orchestrating', body: str = 'A fix
 
 
 def _run() -> dict:
-    return cmd_resume_summary(_RESUME_ARGS)
+    result: dict = cmd_resume_summary(_RESUME_ARGS)
+    return result
 
 
 # =============================================================================
