@@ -1192,9 +1192,9 @@ def test_no_document_states_the_superseded_scope_or_tree_rules():
         repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/pre-push-quality-gate.md',
     ]
     for doc in docs:
-        text = doc.read_text(encoding='utf-8')
+        text = doc.read_text(encoding='utf-8').lower()
         for claim in superseded:
-            assert claim not in text, f'{doc.name} still states the superseded rule: {claim!r}'
+            assert claim.lower() not in text, f'{doc.name} still states the superseded rule: {claim!r}'
 
     owner = docs[0].read_text(encoding='utf-8')
     assert 'newest row of EVERY distinct scope' in owner

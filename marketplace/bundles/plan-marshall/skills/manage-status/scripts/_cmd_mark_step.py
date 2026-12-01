@@ -1779,9 +1779,10 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # step's own auto-fixes, and no build ran against the commit it made, so no row
     # can exist for it. The exemption is admitted only when this plan's build history
     # was green at its newest point: its newest WHOLE-TREE GATE row is green and every
-    # later own observation NOT superseded by a later own row of the same arm and scope
-    # is green (the supersession rule the first-completion path applies). A red,
-    # status-less or hashless unsuperseded row refuses with its own code, because
+    # later own observation NOT superseded must be green — a readable one by a later own
+    # row of the same arm and scope, an arm-less one by any later own row (the
+    # supersession rule the first-completion path applies). A red, status-less or
+    # hashless unsuperseded row refuses with its own code, because
     # neither another plan's row nor "an older green row" is an observation of the tree
     # being staked, and a newer red narrower arm of this plan describes its build
     # history just as surely as a red gate row does. The exemption is therefore "no
