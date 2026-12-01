@@ -8272,10 +8272,13 @@ DISPOSITION_KEPT = 'kept'
 #: The under-delivery signal: the entry qualified for relocation and was neither
 #: relocated nor kept, so a pass that should have moved it did not.
 DISPOSITION_CANDIDATE = 'candidate'
-#: A keep marker the detector cannot read through. NEVER ``kept``: no disposition
-#: is inferred from silence, so a marker naming a reason outside the closed
-#: vocabulary — or one whose reason CONTRADICTS the entry's own qualification —
-#: resolves here rather than to a disposition nobody wrote.
+#: The row the detector could not grade. NEVER ``kept``: no disposition is
+#: inferred from silence. A keep marker it cannot read through, a readable marker
+#: that CONTRADICTS the entry's own qualification, and the entries it cannot place
+#: at all (an id with no row, a row at an unknown status, an id left unplaced by an
+#: unreadable archive, an ambiguous or unreadable carrier spec) all resolve here
+#: rather than to a disposition nobody wrote — and the row's ``unclassified_reason``
+#: says which.
 DISPOSITION_UNCLASSIFIED = 'unclassified'
 RELOCATION_DISPOSITIONS = (
     DISPOSITION_RELOCATED,
@@ -8380,12 +8383,12 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
 
     An entry starts at a column-0 list item — ``-``, ``*``, ``+`` or an ordered
     ``1.`` / ``1)`` marker — of a section named in :data:`RELOCATION_SECTIONS` and
-    runs through its continuation lines — nested bullets, blockquote pointer lines,
-    keep markers — until the next entry, a heading, or the end of the document. A
-    column-0 block quote ALWAYS opens an entry of its own: that is the shape a
-    relocated origin is left in when nothing but the pointer remains, and a pointer
-    line written directly under a bullet must not be absorbed into the bullet above
-    it.
+    runs through its continuation lines — nested bullets, indented keep markers —
+    until the next entry, a heading, or the end of the document. A column-0 block
+    quote ALWAYS opens an entry of its own: that is the shape a relocated origin is
+    left in when nothing but the pointer remains, a pointer line written directly
+    under a bullet must not be absorbed into the bullet above it, and a column-0
+    prose quote in an examined section is a new subject either way.
 
     A blank line is a POSSIBLE boundary, so the decision waits for the next line:
     an INDENTED line below it is still that entry's continuation, as is a keep
@@ -8676,10 +8679,10 @@ def _relocation_candidates(
     every row whose disposition is not ``unclassified``. Each population row
     carries ``section``, ``section_present``, ``entries_examined`` and
     ``candidates``, so a zero says which zero it is. ``candidates`` counts the
-    QUALIFYING entries — those whose plan ids can be placed, all four dispositions
-    included — while an entry the detector could not place appears in the array but
-    not in that population, and the report's ``relocation_candidate_count`` counts
-    the ``candidate`` disposition alone.
+    QUALIFYING entries — every plan id terminal, or carried by a live plan named —
+    while a row the detector could not place, and an entry whose live plan has not
+    absorbed it yet, appear in neither; the report's ``relocation_candidate_count``
+    counts the ``candidate`` disposition alone.
     """
     entries, present = _narrative_entries(epic_text)
     terminal_ids = {str(row.get('id', '')) for row in rows if str(row.get('status', '')) in TERMINAL_PLAN_STATUSES}
@@ -8770,8 +8773,9 @@ def cmd_compact(args: argparse.Namespace) -> dict[str, Any]:
     strictly (never the archived read-fallback), so an archived tree is never
     mutated at the active path. Refuses a monolithic-layout ledger with
     ``legacy_layout`` and an unreadable one — header, anchor, queue directory or
-    a single row file — writing nothing, and refuses an ``epic.md`` that cannot be
-    decoded as UTF-8 (``epic_unreadable``) rather than raising.
+    a single row file — writing nothing, and refuses an ``epic.md`` it cannot read
+    (``epic_unreadable``, the message naming the I/O class for an ``OSError`` and
+    the UTF-8 wording for a decode failure) rather than raising.
 
     The report names ``view_written`` (whether ``queue-view.md`` changed — a
     second run over an unchanged ledger reports ``false``), ``invariants[]`` (each

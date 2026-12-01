@@ -14,8 +14,12 @@ qualify for relocation, each with a disposition:
   from a closed vocabulary.
 - ``candidate`` — neither: the under-delivery signal, an entry that qualified and
   was not acted on.
-- ``unclassified`` — a keep marker the detector cannot read through. Never
-  ``kept``: no disposition is inferred from silence.
+- ``unclassified`` — a row the detector cannot grade: a keep marker it cannot
+  read through (or a readable one that contradicts the qualification), an id with
+  no row, a row at an unknown status, an id left unplaced by an unreadable
+  archive, or a carrier spec that is ambiguous or unreadable. Never
+  ``kept``: no disposition is inferred from silence, and the row's
+  ``unclassified_reason`` says which state stopped it.
 
 Everything runs against a SCAFFOLDED FIXTURE EPIC under ``PLAN_BASE_DIR``
 isolation — never a live epic tree.
@@ -364,6 +368,7 @@ class TestDispositions:
 
         rows = _candidates(result)
         assert [row['disposition'] for row in rows] == ['unclassified']
+        assert rows[0]['unclassified_reason'] == 'keep_marker_unreadable'
         assert rows[0]['keep_reason'] == ''
 
     def test_a_pointer_wins_over_a_marker(self, plan_context):
@@ -509,6 +514,10 @@ class TestQualification:
 
         assert _candidates(result) == []
         assert _population(result, 'Open Defects')['entries_examined'] == 1
+        # Placeable is not qualified: the live plan names the entry nowhere, so the
+        # entry is in neither the array nor the population — the two are not the
+        # same set, and this pins the difference the report documents.
+        assert _population(result, 'Open Defects')['candidates'] == 0
 
     def test_a_longer_plan_id_in_the_carrier_spec_is_not_the_entrys_id(self, plan_context):
         # `PLAN-02` must not be "carried" by a spec that only mentions `PLAN-021`:
@@ -614,6 +623,26 @@ class TestUnclassifiableEntries:
         assert [row['disposition'] for row in rows] == ['unclassified']
         assert rows[0]['unclassified_reason'] == 'archive_unlisted'
         assert result['relocation_archive_state'] == 'unlistable'
+
+    def test_an_unreadable_archived_row_also_leaves_an_id_unplaced(self, plan_context, monkeypatch):
+        # A PRESENT archive carrying a row that could not be read is the other half
+        # of `archive_complete`: the id may be in the row nobody decoded, so it is
+        # `archive_unlisted`, never the affirmative `no_row`.
+        entry = '- **PLAN-09 settled somewhere else** — an id this run cannot rule out'
+        _live_epic(plan_context, rows=[_row('PLAN-01')], open_defects=(entry,))
+        monkeypatch.setattr(
+            _orch,
+            'read_archived_rows',
+            lambda root: _orch.QueueRead(
+                state='present', unreadable_rows=({'file': 'PLAN-09.json', 'reason': 'unreadable'},)
+            ),
+        )
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['unclassified_reason'] for row in rows] == ['archive_unlisted']
+        assert result['relocation_archive_unreadable_count'] == 1
 
     def test_an_ambiguous_carrier_spec_is_unclassified(self, plan_context):
         entry = '- **PLAN-02 residue** — it also names PLAN-03'
@@ -804,7 +833,7 @@ class TestPopulation:
             _orch,
             'read_archived_rows',
             lambda root: _orch.QueueRead(
-                state='present', unreadable_rows=({'row': 'PLAN-09.json', 'error': 'unreadable'},)
+                state='present', unreadable_rows=({'file': 'PLAN-09.json', 'reason': 'unreadable'},)
             ),
         )
 
