@@ -276,18 +276,28 @@ class TestScanState:
         assert result['relocation_scan'] == 'not_examined'
         assert result['relocation_scan_reason'] == 'epic_unreadable'
 
-    def test_an_oserror_reading_epic_md_names_its_class_and_not_utf8(self, plan_context):
+    def test_an_oserror_reading_epic_md_names_its_class_and_not_utf8(self, plan_context, monkeypatch):
         # An I/O failure is a different cause from a decode failure: naming it as a
         # UTF-8 problem hides a permission or filesystem fault behind the wrong fix.
+        # The failure is injected at the read seam so the case is the same whoever the
+        # test runs as — a chmod-000 file reads fine for root.
         _write_ledger(plan_context, [_row('PLAN-01')])
         _write_spec(plan_context, 'PLAN-01')
-        (_epic_dir(plan_context) / 'epic.md').mkdir()
+        _write_epic(plan_context)
+        real_read_text = Path.read_text
+
+        def _denied(self, *args, **kwargs):
+            if self.name == 'epic.md':
+                raise PermissionError(13, 'Permission denied', str(self))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'read_text', _denied)
 
         result = _run()
 
         assert result['status'] == 'error'
         assert result['error'] == 'epic_unreadable'
-        assert 'IsADirectoryError' in result['message']
+        assert 'PermissionError' in result['message']
         assert 'UTF-8' not in result['message']
         assert result['relocation_scan'] == 'not_examined'
 
