@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _ledger_fixtures import write_ledger
+from _ledger_fixtures import write_ledger, write_legacy_status
 
 from conftest import get_script_path, load_script_module, parse_ns, run_script
 
@@ -229,6 +229,29 @@ class TestScanState:
         assert result['error'] == 'invalid_slug'
         assert result['relocation_scan'] == 'not_examined'
         assert result['relocation_scan_reason'] == 'invalid_slug'
+
+    def test_a_legacy_layout_ledger_reports_not_examined(self, plan_context):
+        write_legacy_status(
+            _epic_dir(plan_context),
+            {
+                'kind': 'orchestrator',
+                'title': 'Fixture Relocation Epic',
+                'phase': 'orchestrating',
+                'workstreams': ['WS-01'],
+                'plans': [],
+                'resume_anchor': 'await nothing',
+                'metadata': {},
+                'created': FIXED_TIMESTAMP,
+                'updated': FIXED_TIMESTAMP,
+            },
+        )
+        _write_epic(plan_context, open_defects=(SETTLED_ENTRY,))
+
+        result = _run()
+
+        assert result['error'] == 'legacy_layout'
+        assert result['relocation_scan'] == 'not_examined'
+        assert result['relocation_scan_reason'] == 'legacy_layout'
 
     def test_epic_md_bytes_is_the_file_length(self, plan_context):
         epic_path = _live_epic(plan_context, open_defects=(SETTLED_ENTRY,))

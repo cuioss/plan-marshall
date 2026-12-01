@@ -298,12 +298,11 @@ DEFAULT_PROJECT = {
 #
 # `epic_md_warn_bytes` (int >= 1, default `80000`) is the size of an epic's
 # `epic.md` above which the orchestrator's read verbs raise an ADVISORY
-# compaction flag naming `cleanup` as the remedy. The figure is bounded by the
-# sizes a real compaction measured: an uncompacted 108,721-byte `epic.md` trips
-# it, and the 69,499 bytes that same epic held after one `cleanup` pass does not.
-# It is set low enough to trip a live epic that has GROWN past a compaction and
-# left the next pass deferred — this repository's `live-blockers` measures 87,390
-# bytes with its own resume anchor recording that deferral — because that is the
+# compaction flag naming `cleanup` as the remedy. The figure sits in the LOWER
+# HALF of the band two measured sizes bound: an uncompacted 108,721-byte
+# `epic.md` trips it, and the 69,499 bytes that same epic held after one `cleanup`
+# pass does not. Sitting low is deliberate — an epic that has GROWN past a
+# compaction and left the next pass deferred must trip it too, which is the
 # under-delivery the flag exists to surface. It is advisory only: it never blocks
 # a verb, so a project with unusually large epics raises it rather than living
 # with a flag it has decided to ignore.
@@ -1633,8 +1632,10 @@ def get_default_config() -> dict:
         },
         # Top-level `orchestrator` block — a sibling of `plan`. Seeds every knob
         # the block supports with its effective default (`auto_emit` False,
-        # `effort` empty `{}`, `parallelization_scope` 1, `use_worktree` False;
-        # see DEFAULT_ORCHESTRATOR),
+        # `effort` empty `{}`, `parallelization_scope` 1, `use_worktree` False,
+        # `decision_confidence_threshold` at its standing figure and
+        # `epic_md_warn_bytes` at its advisory byte count; see
+        # DEFAULT_ORCHESTRATOR),
         # so each is discoverable in marshal.json while resolving exactly as an
         # unset key did. Its canonical placement immediately after `plan` is
         # handled by _config_core.CANONICAL_TOP_LEVEL_KEY_ORDER at save time.

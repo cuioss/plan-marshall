@@ -13,10 +13,10 @@ pointer stays at the origin.
 
 The split is the ORCHESTRATOR's inline prose act — no code performs it — so the
 fixture below performs the rule and these tests pin the two properties that make
-it trustworthy: the text is PARTITIONED (every fragment lands in exactly one
-destination, nothing is lost, nothing is duplicated, the origin keeps only the
-pointer) and the detector reads the resulting shape as ``relocated`` with
-``compact`` staying green.
+it trustworthy: the entry's text is PARTITIONED across the two destinations with
+nothing lost and nothing duplicated (the fixture's two fragments are the whole
+entry body, so there is no third fragment to hide in), and the detector reads the
+resulting shape as ``relocated`` with ``compact`` staying green.
 """
 
 from pathlib import Path
@@ -36,17 +36,22 @@ cmd_compact = _orch.cmd_compact
 SLUG = 'fixture-mixed-entry-epic'
 FIXED_TIMESTAMP = '2020-01-01T00:00:00Z'
 
-#: The settled half of the mixed entry: the landing's own narrative, which relocates
-#: VERBATIM. It names the merge commit so a reader can follow it back.
-SETTLED_NARRATIVE = 'The landing merged at be59e6a75, the row was stamped and the pair was archived.'
+#: The settled half of the mixed entry, WITH its bold lead: the landing's own
+#: narrative, which relocates VERBATIM. It names the merge commit so a reader can
+#: follow it back.
+SETTLED_FRAGMENT = (
+    '**PLAN-01 landed and shipped** — the landing merged at be59e6a75, the row was stamped and the pair was archived.'
+)
 
-#: The owed half: a fact that appears nowhere else and is still owed outside the
-#: ledger. Moving it into the verbatim history would bury it.
-OWED_FACT = 'the base-evidence worktree lb-179-review-quota-wait-budget-base is still on disk'
+#: The owed half, with its own connective prose: a fact that appears nowhere else
+#: and is still owed outside the ledger. Moving it into the verbatim history would
+#: bury it.
+OWED_FRAGMENT = 'Owes: the base-evidence worktree lb-179-review-quota-wait-budget-base is still on disk'
 
-#: The mixed entry as ``epic.md`` carried it BEFORE the split. Both halves live in
-#: this ONE string, so a split that loses or duplicates either half fails below.
-ORIGINAL_ENTRY = f'- **PLAN-01 landed and shipped** — {SETTLED_NARRATIVE} Still owed: {OWED_FACT}.'
+#: The mixed entry as ``epic.md`` carried it BEFORE the split. Its body is exactly
+#: the two fragments and the single space between them, so a split that loses or
+#: duplicates any part of the entry fails below — there is no third fragment.
+ORIGINAL_ENTRY = f'- {SETTLED_FRAGMENT} {OWED_FRAGMENT}'
 
 #: The destination heading the settled half relocates under. It carries the plan id,
 #: which keeps the origin inside the detector's population.
@@ -147,7 +152,7 @@ def _split_entry(plan_context) -> None:
     """
     history = _epic_dir(plan_context) / 'history.md'
     existing = history.read_text(encoding='utf-8') if history.is_file() else '# History\n\n## Preamble\n'
-    history.write_text(f'{existing}\n## {HISTORY_HEADING}\n\n{SETTLED_NARRATIVE}\n', encoding='utf-8')
+    history.write_text(f'{existing}\n## {HISTORY_HEADING}\n\n{SETTLED_FRAGMENT}\n', encoding='utf-8')
 
     register = _epic_dir(plan_context) / 'owner-register.md'
     register.write_text(
@@ -155,7 +160,7 @@ def _split_entry(plan_context) -> None:
         'One row per fact still owed outside this epic ledger.\n\n'
         '| Fact | Owner | Source |\n'
         '|------|-------|--------|\n'
-        f'| {OWED_FACT} | the operator | `epic.md` § Open Defects, relocated to '
+        f'| {OWED_FRAGMENT} | the operator | `epic.md` § Open Defects, relocated to '
         f'`history.md` § {HISTORY_HEADING} |\n',
         encoding='utf-8',
     )
@@ -189,6 +194,11 @@ def _run() -> dict:
 
 
 class TestMixedEntrySplit:
+    def test_the_two_fragments_are_the_whole_entry_body(self):
+        # Non-vacuity guard for every assertion below: if the entry carried a third
+        # fragment, a split could drop it and these tests would still pass.
+        assert ORIGINAL_ENTRY[2:] == f'{SETTLED_FRAGMENT} {OWED_FRAGMENT}'
+
     def test_each_half_lands_in_exactly_one_destination(self, plan_context):
         _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
         _write_epic(plan_context, (ORIGINAL_ENTRY,))
@@ -196,12 +206,12 @@ class TestMixedEntrySplit:
 
         texts = _texts(plan_context)
 
-        assert SETTLED_NARRATIVE in texts['history']
-        assert SETTLED_NARRATIVE not in texts['epic'], 'the settled half was COPIED, not moved'
-        assert SETTLED_NARRATIVE not in texts['register']
-        assert OWED_FACT in texts['register']
-        assert OWED_FACT not in texts['epic'], 'the owed half was COPIED, not moved'
-        assert OWED_FACT not in texts['history'], 'the owed fact was buried in the verbatim history'
+        assert SETTLED_FRAGMENT in texts['history']
+        assert SETTLED_FRAGMENT not in texts['epic'], 'the settled half was COPIED, not moved'
+        assert SETTLED_FRAGMENT not in texts['register']
+        assert OWED_FRAGMENT in texts['register']
+        assert OWED_FRAGMENT not in texts['epic'], 'the owed half was COPIED, not moved'
+        assert OWED_FRAGMENT not in texts['history'], 'the owed fact was buried in the verbatim history'
 
     def test_the_owed_fact_is_exactly_one_register_row(self, plan_context):
         _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
@@ -211,7 +221,7 @@ class TestMixedEntrySplit:
         rows = _register_rows(_texts(plan_context)['register'])
 
         assert len(rows) == 1
-        assert OWED_FACT in rows[0]
+        assert OWED_FRAGMENT in rows[0]
 
     def test_the_origin_keeps_a_pointer_and_none_of_the_original_text(self, plan_context):
         _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])

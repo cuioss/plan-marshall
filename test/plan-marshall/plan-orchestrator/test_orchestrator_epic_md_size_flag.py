@@ -30,13 +30,12 @@ SLUG = 'fixture-size-flag-epic'
 FIXED_TIMESTAMP = '2020-01-01T00:00:00Z'
 
 #: The knob's seeded default, asserted below against the figures that bound it: an
-#: uncompacted 108,721-byte ``epic.md`` has to trip it, a freshly compacted
-#: 69,499-byte one must not, and a live epic that has GROWN past a compaction with
-#: the next pass deferred (this repository's ``live-blockers``) must trip it too —
-#: that last one is the under-delivery the flag exists to surface.
+#: uncompacted 108,721-byte ``epic.md`` has to trip it and a freshly compacted
+#: 69,499-byte one must not. The default sits in the LOWER HALF of that band, so an
+#: epic that has grown past a compaction and deferred the next pass trips it too —
+#: the under-delivery the flag exists to surface.
 UNCOMPACTED_REPORT_BYTES = 108_721
 COMPACTED_REPORT_BYTES = 69_499
-DEFERRED_LIVE_EPIC_BYTES = 87_390
 
 _RESUME_ARGS = parse_ns(
     _ORCH_BUNDLE,
@@ -206,13 +205,16 @@ class TestKnob:
         assert value >= 1
 
     def test_the_seeded_default_bounds_the_figures_it_was_chosen_from(self):
-        # An uncompacted epic trips it, a freshly compacted one does not, and a live
-        # epic that has grown past a compaction with the next pass deferred trips it
-        # too — the last is the under-delivery the flag exists to surface.
+        # An uncompacted epic trips it, a freshly compacted one does not, and the
+        # default sits in the LOWER HALF of that band — so an epic that has grown
+        # past a compaction with the next pass deferred trips it too. The lower-half
+        # property is what a later edit that merely "rounds up" the figure would
+        # break, and it is stated over the two published measurements rather than
+        # over a live epic's current size, which changes on every landing.
         seeded = _config_defaults.DEFAULT_ORCHESTRATOR['epic_md_warn_bytes']
 
         assert COMPACTED_REPORT_BYTES < seeded < UNCOMPACTED_REPORT_BYTES
-        assert seeded < DEFERRED_LIVE_EPIC_BYTES
+        assert seeded < (COMPACTED_REPORT_BYTES + UNCOMPACTED_REPORT_BYTES) // 2
         assert 'epic_md_warn_bytes' in _config_defaults.ORCHESTRATOR_KNOWN_KEYS
 
     def test_the_block_validator_accepts_a_byte_count_and_refuses_the_rest(self):
@@ -231,12 +233,24 @@ class TestKnob:
 
 
 class TestDocuments:
-    def test_orchestrate_documents_the_flag_for_both_verbs(self):
+    def test_orchestrate_documents_the_flag_in_both_verbs_output_blocks(self):
+        # The two fences are sliced separately, so a field dropped from ONE verb's
+        # block fails here — the shared-verb doc is the only place the two blocks
+        # live, and a doc test can pin structure but not a composed report.
         text = _ORCHESTRATE_DOC.read_text(encoding='utf-8')
+        status_block = text[text.index('`status` verb:') : text.index('`next` verb:')]
+        next_block = text[text.index('`next` verb:') :]
 
-        assert 'epic_md_compaction_flag' in text
-        assert 'cleanup' in text
-        assert '`status`' in text and '`next`' in text
+        for label, block in (('status', status_block), ('next', next_block)):
+            assert 'epic_md_compaction_flag' in block, f'the {label} output block never names the flag'
+            assert 'cleanup' in block, f'the {label} output block never names cleanup as the remedy'
+
+    def test_orchestrate_instructs_both_verbs_to_carry_the_flag(self):
+        text = _ORCHESTRATE_DOC.read_text(encoding='utf-8')
+        step_two = text[text.index('### Step 2') : text.index('### Step 3')]
+
+        assert '`status`' in step_two and '`next`' in step_two
+        assert 'epic_md_compaction_flag' in step_two
 
     def test_analyze_step_4_names_the_relocation_read(self):
         text = _ANALYZE_DOC.read_text(encoding='utf-8')
