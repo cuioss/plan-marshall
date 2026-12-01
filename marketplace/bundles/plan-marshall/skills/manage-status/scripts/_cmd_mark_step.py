@@ -92,9 +92,9 @@ list are recorded without a membership check, stated rather than hidden.
 
 A completion claim — ``done`` or ``skipped`` — on a phase-6 step in the
 build-evidence set is REFUSED unless the change-ledger's last ``kind=build`` row
-for the current tree AND the gate arm carries ``status: success`` (see
-:func:`_build_verdict_at_head`); an underivable build-evidence set refuses the
-same way, so no path records a completion nobody could check.
+for the current tree, the gate arm AND whole-tree scope carries ``status:
+success`` (see :func:`_build_verdict_at_head`); an underivable build-evidence set
+refuses the same way, so no path records a completion nobody could check.
 ``--build-verdict-override`` is the operator's recorded way past that refusal, and
 it is admitted only beside a RECORDED operator answer — the option ``halt answer``
 stored on this step's answered escalation — never a pair of command-line strings.
@@ -157,12 +157,14 @@ the phase-6 build-evidence set (the set :mod:`_manifest_validation` already
 declares, never a second copy here) and the outcome is in ``done``/``skipped``,
 the handler reads the ledger's ``kind=build`` rows through the STRICT reader
 :func:`_ledger_core.read_entries_strict` — not the tolerant one, whose prefix
-would retire a later red row — and requires the LAST GATE-ARM row stamped against
-the plan worktree's current currency hash (``worktree_sha.compute_worktree_sha``)
-to carry ``status: success``. The row is selected by the tree it observed and the
-arm it ran, never by the plan that ran the build — one shared ledger, and a build
-row is evidence about a tree; a green narrower arm (``module-tests``) at the same
-tree is not a green gate. Every unknown is refused fail-closed with its own error
+would retire a later red row — and requires the LAST GATE-ARM WHOLE-TREE row
+stamped against the plan worktree's current currency hash
+(``worktree_sha.compute_worktree_sha``) to carry ``status: success``. The row is
+selected by the tree it observed, the arm it ran and the scope it claimed, never
+by the plan that ran the build — one shared ledger, and a build row is evidence
+about a tree; a green narrower arm (``module-tests``) at the same tree is not a
+green gate, and a gate scoped to one module is not a green whole tree. Every
+unknown is refused fail-closed with its own error
 code, so an unknown verdict is never read as a pass: an unreadable ledger
 (``build_ledger_unreadable``), no row at all (``build_verdict_absent``), no gate
 arm among the rows (``build_verdict_no_gate_arm``), an unresolvable current tree
@@ -298,6 +300,11 @@ BUILD_VERDICT_OVERRIDE_KEY = 'build_verdict_override'
 #: ``module-tests``, ``coverage``, ``test-compile`` — is deliberately absent: a
 #: green narrower run cannot stand in for a red gate, which is the false green a
 #: tree-hash-only match admitted.
+#:
+#: The ARM is only half of a row's identity. The SCOPE is the other half: a gate
+#: row carries the module tokens its invocation named, and the same arm run over
+#: one bundle proves nothing about a red whole-tree run at the same tree
+#: (:func:`_build_row_covers_whole_tree`).
 BUILD_GATE_ARMS: frozenset[str] = frozenset({'quality-gate', 'verify'})
 
 #: The ONLY option labels a ``--build-verdict-override`` may be admitted from. The
@@ -537,6 +544,25 @@ def _build_row_arm(entry: dict[str, Any]) -> str | None:
     return None if scope is None else scope.canonical
 
 
+def _build_row_covers_whole_tree(entry: dict[str, Any]) -> bool:
+    """Whether a ``kind=build`` row's recorded scope is the WHOLE tree.
+
+    The scope is the same reader's second field: :attr:`RowScope.scope_tokens`
+    holds the module tokens the invocation named, and an empty tuple is the
+    whole-tree claim. This is what keeps a scoped green from speaking for an
+    unscoped red — ``pre-push-quality-gate`` runs ``quality-gate`` once per
+    affected bundle before its whole-tree arm, so a green ``quality-gate
+    {bundle}`` row and a red whole-tree ``quality-gate`` row can sit at the same
+    tree, and only the second is the gate's verdict for a completion claim.
+
+    ``False`` for a row nobody can read: an unreadable row asserts no blast
+    radius at all, and reading it as the widest possible one is exactly the
+    false green this check exists to remove.
+    """
+    scope = parse_row_scope(entry)
+    return scope is not None and not scope.scope_tokens
+
+
 def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     """Judge the ledger's build verdict for the plan's current tree.
 
@@ -546,13 +572,15 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     retire a later red one, and a prefix would be read as complete. An absent
     ledger is still an answer (no rows); an unreadable one is its own refusal.
 
-    The row is selected by the TREE it observed AND the ARM it ran, never by the
-    plan that ran the build: the ledger is one shared file per repository and a
-    build row is evidence about a tree, which is why the freshness gate's own
-    predicate is tree-scoped too. ``plan_id`` names the plan only to resolve the
-    worktree that is hashed; a row written under another plan for this same tree is
-    still an observation of this tree. The arm is part of the identity because a
-    green narrower arm (``module-tests``) at the same tree is not a green gate.
+    The row is selected by the TREE it observed, the ARM it ran AND the SCOPE it
+    claimed, never by the plan that ran the build: the ledger is one shared file
+    per repository and a build row is evidence about a tree, which is why the
+    freshness gate's own predicate is tree-scoped too. ``plan_id`` names the plan
+    only to resolve the worktree that is hashed; a row written under another plan
+    for this same tree is still an observation of this tree. The arm is part of the
+    identity because a green narrower arm (``module-tests``) at the same tree is not
+    a green gate, and the scope is part of it because the same arm run over one
+    module is not a green whole tree.
 
     Every outcome that is not an observed ``success`` for this tree is a
     refusal, each with its own code and an actionable message:
@@ -630,10 +658,12 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             ),
         }
 
-    # The verdict is the GATE arm's verdict. A tree-hash-only match admitted a green
-    # narrower arm (``module-tests``) over a red gate row at the same tree, so the
-    # arm is part of the row's identity: a green row that is not the gate cannot
-    # speak for the gate.
+    # The verdict is the GATE arm's verdict AT WHOLE-TREE SCOPE. A tree-hash-only
+    # match admitted a green narrower arm (``module-tests``) over a red gate row at
+    # the same tree, so the arm is part of the row's identity. The scope is the other
+    # half of it: ``quality-gate {bundle}`` and ``quality-gate`` are the same arm at
+    # different blast radii, so a scoped green row cannot speak for an unscoped red
+    # one at the same tree.
     gate_rows = [row for row in rows if _build_row_arm(row) in BUILD_GATE_ARMS]
     if not gate_rows:
         return {
@@ -661,13 +691,19 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             ),
         }
 
-    matching = [row for row in gate_rows if row.get('worktree_sha') == current_sha]
+    matching = [
+        row for row in gate_rows if row.get('worktree_sha') == current_sha and _build_row_covers_whole_tree(row)
+    ]
     if not matching:
         # The re-anchor consults THIS plan's own gate rows only. The ledger is one
         # shared file per repository, so another plan's newest gate row says nothing
         # about whether THIS plan's gate last ran green — and a routing-seam aux row
-        # (hashless, plan-less) is not an observation of any plan's gate at all.
-        own_gate_rows = [row for row in gate_rows if row.get('plan_id') == plan_id]
+        # (hashless, plan-less) is not an observation of any plan's gate at all. The
+        # rows are whole-tree ones: a module-scoped gate row is a scoped green, and a
+        # scoped green is not the gate's verdict for a whole-tree completion claim.
+        own_gate_rows = [
+            row for row in gate_rows if row.get('plan_id') == plan_id and _build_row_covers_whole_tree(row)
+        ]
         if not own_gate_rows:
             return {
                 **default,

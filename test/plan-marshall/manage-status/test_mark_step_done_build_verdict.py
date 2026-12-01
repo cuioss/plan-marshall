@@ -819,6 +819,66 @@ def test_a_newer_row_with_an_unreadable_arm_refuses(plan_context, monkeypatch):
     assert _persisted_step() is None
 
 
+def test_a_module_scoped_green_gate_does_not_override_a_red_whole_tree_gate(plan_context, monkeypatch):
+    """A green ``quality-gate {module}`` row is a scoped green, not the whole-tree gate."""
+    plan_id = 'mark-step-build-verdict-scoped-gate'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='error'),
+            _build_row(plan_id, command_args='quality-gate plan-marshall', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_not_success'
+    assert result['build_status'] == 'error'
+    assert _persisted_step(plan_id) is None
+
+
+def test_a_module_scoped_green_gate_does_not_admit_a_skipped(plan_context, monkeypatch):
+    """``skipped`` is a completion claim, so the scoped green is judged the same way."""
+    plan_id = 'mark-step-build-verdict-scoped-gate-skip'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='error'),
+            _build_row(plan_id, command_args='quality-gate plan-marshall', status='success'),
+        ],
+    )
+
+    result = cmd_mark_step_done(
+        _args(plan_id, '6-finalize', _GATED_STEP, 'skipped', display_detail='gate arms did not run')
+    )
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_not_success'
+    assert result['requested_outcome'] == 'skipped'
+    assert _persisted_step(plan_id) is None
+
+
+def test_a_green_whole_tree_gate_admits_beside_a_scoped_row(plan_context, monkeypatch):
+    """The scoped row narrows nothing: the whole-tree gate row is the verdict."""
+    plan_id = 'mark-step-build-verdict-scoped-then-whole'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate plan-marshall', status='success'),
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
 def test_a_green_verify_row_admits_the_gate(plan_context, monkeypatch):
     """``verify`` chains the quality gate, so a green whole-tree run is the gate."""
     _make_plan(_PLAN)
