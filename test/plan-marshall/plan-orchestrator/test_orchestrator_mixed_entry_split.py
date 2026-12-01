@@ -12,11 +12,13 @@ therefore to SPLIT it: the settled narrative relocates verbatim to the end of
 pointer stays at the origin.
 
 The split is the ORCHESTRATOR's inline prose act — no code performs it — so the
-fixture below performs the rule and these tests pin the two properties that make
-it trustworthy: the entry's text is PARTITIONED across the two destinations with
-nothing lost and nothing duplicated (the fixture's two fragments are the whole
-entry body, so there is no third fragment to hide in), and the detector reads the
-resulting shape as ``relocated`` with ``compact`` staying green.
+fixture below performs the rule and these tests read the resulting shape through
+``compact``, the one production reader of the origin. Each case is paired with the
+unsplit control, so a detector that stopped reading the act — for example one that
+graded every entry ``relocated`` — fails here instead of passing on a shape the
+fixture wrote. The rule's DOCUMENTATION is pinned beside the other report-document
+cases in ``test_cleanup_relocation_report.py``: those read documents and cannot be
+red against a code change, so they do not belong in this module.
 """
 
 from pathlib import Path
@@ -66,10 +68,6 @@ POINTER = (
 )
 
 _COMPACT_ARGS = parse_ns(_ORCH_BUNDLE, _ORCH_SKILL, _ORCH_SCRIPT, 'compact', '--slug', SLUG, register=False)
-
-_SKILL_DIR = Path(_orch.__file__).resolve().parent.parent
-_CLEANUP_DOC = _SKILL_DIR / 'workflow' / 'cleanup.md'
-_MODEL_DOC = _SKILL_DIR.parent / 'persona-plan-orchestrator' / 'standards' / 'orchestration-model.md'
 
 
 # =============================================================================
@@ -168,12 +166,6 @@ def _split_entry(plan_context) -> None:
     _write_epic(plan_context, (POINTER,))
 
 
-def _register_rows(text: str) -> list[str]:
-    """The table's BODY rows — the header and its separator are not rows."""
-    rows = [line for line in text.split('\n') if line.strip().startswith('|')]
-    return rows[2:]
-
-
 def _texts(plan_context) -> dict[str, str]:
     root = _epic_dir(plan_context)
     return {
@@ -194,58 +186,28 @@ def _run() -> dict:
 
 
 class TestMixedEntrySplit:
-    def test_the_two_fragments_are_the_whole_entry_body(self):
-        # Non-vacuity guard for every assertion below: if the entry carried a third
-        # fragment, a split could drop it and these tests would still pass.
-        assert ORIGINAL_ENTRY[2:] == f'{SETTLED_FRAGMENT} {OWED_FRAGMENT}'
+    """Every case reads the origin through ``compact`` and pairs it with a control.
 
-    def test_each_half_lands_in_exactly_one_destination(self, plan_context):
-        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
-        _write_epic(plan_context, (ORIGINAL_ENTRY,))
-        _split_entry(plan_context)
+    The control is the same text with the split NOT performed: the two readings
+    must differ, or the detector is not reading the act at all.
+    """
 
-        texts = _texts(plan_context)
-
-        assert SETTLED_FRAGMENT in texts['history']
-        assert SETTLED_FRAGMENT not in texts['epic'], 'the settled half was COPIED, not moved'
-        assert SETTLED_FRAGMENT not in texts['register']
-        assert OWED_FRAGMENT in texts['register']
-        assert OWED_FRAGMENT not in texts['epic'], 'the owed half was COPIED, not moved'
-        assert OWED_FRAGMENT not in texts['history'], 'the owed fact was buried in the verbatim history'
-
-    def test_the_owed_fact_is_exactly_one_register_row(self, plan_context):
-        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
-        _write_epic(plan_context, (ORIGINAL_ENTRY,))
-        _split_entry(plan_context)
-
-        rows = _register_rows(_texts(plan_context)['register'])
-
-        assert len(rows) == 1
-        assert OWED_FRAGMENT in rows[0]
-
-    def test_the_origin_keeps_a_pointer_and_none_of_the_original_text(self, plan_context):
-        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
-        _write_epic(plan_context, (ORIGINAL_ENTRY,))
-        _split_entry(plan_context)
-
-        epic = _texts(plan_context)['epic']
-
-        assert POINTER in epic
-        assert ORIGINAL_ENTRY not in epic, 'the pre-split entry is still at the origin'
-
-    def test_the_split_entry_reads_relocated_and_compact_stays_green(self, plan_context):
-        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
-        _write_epic(plan_context, (ORIGINAL_ENTRY,))
-        _split_entry(plan_context)
-
+    def _dispositions(self) -> list[str]:
         result = _run()
-
         assert result['status'] == 'success'
-        assert [row['disposition'] for row in result['relocation_candidates']] == ['relocated']
-        assert {row['invariant']: row['verdict'] for row in result['invariants']} == {
-            'queue_spec_bidirectional': 'ok',
-            'relocated_pointer_reachable': 'ok',
-        }
+        return [row['disposition'] for row in result['relocation_candidates']]
+
+    def test_the_whole_entry_body_is_the_two_fragments_and_reads_candidate(self, plan_context):
+        # Non-vacuity guard for the partition claim rolled into the detector read:
+        # if the entry carried a third fragment, a split could drop it and the
+        # shape assertions below would still pass.
+        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
+
+        dispositions = self._dispositions()
+
+        assert ORIGINAL_ENTRY[2:] == f'{SETTLED_FRAGMENT} {OWED_FRAGMENT}'
+        assert dispositions == ['candidate']
 
     def test_the_unsplit_entry_is_the_under_delivery_signal(self, plan_context):
         # The matched negative control: the same entry with the split NOT performed
@@ -254,45 +216,39 @@ class TestMixedEntrySplit:
         _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
         _write_epic(plan_context, (ORIGINAL_ENTRY,))
 
+        assert self._dispositions() == ['candidate']
+
+    def test_the_split_entry_reads_relocated_and_the_unsplit_one_reads_candidate(self, plan_context):
+        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
+        _split_entry(plan_context)
+
+        assert self._dispositions() == ['relocated']
+
+        assert ORIGINAL_ENTRY not in _texts(plan_context)['epic'], 'the pre-split entry is still at the origin'
+
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
+
+        assert self._dispositions() == ['candidate']
+
+    def test_the_owed_fact_leaves_the_origin_the_split_created(self, plan_context):
+        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
+        _split_entry(plan_context)
+
         result = _run()
+        rows = result['relocation_candidates']
 
-        assert [row['disposition'] for row in result['relocation_candidates']] == ['candidate']
+        assert [row['disposition'] for row in rows] == ['relocated']
+        assert rows[0]['plan_ids'] == 'PLAN-01'
+        assert OWED_FRAGMENT not in rows[0]['entry'], 'the owed half is still inside the origin label'
+        assert result['relocation_candidate_count'] == 0
 
+        # The control still carries the entry BODY at the origin, and it reads as a
+        # candidate — so the pointer-only origin above is the split's effect.
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
 
-# =============================================================================
-# The rule is stated where the orchestrator performs it
-# =============================================================================
+        unsplit = _run()['relocation_candidates']
 
-
-class TestSplitRuleDocumented:
-    def _cleanup_step_8(self) -> str:
-        text = _CLEANUP_DOC.read_text(encoding='utf-8')
-        start = text.index('### Step 8')
-        return text[start : text.index('### Step 9', start)]
-
-    def _layout_section(self) -> str:
-        text = _MODEL_DOC.read_text(encoding='utf-8')
-        start = text.index('## Directory Layout')
-        return text[start : text.index('### Shared ledger worktree', start)]
-
-    def _compaction_section(self) -> str:
-        text = _MODEL_DOC.read_text(encoding='utf-8')
-        start = text.index('### Ledger-Compaction Stage')
-        return text[start : text.index('## Handle-Open Contract', start)]
-
-    def test_cleanup_step_8_states_the_split(self):
-        step = self._cleanup_step_8()
-
-        assert 'owner-register.md' in step
-        assert 'split' in step.lower()
-
-    def test_the_compaction_stage_states_the_split(self):
-        section = self._compaction_section()
-
-        assert 'owner-register.md' in section
-        assert 'split' in section.lower()
-
-    def test_the_register_is_registered_in_the_layout(self):
-        layout = self._layout_section()
-
-        assert 'owner-register.md' in layout
+        assert [row['disposition'] for row in unsplit] == ['candidate']
+        assert SETTLED_FRAGMENT in unsplit[0]['entry']

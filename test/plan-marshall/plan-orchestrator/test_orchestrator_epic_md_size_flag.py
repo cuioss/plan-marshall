@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """Tests for the ``epic.md`` size flag the orchestrator's read verbs report.
 
-``cleanup`` Phase B relocates settled narrative, and nothing prompted the next
-pass: an epic whose ``epic.md`` had grown past a hundred kilobytes sat there until
-an operator asked why. The flag is the prompt — ``status``, ``next`` and
+The flag is the prompt that names compaction: ``status``, ``next`` and
 ``resume-summary`` report it, ``cleanup`` is named as the remedy, and it is
 ADVISORY: it never blocks a verb.
 
@@ -175,6 +173,26 @@ class TestSizeFlag:
 
         assert result['epic_md_compaction_flag'] == 'none'
 
+    def test_a_closed_epic_starts_no_configuration_read(self, plan_context, monkeypatch):
+        # The phase settles the flag before the threshold could matter, so a closed
+        # epic must not pay for the configuration subprocess — and a hung executor
+        # must not be able to stall a READ verb on a frozen tree.
+        _live_epic(plan_context, phase='closed')
+        notations: list[str] = []
+        real = _orch._script_payload
+
+        def _record(notation, *args, **kwargs):
+            notations.append(notation)
+            return real(notation, *args, **kwargs)
+
+        monkeypatch.setattr(_orch, '_script_payload', _record)
+
+        result = _run()
+
+        assert notations == [], 'a closed epic read the configuration through a subprocess'
+        assert result['epic_md_warn_bytes'] == 'unknown'
+        assert result['epic_md_compaction_flag'] == 'none'
+
     def test_the_flag_never_blocks_the_verb(self, plan_context, monkeypatch):
         _live_epic(plan_context)
         monkeypatch.setattr(_orch, '_epic_md_warn_bytes', lambda: 10)
@@ -192,17 +210,47 @@ class TestSizeFlag:
 
 
 class TestKnob:
-    def test_the_configuration_verb_accepts_the_field_and_returns_a_positive_integer(self):
-        # A SMOKE test over the subprocess seam, and that is all it can be: the knob
-        # is project configuration, so a fixture cannot control it and the value
-        # comes from the checkout's own marshal.json. What it does catch is the
-        # failure this seam actually has — a field name the verb refuses, an
-        # executor that cannot be resolved, a non-integer payload — each of which
-        # resolves to `None` here and to an `unknown` flag in the report.
-        value = _orch._epic_md_warn_bytes()
+    def _fixture_checkout(self, plan_context, name: str, config: str | None) -> Path:
+        """A checkout the executor resolves on its OWN, carrying ``config``.
+
+        ``.plan/local`` is the cwd rule's root marker, so the child resolves to
+        this directory instead of walking up into the real checkout — which is what
+        makes the read a FIXTURE configuration rather than this checkout's.
+        """
+        project = Path(plan_context.fixture_dir) / name
+        (project / '.plan' / 'local').mkdir(parents=True, exist_ok=True)
+        if config is not None:
+            (project / '.plan' / 'marshal.json').write_text(config, encoding='utf-8')
+        return project
+
+    def test_the_configuration_verb_reads_a_fixture_checkout_with_no_knob(self, plan_context):
+        # The Done-when's scenario: a checkout whose ``marshal.json`` carries no
+        # knob. The verb answers its own seeded default, through the real executor
+        # and the real verb — never this checkout's configuration.
+        project = self._fixture_checkout(plan_context, 'knob-checkout-empty', '{"orchestrator": {}}')
+
+        value = _orch._epic_md_warn_bytes(project_dir=project)
 
         assert isinstance(value, int) and not isinstance(value, bool)
         assert value >= 1
+        assert value == _config_defaults.DEFAULT_ORCHESTRATOR['epic_md_warn_bytes']
+
+    def test_the_configuration_verb_reads_the_fixtures_own_value(self, plan_context):
+        # The positive control for the case above: a DISTINCT figure in the fixture
+        # is what comes back, so the read is proven to be of the fixture rather than
+        # of this checkout's seeded default.
+        project = self._fixture_checkout(
+            plan_context, 'knob-checkout-set', '{"orchestrator": {"epic_md_warn_bytes": 424242}}'
+        )
+
+        assert _orch._epic_md_warn_bytes(project_dir=project) == 424242
+
+    def test_a_fixture_checkout_with_no_marshal_json_answers_none(self, plan_context):
+        # The matched negative control: the same resolvable root with no
+        # ``marshal.json`` resolves to ``None``, so a failed read is never a guess.
+        project = self._fixture_checkout(plan_context, 'knob-checkout-absent', None)
+
+        assert _orch._epic_md_warn_bytes(project_dir=project) is None
 
     def test_the_seeded_default_bounds_the_figures_it_was_chosen_from(self):
         # An uncompacted epic trips it, a freshly compacted one does not, and the

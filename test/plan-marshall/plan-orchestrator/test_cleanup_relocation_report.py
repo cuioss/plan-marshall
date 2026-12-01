@@ -34,6 +34,13 @@ FIXED_TIMESTAMP = '2020-01-01T00:00:00Z'
 _COMPACT_ARGS = parse_ns(_ORCH_BUNDLE, _ORCH_SKILL, _ORCH_SCRIPT, 'compact', '--slug', SLUG, register=False)
 
 _CLEANUP_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'cleanup.md'
+_ANALYZE_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'analyze.md'
+_MODEL_DOC = (
+    Path(_orch.__file__).resolve().parent.parent.parent
+    / 'persona-plan-orchestrator'
+    / 'standards'
+    / 'orchestration-model.md'
+)
 
 #: The field names the report must carry, each stated in the Output fence AND in
 #: Step 8 — the fence is the shape, Step 8 is the obligation that produces it.
@@ -242,3 +249,97 @@ class TestCleanupDocument:
         assert 'not_examined' in step
         # The two states must be stated as a rule, not left to a reader's guess.
         assert 'population' in step
+
+    def test_the_candidates_row_schema_names_the_unclassified_reason(self):
+        # A row the detector could not grade says WHICH state stopped it, and the
+        # shape an operator reads has to carry that field — else the four reasons
+        # are a vocabulary nothing publishes.
+        fence = self._output_fence()
+
+        assert 'unclassified_reason' in fence
+        for reason in (
+            'no_row',
+            'status_unknown',
+            'carrier_ambiguous',
+            'carrier_unreadable',
+        ):
+            assert reason in self._step_8(), f'cleanup Step 8 never names the {reason!r} unclassified reason'
+
+    def test_step_8_distinguishes_the_population_from_the_candidate_count(self):
+        # The population's `candidates` column counts every QUALIFYING entry; the
+        # report's `relocation_candidate_count` counts the `candidate` disposition
+        # alone. Two numbers under one word must be told apart where both are
+        # defined, or a reader reconciles them by guesswork.
+        step = self._step_8()
+
+        assert 'relocation_candidate_count' in step
+        assert 'disposition' in step
+        assert 'qualif' in step.lower()
+
+
+# =============================================================================
+# The analyze report carries the archive state beside the count
+# =============================================================================
+
+
+class TestAnalyzeOutput:
+    def _output_fence(self) -> str:
+        text = _ANALYZE_DOC.read_text(encoding='utf-8')
+        start = text.index('## Output')
+        fence_start = text.index('```toon', start)
+        return text[fence_start : text.index('```', fence_start + len('```toon'))]
+
+    def test_the_output_block_names_the_archive_fields(self):
+        # A zero over an unlistable archive must not read clean in the analyze
+        # report either: the archive state and its unreadable-row count belong in
+        # the same fence as the candidate count they qualify.
+        fence = self._output_fence()
+
+        assert 'relocation_archive_state' in fence
+        assert 'relocation_archive_unreadable_count' in fence
+
+
+# =============================================================================
+# The split rule is stated where the orchestrator performs it
+# =============================================================================
+
+
+class TestSplitRuleDocumented:
+    """The mixed-entry split is inline prose, so its RULE lives in the documents.
+
+    These cases read documents only; the detector's reading of the resulting shape
+    is pinned in ``test_orchestrator_mixed_entry_split.py``, where every case can
+    be red against a code change.
+    """
+
+    def _cleanup_step_8(self) -> str:
+        text = _CLEANUP_DOC.read_text(encoding='utf-8')
+        start = text.index('### Step 8')
+        return text[start : text.index('### Step 9', start)]
+
+    def _layout_section(self) -> str:
+        text = _MODEL_DOC.read_text(encoding='utf-8')
+        start = text.index('## Directory Layout')
+        return text[start : text.index('### Shared ledger worktree', start)]
+
+    def _compaction_section(self) -> str:
+        text = _MODEL_DOC.read_text(encoding='utf-8')
+        start = text.index('### Ledger-Compaction Stage')
+        return text[start : text.index('## Handle-Open Contract', start)]
+
+    def test_cleanup_step_8_states_the_split(self):
+        step = self._cleanup_step_8()
+
+        assert 'owner-register.md' in step
+        assert 'split' in step.lower()
+
+    def test_the_compaction_stage_states_the_split(self):
+        section = self._compaction_section()
+
+        assert 'owner-register.md' in section
+        assert 'split' in section.lower()
+
+    def test_the_register_is_registered_in_the_layout(self):
+        layout = self._layout_section()
+
+        assert 'owner-register.md' in layout
