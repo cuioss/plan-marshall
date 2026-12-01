@@ -295,10 +295,20 @@ DEFAULT_PROJECT = {
 # outside it is `manage-config/standards/data-model.md` (its `orchestrator`
 # structure examples and its `decision_confidence_threshold` default table), and
 # every other surface xrefs this constant rather than repeating the number.
+#
+# `epic_md_warn_bytes` (int >= 1, default `90000`) is the size of an epic's
+# `epic.md` above which the orchestrator's read verbs raise an ADVISORY
+# compaction flag naming `cleanup` as the remedy. The figure is chosen from the
+# sizes the compaction report measured on a real epic: an uncompacted
+# 108,721-byte `epic.md` trips it, and the 69,499 bytes that same epic held after
+# one `cleanup` pass does not. It is advisory only — it never blocks a verb — so a
+# project with unusually large epics raises it rather than living with a flag it
+# has decided to ignore.
 DEFAULT_ORCHESTRATOR = {
     'auto_emit': False,
     'decision_confidence_threshold': 90,
     'effort': {},
+    'epic_md_warn_bytes': 90000,
     'parallelization_scope': 1,
     'use_worktree': False,
 }
@@ -321,7 +331,14 @@ DEFAULT_ORCHESTRATOR = {
 # set` verb — so a key added here becomes settable there without a second edit,
 # and the two cannot drift.
 ORCHESTRATOR_KNOWN_KEYS = frozenset(
-    {'auto_emit', 'decision_confidence_threshold', 'effort', 'parallelization_scope', 'use_worktree'}
+    {
+        'auto_emit',
+        'decision_confidence_threshold',
+        'effort',
+        'epic_md_warn_bytes',
+        'parallelization_scope',
+        'use_worktree',
+    }
 )
 
 
@@ -1383,7 +1400,8 @@ DEFAULT_BUILD_QUEUE = {'max_retries': 10}
 # default (see that definition for the per-knob surfacing rationale). It seeds
 # `auto_emit` (`False`), `decision_confidence_threshold` (the `handle-open`
 # decide-vs-present boundary), the `effort` sub-block (empty `{}`),
-# `parallelization_scope` (`1`) and `use_worktree` (`False`) — every knob the block supports appears in the
+# `epic_md_warn_bytes` (the advisory compaction threshold), `parallelization_scope`
+# (`1`) and `use_worktree` (`False`) — every knob the block supports appears in the
 # seeded file so an operator reading their own marshal.json can discover it, per
 # the default-surfacing rule (recipe-marshal-json-config-audit Aspect 1). Each
 # materialised default resolves identically to leaving the key unset: `effort` `{}`
@@ -1396,7 +1414,7 @@ DEFAULT_BUILD_QUEUE = {'max_retries': 10}
 # `orchestrator` noun and the `effort set --scope orchestrator[...]` writer.
 # Validated by validate_orchestrator_block below (the seeded shape is legal; a
 # populated block's effort + parallelization_scope + auto_emit + use_worktree +
-# decision_confidence_threshold shapes are checked). `/marshall-steward`'s upgrade verb back-fills the block into existing
+# decision_confidence_threshold + epic_md_warn_bytes shapes are checked). `/marshall-steward`'s upgrade verb back-fills the block into existing
 # projects through the existing `sync-defaults` deep-merge — no new provisioning
 # mechanism.
 
@@ -1422,6 +1440,10 @@ def validate_orchestrator_block(value: object) -> None:
       confidence an open item must strictly exceed before the ``handle-open``
       verb decides it, seeded at the orchestrator's standing figure. ``bool`` and
       any out-of-range value are rejected.
+    - ``epic_md_warn_bytes`` (optional) is an int ``>= 1`` — the ``epic.md`` byte
+      size above which the read verbs raise the advisory compaction flag, seeded
+      at the figure the compaction report's own measurements bound. ``bool`` and
+      any non-positive value are rejected.
 
     An unknown top-level key in the block is rejected so a typo'd knob fails loud
     rather than persisting silently.
@@ -1441,7 +1463,8 @@ def validate_orchestrator_block(value: object) -> None:
     Raises:
         ValueError: If the block is not a dict, carries an unknown top-level key,
             or holds a malformed ``effort`` / ``parallelization_scope`` /
-            ``auto_emit`` / ``use_worktree`` / ``decision_confidence_threshold`` value.
+            ``auto_emit`` / ``use_worktree`` / ``decision_confidence_threshold`` /
+            ``epic_md_warn_bytes`` value.
     """
     from _cmd_effort import ALLOWED_LEVELS, ORCHESTRATOR_EFFORT_SET_KEYS
 
@@ -1502,6 +1525,11 @@ def validate_orchestrator_block(value: object) -> None:
             raise ValueError(
                 f'Invalid orchestrator.decision_confidence_threshold {threshold!r}: expected an int 0 to 100.'
             )
+
+    if 'epic_md_warn_bytes' in value:
+        warn_bytes = value['epic_md_warn_bytes']
+        if isinstance(warn_bytes, bool) or not isinstance(warn_bytes, int) or warn_bytes < 1:
+            raise ValueError(f'Invalid orchestrator.epic_md_warn_bytes {warn_bytes!r}: expected an int >= 1.')
 
 
 def get_default_config() -> dict:

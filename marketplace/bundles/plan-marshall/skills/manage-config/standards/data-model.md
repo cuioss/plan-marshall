@@ -37,7 +37,8 @@ JSON structure and field definitions for project configuration.
     "parallelization_scope": 3,
     "auto_emit": false,
     "use_worktree": false,
-    "decision_confidence_threshold": 90
+    "decision_confidence_threshold": 90,
+    "epic_md_warn_bytes": 90000
   },
   "plan": {
     "open_in_ide": true,
@@ -241,7 +242,7 @@ Project-level settings (committed, shared via git). Seeded on `init` and back-fi
 
 ## Section: orchestrator
 
-A top-level block **sibling of `plan`** (not a child of it) governing the epic-orchestration identity (`plan-orchestrator`). It carries five key families: the `effort` sub-block (per-surface effort of the orchestrator's read-only dispatch surfaces behind an uplift ceiling), the `parallelization_scope` scalar (the per-epic ask's project default), the `auto_emit` autonomy knob (the orchestrator-tier analog of the plan-tier `finalize_without_asking` / `loop_back_without_asking` family), the `decision_confidence_threshold` scalar (the `handle-open` verb's decide-vs-present boundary), and the `use_worktree` switch (whether the ledger store lives in the shared ledger worktree). `init` seeds the block with all five key families at their effective defaults — `auto_emit` at its safe default (`false`), the `effort` sub-block as an empty object (`{}`), `parallelization_scope` at its effective default (`1`), `decision_confidence_threshold` at the orchestrator's standing figure, and `use_worktree` off (`false`); `sync-defaults` back-fills the block non-destructively into existing projects (the same deep-merge `project` relies on). Every knob is materialised so it is discoverable in `marshal.json`, and each resolves exactly as it did before it was seeded — surfacing changes discoverability, not behaviour. The empty `effort` object still falls through to `plan.effort` for the orchestrator's three read-only dispatch surfaces (the uplift ceiling stays an unset-no-op), `parallelization_scope` `1` is the ask's hard-coded default, so a materialised `1` pre-fills the per-epic ask exactly as the unset key did, and a materialised `use_worktree: false` keeps the store on the cwd-relative tier an absent key selects. `save_config` orders the block canonically immediately after `plan` (see `CANONICAL_TOP_LEVEL_KEY_ORDER` in `_config_core.py`). The scalar knobs are additively shaped: `orchestrator get`/`set --field` and its known-field whitelist are the extension seam a future scalar knob folds into without a schema rework.
+A top-level block **sibling of `plan`** (not a child of it) governing the epic-orchestration identity (`plan-orchestrator`). It carries six key families: the `effort` sub-block (per-surface effort of the orchestrator's read-only dispatch surfaces behind an uplift ceiling), the `parallelization_scope` scalar (the per-epic ask's project default), the `auto_emit` autonomy knob (the orchestrator-tier analog of the plan-tier `finalize_without_asking` / `loop_back_without_asking` family), the `decision_confidence_threshold` scalar (the `handle-open` verb's decide-vs-present boundary), the `epic_md_warn_bytes` scalar (the advisory `epic.md` compaction threshold), and the `use_worktree` switch (whether the ledger store lives in the shared ledger worktree). `init` seeds the block with all six key families at their effective defaults — `auto_emit` at its safe default (`false`), the `effort` sub-block as an empty object (`{}`), `parallelization_scope` at its effective default (`1`), `decision_confidence_threshold` at the orchestrator's standing figure, `epic_md_warn_bytes` at the figure the compaction report's own measurements bound, and `use_worktree` off (`false`); `sync-defaults` back-fills the block non-destructively into existing projects (the same deep-merge `project` relies on). Every knob is materialised so it is discoverable in `marshal.json`, and each resolves exactly as it did before it was seeded — surfacing changes discoverability, not behaviour. The empty `effort` object still falls through to `plan.effort` for the orchestrator's three read-only dispatch surfaces (the uplift ceiling stays an unset-no-op), `parallelization_scope` `1` is the ask's hard-coded default, so a materialised `1` pre-fills the per-epic ask exactly as the unset key did, and a materialised `use_worktree: false` keeps the store on the cwd-relative tier an absent key selects. `save_config` orders the block canonically immediately after `plan` (see `CANONICAL_TOP_LEVEL_KEY_ORDER` in `_config_core.py`). The scalar knobs are additively shaped: `orchestrator get`/`set --field` and its known-field whitelist are the extension seam a future scalar knob folds into without a schema rework.
 
 ### Structure
 
@@ -258,12 +259,13 @@ A top-level block **sibling of `plan`** (not a child of it) governing the epic-o
     "parallelization_scope": 3,
     "auto_emit": false,
     "use_worktree": false,
-    "decision_confidence_threshold": 90
+    "decision_confidence_threshold": 90,
+    "epic_md_warn_bytes": 90000
   }
 }
 ```
 
-`effort` may also be a bare string (single-level shorthand applying to every orchestrator surface) instead of the object form above. A block carrying only `auto_emit`, or one missing any of the five key families (as a legacy pre-materialisation config does), is equally legal — every field below resolves to its documented fallback when absent.
+`effort` may also be a bare string (single-level shorthand applying to every orchestrator surface) instead of the object form above. A block carrying only `auto_emit`, or one missing any of the six key families (as a legacy pre-materialisation config does), is equally legal — every field below resolves to its documented fallback when absent.
 
 ### `orchestrator.effort`
 
@@ -325,9 +327,17 @@ Read/write via `manage-config orchestrator get/set --field use_worktree`. See [`
 
 Read/write via `manage-config orchestrator get/set --field decision_confidence_threshold`; `get` on an unset field returns the seeded figure with `set: false`. See [`api-reference.md` § Noun: orchestrator](api-reference.md#noun-orchestrator).
 
+### `orchestrator.epic_md_warn_bytes`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `epic_md_warn_bytes` | int (`>= 1`) | `90000` | The `epic.md` byte size above which the `plan-orchestrator` READ verbs — `status`, `next` and `resume-summary` — raise the ADVISORY compaction flag, whose `cleanup` value names the remedy. The default is chosen from the sizes a real compaction measured: an uncompacted 108,721-byte `epic.md` trips it, and the 69,499 bytes that same epic held after one `cleanup` pass does not. The flag never blocks a verb, never suppresses a candidate and never changes an admission test; a closed epic is never flagged, because `cleanup` refuses a frozen tree. A size or a knob that cannot be read reports `unknown` rather than a clean "below the knob". `bool`, a non-integer string, a float and a non-positive number are refused by both `set` and the block validator, and nothing is written. |
+
+Read/write via `manage-config orchestrator get/set --field epic_md_warn_bytes`; `get` on an unset field returns the seeded figure with `set: false`. See [`api-reference.md` § Noun: orchestrator](api-reference.md#noun-orchestrator).
+
 ### Validation
 
-The whole block is validated by `validate_orchestrator_block` (`_config_defaults.py`): the seeded shape (every key at its documented default, § Structure above) passes trivially, as does a legacy block carrying only `{"auto_emit": false}`; a populated block rejects any top-level key outside `{effort, parallelization_scope, auto_emit, use_worktree, decision_confidence_threshold}`, any `orchestrator.effort` object key outside `{analyze, decompose, reader, default, max}`, any non-`ALLOWED_LEVELS` effort value, a `parallelization_scope` that is not an int `>= 1`, an `auto_emit` or `use_worktree` that is not a bool, and a `decision_confidence_threshold` that is not an int in `0..100`.
+The whole block is validated by `validate_orchestrator_block` (`_config_defaults.py`): the seeded shape (every key at its documented default, § Structure above) passes trivially, as does a legacy block carrying only `{"auto_emit": false}`; a populated block rejects any top-level key outside `{effort, parallelization_scope, auto_emit, use_worktree, decision_confidence_threshold, epic_md_warn_bytes}`, any `orchestrator.effort` object key outside `{analyze, decompose, reader, default, max}`, any non-`ALLOWED_LEVELS` effort value, a `parallelization_scope` that is not an int `>= 1`, an `auto_emit` or `use_worktree` that is not a bool, a `decision_confidence_threshold` that is not an int in `0..100`, and an `epic_md_warn_bytes` that is not an int `>= 1`.
 
 ## Section: interaction_mode
 

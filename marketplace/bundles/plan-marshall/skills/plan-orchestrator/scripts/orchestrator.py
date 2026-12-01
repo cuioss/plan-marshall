@@ -2289,6 +2289,95 @@ def _epic_slug_rows(status_doc: dict[str, Any], epic_slug: str) -> tuple[list[di
     return findings, scanned, 'measured'
 
 
+# --- the advisory epic.md size flag -----------------------------------------
+#
+# ``cleanup`` Phase B relocates settled narrative out of ``epic.md``, and nothing
+# prompted the next pass: an epic whose narrative had grown past a hundred
+# kilobytes sat there until an operator asked why. This flag is that prompt. It is
+# ADVISORY — it never blocks a verb — and it is raised by the READ verbs, because
+# the operator meets it while reading the queue rather than in a report nobody
+# opens.
+
+#: The `orchestrator` block knob naming the `epic.md` byte size above which the
+#: flag fires. Read through the configuration's own `orchestrator get` verb rather
+#: than re-declaring the seeded default here, so the figure has ONE home.
+EPIC_MD_WARN_BYTES_FIELD = 'epic_md_warn_bytes'
+
+#: The flag's three values. `cleanup` NAMES the remedy and that is the point of the
+#: field: a bare boolean would leave its reader to work out what to run.
+EPIC_MD_COMPACTION_FLAG_CLEANUP = 'cleanup'
+EPIC_MD_COMPACTION_FLAG_NONE = 'none'
+EPIC_MD_COMPACTION_FLAG_UNKNOWN = 'unknown'
+
+
+def _epic_md_bytes(root: Path) -> int | None:
+    """The byte length of the epic's ``epic.md``, or ``None`` when it cannot be read."""
+    try:
+        return (root / FILE_EPIC).stat().st_size
+    except OSError:
+        return None
+
+
+def _epic_md_warn_bytes() -> int | None:
+    """The configured compaction threshold, or ``None`` when it cannot be read.
+
+    ``project_config=True``: the knob is project CONFIGURATION, so it is read from
+    the checkout's ``marshal.json`` even when a store override redirects the
+    ledger. A failed read, or a value that is not a positive integer, resolves to
+    ``None`` — an unreadable setting is never a licence to guess a threshold.
+    """
+    payload = _script_payload(
+        _CONFIG_NOTATION, ['orchestrator', 'get', '--field', EPIC_MD_WARN_BYTES_FIELD], project_config=True
+    )
+    if payload is None or payload.get('status') != 'success':
+        return None
+    value = payload.get('value')
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _epic_md_size_flag(epic_bytes: int | None, warn_bytes: int | None, phase: str) -> dict[str, Any]:
+    """Grade the epic's ``epic.md`` size into the advisory compaction flag.
+
+    A CLOSED epic is never flagged: ``cleanup`` refuses a frozen tree, so naming it
+    as the remedy would name an act the verb itself declines to perform. With a
+    live epic, an unreadable size or an unreadable threshold is ``unknown`` — a
+    failed read is reported as one, never as a clean "below the knob".
+    """
+    measured: dict[str, Any] = {
+        'epic_md_bytes': epic_bytes if epic_bytes is not None else 'unknown',
+        'epic_md_warn_bytes': warn_bytes if warn_bytes is not None else 'unknown',
+    }
+    if phase == CLOSED_PHASE:
+        return {**measured, 'epic_md_compaction_flag': EPIC_MD_COMPACTION_FLAG_NONE, 'epic_md_compaction_reason': ''}
+    if epic_bytes is None:
+        return {
+            **measured,
+            'epic_md_compaction_flag': EPIC_MD_COMPACTION_FLAG_UNKNOWN,
+            'epic_md_compaction_reason': f'{FILE_EPIC} could not be read, so no size was compared',
+        }
+    if warn_bytes is None:
+        return {
+            **measured,
+            'epic_md_compaction_flag': EPIC_MD_COMPACTION_FLAG_UNKNOWN,
+            'epic_md_compaction_reason': (
+                f'orchestrator.{EPIC_MD_WARN_BYTES_FIELD} could not be read, so no size was compared'
+            ),
+        }
+    if epic_bytes > warn_bytes:
+        return {
+            **measured,
+            'epic_md_compaction_flag': EPIC_MD_COMPACTION_FLAG_CLEANUP,
+            'epic_md_compaction_reason': (
+                f'{FILE_EPIC} is {epic_bytes} bytes, above the {warn_bytes}-byte '
+                f'orchestrator.{EPIC_MD_WARN_BYTES_FIELD} knob — run `cleanup` to relocate settled narrative '
+                f'to {FILE_HISTORY}'
+            ),
+        }
+    return {**measured, 'epic_md_compaction_flag': EPIC_MD_COMPACTION_FLAG_NONE, 'epic_md_compaction_reason': ''}
+
+
 def cmd_resume_summary(args: argparse.Namespace) -> dict[str, Any]:
     """Render START HERE and the Ordered Queue from the ledger. A READ: writes nothing.
 
@@ -2352,6 +2441,11 @@ def cmd_resume_summary(args: argparse.Namespace) -> dict[str, Any]:
     contradictions, ratio_claims_scanned = _rendering_contradictions(summary)
     shared_slugs, slugs_scanned, slug_scan_state = _shared_slug_rows(status_doc)
     epic_slug_matches, epic_slug_scanned, epic_slug_scan_state = _epic_slug_rows(status_doc, args.slug)
+    size_flag = _epic_md_size_flag(
+        _epic_md_bytes(root),
+        _epic_md_warn_bytes(),
+        str(status_doc.get('phase', '')).strip(),
+    )
     return {
         'status': 'success',
         'operation': 'resume-summary',
@@ -2379,6 +2473,7 @@ def cmd_resume_summary(args: argparse.Namespace) -> dict[str, Any]:
         'unreadable_row_count': len(unreadable),
         'unreadable_rows': unreadable,
         'view_current': view_current,
+        **size_flag,
         'summary': summary,
         'ordered_queue': ordered_queue,
     }
