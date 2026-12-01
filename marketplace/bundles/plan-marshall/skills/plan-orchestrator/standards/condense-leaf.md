@@ -57,9 +57,9 @@ classify all four; do not re-inventory the epic and do not add a section the pro
 
 ## What you return
 
-Return the `sections[N]{heading,entry_count,live_count,closed_count,unclassified_count,unreadable,digest}`
-shape the verb document's Dispatch step declares — one row per named section, in the order the prompt
-lists them. Its columns are defined there and are not restated here.
+Return the `sections[N]` rows the verb document's Dispatch step declares — the column list lives THERE
+and is not restated here, so the two documents cannot drift — one row per named section, in the order
+the prompt lists them.
 
 - `entry_count` is every entry the section carries; `live_count`, `closed_count` and
   `unclassified_count` partition it. An entry whose state you could not establish is counted

@@ -1071,7 +1071,7 @@ class TestArchivePlanCorrectnessMinors:
 
         result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, restore=True, plan_id='PLAN-01'))
 
-        assert [row['kind'] for row in result['moved']] == ['spec', 'row'], result['moved']
+        assert [row['kind'] for row in result['moved']] == ['spec', 'row', 'charter'], result['moved']
         assert result['population']['files_moved'] == 2
         assert [row['reason'] for row in result['skipped']] == ['move_failed']
         assert 'charter remains archived' in result['skipped'][0]['detail']

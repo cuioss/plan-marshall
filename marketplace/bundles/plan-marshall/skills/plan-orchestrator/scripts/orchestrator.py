@@ -3118,6 +3118,17 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
             try:
                 charter_conflict = _move_ledger_file(archived_charter, charter_dest)
             except OSError as exc:
+                moved.append(
+                    {
+                        'kind': 'charter',
+                        'plan': '',
+                        'workstream': workstream,
+                        'outcome': ARCHIVE_SKIP_MOVE_FAILED,
+                        'source': str(archived_charter),
+                        'destination': str(charter_dest),
+                        'detail': f'{exc.__class__.__name__}: {exc}',
+                    }
+                )
                 return moved, {
                     'plan': plan_id,
                     'reason': ARCHIVE_SKIP_MOVE_FAILED,
