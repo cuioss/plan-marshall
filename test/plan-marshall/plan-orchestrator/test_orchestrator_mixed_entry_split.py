@@ -166,13 +166,8 @@ def _split_entry(plan_context) -> None:
     _write_epic(plan_context, (POINTER,))
 
 
-def _texts(plan_context) -> dict[str, str]:
-    root = _epic_dir(plan_context)
-    return {
-        'epic': (root / 'epic.md').read_text(encoding='utf-8'),
-        'history': (root / 'history.md').read_text(encoding='utf-8'),
-        'register': (root / 'owner-register.md').read_text(encoding='utf-8'),
-    }
+def _epic_text(plan_context) -> str:
+    return (_epic_dir(plan_context) / 'epic.md').read_text(encoding='utf-8')
 
 
 def _run() -> dict:
@@ -223,9 +218,17 @@ class TestMixedEntrySplit:
         _write_epic(plan_context, (ORIGINAL_ENTRY,))
         _split_entry(plan_context)
 
-        assert self._dispositions() == ['relocated']
+        result = _run()
 
-        assert ORIGINAL_ENTRY not in _texts(plan_context)['epic'], 'the pre-split entry is still at the origin'
+        assert [row['disposition'] for row in result['relocation_candidates']] == ['relocated']
+        # The split origin's pointer must RESOLVE against the history.md the fixture
+        # wrote, so the split shape is not just read as `relocated` but reachable.
+        assert {row['invariant']: row['verdict'] for row in result['invariants']} == {
+            'queue_spec_bidirectional': 'ok',
+            'relocated_pointer_reachable': 'ok',
+        }
+
+        assert ORIGINAL_ENTRY not in _epic_text(plan_context), 'the pre-split entry is still at the origin'
 
         _write_epic(plan_context, (ORIGINAL_ENTRY,))
 

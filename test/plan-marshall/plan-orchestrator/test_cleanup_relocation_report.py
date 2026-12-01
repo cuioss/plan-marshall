@@ -252,16 +252,19 @@ class TestCleanupDocument:
 
     def test_the_candidates_row_schema_names_the_unclassified_reason(self):
         # A row the detector could not grade says WHICH state stopped it, and the
-        # shape an operator reads has to carry that field — else the four reasons
-        # are a vocabulary nothing publishes.
+        # shape an operator reads has to carry that field — else the reasons are a
+        # vocabulary nothing publishes.
         fence = self._output_fence()
 
         assert 'unclassified_reason' in fence
         for reason in (
             'no_row',
             'status_unknown',
+            'archive_unlisted',
             'carrier_ambiguous',
             'carrier_unreadable',
+            'keep_marker_unreadable',
+            'keep_marker_contradictory',
         ):
             assert reason in self._step_8(), f'cleanup Step 8 never names the {reason!r} unclassified reason'
 

@@ -5343,8 +5343,10 @@ def _script_payload(
 
     ``cwd`` runs the child in a given directory, which is what lets a caller read
     a FIXTURE checkout's configuration instead of the one the calling process
-    happens to sit in. The executor path stays the caller's own: it is resolved
-    absolutely, so the child keeps dispatching through the same script map.
+    happens to sit in. The executor path is resolved by :func:`_executor_path`
+    from THIS checkout (that resolver's own relative fallback is documented
+    there), so the child still dispatches through this checkout's script map
+    whatever directory it runs in.
     """
     env = None
     if project_config:
@@ -8161,10 +8163,12 @@ def _invariant_pointers_reachable(epic_text: str, root: Path) -> dict[str, Any]:
     A reader following the old path must land on the content, not on absence, so
     each pointer's named heading must exist in the file the pointer names —
     ``settled.md`` for a pre-existing pointer, ``history.md`` for one written
-    under the cleanup Phase B target. No pointer is the common case (nothing
-    relocated yet) and resolves to ``ok``; a pointer whose target file is absent
-    or whose heading is missing is ``violated``; an unreadable target file is
-    ``indeterminate``.
+    under the cleanup Phase B target. A pointer is a LINE of its own: the scanner
+    matches :data:`_RELOCATION_POINTER_RE` from the line's first non-space
+    character, so the pointer shape quoted mid-sentence is prose and is never
+    demanded to resolve. No pointer is the common case (nothing relocated yet) and
+    resolves to ``ok``; a pointer whose target file is absent or whose heading is
+    missing is ``violated``; an unreadable target file is ``indeterminate``.
     """
     wanted: dict[str, set[str]] = {}
     lines = epic_text.split('\n')
@@ -8284,13 +8288,20 @@ RELOCATION_DISPOSITIONS = (
 #: ``unclassified_reason`` field. It is a closed vocabulary so the report is
 #: machine-readable and a reader is not left to parse prose: ``no_row`` (the entry
 #: names an id with neither a live nor an archived row), ``status_unknown`` (the
-#: row exists at a status in neither the live nor the terminal set), and the two
-#: carrier states below. ``keep_marker_unreadable`` is the marker case.
+#: row exists at a status in neither the live nor the terminal set),
+#: ``archive_unlisted`` (the id is unknown, but the archive that could have held it
+#: was not fully read — the affirmative ``no_row`` would be a fact the detector
+#: never observed), and the two carrier states below. The two marker tokens keep
+#: the distinction a reader repairs by: ``keep_marker_unreadable`` is a marker the
+#: detector cannot read through, and ``keep_marker_contradictory`` is a READABLE
+#: marker whose reason contradicts how the entry qualified.
 UNCLASSIFIED_NO_ROW = 'no_row'
 UNCLASSIFIED_STATUS_UNKNOWN = 'status_unknown'
+UNCLASSIFIED_ARCHIVE_UNLISTED = 'archive_unlisted'
 UNCLASSIFIED_CARRIER_AMBIGUOUS = 'carrier_ambiguous'
 UNCLASSIFIED_CARRIER_UNREADABLE = 'carrier_unreadable'
 UNCLASSIFIED_KEEP_MARKER_UNREADABLE = 'keep_marker_unreadable'
+UNCLASSIFIED_KEEP_MARKER_CONTRADICTORY = 'keep_marker_contradictory'
 
 #: The four verdicts :func:`_carrier_verdict` answers. ``carried`` and
 #: ``not_carried`` are answered facts; ``ambiguous`` (more than one live plan
@@ -8570,7 +8581,12 @@ def _carrier_verdict(root: Path, first_id: str, plan_ids: list[str], live_ids: s
 
 
 def _unresolvable_id(
-    plan_ids: list[str], terminal_ids: set[str], live_ids: set[str], known_ids: set[str]
+    plan_ids: list[str],
+    terminal_ids: set[str],
+    live_ids: set[str],
+    known_ids: set[str],
+    *,
+    archive_complete: bool,
 ) -> tuple[str, str] | None:
     """The first plan id the ledger cannot place, with the reason, or ``None``.
 
@@ -8578,16 +8594,36 @@ def _unresolvable_id(
     exists but sits at a status in neither :data:`LIVE_PLAN_STATUSES` nor
     :data:`TERMINAL_PLAN_STATUSES` is ``status_unknown``. Both make the entry
     UNCLASSIFIABLE rather than unqualified: the detector cannot tell whether the
-    subject is settled, so it reports the entry instead of dropping it. When the
-    archive could not be listed, an id only the archive might hold reads ``no_row``
-    — the fail-closed direction, since the report's ``relocation_archive_state``
-    qualifies that state rather than the detector inventing a fourth one.
+    subject is settled, so it reports the entry instead of dropping it.
+
+    ``archive_complete`` is what keeps ``no_row`` an OBSERVED fact: when the
+    archive could not be listed, or carried a row that could not be read, an id the
+    archive might hold is ``archive_unlisted`` — the report's own
+    ``relocation_archive_state`` qualifies it, and the row never claims a row
+    nobody could have seen.
     """
     for plan_id in plan_ids:
         if plan_id in terminal_ids or plan_id in live_ids:
             continue
-        return (UNCLASSIFIED_STATUS_UNKNOWN if plan_id in known_ids else UNCLASSIFIED_NO_ROW), plan_id
+        if plan_id in known_ids:
+            return UNCLASSIFIED_STATUS_UNKNOWN, plan_id
+        if not archive_complete:
+            return UNCLASSIFIED_ARCHIVE_UNLISTED, plan_id
+        return UNCLASSIFIED_NO_ROW, plan_id
     return None
+
+
+def _unclassified_reason(text: str, *, carried_only: bool) -> str:
+    """Why a QUALIFYING entry's ``unclassified`` disposition was reached.
+
+    Two states, two repairs: a readable marker whose reason contradicts the
+    qualification is ``keep_marker_contradictory`` (fix the marker), while a marker
+    the detector cannot read through is ``keep_marker_unreadable`` (fix the
+    grammar).
+    """
+    if carried_only and _keep_reason(text) == KEEP_REASON_LIVE_PLAN_NOT_CARRYING:
+        return UNCLASSIFIED_KEEP_MARKER_CONTRADICTORY
+    return UNCLASSIFIED_KEEP_MARKER_UNREADABLE
 
 
 def _candidate_row(
@@ -8625,7 +8661,8 @@ def _relocation_candidates(
 
     An entry the detector cannot CLASSIFY is reported, never dropped: one whose
     plan id has no row at all (``no_row``), whose row sits at an unknown status
-    (``status_unknown``), or whose carrier spec is ambiguous or unreadable
+    (``status_unknown``), whose id is unknown while the archive was not fully read
+    (``archive_unlisted``), or whose carrier spec is ambiguous or unreadable
     (``carrier_ambiguous`` / ``carrier_unreadable``) is a row with disposition
     ``unclassified`` and that token in its ``unclassified_reason`` field, counted
     in ``relocation_unclassified_count``. An entry whose live plan simply has not
@@ -8638,9 +8675,11 @@ def _relocation_candidates(
     whose disposition is not ``kept``, and ``unclassified_reason`` is empty on
     every row whose disposition is not ``unclassified``. Each population row
     carries ``section``, ``section_present``, ``entries_examined`` and
-    ``candidates``, so a zero says which zero it is. ``candidates`` counts every
-    entry that QUALIFIED — all four dispositions — while the report's
-    ``relocation_candidate_count`` counts the ``candidate`` disposition alone.
+    ``candidates``, so a zero says which zero it is. ``candidates`` counts the
+    QUALIFYING entries — those whose plan ids can be placed, all four dispositions
+    included — while an entry the detector could not place appears in the array but
+    not in that population, and the report's ``relocation_candidate_count`` counts
+    the ``candidate`` disposition alone.
     """
     entries, present = _narrative_entries(epic_text)
     terminal_ids = {str(row.get('id', '')) for row in rows if str(row.get('status', '')) in TERMINAL_PLAN_STATUSES}
@@ -8648,6 +8687,7 @@ def _relocation_candidates(
     known_ids = {str(row.get('id', '')) for row in rows}
     terminal_ids.update(str(row.get('id', '')) for row in archived_rows.rows)
     known_ids.update(str(row.get('id', '')) for row in archived_rows.rows)
+    archive_complete = archived_rows.state != QUEUE_UNLISTABLE and not archived_rows.unreadable_rows
     examined = dict.fromkeys(RELOCATION_SECTIONS, 0)
     qualified = dict.fromkeys(RELOCATION_SECTIONS, 0)
     candidates: list[dict[str, Any]] = []
@@ -8656,7 +8696,9 @@ def _relocation_candidates(
         plan_ids = _plan_ids_in(entry['text'])
         if not plan_ids:
             continue
-        unresolvable = _unresolvable_id(plan_ids, terminal_ids, live_ids, known_ids)
+        unresolvable = _unresolvable_id(
+            plan_ids, terminal_ids, live_ids, known_ids, archive_complete=archive_complete
+        )
         if unresolvable is not None:
             candidates.append(_candidate_row(entry, plan_ids, DISPOSITION_UNCLASSIFIED, unresolvable[0], ''))
             continue
@@ -8685,7 +8727,9 @@ def _relocation_candidates(
                 entry,
                 plan_ids,
                 disposition,
-                '' if disposition != DISPOSITION_UNCLASSIFIED else UNCLASSIFIED_KEEP_MARKER_UNREADABLE,
+                '' if disposition != DISPOSITION_UNCLASSIFIED else _unclassified_reason(
+                    entry['text'], carried_only=carried_only
+                ),
                 reason if disposition == DISPOSITION_KEPT else '',
             )
         )

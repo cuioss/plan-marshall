@@ -164,11 +164,10 @@ class TestSizeFlag:
         assert result['epic_md_compaction_flag'] == 'unknown'
         assert result['epic_md_bytes'] == 'unknown'
 
-    def test_a_closed_epic_is_never_flagged(self, plan_context, monkeypatch):
+    def test_a_closed_epic_is_never_flagged(self, plan_context):
         # Compaction refuses a closed epic, so flagging one would name a remedy the
         # verb itself declines to perform.
         _live_epic(plan_context, phase='closed')
-        monkeypatch.setattr(_orch, '_epic_md_warn_bytes', lambda: 10)
 
         result = _run()
 

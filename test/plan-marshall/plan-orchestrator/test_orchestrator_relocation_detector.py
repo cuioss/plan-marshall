@@ -397,7 +397,9 @@ class TestDispositions:
 
         result = _run()
 
-        assert [row['disposition'] for row in _candidates(result)] == ['unclassified']
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['unclassified']
+        assert rows[0]['unclassified_reason'] == 'keep_marker_contradictory'
 
     def test_the_same_marker_is_kept_when_the_ids_are_terminal(self, plan_context):
         # The matched control: the marker is only contradictory for a CARRIER-ONLY
@@ -597,6 +599,21 @@ class TestUnclassifiableEntries:
         assert [row['disposition'] for row in candidates] == ['unclassified']
         assert candidates[0]['unclassified_reason'] == 'status_unknown'
         assert population[0]['candidates'] == 0
+
+    def test_an_id_the_unlisted_archive_could_hold_is_not_no_row(self, plan_context, monkeypatch):
+        # An id absent from the rows the detector could read is NOT an id known to
+        # have no row: with the archive unlistable the affirmative `no_row` would be
+        # a fact nobody observed, so the row says which state stopped it instead.
+        entry = '- **PLAN-09 settled somewhere else** — an id this run cannot rule out'
+        _live_epic(plan_context, rows=[_row('PLAN-01')], open_defects=(entry,))
+        monkeypatch.setattr(_orch, 'read_archived_rows', lambda root: _orch.QueueRead(state=_orch.QUEUE_UNLISTABLE))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['unclassified']
+        assert rows[0]['unclassified_reason'] == 'archive_unlisted'
+        assert result['relocation_archive_state'] == 'unlistable'
 
     def test_an_ambiguous_carrier_spec_is_unclassified(self, plan_context):
         entry = '- **PLAN-02 residue** — it also names PLAN-03'
