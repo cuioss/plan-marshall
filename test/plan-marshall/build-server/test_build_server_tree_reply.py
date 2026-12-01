@@ -318,7 +318,7 @@ def test_a_corrupt_ledger_on_the_reattach_path_answers_not_found(home, ledger, m
     malformed line is skipped; a torn tail is what refuses.)
     """
 
-    def _corrupt():
+    def _corrupt(**kwargs):
         raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
 
     monkeypatch.setattr(client, 'read_entries_recovering', _corrupt)

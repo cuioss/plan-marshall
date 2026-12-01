@@ -1459,7 +1459,7 @@ def test_a_step_level_uses_is_not_a_reusable_workflow_delegation(tmp_path: Path)
     workflows = repo / '.github' / 'workflows'
     workflows.mkdir(parents=True)
     (workflows / 'ci.yml').write_text(
-        'on: pull_request\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n',
+        'on: pull_request\njobs:\n  build:\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n',
         encoding='utf-8',
     )
 
@@ -1467,3 +1467,38 @@ def test_a_step_level_uses_is_not_a_reusable_workflow_delegation(tmp_path: Path)
 
     assert reason == '', 'a step-level action must not be read as a reusable-workflow delegation'
     assert source == 'architecture'
+
+
+def test_an_eight_space_job_level_uses_is_a_delegation(tmp_path: Path) -> None:
+    """YAML does not fix the job indent, so structure decides, not four spaces."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    (workflows / 'ci.yml').write_text(
+        'on: pull_request\njobs:\n    call:\n        uses: org/repo/.github/workflows/ci.yml@v1\n',
+        encoding='utf-8',
+    )
+
+    rows, _source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
+
+    assert [row['kind'] for row in rows] == ['buildable'], rows
+    assert 'delegates' in reason, reason
+
+
+def test_an_opted_in_sibling_cannot_bypass_a_delegating_workflow(tmp_path: Path) -> None:
+    """Discovery order never lets an opted-in paths-ignore skip a delegated build."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    (workflows / 'a-opted-in.yml').write_text(
+        'on: pull_request\nskip-on-docs-only: true\npaths-ignore:\n  - "**/*.adoc"\n', encoding='utf-8'
+    )
+    (workflows / 'z-delegating.yml').write_text(
+        'on: pull_request\njobs:\n  call:\n    uses: org/repo/.github/workflows/ci.yml@v1\n',
+        encoding='utf-8',
+    )
+
+    rows, _source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
+
+    assert [row['kind'] for row in rows] == ['buildable'], rows
+    assert 'delegates' in reason, reason

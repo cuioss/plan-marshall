@@ -437,6 +437,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
   python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
     --plan-id {plan_id} --phase 6-finalize --step {step_id} --outcome done \
     --head-at-completion {sha} \
+    --display-detail "build verdict overridden on the operator's recorded answer" \
     --build-verdict-override "{reason}"
   ```
 - `--force` (optional): Admit an outcome change the unforced transition table refuses. A retry or re-fire needs no flag. It is still needed for two things: a transition outside that table, and the legacy bare-string migration. The table is `_TRANSITIONS_LEGAL_WITHOUT_FORCE` in `scripts/_cmd_mark_step.py` — the single source, described under "Semantics" below and not enumerated a second time here.

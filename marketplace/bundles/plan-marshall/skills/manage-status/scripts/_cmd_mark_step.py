@@ -765,9 +765,24 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     # as well, and a red one refuses even when the gate arm itself is green.
     tree_rows = [row for row in rows if row.get('worktree_sha') == current_sha and _build_row_arm(row) is not None]
     if tree_rows:
-        newest_tree_status = tree_rows[-1].get('status')
-        if isinstance(newest_tree_status, str) and newest_tree_status and newest_tree_status != 'success':
-            newest_tree_log = tree_rows[-1].get('log_file')
+        newest_tree = tree_rows[-1]
+        newest_tree_status = newest_tree.get('status')
+        newest_tree_log = newest_tree.get('log_file')
+        if not isinstance(newest_tree_status, str) or not newest_tree_status:
+            return {
+                **default,
+                'code': 'build_verdict_unreadable',
+                'worktree_sha': current_sha,
+                'recorded_worktree_sha': current_sha,
+                'log_file': newest_tree_log if isinstance(newest_tree_log, str) else None,
+                'message': (
+                    f'Step {step!r} is build-gated and the newest kind=build observation of the '
+                    f'current tree {current_sha!r} carries no readable status, so an earlier green '
+                    'gate row cannot stand in for it. Nothing was written. Re-record the build, or '
+                    "pass --build-verdict-override with the operator's stated reason."
+                ),
+            }
+        if newest_tree_status != 'success':
             return {
                 **default,
                 'code': 'build_verdict_not_success',

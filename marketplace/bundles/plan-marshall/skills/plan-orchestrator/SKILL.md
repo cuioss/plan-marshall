@@ -268,7 +268,7 @@ A plan the verb must NOT strand is refused **by name** while the others of a swe
 | `ambiguous_spec` | more than one staged spec matches the plan id, so the pair cannot be moved unambiguously |
 | `archive_unlistable` | the archive directory could not be listed, so the pair cannot be proven absent from it |
 | `archive_conflict` | a file of the same name already sits at the destination; nothing is ever overwritten |
-| `move_failed` | a filesystem move raised; the pair is never left half-moved, and a failed rollback is named rather than reported as a clean return |
+| `move_failed` | a filesystem move raised; the rollback is ATTEMPTED, and a failed or refused rollback is named as the half state it leaves (both paths are named for repair) rather than reported as a clean return |
 | `row_unreadable` | the row file could not be re-read under the queue guard, so its status and workstream membership were never observed |
 | `inbox_unreadable` | the inbox could not be listed, so "nothing pending" is not a fact the verb observed |
 

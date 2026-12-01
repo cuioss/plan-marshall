@@ -459,7 +459,7 @@ def _latest_job_id_for_plan(plan_id: str) -> str | None:
         The latest recorded ``job_id`` for the plan, or ``None`` when none exists.
     """
     try:
-        entries = read_entries_recovering()
+        entries = read_entries_recovering(after_last_gap=True)
     except (OSError, ValueError):
         # The re-attach path picks ONE row — the latest job id — so a TRUNCATED read
         # is not a degraded answer here, it is the WRONG answer: a prefix can hide the

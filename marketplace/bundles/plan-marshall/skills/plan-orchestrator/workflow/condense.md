@@ -46,12 +46,14 @@ tests, the safety constraints, or the fall-back clause.
   method, the absolute read-only limits and the shape its rows take; that document is the leaf's ONLY
   instruction document, because this verb document also owns the verb's own file moves and ledger
   mutations, and would otherwise hand a read-only leaf steps it must never run. Return shape:
-  `sections[N]{heading,entry_count,live_count,closed_count,digest}` — one row per section, where
-  `digest` is the drafted forward-facing summary and each of its entries names the `history.md` line
-  range it stands in for. The orchestrator performs every resulting write itself: the leaf writes
-  nothing and never moves, appends or edits a file. `## Decisions` is one of the four sections the
-  leaf classifies, and its `digest` is deliberately NOT written — that section is preserved verbatim
-  (see Step 3 item 5).
+  `sections[N]{heading,entry_count,live_count,closed_count,unclassified_count,digest}` — one row per
+  section, where `digest` is the drafted forward-facing summary, each of its entries names the
+  `history.md` line range it stands in for, and `unclassified_count` carries the entries whose state
+  the leaf could not establish (the orchestrator holds such a section for the operator rather than
+  applying a digest whose partition does not close). The orchestrator performs every resulting write
+  itself: the leaf writes nothing and never moves, appends or edits a file. `## Decisions` is one of
+  the four sections the leaf classifies, and its `digest` is deliberately NOT written — that section
+  is preserved verbatim (see Step 3 item 5).
 - **Inline-only** — the `git mv` snapshot, the `history.md` header write, the digest spot check, the
   new `epic.md` write, Phase B, and Phase C. Each fails **write-freedom** (they write the ledger) or
   **fork-freedom** (the digest's "still live" call is the judgement this verb exists to make).
@@ -118,6 +120,7 @@ result links — it never had a PR or a landing record — so it is not a precon
    snapshot exists to prevent.
    **A partially completed snapshot is recoverable, and the completion signal lives in `history.md`, not in `epic.md`'s absence.** Every snapshot is written as a GENERATION block: the first line appended is `<!-- condense-generation: {N} -->` (N = one more than the highest generation marker present) and the last is `<!-- end-condense-generation: {N} -->`. A rerun reads `history.md` and acts on what it finds:
    - **a generation whose end marker is missing** — the append was interrupted: truncate `history.md` at that generation's start marker (the torn FINAL block is discarded, nothing before it is touched) and snapshot again as the same N. This is the ONLY truncation the verb performs and the only exception to `history.md`'s append-only rule: nothing preceded by a cited line range is removed, so every cited range keeps its position;
+   - **a generation whose end marker is missing AND `epic.md` absent** — the MOVE path's `git mv` already renamed the source, and the interrupted append is the tail of the moved narrative itself. Do NOT truncate and do not attempt a snapshot: there is no source left to snapshot from. Report the state (`snapshot: interrupted-move`) with the generation number and the last `history.md` line written, and stop for the operator to either complete the end marker by hand or restore `epic.md` from git. Both are operator acts; the verb cannot tell a torn append from narrative it should keep;
    - **every generation closed and `epic.md` carrying the snapshot marker** — Phase A is complete: report `snapshot: none` and continue at Phase B;
    - **every generation closed and `epic.md` present WITHOUT the snapshot marker** — item 5 was interrupted: the snapshot IS complete, so do not append again; apply item 2's header if the file's first line is still the epic title, then continue at item 3 with the digest write;
    - **every generation closed, `epic.md` absent** — the MOVE path's `git mv` landed and item 5 has not run: the snapshot is complete; apply the header to `history.md`, then continue at item 3.

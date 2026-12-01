@@ -163,7 +163,7 @@ def read_entries_strict(path: Path | None = None) -> list[dict[str, Any]]:
     return _read_entries_from(path, tolerant=False)
 
 
-def read_entries_recovering(path: Path | None = None) -> list[dict[str, Any]]:
+def read_entries_recovering(path: Path | None = None, *, after_last_gap: bool = False) -> list[dict[str, Any]]:
     """Read the ledger skipping malformed INTERIOR lines; refuse a malformed TAIL.
 
     The reader for a caller that recovers the NEWEST row — the build client's
@@ -176,6 +176,13 @@ def read_entries_recovering(path: Path | None = None) -> list[dict[str, Any]]:
     exactly as the strict reader refuses it. An ``OSError`` or a byte that is not
     valid UTF-8 is a failed read and refuses the same way: a prefix is never
     answered as if it were the whole file.
+
+    ``after_last_gap`` narrows the answer to the rows a skipped line could NOT have
+    been: only those written after the LAST malformed line. A caller that asks
+    "which row is newest for X" must use it, because a skipped line may itself have
+    been a newer X row, and a valid row for another key after it does not establish
+    that an X row before it is the latest X. With no row after the last gap the
+    answer is an empty list — the honest "cannot tell" for that caller.
 
     Prefer :func:`read_entries_strict` for any reader whose answer rests on one
     row among many (a build verdict, a freshness check). This reader trades that
@@ -190,7 +197,8 @@ def read_entries_recovering(path: Path | None = None) -> list[dict[str, Any]]:
     except (OSError, UnicodeDecodeError) as exc:
         raise LedgerReadError(f'change-ledger {ledger_path} could not be read whole ({exc})') from exc
     last_content = max((position for position, line in enumerate(lines) if line.strip()), default=None)
-    entries: list[dict[str, Any]] = []
+    entries: list[tuple[int, dict[str, Any]]] = []
+    last_gap: int | None = None
     for position, line in enumerate(lines):
         stripped = line.strip()
         if not stripped:
@@ -203,6 +211,7 @@ def read_entries_recovering(path: Path | None = None) -> list[dict[str, Any]]:
                     f'change-ledger {ledger_path} line {position + 1} is not valid JSON '
                     f'({exc.msg}), so its final line cannot be read as the newest row'
                 ) from exc
+            last_gap = position
             continue
         if not isinstance(parsed, dict):
             if position == last_content:
@@ -210,9 +219,12 @@ def read_entries_recovering(path: Path | None = None) -> list[dict[str, Any]]:
                     f'change-ledger {ledger_path} line {position + 1} is not a JSON object, '
                     'so its final line cannot be read as the newest row'
                 )
+            last_gap = position
             continue
-        entries.append(parsed)
-    return entries
+        entries.append((position, parsed))
+    if after_last_gap and last_gap is not None:
+        return [parsed for position, parsed in entries if position > last_gap]
+    return [parsed for _position, parsed in entries]
 
 
 def _read_entries_from(path: Path | None, *, tolerant: bool) -> list[dict[str, Any]]:

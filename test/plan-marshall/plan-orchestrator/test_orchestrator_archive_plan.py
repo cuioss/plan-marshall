@@ -984,21 +984,85 @@ class TestArchivePlanCorrectnessMinors:
         assert 'archived' in outcome, outcome
         assert not live.exists(), 'the stale pre-guard row was written back at the live path'
 
+    def test_a_dry_run_sweep_previews_no_charter_over_an_unreadable_row(self, plan_context):
+        """The deferred preview keeps the unreadable-row guard the apply applies."""
+        slug = 'archive-plan-minors-preview-guard'
+        epic = _seed(plan_context, slug, [_plan('PLAN-01')])
+        (epic / 'queue' / 'PLAN-02.json').write_text('{not json', encoding='utf-8')
+
+        preview = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, sweep=True))
+
+        assert [row for row in preview['moved'] if row['kind'] == 'charter'] == []
+
+    def test_a_refused_rollback_is_named_not_reported_as_returned(self, plan_context, monkeypatch):
+        """A rollback refused by an occupied destination is a half state, not a clean return."""
+        slug = 'archive-plan-minors-rollback-refused'
+        _seed(plan_context, slug, [_plan('PLAN-01')])
+        calls = {'count': 0}
+
+        def _move(source, destination):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                Path(destination).parent.mkdir(parents=True, exist_ok=True)
+                Path(source).rename(destination)
+                return False
+            if calls['count'] == 2:
+                return 'archive_conflict'
+            return 'archive_conflict'
+
+        monkeypatch.setattr(_orch, '_move_ledger_file', _move)
+
+        result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, plan_id='PLAN-01'))
+
+        assert [row['reason'] for row in result['skipped']] == ['archive_conflict']
+        assert 'spec rollback was refused' in result['skipped'][0]['detail']
+
+    def test_a_restore_failure_keeps_the_completed_spec_move(self, plan_context, monkeypatch):
+        """A row-move failure after the spec move reports both, and counts the move."""
+        slug = 'archive-plan-minors-restore-partial'
+        epic = _seed(plan_context, slug, [])
+        archived = epic / 'queue' / 'archive'
+        archived.mkdir(parents=True, exist_ok=True)
+        (archived / 'PLAN-01.json').write_text(json.dumps(_plan('PLAN-01')), encoding='utf-8')
+        archived_plans = epic / 'plans' / 'archive'
+        archived_plans.mkdir(parents=True, exist_ok=True)
+        (archived_plans / 'PLAN-01-plan-01.md').write_text('# PLAN-01\n', encoding='utf-8')
+        calls = {'count': 0}
+
+        def _move(source, destination):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                Path(destination).parent.mkdir(parents=True, exist_ok=True)
+                Path(source).rename(destination)
+                return False
+            raise OSError('row restore denied')
+
+        monkeypatch.setattr(_orch, '_move_ledger_file', _move)
+
+        result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, restore=True, plan_id='PLAN-01'))
+
+        restored = [row for row in result['moved'] if row['kind'] == 'spec']
+        assert len(restored) == 1, result['moved']
+        assert restored[0]['outcome'] == 'restored'
+        assert result['population']['files_moved'] == 1
+        assert [row['reason'] for row in result['skipped']] == ['move_failed']
+        assert 'the spec was restored' in result['skipped'][0]['detail']
+
     def test_the_refusal_lists_name_every_archive_refusal(self):
-        """The skill and the four verb workflows name the whole refusal population."""
-        expected = (
-            'ambiguous_spec',
-            'archive_unlistable',
-            'move_failed',
-            'row_unreadable',
-            'already_live',
-        )
+        """The skill names every refusal the script can emit, derived from its constants."""
+        expected = {
+            value for name, value in vars(_orch).items() if name.startswith('ARCHIVE_SKIP_') and isinstance(value, str)
+        }
+        # `row_unreadable` is emitted as a literal at several sites rather than
+        # through an ARCHIVE_SKIP_ constant, so the constant sweep cannot see it.
+        expected.add('row_unreadable')
+        assert expected, 'no ARCHIVE_SKIP_* constants were found — the sweep would be vacuous'
         skill = (_STANDARDS_DIR.parent / 'SKILL.md').read_text(encoding='utf-8')
-        for code in expected:
+        for code in sorted(expected):
             assert code in skill, f'the plan-orchestrator skill does not name {code}'
         for name in ('cleanup.md', 'handle-open.md', 'decompose.md', 'analyze.md'):
             text = (_WORKFLOW_DIR / name).read_text(encoding='utf-8')
-            for code in ('ambiguous_spec', 'archive_unlistable', 'move_failed', 'row_unreadable'):
+            for code in ('ambiguous_spec', 'archive_unlistable', 'move_failed', 'row_unreadable', 'already_live'):
                 assert code in text, f'{name} does not name the {code} refusal'
         condense = (_WORKFLOW_DIR / 'condense.md').read_text(encoding='utf-8')
         for code in ('ambiguous_spec', 'archive_unlistable', 'move_failed', 'row_unreadable'):

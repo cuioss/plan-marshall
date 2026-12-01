@@ -1323,9 +1323,9 @@ def _iter_workflow_files(project_dir: Path) -> list[Path]:
     outside the checkout.
     """
     directory = project_dir.joinpath(*_CI_WORKFLOW_DIR)
-    if directory.is_symlink():
-        return []
     try:
+        if directory.is_symlink():
+            return []
         entries = sorted(directory.iterdir())
     except OSError:
         return []
@@ -1363,13 +1363,21 @@ def _workflow_directory_problem(project_dir: Path) -> str | None:
     """
     directory = project_dir.joinpath(*_CI_WORKFLOW_DIR)
     relative = '/'.join(_CI_WORKFLOW_DIR)
-    if directory.is_symlink():
+    try:
+        is_link = directory.is_symlink()
+        exists = directory.exists()
+        is_dir = directory.is_dir() if exists else False
+    except OSError as exc:
+        # On some platforms a metadata probe itself raises (a parent without
+        # search permission). That is a failed read of the DIRECTORY, not a pass.
+        return f'{_UNDECIDABLE_DIR_PREFIX}{relative} metadata could not be read ({exc.__class__.__name__}: {exc})'
+    if is_link:
         return (
             f'{_UNDECIDABLE_DIR_PREFIX}the CI workflow directory {relative} is a symlink, and the lane never follows it'
         )
-    if not directory.exists():
+    if not exists:
         return None
-    if not directory.is_dir():
+    if not is_dir:
         return f'{_UNDECIDABLE_DIR_PREFIX}{relative} exists but is not a directory'
     try:
         list(directory.iterdir())
@@ -1480,18 +1488,32 @@ def _footprint_opt_in(lines: list[str]) -> bool:
 
 
 def _delegates_to_reusable_workflow(lines: list[str]) -> bool:
-    """Whether *lines* call a reusable workflow through a job-level ``uses:``.
+    """Whether *lines* call a reusable workflow through a JOB-level ``uses:``.
 
-    A job-level reusable-workflow call sits at four spaces (``jobs.<id>.uses``); a
-    STEP action is a list item (``- uses:``) or a deeper indent inside a step. The
-    distinction matters because a delegating workflow's footprint rule lives in a
-    workflow this checkout does not hold: reading the delegating file as "no rule"
-    would fall back to the architecture and decide the delta by a rule the CI never
-    applied.
+    A reusable-workflow call is a ``uses:`` mapping that is NOT a step action. YAML
+    does not fix an indent, so the decision reads STRUCTURE: walk back to the nearest
+    line with a smaller indent — the parent. A parent that is a list item
+    (``- name:``) or ``steps:`` means the ``uses:`` is a step action; any other
+    mapping parent (a job id under ``jobs:``) is a reusable-workflow call. A
+    four-space test would miss a valid eight-space job mapping, and that miss sends
+    the footprint decision to the architecture for a rule the delegated CI owns.
     """
-    for line in lines:
-        stripped = line.lstrip(' ')
-        if stripped.startswith('uses:') and len(line) - len(stripped) == 4:
+    significant = [
+        (index, line) for index, line in enumerate(lines) if line.strip() and not line.lstrip().startswith('#')
+    ]
+    for position, (_index, line) in enumerate(significant):
+        stripped = line.strip()
+        if not stripped.startswith('uses:'):
+            continue
+        indent = len(line) - len(line.lstrip(' '))
+        parent = ''
+        for _prev_index, prev in reversed(significant[:position]):
+            if len(prev) - len(prev.lstrip(' ')) < indent:
+                parent = prev.strip()
+                break
+        if parent.startswith('- ') or parent == 'steps:':
+            continue
+        if parent:
             return True
     return False
 
@@ -1557,25 +1579,30 @@ def _read_footprint_rule(project_dir: Path) -> tuple[list[str] | None, list[str]
     answer: it names the delegation in ``reason`` and returns ``None`` for the rule,
     so the architecture fallback never decides a delta the delegated CI owns.
     """
-    workflows = _iter_workflow_files(project_dir)
     directory_problem = _workflow_directory_problem(project_dir)
     if directory_problem is not None:
         return [], None, directory_problem
+    workflows = _iter_workflow_files(project_dir)
     problem = _workflow_discovery_problem(project_dir, workflows)
     if problem is not None:
         return [], None, problem
     delegating: list[str] = []
+    opted_lines: list[str] | None = None
     for workflow in workflows:
         try:
             text = workflow.read_text(encoding='utf-8')
         except (OSError, UnicodeDecodeError) as exc:
             return [], None, f'{workflow.name}: {type(exc).__name__}'
         lines = text.splitlines()
-        if not _footprint_opt_in(lines):
-            if _delegates_to_reusable_workflow(lines):
-                delegating.append(workflow.name)
+        # Delegation is scanned across EVERY workflow before any opted-in rule is
+        # returned: a workflow that delegates its footprint rule owns part of the
+        # decision even when a SIBLING opts in, so discovery order can never let an
+        # opted-in paths-ignore skip a path the delegated CI builds.
+        if _delegates_to_reusable_workflow(lines):
+            delegating.append(workflow.name)
             continue
-        return _extra_buildable_globs(lines), _paths_ignore_globs(lines), ''
+        if opted_lines is None and _footprint_opt_in(lines):
+            opted_lines = lines
     if delegating:
         # A `uses:` delegation carries its footprint rule in a workflow this checkout
         # does not hold. Without even the literal opt-in, falling through to the
@@ -1587,6 +1614,8 @@ def _read_footprint_rule(project_dir: Path) -> tuple[list[str] | None, list[str]
             'the CI delegates its footprint rule to a reusable workflow this checkout does not hold '
             f'({", ".join(delegating)}) and carries no literal opt-in, so every path builds',
         )
+    if opted_lines is not None:
+        return _extra_buildable_globs(opted_lines), _paths_ignore_globs(opted_lines), ''
     return None, None, ''
 
 
