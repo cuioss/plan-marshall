@@ -1344,3 +1344,162 @@ def test_an_unplaceable_path_stays_undecidable_with_the_real_classifier(tmp_path
     assert verdict['carry_forward'] is False
     assert verdict['reason'] == 'undecidable_read'
     assert verdict['buildable_paths'] == ['mystery/file.xyz']
+
+
+# =============================================================================
+# A symlinked or unlistable workflow DIRECTORY
+# =============================================================================
+
+
+def _classify_args(project_dir: Path, paths: str):
+    from argparse import Namespace
+
+    return Namespace(project_dir=str(project_dir), paths=paths)
+
+
+def test_a_symlinked_workflow_directory_is_undecidable(tmp_path: Path) -> None:
+    """Following the link would apply a rule living outside the checkout."""
+    outside = tmp_path / 'outside-workflows'
+    outside.mkdir()
+    (outside / 'ci.yml').write_text(
+        'on: pull_request\nskip-on-docs-only: true\npaths-ignore:\n  - "**/*.md"\n', encoding='utf-8'
+    )
+    repo = tmp_path / 'repo'
+    (repo / '.github').mkdir(parents=True)
+    (repo / '.github' / 'workflows').symlink_to(outside, target_is_directory=True)
+
+    verdict = lane.cmd_build_classify(_classify_args(repo, 'doc/one.adoc'))
+
+    assert verdict['kind'] == 'undecidable', verdict
+    assert 'symlink' in verdict['reason'], verdict
+    assert verdict['buildable'] is True
+    assert verdict['paths'] == [{'path': 'doc/one.adoc', 'kind': 'undecidable'}]
+
+
+def test_an_unlistable_workflow_directory_is_undecidable(tmp_path: Path, monkeypatch) -> None:
+    """A directory nobody can list is never read as 'no workflow'."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    real_iterdir = Path.iterdir
+
+    def _iterdir(self):
+        if self == workflows:
+            raise PermissionError('denied')
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, 'iterdir', _iterdir)
+
+    verdict = lane.cmd_build_classify(_classify_args(repo, 'doc/one.adoc'))
+
+    assert verdict['kind'] == 'undecidable', verdict
+    assert 'could not be listed' in verdict['reason'], verdict
+    assert verdict['buildable'] is True
+
+
+def test_an_absent_workflow_directory_is_not_undecidable(tmp_path: Path) -> None:
+    """No workflows directory is the ordinary no-CI answer, not a failed read."""
+    repo = tmp_path / 'repo'
+    (repo / '.github').mkdir(parents=True)
+
+    verdict = lane.cmd_build_classify(_classify_args(repo, 'doc/one.adoc'))
+
+    assert verdict['kind'] != 'undecidable', verdict
+    assert verdict['source'] == 'architecture', verdict
+
+
+def test_the_combined_cap_runs_before_the_status_line_supplement_is_built(monkeypatch) -> None:
+    """The supplement is a count, not an allocation ahead of the cap."""
+    monkeypatch.setattr(lane, '_MAX_ENUMERATED_FINDINGS', 10)
+    monkeypatch.setattr(
+        lane,
+        '_count_body_headings',
+        lambda *a, **k: (
+            [{'reviewer': 'coderabbit', 'section': 'nitpick', 'id': f'nitpick-{i}'} for i in range(1, 9)],
+            0,
+            None,
+        ),
+    )
+    monkeypatch.setattr(lane, '_inline_status_count', lambda body, bot_kind: 5)
+    calls: list[tuple] = []
+
+    def _spy(*args, **kwargs):
+        calls.append(args)
+        return []
+
+    monkeypatch.setattr(lane, '_numbered_findings', _spy)
+
+    findings, stop = lane._body_findings('coderabbit', 'a body', 'coderabbit')
+
+    assert findings == []
+    assert stop is not None and 'findings in one body' in stop, stop
+    assert calls == [], 'the status-line supplement was built before the combined cap check'
+
+
+def test_a_delegating_workflow_without_the_literal_opt_in_builds_every_path(tmp_path: Path) -> None:
+    """A `uses:` delegation with no literal opt-in is not an architecture rule."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    (workflows / 'ci.yml').write_text(
+        'on: pull_request\njobs:\n  call:\n    uses: org/repo/.github/workflows/ci.yml@v1\n',
+        encoding='utf-8',
+    )
+
+    rows, source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
+
+    assert [row['kind'] for row in rows] == ['buildable'], rows
+    assert 'delegates' in reason, reason
+    assert source == 'architecture'
+
+
+def test_a_step_level_uses_is_not_a_reusable_workflow_delegation(tmp_path: Path) -> None:
+    """A step-level `uses:` action is not a delegation the classifier must honour."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    (workflows / 'ci.yml').write_text(
+        'on: pull_request\njobs:\n  build:\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n',
+        encoding='utf-8',
+    )
+
+    _rows, source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
+
+    assert reason == '', 'a step-level action must not be read as a reusable-workflow delegation'
+    assert source == 'architecture'
+
+
+def test_an_eight_space_job_level_uses_is_a_delegation(tmp_path: Path) -> None:
+    """YAML does not fix the job indent, so structure decides, not four spaces."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    (workflows / 'ci.yml').write_text(
+        'on: pull_request\njobs:\n    call:\n        uses: org/repo/.github/workflows/ci.yml@v1\n',
+        encoding='utf-8',
+    )
+
+    rows, _source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
+
+    assert [row['kind'] for row in rows] == ['buildable'], rows
+    assert 'delegates' in reason, reason
+
+
+def test_an_opted_in_rule_still_wins_beside_a_delegating_sibling(tmp_path: Path) -> None:
+    """A held rule is the project's own; a sibling delegation does not erase it."""
+    repo = tmp_path / 'repo'
+    workflows = repo / '.github' / 'workflows'
+    workflows.mkdir(parents=True)
+    (workflows / 'a-opted-in.yml').write_text(
+        'on: pull_request\nskip-on-docs-only: true\npaths-ignore:\n  - "**/*.adoc"\n', encoding='utf-8'
+    )
+    (workflows / 'z-delegating.yml').write_text(
+        'on: pull_request\njobs:\n  call:\n    uses: org/repo/.github/workflows/ci.yml@v1\n',
+        encoding='utf-8',
+    )
+
+    rows, source, reason = lane._classify_paths(repo, ['doc/one.adoc'])
+
+    assert source == 'ci-workflow', rows
+    assert reason == ''
+    assert [row['kind'] for row in rows] == ['docs-only'], rows

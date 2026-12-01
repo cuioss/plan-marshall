@@ -113,7 +113,7 @@ class _GateNeutralDecision:
 @pytest.fixture(autouse=True)
 def _neutralize_gate_reads(monkeypatch):
     """Give every test clean gate reads unless it injects its own runner."""
-    monkeypatch.setattr(_mod, '_run_review_roster', _GateNeutralRoster(), raising=False)
+    monkeypatch.setattr(_mod, 'run_review_roster', _GateNeutralRoster(), raising=False)
     monkeypatch.setattr(_mod, '_run_ci_pr_view', _GateNeutralPrView(), raising=False)
     monkeypatch.setattr(_mod, '_run_log_decision', _GateNeutralDecision(), raising=False)
 

@@ -71,11 +71,16 @@ def _pinned_plan_context(plan_id: str, *, ensure: bool = True) -> SimpleNamespac
 
 
 def _build_row(plan_id: str, **overrides) -> dict:
-    """One ``kind=build`` ledger row, stamped green for the pinned current tree."""
+    """One ``kind=build`` ledger row, stamped green for the pinned current tree.
+
+    ``command_args`` names the gate arm by default: the verdict is the GATE arm's
+    verdict, so a row that does not say which arm it ran can never be read as one.
+    """
     row = {
         'kind': 'build',
         'plan_id': plan_id,
         'notation': 'plan-marshall:build-pyproject:pyproject_build',
+        'command_args': 'quality-gate',
         'status': 'success',
         'worktree_sha': CURRENT_TREE_SHA,
         'log_file': '.plan/temp/build-logs/verify.log',
@@ -83,6 +88,41 @@ def _build_row(plan_id: str, **overrides) -> dict:
     }
     row.update(overrides)
     return row
+
+
+_halt = load_script_module('plan-marshall', 'manage-status', '_cmd_halt.py', '_mark_step_halt')
+
+
+def _record_override_answer(
+    plan_id: str,
+    *,
+    phase: str = '6-finalize',
+    step: str = 'pre-push-quality-gate',
+    selected: str | None = None,
+    answered: bool = True,
+) -> None:
+    """Record an escalated halt and, when asked, its operator answer.
+
+    Writes through the production seams (``record_halt`` + the stored ``answer``
+    shape ``halt answer`` produces) so the override's provenance check reads the
+    same record a real escalation leaves behind. ``answered=False`` leaves the
+    escalation open; ``selected`` defaults to the gate's published override label.
+    """
+    label = selected if selected is not None else _mark_step.BUILD_OVERRIDE_LABELS[0]
+    status = read_status(plan_id)
+    _halt.record_halt(
+        status,
+        phase,
+        step,
+        outcome='halted',
+        reason='the build gate refused the completion',
+        escalate_ask=True,
+        options=list(_mark_step.BUILD_OVERRIDE_LABELS),
+    )
+    record = _halt.read_halt_record(status, phase, step)
+    if answered:
+        record['answer'] = {'selected': label, 'answered_at': '2025-01-01T00:00:00+00:00'}
+    write_status(plan_id, status)
 
 
 def _seed_green_build_row(monkeypatch, plan_id: str) -> None:

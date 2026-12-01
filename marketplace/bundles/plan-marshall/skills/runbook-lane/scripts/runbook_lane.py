@@ -1318,9 +1318,14 @@ def _iter_workflow_files(project_dir: Path) -> list[Path]:
     does not carry, or at an ignored path — so following it would decide the delta by
     bytes the graded tree never contained. Every link is skipped; the caller reports
     a discovery that found only links as an unreadable rule rather than as "no rule".
+    A symlinked WORKFLOW DIRECTORY is refused the same way (see
+    :func:`_workflow_directory_problem`): following it would apply a rule that lives
+    outside the checkout.
     """
     directory = project_dir.joinpath(*_CI_WORKFLOW_DIR)
     try:
+        if directory.is_symlink():
+            return []
         entries = sorted(directory.iterdir())
     except OSError:
         return []
@@ -1332,6 +1337,53 @@ def _iter_workflow_files(project_dir: Path) -> list[Path]:
             continue
         discovered.append(entry)
     return discovered
+
+
+#: Marks a discovery reason whose cause is the DIRECTORY, not one workflow file. A
+#: directory that is a symlink or cannot be listed leaves the project's rule
+#: UNREADABLE — neither "buildable" (which asserts a rule was applied) nor "no
+#: workflow" (which asserts an empty one) — so the classifier answers
+#: ``undecidable`` and names the cause.
+_UNDECIDABLE_DIR_PREFIX = 'workflow-directory-unreadable: '
+
+
+def _workflow_directory_problem(project_dir: Path) -> str | None:
+    """Why the project's workflow DIRECTORY cannot be trusted, or ``None``.
+
+    Two shapes, each named with the directory:
+
+    * it is a symlink — following it would apply a rule that lives outside the
+      verified checkout, so the lane refuses rather than reads it;
+    * it exists but cannot be listed — an unreadable directory is a failed read,
+      never "no workflow": reading the two alike would decide the delta by an
+      empty rule.
+
+    An ABSENT directory is ``None``: that is a measurable answer ("this checkout
+    has no CI workflow directory"), not a failed one.
+    """
+    directory = project_dir.joinpath(*_CI_WORKFLOW_DIR)
+    relative = '/'.join(_CI_WORKFLOW_DIR)
+    try:
+        is_link = directory.is_symlink()
+        exists = directory.exists()
+        is_dir = directory.is_dir() if exists else False
+    except OSError as exc:
+        # On some platforms a metadata probe itself raises (a parent without
+        # search permission). That is a failed read of the DIRECTORY, not a pass.
+        return f'{_UNDECIDABLE_DIR_PREFIX}{relative} metadata could not be read ({exc.__class__.__name__}: {exc})'
+    if is_link:
+        return (
+            f'{_UNDECIDABLE_DIR_PREFIX}the CI workflow directory {relative} is a symlink, and the lane never follows it'
+        )
+    if not exists:
+        return None
+    if not is_dir:
+        return f'{_UNDECIDABLE_DIR_PREFIX}{relative} exists but is not a directory'
+    try:
+        list(directory.iterdir())
+    except OSError as exc:
+        return f'{_UNDECIDABLE_DIR_PREFIX}{relative} could not be listed ({exc.__class__.__name__}: {exc})'
+    return None
 
 
 def _workflow_discovery_problem(project_dir: Path, discovered: list[Path]) -> str | None:
@@ -1355,10 +1407,17 @@ def _workflow_discovery_problem(project_dir: Path, discovered: list[Path]) -> st
     no workflow at all is ``None``: it genuinely has no CI footprint rule.
     """
     directory = project_dir.joinpath(*_CI_WORKFLOW_DIR)
+    if not directory.exists():
+        # An ABSENT directory is the ordinary "this checkout has no CI workflow
+        # directory" answer, not a failed read: it is None here and the architecture
+        # decides, exactly as before. Only a directory that EXISTS and cannot be
+        # listed is a discovery problem.
+        return None
     try:
         entries = sorted(entry for entry in directory.iterdir() if entry.suffix.lower() in _WORKFLOW_SUFFIXES)
-    except OSError:
-        return None
+    except OSError as exc:
+        relative = '/'.join(_CI_WORKFLOW_DIR)
+        return f'{_UNDECIDABLE_DIR_PREFIX}{relative} could not be listed ({exc.__class__.__name__}: {exc})'
     problems: list[str] = []
     for entry in entries:
         if not entry.is_symlink():
@@ -1428,6 +1487,37 @@ def _footprint_opt_in(lines: list[str]) -> bool:
     return False
 
 
+def _delegates_to_reusable_workflow(lines: list[str]) -> bool:
+    """Whether *lines* call a reusable workflow through a JOB-level ``uses:``.
+
+    A reusable-workflow call is a ``uses:`` mapping that is NOT a step action. YAML
+    does not fix an indent, so the decision reads STRUCTURE: walk back to the nearest
+    line with a smaller indent — the parent. A parent that is a list item
+    (``- name:``) or ``steps:`` means the ``uses:`` is a step action; any other
+    mapping parent (a job id under ``jobs:``) is a reusable-workflow call. A
+    four-space test would miss a valid eight-space job mapping, and that miss sends
+    the footprint decision to the architecture for a rule the delegated CI owns.
+    """
+    significant = [
+        (index, line) for index, line in enumerate(lines) if line.strip() and not line.lstrip().startswith('#')
+    ]
+    for position, (_index, line) in enumerate(significant):
+        stripped = line.strip()
+        if not stripped.startswith('uses:'):
+            continue
+        indent = len(line) - len(line.lstrip(' '))
+        parent = ''
+        for _prev_index, prev in reversed(significant[:position]):
+            if len(prev) - len(prev.lstrip(' ')) < indent:
+                parent = prev.strip()
+                break
+        if parent.startswith('- ') or parent == 'steps:':
+            continue
+        if parent:
+            return True
+    return False
+
+
 def _scalar_tokens(text: str) -> list[str]:
     """Split one scalar line into glob tokens, dropping comments and wrapping quotes.
 
@@ -1484,21 +1574,52 @@ def _read_footprint_rule(project_dir: Path) -> tuple[list[str] | None, list[str]
     means the opting-in workflow declares none — the usual cause being a ``uses:``
     delegation to a reusable workflow the checkout does not hold. It is never a
     fall-back to a second rule: ``_classify_paths`` builds every path and names the
-    delegation, because a docs-only answer there would skip a build the CI runs.
+    delegation, because a docs-only answer there would skip a build the CI runs. A
+    workflow that delegates WITHOUT the literal opt-in is a third shape with the same
+    answer: it names the delegation in ``reason`` and returns ``None`` for the rule,
+    so the architecture fallback never decides a delta the delegated CI owns.
     """
+    directory_problem = _workflow_directory_problem(project_dir)
+    if directory_problem is not None:
+        return [], None, directory_problem
     workflows = _iter_workflow_files(project_dir)
     problem = _workflow_discovery_problem(project_dir, workflows)
     if problem is not None:
         return [], None, problem
+    delegating: list[str] = []
+    opted_lines: list[str] | None = None
     for workflow in workflows:
         try:
             text = workflow.read_text(encoding='utf-8')
         except (OSError, UnicodeDecodeError) as exc:
             return [], None, f'{workflow.name}: {type(exc).__name__}'
         lines = text.splitlines()
-        if not _footprint_opt_in(lines):
-            continue
-        return _extra_buildable_globs(lines), _paths_ignore_globs(lines), ''
+        # Delegation and opt-in are recorded INDEPENDENTLY: a workflow may both
+        # opt in with a literal line and call a reusable workflow, and the held
+        # rule is still the project's own. Only when NO workflow opts in does the
+        # delegation answer win over the architecture.
+        if _delegates_to_reusable_workflow(lines):
+            delegating.append(workflow.name)
+        if opted_lines is None and _footprint_opt_in(lines):
+            opted_lines = lines
+    # An opted-in workflow that HOLDS its paths-ignore rule is the project's own
+    # declared rule, and a sibling's reusable-workflow call does not erase it: this
+    # repository is itself that shape (a reusable-workflow caller beside the
+    # opted-in verify workflow). The delegation answer is the fall-through only
+    # when NO workflow opts in — which is the architecture-branch leak D8 fixes.
+    if opted_lines is not None:
+        return _extra_buildable_globs(opted_lines), _paths_ignore_globs(opted_lines), ''
+    if delegating:
+        # A `uses:` delegation carries its footprint rule in a workflow this checkout
+        # does not hold. Without even the literal opt-in, falling through to the
+        # architecture would decide the delta by a rule the CI never applied — a
+        # docs-only answer there can skip a build the delegated CI runs.
+        return (
+            None,
+            None,
+            'the CI delegates its footprint rule to a reusable workflow this checkout does not hold '
+            f'({", ".join(delegating)}) and carries no literal opt-in, so every path builds',
+        )
     return None, None, ''
 
 
@@ -1811,6 +1932,15 @@ def _classify_paths(project_dir: Path, paths: list[str]) -> tuple[list[dict[str,
     doc_surfaces = _architecture_documentation_surfaces(project_dir)
 
     if reason:
+        if reason.startswith(_UNDECIDABLE_DIR_PREFIX):
+            # The workflow DIRECTORY could not be trusted: neither "buildable" (a
+            # rule was not applied) nor "no workflow" (an empty one was not
+            # observed). The verdict says so, and every path still builds.
+            return (
+                [{'path': path, 'kind': 'undecidable'} for path in paths],
+                source,
+                reason[len(_UNDECIDABLE_DIR_PREFIX) :],
+            )
         return [{'path': path, 'kind': 'buildable'} for path in paths], source, reason
     if source == 'ci-workflow' and skip is None:
         # The workflow opts in but holds no rule: it DELEGATES the footprint rule to a
@@ -1860,12 +1990,13 @@ def cmd_build_classify(args: argparse.Namespace) -> dict[str, Any]:
         return {'status': 'error', 'error': 'no_paths', 'message': 'no changed paths to classify'}
 
     rows, source, reason = _classify_paths(project_dir, paths)
-    buildable = any(row['kind'] == 'buildable' for row in rows)
+    undecidable = any(row['kind'] == 'undecidable' for row in rows)
+    buildable = any(row['kind'] in ('buildable', 'undecidable') for row in rows)
     result: dict[str, Any] = {
         'status': 'success',
         'operation': 'build-classify',
         'source': source,
-        'kind': 'buildable' if buildable else 'docs-only',
+        'kind': 'undecidable' if undecidable else ('buildable' if buildable else 'docs-only'),
         'buildable': buildable,
         'paths': rows,
     }
@@ -4389,11 +4520,15 @@ def _body_findings(
             f'{supplement} inline findings declared by the status line, above the '
             f'{_MAX_ENUMERATED_FINDINGS} this gate will enumerate'
         )
-    findings.extend(_numbered_findings(reviewer, 'inline', supplement, counters))
-    if len(findings) > _MAX_ENUMERATED_FINDINGS:
+    # The COMBINED cap is checked BEFORE the supplement is minted: allocating it
+    # first and testing the total afterwards built the very row list the cap exists
+    # to bound. The count is the same either way; only the allocation moves.
+    if len(findings) + supplement > _MAX_ENUMERATED_FINDINGS:
         return [], (
-            f'{len(findings)} findings in one body, above the {_MAX_ENUMERATED_FINDINGS} this gate will enumerate'
+            f'{len(findings) + supplement} findings in one body, above the '
+            f'{_MAX_ENUMERATED_FINDINGS} this gate will enumerate'
         )
+    findings.extend(_numbered_findings(reviewer, 'inline', supplement, counters))
     return findings, None
 
 

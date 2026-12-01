@@ -2872,19 +2872,61 @@ def _archive_one_plan(
             # the rollback itself landed: a rollback that failed is a state the
             # operator must repair, not a silent partial move.
             restored, _ = _resolve_spec(_spec_paths(root), plan_id)
-            if restored is None:
+            if restored is not None:
+                rollback_note = 'the spec was already back in place'
+            else:
                 try:
-                    _move_ledger_file(spec_dest, spec)
-                except OSError:
-                    pass
-            return [], {
+                    rollback_conflict = _move_ledger_file(spec_dest, spec)
+                except OSError as rollback_exc:
+                    rollback_note = (
+                        f'the spec rollback ALSO failed ({rollback_exc.__class__.__name__}: '
+                        f'{rollback_exc}); {spec_dest.name} remains archived and must be moved back by hand'
+                    )
+                else:
+                    rollback_note = (
+                        'the spec was returned'
+                        if not rollback_conflict
+                        else (
+                            f'the spec rollback was refused ({rollback_conflict}); {spec_dest.name} remains '
+                            'archived and must be moved back by hand'
+                        )
+                    )
+            # The spec move COMPLETED before the row failed. Report it with the
+            # failure when the rollback did not undo it, so the report and the view
+            # regeneration count a move that happened.
+            failed_rollback = 'remains archived' in rollback_note
+            return (moved if failed_rollback else []), {
                 'plan': plan_id,
                 'reason': ARCHIVE_SKIP_MOVE_FAILED,
-                'detail': f'the row move raised {exc.__class__.__name__}: {exc}; the spec was returned',
+                'detail': f'the row move raised {exc.__class__.__name__}: {exc}; {rollback_note}',
             }
         if conflict:
-            # Put the spec back so the pair is never half-moved.
-            _move_ledger_file(spec_dest, spec)
+            # Put the spec back so the pair is never half-moved. The rollback's
+            # EXCEPTION and its CONFLICT return are both checked: `_move_ledger_file`
+            # reports an occupied destination by RETURNING, not raising, and an
+            # unchecked return would claim the spec was returned while it stays
+            # archived.
+            try:
+                rollback_conflict = _move_ledger_file(spec_dest, spec)
+            except OSError as rollback_exc:
+                return moved, {
+                    'plan': plan_id,
+                    'reason': conflict,
+                    'detail': (
+                        f'{row_dest.name} already exists, and the spec rollback ALSO failed '
+                        f'({rollback_exc.__class__.__name__}: {rollback_exc}); {spec_dest.name} remains '
+                        'archived and must be moved back by hand'
+                    ),
+                }
+            if rollback_conflict:
+                return moved, {
+                    'plan': plan_id,
+                    'reason': conflict,
+                    'detail': (
+                        f'{row_dest.name} already exists, and the spec rollback was refused ({rollback_conflict}); '
+                        f'{spec_dest.name} remains archived and {spec.name} is occupied — repair both by hand'
+                    ),
+                }
             return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{row_dest} already exists'}
     moved.append(
         {'kind': 'row', 'plan': plan_id, 'outcome': outcome, 'source': str(row_source), 'destination': str(row_dest)}
@@ -3022,10 +3064,34 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
                 'destination': str(spec_dest),
             }
         )
-        conflict = _move_ledger_file(archived_row, row_dest)
+        try:
+            conflict = _move_ledger_file(archived_row, row_dest)
+        except OSError as exc:
+            # The spec IS restored; report it WITH the failure instead of
+            # discarding the completed move, so the caller can count it and
+            # regenerate the view for the half state that now exists.
+            return moved, {
+                'plan': plan_id,
+                'reason': ARCHIVE_SKIP_MOVE_FAILED,
+                'detail': (
+                    f'the row move raised {exc.__class__.__name__}: {exc}; the spec was restored and the row '
+                    'remains archived — re-run --restore to finish'
+                ),
+            }
         if conflict:
-            _move_ledger_file(spec_dest, archived_spec)
-            return [], {'plan': plan_id, 'reason': conflict, 'detail': f'{row_dest} already exists'}
+            rollback = _move_ledger_file(spec_dest, archived_spec)
+            return [], {
+                'plan': plan_id,
+                'reason': conflict,
+                'detail': (
+                    f'{row_dest} already exists'
+                    + (
+                        '; the spec rollback was refused, so the spec is live — repair by hand'
+                        if rollback
+                        else '; the spec was returned'
+                    )
+                ),
+            }
         moved.append(
             {
                 'kind': 'row',
@@ -3049,7 +3115,29 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
     if archived_charter is not None:
         charter_dest = root / WORKSTREAMS_SUBDIR / archived_charter.name
         if not charter_dest.exists():
-            if not _move_ledger_file(archived_charter, charter_dest):
+            try:
+                charter_conflict = _move_ledger_file(archived_charter, charter_dest)
+            except OSError as exc:
+                moved.append(
+                    {
+                        'kind': 'charter',
+                        'plan': '',
+                        'workstream': workstream,
+                        'outcome': ARCHIVE_SKIP_MOVE_FAILED,
+                        'source': str(archived_charter),
+                        'destination': str(charter_dest),
+                        'detail': f'{exc.__class__.__name__}: {exc}',
+                    }
+                )
+                return moved, {
+                    'plan': plan_id,
+                    'reason': ARCHIVE_SKIP_MOVE_FAILED,
+                    'detail': (
+                        f'the charter move raised {exc.__class__.__name__}: {exc}; the completed moves were kept '
+                        'and the charter remains archived — re-run --restore to finish'
+                    ),
+                }
+            if not charter_conflict:
                 moved.append(
                     {
                         'kind': 'charter',
@@ -3169,9 +3257,24 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
     skipped: list[dict[str, Any]] = []
     stayed_live: list[dict[str, Any]] = []
     already: list[dict[str, Any]] = []
+    preview_workstreams: set[str] = set()
     if restore:
         with held_guard(root / QUEUE_GUARD_FILE):
-            moved, skip = _restore_one_plan(root, str(plan_id))
+            try:
+                restored_entries, skip = _restore_one_plan(root, str(plan_id))
+                moved.extend(restored_entries)
+            except OSError as exc:
+                # A restore moves two files (and possibly a charter); a failure
+                # between them must be REPORTED as the half state it may leave,
+                # never propagated as an uncaught crash with no report.
+                skip = {
+                    'plan': plan_id,
+                    'reason': ARCHIVE_SKIP_MOVE_FAILED,
+                    'detail': (
+                        f'the restore raised {exc.__class__.__name__}: {exc}; the pair may be half-restored — '
+                        'inspect plans/, plans/archive/ and queue/archive/ and re-run --restore to repair'
+                    ),
+                }
         if skip is not None and skip['reason'] == 'already_live':
             # An idempotent restore is a success, not a refusal: it is reported
             # in `already_archived[]` (the pair is already in the live state) and
@@ -3233,13 +3336,31 @@ def cmd_archive_plan(args: argparse.Namespace) -> dict[str, Any]:
                     pending_senders,
                     inbox_reason,
                     dry_run=dry_run,
-                    charter_allowed=charter_allowed,
+                    charter_allowed=charter_allowed and not dry_run,
                 )
+            if preview_moved:
+                # A completed spec move is reported even when the row was refused, so
+                # `files_moved` and the view regeneration count it.
+                moved.extend(preview_moved)
             if skip is not None:
                 skipped.append(skip)
                 continue
-            moved.extend(preview_moved)
+            workstream = str(fresh.get('workstream', ''))
+            if workstream:
+                preview_workstreams.add(workstream)
             live_rows = [other for other in live_rows if str(other.get('id', '')) != plan_key]
+        # A preview computes the charter move AFTER every candidate, against the
+        # live set the apply would leave. Computing it per plan inside the loop read
+        # the SAME workstream's other sweep candidates as still live, so a dry run
+        # under-reported a charter move the apply makes on the workstream's last
+        # archived plan. The unreadable-row guard applies to this deferred decision
+        # exactly as the apply applies it: an unreadable row may belong to the
+        # workstream, so no charter move is previewed when membership is unproven.
+        if dry_run and not read_rows(root).unreadable_rows:
+            for workstream in sorted(preview_workstreams):
+                charter = _charter_after_move(root, workstream, live_rows)
+                if charter is not None and charter.get('outcome') == 'moved':
+                    moved.append({**charter, 'outcome': 'would_move'})
     touched_plans = {entry['plan'] for entry in moved if entry.get('plan')}
     completed_plans = {
         entry['plan']
@@ -3318,6 +3439,13 @@ def _retry_charter(
     workstream = str(row.get('workstream', '')) if isinstance(row, dict) else ''
     if not workstream:
         return
+    if direction != 'restore':
+        # The SAME unreadable-row guard the per-call path applies: a row nobody
+        # could read may belong to this workstream, so membership cannot be
+        # proven and the charter is not moved. A repeat call after the row is
+        # repaired re-runs this retry and finishes the job.
+        if read_rows(root).unreadable_rows:
+            return
     if direction == 'restore':
         archived_charter = _archived_charter_path(root, workstream)
         if archived_charter is None:
@@ -3327,7 +3455,21 @@ def _retry_charter(
             return
         try:
             conflict = _move_ledger_file(archived_charter, dest)
-        except OSError:
+        except OSError as exc:
+            # The pair is already live; the charter is the only thing left, so the
+            # failure is REPORTED as its own row rather than dropped — the operator
+            # sees an unfinished charter beside an `already_live` pair.
+            moved.append(
+                {
+                    'kind': 'charter',
+                    'plan': '',
+                    'workstream': workstream,
+                    'outcome': ARCHIVE_SKIP_MOVE_FAILED,
+                    'source': str(archived_charter),
+                    'destination': str(dest),
+                    'detail': f'{exc.__class__.__name__}: {exc}',
+                }
+            )
             return
         if not conflict:
             moved.append(
@@ -3341,16 +3483,25 @@ def _retry_charter(
                 }
             )
         return
-    charter = _charter_after_move(root, workstream, live_rows)
-    if charter is None:
-        return
-    if charter['outcome'] == 'moved':
-        try:
-            if _move_ledger_file(Path(charter['source']), Path(charter['destination'])):
-                charter = {**charter, 'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT}
-        except OSError as exc:
-            charter = {**charter, 'outcome': ARCHIVE_SKIP_MOVE_FAILED, 'detail': f'{exc.__class__.__name__}: {exc}'}
-    moved.append(charter)
+    # The ARCHIVE decision and move run under the queue guard, with membership
+    # re-read inside it: the caller's `live_rows` is a pre-guard snapshot, and a
+    # session that stages a readable row of this workstream between the snapshot and
+    # the move would otherwise lose its charter.
+    with held_guard(root / QUEUE_GUARD_FILE):
+        membership = read_rows(root)
+        if membership.unreadable_rows:
+            return
+        fresh_live = [row for row in membership.rows if isinstance(row, dict)]
+        charter = _charter_after_move(root, workstream, fresh_live)
+        if charter is None:
+            return
+        if charter['outcome'] == 'moved':
+            try:
+                if _move_ledger_file(Path(charter['source']), Path(charter['destination'])):
+                    charter = {**charter, 'outcome': ARCHIVE_SKIP_ARCHIVE_CONFLICT}
+            except OSError as exc:
+                charter = {**charter, 'outcome': ARCHIVE_SKIP_MOVE_FAILED, 'detail': f'{exc.__class__.__name__}: {exc}'}
+        moved.append(charter)
 
 
 def _archive_directory_report(
@@ -3376,13 +3527,17 @@ def _archive_directory_report(
     rows: list[dict[str, Any]] = []
     for directory, kind in directories:
         moved_here = sum(
-            1 for entry in moved if entry['kind'] == kind and entry.get('outcome') != ARCHIVE_SKIP_ARCHIVE_CONFLICT
+            1
+            for entry in moved
+            if entry['kind'] == kind
+            and entry.get('outcome') not in (ARCHIVE_SKIP_ARCHIVE_CONFLICT, ARCHIVE_SKIP_MOVE_FAILED)
         )
         if kind == 'charter':
             skipped_here = sum(
                 1
                 for entry in moved
-                if entry['kind'] == 'charter' and entry.get('outcome') == ARCHIVE_SKIP_ARCHIVE_CONFLICT
+                if entry['kind'] == 'charter'
+                and entry.get('outcome') in (ARCHIVE_SKIP_ARCHIVE_CONFLICT, ARCHIVE_SKIP_MOVE_FAILED)
             )
             stayed_here = 0
         else:

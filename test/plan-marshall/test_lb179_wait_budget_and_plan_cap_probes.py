@@ -224,3 +224,51 @@ def test_lb179_probe_cleanup_is_not_needed(unused):
     as a pass on the base tree — the failure direction this probe must not have.
     """
     assert unused is None
+
+
+# --- 6: the DEFAULT wait ceiling is the operator's ten waits ----------------
+
+_config_defaults = load_script_module(
+    'plan-marshall', 'manage-config', '_config_defaults.py', 'lb179_probe_config_defaults'
+)
+
+_DEFAULT_WAIT_CEILING = _config_defaults.DEFAULT_PLAN_FINALIZE['max_wait_iterations']
+
+
+def test_lb179_probe_the_default_wait_ceiling_is_ten():
+    """The wait default matches the operator's standing ten-wait quota policy."""
+    assert _DEFAULT_WAIT_CEILING == 10
+
+
+def test_lb179_probe_the_default_wait_ceiling_admits_ten_rounds_and_refuses_the_eleventh(plan_context):
+    """With no configured value, ten waits are admitted and the eleventh is refused."""
+    plan_id = 'lb179-probe-default-wait-ten'
+    _make_plan(plan_id)
+    # The REQUIRED default, asserted rather than read through: the run drives the
+    # number the Done-when names, so a tree whose default is 3 fails here too.
+    assert _DEFAULT_WAIT_CEILING == 10
+    ceiling = 10
+
+    for expected in range(1, ceiling + 1):
+        admitted = _admit(plan_id, ceiling=ceiling, cause='await')
+        assert admitted['admitted'] is True, admitted
+        assert admitted['iteration'] == expected
+
+    refused = _admit(plan_id, ceiling=ceiling, cause='await')
+    assert refused['admitted'] is False
+    assert refused['iteration'] == ceiling + 1
+    assert refused['effective_ceiling'] == ceiling
+    assert _budgets(plan_id) == {f'{_STEP}#await': {'spent': ceiling, 'granted': 0}}
+
+
+def test_lb179_probe_a_configured_wait_ceiling_still_overrides(plan_context):
+    """A configured value replaces the default rather than being capped by it."""
+    plan_id = 'lb179-probe-configured-wait'
+    _make_plan(plan_id)
+
+    for _ in range(2):
+        assert _admit(plan_id, ceiling=2, cause='await')['admitted'] is True
+    refused = _admit(plan_id, ceiling=2, cause='await')
+
+    assert refused['admitted'] is False
+    assert refused['effective_ceiling'] == 2

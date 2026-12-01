@@ -636,6 +636,33 @@ def _is_lapse_over_running_checks(wait_outcome: str, failing_checks: list) -> bo
     return True
 
 
+def _all_failing_are_review_bot_checks(
+    failing_checks: list, plan_id: str, worktree_path: str, roster_runner=None
+) -> bool:
+    """True when every listed non-passing row is a CONFIGURED review bot's status.
+
+    A reviewer's own commit status is the review gate's concern, not CI's, so a red
+    run made up entirely of those contexts owes no triage. The classification is the
+    verify gate's OWN: :func:`ci_verify.review_bot_tokens` reads the configured
+    roster and :func:`ci_verify.is_review_bot_check` applies the same substring,
+    workflow-marker and empty-token rules, so a row one consumer sets aside is the
+    same row the other sets aside. An EMPTY list is never this case (an empty failing
+    set proves nothing about what failed), and an unreadable or empty roster yields
+    no tokens and therefore no green.
+    """
+    if not failing_checks:
+        return False
+    try:
+        from ci_verify import is_review_bot_check, review_bot_tokens
+
+        tokens = review_bot_tokens(plan_id, worktree_path, roster_runner)
+    except Exception:  # an unreadable roster must not excuse a red run
+        return False
+    if not tokens:
+        return False
+    return all(isinstance(check, dict) and is_review_bot_check(check, tokens) for check in failing_checks)
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -654,6 +681,7 @@ def resolve(
     monotonic_clock=None,
     mode: str = 'strict',
     signal_arm: str | None = None,
+    roster_runner=None,
 ) -> dict:
     """Resolve the ``ci-complete`` precondition for the current HEAD.
 
@@ -703,6 +731,11 @@ def resolve(
             once the named arm reaches a terminal state, including a red
             arm. The ``mode`` argument is not consulted in the per-signal
             path.
+        roster_runner: Optional callable used as a test seam in place of
+            the verify gate's roster read. Signature:
+            ``(plan_id, worktree_path) -> dict``; it feeds the bot-only-red
+            rule so the precondition and ``ci_verify`` classify review-bot
+            status contexts against the same configured population.
 
     Returns:
         Dict matching the return contract documented in the module
@@ -826,6 +859,19 @@ def resolve(
         }
 
     if envelope_status == 'success' and final_status == 'failure':
+        # A red run whose non-passing rows are ALL registered review-bot status
+        # contexts is not a CI failure — the review gate owns those, and reporting
+        # it red sends the dispatcher into a triage pass with nothing to triage.
+        if _all_failing_are_review_bot_checks(failing_checks, plan_id, worktree_path, roster_runner):
+            _write_cache(plan_id, head_sha, 'success')
+            return {
+                'status': 'wait_succeeded',
+                'head_sha': head_sha,
+                'ci_final_status': 'success',
+                'review_bot_checks': failing_checks,
+                'bot_only_red': True,
+                **clamp_state,
+            }
         # CI ran to completion and failed. Do not cache.
         return {
             'status': 'wait_failed',

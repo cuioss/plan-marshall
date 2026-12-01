@@ -229,7 +229,13 @@ and the gate makes that population explicit before the green early return:
   carries GitHub's ``mergeStateStatus`` and GitLab's ``merge_status``, and both
   providers' shapes are handled: ``dirty`` / ``cannot_be_merged`` /
   ``cannot_be_merged_recheck`` refuse as conflicts, while ``unknown`` /
-  ``checking`` / ``unchecked`` / empty refuse as unreadable.
+  ``checking`` / ``unchecked`` / empty refuse as unreadable. The accepted
+  population is listed in the code (GitHub's ``clean`` / ``blocked`` / ``behind``
+  / ``unstable`` / ``has_hooks`` / ``draft`` and GitLab's ``can_be_merged`` /
+  ``commits_status`` / ``need_rebase`` / ``not_approved`` and their siblings); a
+  value outside every listed arm is an UNRECOGNISED state and refuses as
+  ``ci_merge_state_unreadable``, because the check exists to prove the state was
+  READ and a value no arm can place proves nothing.
 - **A workflow run must exist for the head.** At least one evaluated check must
   belong to a CI workflow run — GitHub's workflow name or an
   ``/actions/runs/{id}`` link, GitLab's ``stage`` or a ``/-/jobs/{id}`` link. A
@@ -245,9 +251,15 @@ and the gate makes that population explicit before the green early return:
   ``ci_checks_not_passing``. An unrecognised non-empty conclusion counts as a
   failure, so it reaches triage as a build failure rather than a refusal. A
   green is a claim that the population PASSED, never merely that a precondition
-  once said so. Provider shapes are normalised first: GitLab reports a
-  ``completed`` / ``in_progress`` pipeline state with the outcome in ``result``,
-  so a finished GitLab job is read from its ``result``, not its state.
+  once said so. **A red run whose only non-passing rows are configured review
+  bots is read as the state it is** — ``outcome: green`` (or ``green_unrecorded``
+  when the step record is refused) with ``bot_only_red: true`` and
+  ``evaluated_final_status: success`` — because those rows were set
+  aside from the population and there is nothing to triage; the raw threaded
+  verdict stays on ``final_status`` so the disclosure is not lost. Provider
+  shapes are normalised first: GitLab reports a ``completed`` / ``in_progress``
+  pipeline state with the outcome in ``result``, so a finished GitLab job is read
+  from its ``result``, not its state.
 - **A failed check-population read refuses with its own code**
   (``ci_checks_unreadable``), never as "no workflow run".
 - **The evaluated population is published beside the verdict.**
@@ -290,7 +302,7 @@ this order per failing check.
 | k | PR merge state is a conflict | `ci pr view` → `merge_state` ∈ {`dirty`, `cannot_be_merged`, `cannot_be_merged_recheck`} | `ci-verify` | `ci_merge_state_dirty` | resolve the conflict with the base and push |
 | l | No workflow-run check in the population | no evaluated check carries a workflow marker (GitHub workflow name / `/actions/runs/{id}`; GitLab `stage` / `/-/jobs/{id}`) | `ci-verify` | `ci_no_workflow_run` | trigger the workflow; confirm CI is configured for the head |
 | m | Review-bot roster unreadable | `review_completeness roster` read failed for a reason other than an absent `automatic-review` step | `ci-verify` | `ci_roster_unreadable` | fix the `automatic-review` step-params read |
-| n | PR merge state unreadable | `ci pr view` failed, or reported `unknown` / `checking` / `unchecked` / empty | `ci-verify` | `ci_merge_state_unreadable` | re-read the PR; an unreadable state is never a pass |
+| n | PR merge state unreadable | `ci pr view` failed, or reported `unknown` / `checking` / `unchecked` / empty, or a value outside every listed provider state | `ci-verify` | `ci_merge_state_unreadable` | re-read the PR; an unreadable or unrecognised state is never a pass |
 | o | Check population unreadable | `ci checks status` failed while the run-level verdict said success | `ci-verify` | `ci_checks_unreadable` | re-read the checks; an unread population is never a pass |
 | p | A check has not reached a passing conclusion | an evaluated row is still running, or carries no conclusion at all | `ci-verify` | `ci_checks_not_passing` | wait for the run to settle and re-fire; a non-terminal row is never a pass |
 

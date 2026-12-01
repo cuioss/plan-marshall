@@ -196,7 +196,7 @@ def _merge(verdict, runner, *, route='safe-merge', participation=None, authoriza
         'participation_check',
         lambda _plan_id, _pr, _project_dir: dict(participation or _PARTICIPATION_COMPLETE),
     )
-    flags.setdefault('authorization_check', lambda _plan_id, _head: dict(authorization or _NO_AUTHORIZATION))
+    flags.setdefault('authorization_check', lambda _plan_id, _head, _required: dict(authorization or _NO_AUTHORIZATION))
     return gate.merge(
         _PLAN_ID,
         route=route,
@@ -2122,3 +2122,128 @@ def test_every_override_label_the_documents_name_is_one_the_grant_accepts():
             f'{path.name} passes override label(s) no prompt declares: {undeclared}. '
             f'The prompt label and the grant value have drifted apart; declared: {sorted(declared)}'
         )
+
+
+# --------------------------------------------------------------------------- #
+# The grant is bound to the foreign finding ids it covers
+# --------------------------------------------------------------------------- #
+
+_FOREIGN_VERDICT = {
+    'status': 'success',
+    'participation_complete': False,
+    'roster_read': True,
+    'required_bots': ['coderabbit'],
+    'optional_bots': [],
+    'unproven_bots': [],
+    'bot_states': [{'bot_kind': 'coderabbit', 'state': 'participated'}],
+    'foreign_stored_findings': 2,
+    'foreign_stored_finding_ids': ['A', 'B'],
+    'foreign_unanswered_findings': 1,
+    'foreign_unanswered_finding_ids': ['B'],
+    'foreign_unanswered_finding_rows': [{'hash_id': 'B', 'pr_number': 7}],
+    'reason': 'the predicate reports one finding filed for another pull request',
+}
+
+
+def test_the_foreign_set_is_passed_to_the_authorization_check():
+    """The barrier reports the unanswered foreign ids it is asking to be covered."""
+    seen: list[list[str]] = []
+
+    def authorization(plan_id, head, required_finding_ids):
+        seen.append(list(required_finding_ids))
+        return dict(_NO_AUTHORIZATION)
+
+    gate._participation_verdict(
+        _PLAN_ID,
+        42,
+        _PROJECT_DIR,
+        head=_HEAD,
+        participation_check=lambda _plan_id, _pr, _project_dir: dict(_FOREIGN_VERDICT),
+        authorization_check=authorization,
+    )
+
+    assert seen == [['B']]
+
+
+def test_an_uncovered_foreign_set_does_not_admit_the_merge():
+    """A grant that does not cover the unanswered foreign set leaves the gap open."""
+    uncovered = {
+        'status': 'success',
+        'any_authorized': True,
+        'any_admissible': False,
+        'authorized_kinds': ['barrier-ask-override'],
+        'admissible_kinds': [],
+        'inadmissible_kinds': ['barrier-ask-override'],
+        'uncovered_finding_ids': ['B'],
+        'records': [
+            {
+                'kind': 'barrier-ask-override',
+                'admissible': False,
+                'covered_finding_ids': ['A'],
+                'uncovered_finding_ids': ['B'],
+            }
+        ],
+    }
+
+    verdict = gate._participation_verdict(
+        _PLAN_ID,
+        42,
+        _PROJECT_DIR,
+        head=_HEAD,
+        participation_check=lambda _plan_id, _pr, _project_dir: dict(_FOREIGN_VERDICT),
+        authorization_check=lambda _plan_id, _head, _required: dict(uncovered),
+    )
+
+    assert verdict['allowed'] is False
+    assert verdict['authorization_kind'] is None
+    assert verdict['authorization_uncovered_finding_ids'] == ['B']
+
+
+def test_a_grant_covering_the_foreign_set_admits_the_merge():
+    """Positive control: the same gap admits once the ids are covered."""
+    covered = {
+        'status': 'success',
+        'any_authorized': True,
+        'any_admissible': True,
+        'authorized_kinds': ['barrier-ask-override'],
+        'admissible_kinds': ['barrier-ask-override'],
+        'inadmissible_kinds': [],
+        'uncovered_finding_ids': [],
+        'records': [
+            {
+                'kind': 'barrier-ask-override',
+                'admissible': True,
+                'covered_finding_ids': ['B'],
+                'uncovered_finding_ids': [],
+            }
+        ],
+    }
+
+    verdict = gate._participation_verdict(
+        _PLAN_ID,
+        42,
+        _PROJECT_DIR,
+        head=_HEAD,
+        participation_check=lambda _plan_id, _pr, _project_dir: dict(_FOREIGN_VERDICT),
+        authorization_check=lambda _plan_id, _head, _required: dict(covered),
+    )
+
+    assert verdict['allowed'] is True
+    assert verdict['authorization_kind'] == 'barrier-ask-override'
+    assert verdict['authorization_covered_finding_ids'] == ['B']
+
+
+def test_the_merge_record_names_the_foreign_pending_rows_by_id():
+    """A clean-disclosure record names the pending foreign rows, not only their count."""
+    runner = _Runner()
+    result = _merge(
+        _CLEAN_VERDICT,
+        runner,
+        participation={
+            **_PARTICIPATION_COMPLETE,
+            'foreign_stored_findings': 2,
+            'foreign_stored_finding_ids': ['A', 'B'],
+        },
+    )
+
+    assert result['foreign_stored_finding_ids'] == ['A', 'B']

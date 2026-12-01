@@ -117,7 +117,7 @@ def _merge(runner: _Runner, *, findings=None, findings_recorder=None, **override
         'head_reader': lambda _project_dir: _HEAD,
         'step_sequence_check': lambda _plan_id: None,
         'participation_check': lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE),
-        'authorization_check': lambda _plan_id, _head: dict(_NO_AUTHORIZATION),
+        'authorization_check': lambda _plan_id, _head, _required: dict(_NO_AUTHORIZATION),
     }
     kwargs.update(overrides)
     return gate.merge(_PLAN_ID, **kwargs)

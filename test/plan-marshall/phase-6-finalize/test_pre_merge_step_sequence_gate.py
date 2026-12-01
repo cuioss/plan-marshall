@@ -190,7 +190,7 @@ def _merge(
         head_reader=lambda _project_dir: _HEAD,
         status_reader=lambda _plan_id: None,
         participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE),
-        authorization_check=lambda _plan_id, _head: dict(_NO_AUTHORIZATION),
+        authorization_check=lambda _plan_id, _head, _required: dict(_NO_AUTHORIZATION),
         step_sequence_check=lambda plan_id: gate._step_sequence_refusal(
             plan_id,
             manifest_reader=lambda _plan_id: manifest,

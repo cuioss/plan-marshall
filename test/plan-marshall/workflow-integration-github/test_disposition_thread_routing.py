@@ -81,7 +81,7 @@ def _stub_provider():
         yield
 
 
-def _stage(plan_id: str, comments: list[dict]) -> dict:
+def _stage(plan_id: str, comments: list[dict], pr_number: int = 700) -> dict:
     """File one pr-comment finding per comment; return comment_id -> hash_id."""
     with patch('github_pr._github.fetch_pr_comments_data') as mock_fetch:
         mock_fetch.return_value = {
@@ -91,7 +91,7 @@ def _stage(plan_id: str, comments: list[dict]) -> dict:
             'total': len(comments),
             'unresolved': len(comments),
         }
-        result = cmd_fetch_findings(_Args(plan_id))
+        result = cmd_fetch_findings(_Args(plan_id, pr_number))
 
     assert result['status'] == 'success', result
     assert result['count_stored'] == len(comments), result
@@ -428,3 +428,64 @@ class TestUndeliverableInThreadReplyIsNeverBatched:
         assert result['status'] == 'partial'
         assert result['untransmitted'][0]['hash_id'] == mapping['T1']
         mock_post.assert_not_called()
+
+
+class TestReplacedPullRequestDelivery:
+    """A finding filed for the replaced PR is delivered when that PR is the target."""
+
+    def _run(self, plan_id: str, pr_number: int):
+        calls: list[dict] = []
+        posted: list[tuple[int, str]] = []
+
+        def _graphql(mutation, variables):
+            calls.append(variables)
+            return 0, {}, ''
+
+        def _post(posted_pr: int, body: str):
+            posted.append((posted_pr, body))
+            return {'status': 'success', 'operation': 'post_pr_comment', 'pr_number': posted_pr}
+
+        with (
+            patch('github_pr._github.run_graphql', side_effect=_graphql),
+            patch('github_pr._github.post_pr_comment', side_effect=_post),
+        ):
+            result = cmd_post_responses(_Args(plan_id, pr_number))
+        return result, calls, posted
+
+    def test_a_fixed_row_filed_for_the_replaced_pr_is_delivered_on_that_pr(self, plan_context):
+        """The respond pass run against the replaced PR answers its fixed row.
+
+        This is the Branch 5 remedy: after a close-and-reopen the replaced PR's
+        decided answers are only reachable by re-running the pass with THAT PR
+        number, so a ``fixed`` row — held until its fix commit is on the head — must
+        transmit there rather than be skipped as foreign.
+        """
+        plan_id = 'dtr-replaced-delivered'
+        plan_context.plan_dir_for(plan_id)
+        mapping = _stage(
+            plan_id,
+            [_comment('I1', 'inline', 'PRRT_replaced'), _comment('RB', 'review_body', '')],
+            pr_number=7,
+        )
+        _resolve_all(plan_id, mapping)
+
+        result, calls, posted = self._run(plan_id, 7)
+
+        assert result['status'] == 'success', result
+        assert {row['hash_id'] for row in result['responded']} == set(mapping.values())
+        assert [v['threadId'] for v in calls] == ['PRRT_replaced', 'PRRT_replaced']
+        assert posted and posted[0][0] == 7
+
+    def test_the_same_row_is_skipped_as_foreign_when_another_pr_is_the_target(self, plan_context):
+        """Matched negative control: the join is PR-scoped, not PR-agnostic."""
+        plan_id = 'dtr-replaced-skipped'
+        plan_context.plan_dir_for(plan_id)
+        mapping = _stage(plan_id, [_comment('I1', 'inline', 'PRRT_replaced')], pr_number=7)
+        _resolve_all(plan_id, mapping)
+
+        result, calls, posted = self._run(plan_id, 8)
+
+        assert result['responded'] == []
+        assert calls == []
+        assert posted == []
+        assert all(row['hash_id'] == mapping['I1'] for row in result['skipped'])

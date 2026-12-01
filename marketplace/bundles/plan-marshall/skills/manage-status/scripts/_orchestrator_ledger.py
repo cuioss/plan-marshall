@@ -67,6 +67,7 @@ from typing import Any
 
 from _locks_core import _atomic_write_json, held_guard, rmw_json
 from epic_spec_parser import PLAN_ID_SEGMENT
+from file_ops import StateReadFailed
 
 # --- file names -------------------------------------------------------------
 
@@ -757,22 +758,39 @@ def mutate_row(root: Path, plan_id: str, apply: Callable[[dict[str, Any]], Any])
     if not is_valid_row_id(plan_id):
         return {'invalid_id': plan_id}
     path = row_path(root, plan_id)
-    if not path.exists():
-        archived_path = archived_row_path(root, plan_id)
-        if archived_path.exists():
-            return {'archived': str(archived_path)}
-        return {'available_plans': [str(row.get('id', '')) for row in read_rows(root).rows]}
-    existing, reason = _read_row_file(path)
-    if existing is None:
-        return {'unreadable': f'{path.name} {reason}'}
     outcome: dict[str, Any] = {}
 
     def _mutate(state: dict[str, Any]) -> dict[str, Any]:
         if not state:
             outcome['unreadable'] = f'{path.name} read as empty inside the critical section'
-            return existing
+            return {}
         outcome['result'] = apply(state)
         return _ordered_row(state)
 
-    rmw_json(path, _mutate)
+    # The QUEUE guard, not only the row file's own lock. ``archive-plan`` holds the
+    # queue guard while it moves {queue/{id}.json, plans/{id}-*.md} out of the live
+    # tree, and it does not take the per-row lock. The EXISTENCE CHECK AND THE READ
+    # therefore run INSIDE the guard, next to the write: a check-then-write across
+    # the guard boundary would let the watchdog win between them, and the write
+    # would put a stale row back at the live path beside its archived copy — the
+    # resurrection this guard exists to stop. The outcomes are decided from the
+    # state the guard sees, never from a pre-guard glance.
+    with held_guard(root / QUEUE_GUARD_FILE):
+        if not path.exists():
+            archived_path = archived_row_path(root, plan_id)
+            if archived_path.exists():
+                return {'archived': str(archived_path)}
+            return {'available_plans': [str(row.get('id', '')) for row in read_rows(root).rows]}
+        try:
+            rmw_json(path, _mutate, require_readable_state=True)
+        except StateReadFailed as exc:
+            # The file vanished or became unreadable inside the guard. NOTHING was
+            # committed; decide the outcome from the state the guard now sees, so a
+            # row the archive won is reported as archived rather than rebuilt.
+            if not path.exists():
+                archived_path = archived_row_path(root, plan_id)
+                if archived_path.exists():
+                    return {'archived': str(archived_path)}
+                return {'available_plans': [str(row.get('id', '')) for row in read_rows(root).rows]}
+            return {'unreadable': f'{path.name} {exc.reason}'}
     return outcome

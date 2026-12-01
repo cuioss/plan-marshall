@@ -86,13 +86,67 @@ def test_the_wait_prompt_does_not_claim_fixes_went_unreviewed():
     )
 
 
-def test_automatic_review_records_its_loop_backs_as_wait_rounds():
-    """Every Branch C site waits on something external; none of them fixes anything."""
+def test_automatic_review_records_a_wait_round_with_its_own_cause():
+    """A 6-finalize wait carries the await cause; a 5-execute gap carries fix."""
     text = _automatic_review_text()
     branch_c = _section_between(text, '**Branch C — loop-back recorded**', '## Resumability')
 
     assert branch_c.strip(), 'the Branch C section is absent, so this sweep would cover nothing'
-    assert '--loop-back-cause await' in branch_c, (
-        'automatic-review records a loop-back without the await cause, so a FIND wait spends the fix budget'
+    assert '`6-finalize` target is a re-poll' in branch_c and '--loop-back-cause await' in branch_c, (
+        'automatic-review no longer records a 6-finalize wait as an await round'
+    )
+    assert '`5-execute` target is fix-bearing' in branch_c and '--loop-back-cause fix' in branch_c, (
+        'automatic-review no longer records a fix-bearing 5-execute gap as a fix round'
     )
     assert '--outcome loop_back' in branch_c, 'the Branch C recording call is gone'
+
+
+# ---------------------------------------------------------------------------
+# The wait default, and the cause/target pairing it depends on
+# ---------------------------------------------------------------------------
+
+_MANAGE_CONFIG_SKILL_MD = get_skill_dir('plan-marshall', 'manage-config') / 'SKILL.md'
+_MANAGE_CONFIG_MODEL_MD = get_skill_dir('plan-marshall', 'manage-config') / 'standards' / 'data-model.md'
+_WIZARD_FLOW_MD = get_skill_dir('plan-marshall', 'marshall-steward') / 'references' / 'wizard-flow.md'
+
+
+def test_the_wait_default_is_ten_wherever_it_is_stated():
+    """Every document that states the wait ceiling states the one default, and it is ten."""
+    stated = {
+        _PHASE_6_SKILL_MD: ('`max_wait_iterations` (default 10)',),
+        _MANAGE_CONFIG_SKILL_MD: ('default `10`',),
+        _MANAGE_CONFIG_MODEL_MD: ('| `max_wait_iterations` | int | 10 |',),
+        _WIZARD_FLOW_MD: ('`phase-6-finalize.max_wait_iterations` (default 10)',),
+    }
+    for path, expected_snippets in stated.items():
+        text = path.read_text(encoding='utf-8')
+        assert 'max_wait_iterations' in text, f'{path} no longer states the wait ceiling — this pin is stale'
+        for snippet in expected_snippets:
+            assert snippet in text, f'{path} does not state the wait default as {snippet!r}'
+        assert '`max_wait_iterations` (default 3)' not in text, f'{path} still states the retired wait default of 3'
+
+
+def test_the_wait_refusal_default_matches_the_config_default():
+    """The doc's stated default and the shipped constant are one number."""
+    from conftest import load_script_module
+
+    defaults = load_script_module(
+        'plan-marshall', 'manage-config', '_config_defaults.py', 'wait_budget_contract_defaults'
+    )
+    assert defaults.DEFAULT_PLAN_FINALIZE['max_wait_iterations'] == 10
+
+
+def test_the_branch_c_cause_follows_the_target():
+    """A 6-finalize re-poll waits; a 5-execute participation gap is fix-bearing."""
+    text = _automatic_review_text()
+    branch_c = _section_between(text, '**Branch C — loop-back recorded**', '## Resumability')
+
+    assert '--loop-back-cause {fix|await}' in branch_c, (
+        'the recording call hardcodes a cause, so a fix-bearing round is charged to the wait budget'
+    )
+    assert 'The recorded cause follows the TARGET' in branch_c, (
+        'the Branch C text no longer states that the target selects the cause'
+    )
+    assert 'Every loop-back this step records carries `--loop-back-cause await`' not in branch_c, (
+        'the retired blanket-await rule is back, so a 5-execute fix round spends the wait budget'
+    )
