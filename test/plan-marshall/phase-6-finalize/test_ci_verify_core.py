@@ -1291,7 +1291,7 @@ def _run_with_gate(
 @pytest.fixture(autouse=True)
 def _neutralize_gate_reads(monkeypatch):
     """Give every test clean gate reads unless it injects its own runner."""
-    monkeypatch.setattr(_mod, '_run_review_roster', _StubRoster(_roster_payload()), raising=False)
+    monkeypatch.setattr(_mod, 'run_review_roster', _StubRoster(_roster_payload()), raising=False)
     monkeypatch.setattr(_mod, '_run_ci_pr_view', _StubPrView(_pr_view_payload('clean')), raising=False)
     monkeypatch.setattr(_mod, '_run_log_decision', _StubDecision(), raising=False)
 
@@ -1846,6 +1846,12 @@ def test_an_unlisted_merge_state_is_refused(tmp_path):
 
 def test_the_precondition_reads_a_bot_only_red_run_as_success(plan_context):
     """A red run made only of a registered bot's context is not a CI failure."""
+    roster = {
+        'status': 'success',
+        'roster_read': True,
+        'required_bots': ['coderabbit'],
+        'optional_bots': [],
+    }
     result = resolve(
         plan_id='ci-verify-bot-only-precondition',
         worktree_path='/tmp/wt',
@@ -1859,6 +1865,7 @@ def test_the_precondition_reads_a_bot_only_red_run_as_success(plan_context):
             }
         ),
         git_head_resolver=_StubGitHead('abc12345'),
+        roster_runner=lambda _plan_id, _worktree: dict(roster),
     )
 
     assert result['status'] == 'wait_succeeded', result
@@ -1868,6 +1875,12 @@ def test_the_precondition_reads_a_bot_only_red_run_as_success(plan_context):
 
 def test_the_precondition_keeps_a_real_red_run_failed(plan_context):
     """Matched negative control: a workflow row in the failing set stays red."""
+    roster = {
+        'status': 'success',
+        'roster_read': True,
+        'required_bots': ['coderabbit'],
+        'optional_bots': [],
+    }
     result = resolve(
         plan_id='ci-verify-real-red-precondition',
         worktree_path='/tmp/wt',
@@ -1884,6 +1897,7 @@ def test_the_precondition_keeps_a_real_red_run_failed(plan_context):
             }
         ),
         git_head_resolver=_StubGitHead('abc12345'),
+        roster_runner=lambda _plan_id, _worktree: dict(roster),
     )
 
     assert result['status'] == 'wait_failed', result

@@ -252,8 +252,9 @@ and the gate makes that population explicit before the green early return:
   failure, so it reaches triage as a build failure rather than a refusal. A
   green is a claim that the population PASSED, never merely that a precondition
   once said so. **A red run whose only non-passing rows are configured review
-  bots is read as the state it is** — ``outcome: green`` with ``bot_only_red:
-  true`` and ``evaluated_final_status: success`` — because those rows were set
+  bots is read as the state it is** — ``outcome: green`` (or ``green_unrecorded``
+  when the step record is refused) with ``bot_only_red: true`` and
+  ``evaluated_final_status: success`` — because those rows were set
   aside from the population and there is nothing to triage; the raw threaded
   verdict stays on ``final_status`` so the disclosure is not lost. Provider
   shapes are normalised first: GitLab reports a ``completed`` / ``in_progress``

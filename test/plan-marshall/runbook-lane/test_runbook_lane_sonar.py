@@ -1397,6 +1397,17 @@ def test_an_unlistable_workflow_directory_is_undecidable(tmp_path: Path, monkeyp
     assert verdict['buildable'] is True
 
 
+def test_an_absent_workflow_directory_is_not_undecidable(tmp_path: Path) -> None:
+    """No workflows directory is the ordinary no-CI answer, not a failed read."""
+    repo = tmp_path / 'repo'
+    (repo / '.github').mkdir(parents=True)
+
+    verdict = lane.cmd_build_classify(_classify_args(repo, 'doc/one.adoc'))
+
+    assert verdict['kind'] != 'undecidable', verdict
+    assert verdict['source'] == 'architecture', verdict
+
+
 def test_the_combined_cap_runs_before_the_status_line_supplement_is_built(monkeypatch) -> None:
     """The supplement is a count, not an allocation ahead of the cap."""
     monkeypatch.setattr(lane, '_MAX_ENUMERATED_FINDINGS', 10)

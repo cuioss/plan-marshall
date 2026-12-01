@@ -244,17 +244,21 @@ def test_lb179_probe_the_default_wait_ceiling_admits_ten_rounds_and_refuses_the_
     """With no configured value, ten waits are admitted and the eleventh is refused."""
     plan_id = 'lb179-probe-default-wait-ten'
     _make_plan(plan_id)
+    # The REQUIRED default, asserted rather than read through: the run drives the
+    # number the Done-when names, so a tree whose default is 3 fails here too.
+    assert _DEFAULT_WAIT_CEILING == 10
+    ceiling = 10
 
-    for expected in range(1, _DEFAULT_WAIT_CEILING + 1):
-        admitted = _admit(plan_id, ceiling=_DEFAULT_WAIT_CEILING, cause='await')
+    for expected in range(1, ceiling + 1):
+        admitted = _admit(plan_id, ceiling=ceiling, cause='await')
         assert admitted['admitted'] is True, admitted
         assert admitted['iteration'] == expected
 
-    refused = _admit(plan_id, ceiling=_DEFAULT_WAIT_CEILING, cause='await')
+    refused = _admit(plan_id, ceiling=ceiling, cause='await')
     assert refused['admitted'] is False
-    assert refused['iteration'] == _DEFAULT_WAIT_CEILING + 1
-    assert refused['effective_ceiling'] == _DEFAULT_WAIT_CEILING
-    assert _budgets(plan_id) == {f'{_STEP}#await': {'spent': _DEFAULT_WAIT_CEILING, 'granted': 0}}
+    assert refused['iteration'] == ceiling + 1
+    assert refused['effective_ceiling'] == ceiling
+    assert _budgets(plan_id) == {f'{_STEP}#await': {'spent': ceiling, 'granted': 0}}
 
 
 def test_lb179_probe_a_configured_wait_ceiling_still_overrides(plan_context):

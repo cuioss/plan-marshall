@@ -129,7 +129,8 @@ It is neither `buildable` (which asserts a rule was applied) nor "no workflow" (
 one was observed): the rule was never read, so `kind: undecidable` names the cause in `reason` and
 every path still builds. Following the symlink would apply a rule living outside the verified
 checkout; reading the unreadable directory as empty would decide the delta by a rule the project may
-have. The lane never answers either shape with a confident verdict.
+have. The lane never answers either shape with a confident verdict. An ABSENT directory is the
+ordinary "this checkout has no CI workflow directory" answer and stays with the architecture fallback.
 
 ### sonar-gate
 

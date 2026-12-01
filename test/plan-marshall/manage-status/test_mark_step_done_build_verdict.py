@@ -781,6 +781,25 @@ def test_a_green_narrower_arm_does_not_override_a_red_gate_row(plan_context, mon
     assert _persisted_step() is None
 
 
+def test_a_newer_red_narrower_arm_refuses_a_green_gate_row(plan_context, monkeypatch):
+    """A later red ``module-tests`` row still describes the tree."""
+    _make_plan(_PLAN)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(_PLAN, command_args='quality-gate', status='success'),
+            _build_row(_PLAN, command_args='module-tests', status='error'),
+        ],
+    )
+
+    result = _mark()
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_not_success'
+    assert result['build_status'] == 'error'
+    assert _persisted_step() is None
+
+
 def test_a_green_verify_row_admits_the_gate(plan_context, monkeypatch):
     """``verify`` chains the quality gate, so a green whole-tree run is the gate."""
     _make_plan(_PLAN)
@@ -876,8 +895,8 @@ def test_the_restamp_ignores_this_plans_newest_narrower_arm_row(plan_context, mo
     assert _persisted_step(plan_id)['outcome'] == 'done'
 
 
-def test_the_restamp_refuses_when_this_plan_has_no_gate_row(plan_context, monkeypatch):
-    """Without an own gate observation, the anchor move has nothing to rest on."""
+def test_the_verdict_refuses_when_this_plan_has_no_gate_row(plan_context, monkeypatch):
+    """Without an own gate observation, neither a completion nor a re-anchor rests on anything."""
     plan_id = 'mark-step-build-restamp-no-own'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row('some-other-plan', worktree_sha=_OTHER_TREE_SHA)])

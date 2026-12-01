@@ -951,6 +951,39 @@ class TestArchivePlanCorrectnessMinors:
         assert (epic / 'workstreams' / 'WS-01-charter.md').exists(), 'the charter moved over a row nobody could read'
         assert not (epic / 'workstreams' / 'archive' / 'WS-01-charter.md').exists()
 
+    def test_a_row_moved_inside_the_guard_is_reported_archived_not_resurrected(self, plan_context, monkeypatch):
+        """The existence check runs INSIDE the guard, so a moved row is never rebuilt."""
+        slug = 'archive-plan-minors-resurrection'
+        epic = _seed(plan_context, slug, [_plan('PLAN-01')])
+        ledger = load_script_module(
+            'plan-marshall', 'manage-status', '_orchestrator_ledger.py', 'archive_plan_minors_ledger_race'
+        )
+        live = epic / 'queue' / 'PLAN-01.json'
+        archived = epic / 'queue' / 'archive'
+        archived.mkdir(parents=True, exist_ok=True)
+        real_guard = ledger.held_guard
+
+        def _racer(path):
+            class _Guard:
+                def __enter__(self):
+                    self._ctx = real_guard(path)
+                    self._ctx.__enter__()
+                    if live.exists():
+                        live.rename(archived / 'PLAN-01.json')
+                    return self
+
+                def __exit__(self, *exc):
+                    return self._ctx.__exit__(*exc)
+
+            return _Guard()
+
+        monkeypatch.setattr(ledger, 'held_guard', _racer)
+
+        outcome = ledger.mutate_row(epic, 'PLAN-01', lambda row: {**row, 'pr': '#2'})
+
+        assert 'archived' in outcome, outcome
+        assert not live.exists(), 'the stale pre-guard row was written back at the live path'
+
     def test_the_refusal_lists_name_every_archive_refusal(self):
         """The skill and the four verb workflows name the whole refusal population."""
         expected = (

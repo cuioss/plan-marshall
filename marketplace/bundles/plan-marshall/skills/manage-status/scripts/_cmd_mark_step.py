@@ -564,8 +564,8 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     * ``build_worktree_sha_unresolvable`` — the current tree hash could not be
       computed, so no row can be matched to it.
     * ``build_verdict_no_own_gate_row`` — no gate row matches this tree and THIS
-      plan has recorded no gate-arm row at all, so a re-anchor has no own
-      observation to rest on.
+      plan has recorded no gate-arm row at all, so neither a completion nor a
+      re-anchor has an own observation to rest on.
     * ``build_verdict_other_head`` — the ledger holds gate rows, but none for
       this tree. The verdict carries this plan's NEWEST gate row's own
       ``recorded_worktree_sha``, ``build_status`` and ``log_file``, because that
@@ -759,6 +759,31 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
                 "--build-verdict-override with the operator's stated reason."
             ),
         }
+    # A NEWER red observation at the same tree still describes that tree. A green gate
+    # row does not erase a later red narrower arm: the step's own all-arm rule requires
+    # every arm that ran at the tree to be green, so the newest tree observation is read
+    # as well, and a red one refuses even when the gate arm itself is green.
+    tree_rows = [row for row in rows if row.get('worktree_sha') == current_sha and _build_row_arm(row) is not None]
+    if tree_rows:
+        newest_tree_status = tree_rows[-1].get('status')
+        if isinstance(newest_tree_status, str) and newest_tree_status and newest_tree_status != 'success':
+            newest_tree_log = tree_rows[-1].get('log_file')
+            return {
+                **default,
+                'code': 'build_verdict_not_success',
+                'worktree_sha': current_sha,
+                'recorded_worktree_sha': current_sha,
+                'build_status': newest_tree_status,
+                'log_file': newest_tree_log if isinstance(newest_tree_log, str) else None,
+                'message': (
+                    f'Step {step!r} is build-gated and the newest kind=build observation of the '
+                    f'current tree {current_sha!r} carries status {newest_tree_status!r}, not success, '
+                    'so an earlier green gate row cannot stand in for it'
+                    + (f' (build log: {newest_tree_log})' if isinstance(newest_tree_log, str) else '')
+                    + '. Nothing was written. Fix the build and re-run it, or pass '
+                    "--build-verdict-override with the operator's stated reason."
+                ),
+            }
     return {
         **default,
         'ok': True,
@@ -1406,16 +1431,17 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # normalization — so a leaf's free text can never mint an override.
     #
     # ONE narrow exemption, and it is scoped to the fact that distinguishes it: a
-    # re-stamp whose current tree has NO build row at all (``build_verdict_other_head``)
+    # re-stamp whose current tree has NO gate row at all (``build_verdict_other_head``)
     # is the item-5f re-anchor — the step completed at a tree the gate vetted, the
     # dispatcher's instrumentation then committed that step's own auto-fixes, and no
     # build ran against the commit it made, so no row can exist for it. The exemption
-    # is admitted only when the newest row is itself green: a red, status-less or
-    # hashless newest row refuses with its own code, because "an older green row
-    # exists" is not an observation of the tree being staked. The exemption is
-    # therefore "no build observed this tree AND the last observation was green",
-    # never "the record already says done" — the broader reading let a re-fire record
-    # completion for a tree whose build went red.
+    # is admitted only when THIS plan's newest GATE-ARM row is green: a red,
+    # status-less or hashless newest own gate row refuses with its own code, because
+    # neither another plan's row nor "an older green row" is an observation of the
+    # tree being staked. The exemption is therefore "no gate observed this tree AND
+    # this plan's last gate observation was green", never "the record already says
+    # done" — the broader reading let a re-fire record completion for a tree whose
+    # build went red.
     build_verdict_override: dict[str, Any] | None = None
     if phase == _BUILD_GATE_PHASE and outcome in _BUILD_GATED_OUTCOMES:
         existing_phase_steps = ((status.get('metadata') or {}).get('phase_steps') or {}).get(phase)

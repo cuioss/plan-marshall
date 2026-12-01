@@ -479,7 +479,7 @@ Every unknown is a refusal with its own code, and each writes nothing:
 | `build_verdict_absent` | the ledger holds no `kind=build` row at all |
 | `build_verdict_no_gate_arm` | build rows exist, but none records a gate arm (`quality-gate` or `verify`), so no row can be read as the gate's verdict |
 | `build_worktree_sha_unresolvable` | the current tree hash could not be computed, so no row can be matched |
-| `build_verdict_no_own_gate_row` | no gate row matches this tree and this plan has recorded no gate-arm row at all, so a re-anchor has no own observation to rest on |
+| `build_verdict_no_own_gate_row` | no gate row matches this tree and this plan has recorded no gate-arm row at all, so a completion (or a re-anchor) has no own observation to rest on |
 | `build_verdict_other_head` | the ledger holds gate rows, but none for this tree; the payload carries this plan's newest gate row's `recorded_worktree_sha`, `build_status` and `log_file` |
 | `build_verdict_newest_row_unhashed` | no row matches this tree AND this plan's newest gate-arm row carries no tree hash, so which tree it observed is unknown and no prior row stands in for it |
 | `build_verdict_unreadable` | the gate row for this tree carries no readable `status` |
@@ -2326,7 +2326,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status self-t
 | `build_verdict_absent` | 0 | `mark-step-done`: a build-gated phase-6 step's completion while the change-ledger holds no `kind=build` row at all. Nothing is written; run the step's build gate, or pass `--build-verdict-override` with the operator's reason and its recorded operator answer. |
 | `build_verdict_no_gate_arm` | 0 | `mark-step-done`: build rows exist but none records a gate arm (`quality-gate` or `verify`), so no row can be read as the gate's verdict — a green narrower arm is not a green gate. Nothing is written. |
 | `build_worktree_sha_unresolvable` | 0 | `mark-step-done`: a build-gated step's completion while the plan worktree's currency hash could not be computed, so no build row can be matched to it. Nothing is written. |
-| `build_verdict_no_own_gate_row` | 0 | `mark-step-done`: no gate row matches the current tree and this plan has recorded no gate-arm row at all, so a re-anchor has no own observation to rest on. Another plan's row never stands in for it. Nothing is written. |
+| `build_verdict_no_own_gate_row` | 0 | `mark-step-done`: no gate row matches the current tree and this plan has recorded no gate-arm row at all, so a completion (or a re-anchor) has no own observation to rest on. Another plan's row never stands in for it. Nothing is written. |
 | `build_verdict_other_head` | 0 | `mark-step-done`: a build-gated step's completion while the ledger holds gate rows but none stamped against the current tree — the recorded build never observed the code being marked done. The payload carries `worktree_sha`, `recorded_worktree_sha`, this plan's newest gate row's `build_status` and its `log_file`. Nothing is written. |
 | `build_verdict_newest_row_unhashed` | 0 | `mark-step-done`: no gate row matches the current tree AND this plan's newest gate-arm row carries no tree hash, so which tree it observed is unknown and no prior row stands in for it. Nothing is written. |
 | `build_verdict_unreadable` | 0 | `mark-step-done`: the gate row for the current tree carries no readable `status`. Nothing is written. |

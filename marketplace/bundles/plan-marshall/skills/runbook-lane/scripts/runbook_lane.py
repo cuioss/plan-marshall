@@ -1399,6 +1399,12 @@ def _workflow_discovery_problem(project_dir: Path, discovered: list[Path]) -> st
     no workflow at all is ``None``: it genuinely has no CI footprint rule.
     """
     directory = project_dir.joinpath(*_CI_WORKFLOW_DIR)
+    if not directory.exists():
+        # An ABSENT directory is the ordinary "this checkout has no CI workflow
+        # directory" answer, not a failed read: it is None here and the architecture
+        # decides, exactly as before. Only a directory that EXISTS and cannot be
+        # listed is a discovery problem.
+        return None
     try:
         entries = sorted(entry for entry in directory.iterdir() if entry.suffix.lower() in _WORKFLOW_SUFFIXES)
     except OSError as exc:
