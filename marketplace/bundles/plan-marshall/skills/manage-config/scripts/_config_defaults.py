@@ -1259,9 +1259,14 @@ DEFAULT_PLAN_FINALIZE = {
     # quota (a refused-awaitable bot return, or a rate-window loop-back). Separate
     # from `max_iterations` on purpose: a wait fixes nothing, so spending fix
     # rounds on it leaves the source with no round in which its last fixes could
-    # be reviewed. Read via `manage-config plan phase-6-finalize get --field
-    # max_wait_iterations` and admitted under the `{source}#await` budget key.
-    'max_wait_iterations': 3,
+    # be reviewed. The default is 10 because the operator's standing review-quota
+    # policy is ten waits of ninety minutes each (coderabbit.md § "Operator review
+    # policy"); a default of 3 contradicted it and halted an incident the budget
+    # existed to let through. The count is still finite, so a stalled bot halts on
+    # its own count, and the ceiling stays tunable per project. Read via
+    # `manage-config plan phase-6-finalize get --field max_wait_iterations` and
+    # admitted under the `{source}#await` budget key.
+    'max_wait_iterations': 10,
     # Automation knobs — once a finalize gate has run, proceed without asking?
     # Both default `True`: finalize_without_asking gates the auto-continue from
     # execute into the finalize pipeline; loop_back_without_asking gates the

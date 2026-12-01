@@ -1291,7 +1291,7 @@ def _run_with_gate(
 @pytest.fixture(autouse=True)
 def _neutralize_gate_reads(monkeypatch):
     """Give every test clean gate reads unless it injects its own runner."""
-    monkeypatch.setattr(_mod, '_run_review_roster', _StubRoster(_roster_payload()), raising=False)
+    monkeypatch.setattr(_mod, 'run_review_roster', _StubRoster(_roster_payload()), raising=False)
     monkeypatch.setattr(_mod, '_run_ci_pr_view', _StubPrView(_pr_view_payload('clean')), raising=False)
     monkeypatch.setattr(_mod, '_run_log_decision', _StubDecision(), raising=False)
 
@@ -1787,3 +1787,118 @@ def test_the_jobs_file_keeps_the_full_check_snapshot(tmp_path):
     assert len(jobs_files) == 1
     rows = json.loads(jobs_files[0].read_text(encoding='utf-8'))
     assert [row['name'] for row in rows] == ['verify', 'CodeRabbit', 'Sourcery']
+
+
+# ---------------------------------------------------------------------------
+# A red run whose only non-passing rows are configured review bots
+# ---------------------------------------------------------------------------
+
+
+def _bot_only_red_envelope() -> dict:
+    """A green workflow check beside a RED CodeRabbit status context."""
+    envelope = _green_envelope()
+    envelope['check_count'] = 2
+    envelope['checks'] = list(envelope['checks']) + [
+        {
+            'name': 'CodeRabbit',
+            'status': 'FAILURE',
+            'result': 'fail',
+            'url': 'https://github.com/o/r/checks/1',
+            'workflow': '-',
+        }
+    ]
+    return envelope
+
+
+def test_a_bot_only_red_run_is_not_needs_triage(tmp_path):
+    """A reviewer's red status context owes no CI triage."""
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, _bot_only_red_envelope(), final_status='failure')
+
+    assert result['outcome'] in ('green', 'green_unrecorded'), result
+    assert result['bot_only_red'] is True
+    assert result['evaluated_final_status'] == 'success'
+    assert findings.calls == []
+    assert len(mark_done.calls) == 1
+
+
+def test_a_red_workflow_check_still_needs_triage(tmp_path):
+    """Matched negative control: a real CI row's red still triages."""
+    envelope = _green_envelope()
+    envelope['checks'][0]['status'] = 'FAILURE'
+    envelope['checks'][0]['result'] = 'fail'
+
+    result, findings, mark_done, _decision = _run_with_gate(tmp_path, envelope, final_status='failure')
+
+    assert result['outcome'] == 'needs_triage'
+    assert findings.calls, 'a real red workflow check must file a finding'
+    assert mark_done.calls == []
+    assert 'bot_only_red' not in result
+
+
+def test_an_unlisted_merge_state_is_refused(tmp_path):
+    """A merge state no arm can place proves the state was not read as passing."""
+    result, _findings, mark_done, _decision = _run_with_gate(tmp_path, _green_envelope(), merge_state='brand-new-state')
+
+    assert result['outcome'] == 'needs_triage'
+    assert result['refusal_code'] == 'ci_merge_state_unreadable'
+    assert mark_done.calls == []
+
+
+def test_the_precondition_reads_a_bot_only_red_run_as_success(plan_context):
+    """A red run made only of a registered bot's context is not a CI failure."""
+    roster = {
+        'status': 'success',
+        'roster_read': True,
+        'required_bots': ['coderabbit'],
+        'optional_bots': [],
+    }
+    result = resolve(
+        plan_id='ci-verify-bot-only-precondition',
+        worktree_path='/tmp/wt',
+        pr_number=42,
+        ci_wait_runner=_StubCiWait(
+            {
+                'status': 'success',
+                'final_status': 'failure',
+                'wait_outcome': 'completed',
+                'failing_checks': [{'name': 'CodeRabbit', 'conclusion': 'FAILURE'}],
+            }
+        ),
+        git_head_resolver=_StubGitHead('abc12345'),
+        roster_runner=lambda _plan_id, _worktree: dict(roster),
+    )
+
+    assert result['status'] == 'wait_succeeded', result
+    assert result['ci_final_status'] == 'success'
+    assert result['bot_only_red'] is True
+
+
+def test_the_precondition_keeps_a_real_red_run_failed(plan_context):
+    """Matched negative control: a workflow row in the failing set stays red."""
+    roster = {
+        'status': 'success',
+        'roster_read': True,
+        'required_bots': ['coderabbit'],
+        'optional_bots': [],
+    }
+    result = resolve(
+        plan_id='ci-verify-real-red-precondition',
+        worktree_path='/tmp/wt',
+        pr_number=42,
+        ci_wait_runner=_StubCiWait(
+            {
+                'status': 'success',
+                'final_status': 'failure',
+                'wait_outcome': 'completed',
+                'failing_checks': [
+                    {'name': 'CodeRabbit', 'conclusion': 'FAILURE'},
+                    {'name': 'verify', 'conclusion': 'FAILURE'},
+                ],
+            }
+        ),
+        git_head_resolver=_StubGitHead('abc12345'),
+        roster_runner=lambda _plan_id, _worktree: dict(roster),
+    )
+
+    assert result['status'] == 'wait_failed', result
+    assert result['ci_final_status'] == 'failure'

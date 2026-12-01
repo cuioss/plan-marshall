@@ -1249,11 +1249,12 @@ On the two authorizable blocked paths, this check is a **bypass of the `{barrier
 git -C {worktree_path} rev-parse HEAD
 ```
 
-Record the output as `{sha}`, then run the check (see `manage-status` Canonical invocations → `merge-authorization — check`). `--gap-class review-barrier-gap` names the gap THIS barrier reports — it is what makes the reply's admissibility verdict answer this barrier's question rather than some earlier gate's:
+Record the output as `{sha}`, then run the check (see `manage-status` Canonical invocations → `merge-authorization — check`). `--gap-class review-barrier-gap` names the gap THIS barrier reports — it is what makes the reply's admissibility verdict answer this barrier's question rather than some earlier gate's. When the reported gap carries a foreign-unanswered set, pass it as `--require-covered-finding-ids` so a grant that does not name those ids cannot answer this check:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status merge-authorization check \
-  --plan-id {plan_id} --head {sha} --gap-class review-barrier-gap
+  --plan-id {plan_id} --head {sha} --gap-class review-barrier-gap \
+  [--require-covered-finding-ids {foreign_unanswered_finding_ids}]
 ```
 
 ⚠ **Route on `any_admissible`, NEVER on `any_authorized`.** The two are different facts and the difference is load-bearing. `any_authorized` says only that SOME ruling is still bound to this tree; `any_admissible` says a ruling was granted over THIS barrier's gap and is still bound to this tree. Three of the roster's four `bound_via: grant` kinds — `pre-merge-consent`, `red-ci-override`, `rereview-timeout-override` — are granted at sites that run BEFORE this barrier, at the SAME HEAD, over a DIFFERENT gap. `pre-merge-consent` in particular is granted on every interactive "Yes, merge" immediately above, with no rebase in between, so `any_authorized` is `true` on essentially every ordinary merge. Routing on it would skip this disposition universally and let a routine merge confirmation — given before the operator was ever shown the participation gap — authorize past it. See § "Gap classes — why HEAD-binding alone is not authorization".
@@ -1269,7 +1270,7 @@ Read `any_admissible`, `admissible_kinds`, `inadmissible_kinds`, and `lapsed_kin
 
   `{gap}` expands to the full reported gap (the pending count plus the entire `unproven_bots` list), so it is unbounded. The step's operator-facing `display_detail` is length-bounded (≤80 chars, ASCII, no trailing period) and MUST be checked against that placeholder's **worst-case expansion**, not its literal form — so the bounded string carries the fixed-width form `merged under {kind}, gap recorded` and the full expansion lives only in the unbounded `decision`-log line above. That bounded form is emitted by **Branch E — merged under an authorization** in § "Mark Step Complete", NOT by Branch A: this path merged past a reported gap, so the step output must say so rather than render as an ordinary clean merge.
 
-- **`any_admissible: false`** → the merge is REFUSED and the configured `{barrier_mode}` disposition below runs. **This includes the case where `any_authorized` is `true`** — a valid ruling exists but covers a different gap, which is a refusal, not a pass. Name BOTH lists when non-empty: `lapsed_kinds` shows WHICH ruling expired, and `inadmissible_kinds` shows which ruling is live but does not cover this gap, so the operator reads the prompt as an explained re-ask rather than a fresh, unexplained block — and is never left thinking their just-given consent was ignored:
+- **`any_admissible: false`** → the merge is REFUSED and the configured `{barrier_mode}` disposition below runs. **This includes the case where `any_authorized` is `true`** — a valid ruling exists but covers a different gap, or a ruling over this gap does not cover every id in the reported foreign-unanswered set (`uncovered_finding_ids[]` names the ids it leaves out), which is a refusal, not a pass. Name BOTH lists when non-empty: `lapsed_kinds` shows WHICH ruling expired, and `inadmissible_kinds` shows which ruling is live but does not cover this gap, so the operator reads the prompt as an explained re-ask rather than a fresh, unexplained block — and is never left thinking their just-given consent was ignored:
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
@@ -1315,7 +1316,7 @@ When it is `false` — the documented way a project turns the loop off — the r
 
 A refusal from a bot outside `required_bots` never arms either step: an optional bot's silence is not a failure, so waiting on its window burns budget to ask a question the operator does not need in front of them.
 
-⛔ **A verdict whose ONLY cause is `foreign_unanswered` carves out both steps and both `{barrier_mode}` branches.** When the predicate answers `participation_complete: false` with `foreign_unanswered_finding_ids` non-empty, no REQUIRED bot in `{unproven_bots}` (intersect it with `required_bots` — an optional stale bot is not this cause), and `pending_bots[]` naming no required finding, no trigger, wait or re-fire can help: the missing answer belongs to another pull request, and no bot can deliver it. Run the respond pass scoped to the PR each `foreign_unanswered_finding_rows` entry names — [`../../automatic-review/SKILL.md`](../../automatic-review/SKILL.md) § Branch 5 — then re-read the predicate. A row that pass still cannot deliver is what a recorded `review-barrier-gap` authorization covers, and the prompt must name its ids.
+⛔ **A verdict whose ONLY cause is `foreign_unanswered` carves out both steps and both `{barrier_mode}` branches.** When the predicate answers `participation_complete: false` with `foreign_unanswered_finding_ids` non-empty, no REQUIRED bot in `{unproven_bots}` (intersect it with `required_bots` — an optional stale bot is not this cause), and `pending_bots[]` naming no required finding, no trigger, wait or re-fire can help: the missing answer belongs to another pull request, and no bot can deliver it. Run the respond pass scoped to the PR each `foreign_unanswered_finding_rows` entry names — [`../../automatic-review/SKILL.md`](../../automatic-review/SKILL.md) § "Branch 5 — CLOSE and RE-OPEN the PR (re-deliver a request the bot dropped)" — then re-read the predicate. A row that pass still cannot deliver is what a recorded `review-barrier-gap` authorization covers, and the grant MUST carry every such id in `--covered-finding-ids`; the barrier checks the reported set with `--require-covered-finding-ids`, so a grant naming fewer ids is inadmissible and the refusal names the ids it leaves out.
 
 Branch on `{barrier_mode}` using the SAME two branches as the unhandled-comment block below — **unless a required bot resolved `refused_structural`, which carves out both branches; read § "Structural refusal — RE-TRIAGE is not a remedy" below FIRST** — `fail_into_loopback` (default) loops back into `6-finalize` so `automatic-review` re-fires and re-awaits the unproven bot, and `ask` prompts the operator. Both branches carry the same merge-mutex release obligations documented there; only the recorded message differs:
 
@@ -1570,9 +1571,12 @@ Branch on the operator's selection:
   python3 .plan/execute-script.py plan-marshall:manage-status:manage-status merge-authorization grant \
     --plan-id {plan_id} --kind barrier-ask-override --head {sha} --gap-class review-barrier-gap \
     --granted-over "{count} unhandled, unproven_bots={unproven_bots}" --reason "{reason}" \
+    [--covered-finding-ids {foreign_unanswered_finding_ids}] \
     --operator-answer "Merge anyway (record reason)" \
     --override-label "Merge anyway (record reason)"
   ```
+
+  `--covered-finding-ids` is REQUIRED when the reported gap includes a foreign-unanswered set: a grant that does not name every one of those ids leaves the barrier's `--require-covered-finding-ids` check inadmissible, and `uncovered_finding_ids[]` names what it left out. The covered ids are recorded on the grant and disclosed on the merge record as `merge_authorization_covered_finding_ids`.
 
   The last two flags are what make this a grant rather than a record: the verb refuses a
   `barrier-ask-override` whose caller-supplied values are missing, empty, or unequal after

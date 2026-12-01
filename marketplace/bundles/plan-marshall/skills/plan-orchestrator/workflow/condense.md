@@ -39,15 +39,23 @@ tests, the safety constraints, or the fall-back clause.
   iterates internally over the four narrative sections (`## Queue annotations`, `## Decisions`,
   `## Open Defects`, `## Watches`), never one envelope per section. The vehicle is
   `execution-context-{level}` under the S1 read-only instruction, and the dispatch level is
-  config-resolved via `manage-config effort resolve-target --role orchestrator.analyze --plan-id none --caller plan-marshall:persona-plan-orchestrator --workflow plan-marshall:plan-orchestrator/workflow/condense.md`
+  config-resolved via `manage-config effort resolve-target --role orchestrator.analyze --plan-id none --caller plan-marshall:persona-plan-orchestrator --workflow plan-marshall:plan-orchestrator/standards/condense-leaf.md`
   (the four facts are not optional decoration: `--workflow` is what makes the resolve seam emit the
-  `[DISPATCH]` line and its paired decision-log record). Return shape:
-  `sections[N]{heading,entry_count,live_count,closed_count,digest}` — one row per section, where
-  `digest` is the drafted forward-facing summary and each of its entries names the `history.md` line
-  range it stands in for. The orchestrator performs every resulting write itself: the leaf writes
-  nothing and never moves, appends or edits a file. `## Decisions` is one of the four sections the
-  leaf classifies, and its `digest` is deliberately NOT written — that section is preserved verbatim
-  (see Step 3 item 5).
+  `[DISPATCH]` line and its paired decision-log record). The leaf loads
+  [`../standards/condense-leaf.md`](../standards/condense-leaf.md), which carries the classification
+  method, the absolute read-only limits and the shape its rows take; that document is the leaf's ONLY
+  instruction document, because this verb document also owns the verb's own file moves and ledger
+  mutations, and would otherwise hand a read-only leaf steps it must never run. Return shape:
+  `sections[N]{heading,entry_count,live_count,closed_count,unclassified_count,unreadable,digest}` — one
+  row per section, where `digest` is the drafted forward-facing summary, each of its entries names the
+  `history.md` line range it stands in for, `unclassified_count` carries the entries whose state the
+  leaf could not establish, and `unreadable` marks a section the leaf could not read at all. The
+  orchestrator holds a section with `unreadable: true` or a partition that does not close (it writes
+  nothing over it) and performs every other write itself: the leaf writes nothing and never moves,
+  appends or edits a file. The orchestrator performs every resulting write itself: the classification
+  and the digest are a PROPOSAL, and the leaf has no write path. `## Decisions` is one of the four
+  sections the leaf classifies, and its
+  `digest` is deliberately NOT written — that section is preserved verbatim (see Step 3 item 5).
 - **Inline-only** — the `git mv` snapshot, the `history.md` header write, the digest spot check, the
   new `epic.md` write, Phase B, and Phase C. Each fails **write-freedom** (they write the ledger) or
   **fork-freedom** (the digest's "still live" call is the judgement this verb exists to make).
@@ -112,8 +120,9 @@ result links — it never had a PR or a landing record — so it is not a precon
    Step 3's writes entirely, and continue at Phase B. The marker is what makes the verb idempotent —
    without it, a rerun appends the digest-form `epic.md` to `history.md`, which is the one thing the
    snapshot exists to prevent.
-   **A partially completed snapshot is recoverable, and the completion signal lives in `history.md`, not in `epic.md`'s absence.** Every snapshot is written as a GENERATION block: the first line appended is `<!-- condense-generation: {N} -->` (N = one more than the highest generation marker present) and the last is `<!-- end-condense-generation: {N} -->`. A rerun reads `history.md` and acts on what it finds:
-   - **a generation whose end marker is missing** — the append was interrupted: truncate `history.md` at that generation's start marker (the partial block is discarded, nothing before it is touched) and snapshot again as the same N;
+   **A partially completed snapshot is recoverable, and the completion signal lives in `history.md`, not in `epic.md`'s absence.** Every snapshot is written as a GENERATION block: the first line appended is `<!-- condense-generation: {N} -->` (N = one more than the highest generation marker present) and the last is `<!-- end-condense-generation: {N} -->`. **Close the block in the SAME write as the snapshot**: the end marker is the last line of item 1's append, not a later step's, so item 2's header step always runs over a CLOSED generation and the two orderings cannot contradict. A rerun reads `history.md` and acts on what it finds:
+   - **a generation whose end marker is missing** — the append was interrupted: truncate `history.md` at that generation's start marker (the torn FINAL block is discarded, nothing before it is touched) and snapshot again as the same N. This is the ONLY truncation the verb performs and the only exception to `history.md`'s append-only rule: nothing preceded by a cited line range is removed, so every cited range keeps its position;
+   - **a generation whose end marker is missing AND `epic.md` absent** — the MOVE path's `git mv` already renamed the source, and the interrupted append is the tail of the moved narrative itself. Do NOT truncate and do not attempt a snapshot: there is no source left to snapshot from. Report the state (`snapshot: interrupted-move`) with the generation number and the last `history.md` line written, and stop. The operator has exactly two acts, and a restore MUST reconcile the moved copy first or the next run duplicates the narrative: (a) complete the end marker by hand over the moved block and continue at item 2 — the move already delivered the narrative; or (b) to restore instead, truncate `history.md` at this generation's START marker FIRST (removing the partly-moved copy), then `git -C {store_checkout} restore {epic_dir}/epic.md`; the next run then snapshots the restored file once;
    - **every generation closed and `epic.md` carrying the snapshot marker** — Phase A is complete: report `snapshot: none` and continue at Phase B;
    - **every generation closed and `epic.md` present WITHOUT the snapshot marker** — item 5 was interrupted: the snapshot IS complete, so do not append again; apply item 2's header if the file's first line is still the epic title, then continue at item 3 with the digest write;
    - **every generation closed, `epic.md` absent** — the MOVE path's `git mv` landed and item 5 has not run: the snapshot is complete; apply the header to `history.md`, then continue at item 3.
@@ -131,7 +140,9 @@ result links — it never had a PR or a landing record — so it is not a precon
    position. On the MOVE path that is `history.md`'s line 1; on the APPEND path the appended generation
    carries its own title line where the snapshot begins, and the previous generation's header stays
    where it is — the new generation is never inserted above it. No cited line moves, so a digest's
-   `history.md:{start}-{end}` cited before the snapshot still names the same text. ⛔ **This step runs in the recovery path too** — an interrupted item 5 leaves `epic.md` absent and `history.md`'s first line still the epic title, so the header is applied before classification resumes.
+   `history.md:{start}-{end}` cited before the snapshot still names the same text; the one exception is
+   the recovery rule above, which discards a torn FINAL generation block and leaves every line before it,
+   cited or not, in place. ⛔ **This step runs in the recovery path too** — an interrupted item 5 leaves `epic.md` absent and `history.md`'s first line still the epic title, so the header is applied before classification resumes.
 3. **Classify and digest.** Dispatch the Phase A envelope (see [Dispatch](#dispatch)) or, for a small
    `epic.md`, classify inline. For each of the four narrative sections it returns a digest plus, per
    entry, the line range in `history.md` the digest stands in for; the `## Decisions` draft is
@@ -149,13 +160,24 @@ result links — it never had a PR or a landing record — so it is not a precon
    snapshot and is NOT re-digested: its digest is discarded and the original section text is carried
    over unchanged. The annotation zone (`## Queue annotations`) is a working
    surface, not narrative: its LIVE entries stay in `{epic_dir}/epic.md`, and only the closed ones are digested.
+   **A section the leaf marks `unreadable: true`, and any section whose partition does not close
+   (`entry_count != live_count + closed_count + unclassified_count`), is HELD, never written.** Its
+   original text is carried over verbatim and the run reports the held section; writing the leaf's
+   zero-count error note over the section would replace narrative nobody read with a sentence about
+   the failure.
    **Every other `##` heading is carried too.** The four classified sections are the ones the digest
    covers, not the whole population: enumerate the ACTUAL `##` headings of the snapshot (an
    epic-specific `## Lesson Sweeps` is an ordinary case) and carry each unclassified section VERBATIM
    into the new `epic.md`, citing its `history.md` range. A section outside the four is never dropped —
    the snapshot is the permanent record, but the forward-facing file still has to hold the section a
    reader works from.
-   **Close the generation in `history.md` BEFORE writing the digest file**: append `<!-- end-condense-generation: {N} -->` as its last line, then write `{epic_dir}/epic.md`. The order is what makes an interruption decidable — an unclosed generation means "the append was interrupted", a closed one with no `epic.md` marker means "item 5 was interrupted", and a rerun can tell them apart.
+   **The generation was closed at the END of item 1's append**, so this step does NOT append the end
+   marker — the block is the snapshot and the close travelled with it. Verify the end marker is present
+   (an open generation here means the item-1 append was torn: take that branch's recovery rule, never
+   append a second marker over narrative the close already holds), then write `{epic_dir}/epic.md`.
+   The order is what makes an interruption decidable — an unclosed generation means "the snapshot
+   append was interrupted", a closed one with no `epic.md` marker means "item 5 was interrupted", and a
+   rerun can tell them apart.
    Finish the digest file with the snapshot marker line `<!-- condensed: history.md -->`, which is what a rerun checks before it touches `history.md` again.
 
 ### Step 4 (Phase B): Sweep the terminal plans no landing reached
@@ -169,8 +191,9 @@ python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator arc
 ```
 
 Read the report. It names what it WOULD move, every plan it refuses BY NAME with its reason
-(`shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`,
-`inbox_unreadable`), and every row that stays live. Present the refusals to the operator — a
+(`shipped_unstamped`, `landing_message_pending`, `half_archived`, `ambiguous_spec`,
+`archive_unlistable`, `archive_conflict`, `move_failed`, `row_unreadable`, `inbox_unreadable`), and
+every row that stays live. Present the refusals to the operator — a
 `shipped_unstamped` row is an unreconciled landing, and a `landing_message_pending` row is a message
 still waiting for its drain — and only then apply:
 

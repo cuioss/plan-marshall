@@ -99,7 +99,7 @@ python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator arc
   --slug {slug} --plan-id {plan_id}
 ```
 
-Read its report and name the move in the run's decision line. A refusal (`live_row`, `shipped_unstamped`, `landing_message_pending`, `half_archived`, `archive_conflict`, `inbox_unreadable`) is recorded with its reason and never worked around by hand.
+Read its report and name the move in the run's decision line. A refusal (`live_row`, `shipped_unstamped`, `landing_message_pending`, `half_archived`, `ambiguous_spec`, `archive_unlistable`, `archive_conflict`, `move_failed`, `row_unreadable`, `inbox_unreadable`) is recorded with its reason and never worked around by hand. A `--restore` additionally reports `already_live` for a pair already back in the live queue.
 
 ### Step 6: Log decisions and set the resume anchor
 

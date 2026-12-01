@@ -1,3 +1,7 @@
+---
+implements: plan-marshall:extension-api/standards/ext-point-execution-context-workflow
+---
+
 # Handle-Open Analysis Leaf
 
 The read-only analysis document the `handle-open` verb's single dispatch envelope loads. The verb
@@ -67,3 +71,11 @@ numbers them. Its columns are defined there and are not restated here.
 An item you could not analyse at all is returned with an empty `alternatives` and an `unchecked`
 entry naming the reason. Never drop an item: the orchestrator's inventory is the population, and a
 missing row reads as an item that does not exist.
+
+The return also carries the dispatch target's own envelope:
+
+    status: success | error
+    display_detail: "<≤80 char ASCII summary, no trailing period>"
+
+`status` is `error` only when the whole narrative could not be read; an item you could not analyse is
+an `unchecked` entry inside a `success` return, because the rest of the reading is still usable.

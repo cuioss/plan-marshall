@@ -22,6 +22,65 @@ from _merge_authorization_fixtures import (
 from conftest import run_script
 
 # =============================================================================
+# check — the grant covers the foreign finding ids it names
+# =============================================================================
+
+
+def test_a_grant_covering_the_required_ids_is_admissible(plan_context):
+    """A grant naming every unanswered foreign id admits the merge."""
+    plan_id = 'merge-auth-covers-all'
+    _make_plan(plan_id)
+    cmd_merge_authorization_grant(_grant_args(plan_id, 'barrier-ask-override', HEAD_A, covered_finding_ids='A,B'))
+
+    result = cmd_merge_authorization_check(_check_args(plan_id, HEAD_A, require_covered_finding_ids='A,B'))
+
+    assert result['any_admissible'] is True
+    assert result['admissible_kinds'] == ['barrier-ask-override']
+    assert result['uncovered_finding_ids'] == []
+    assert _record_for(result, 'barrier-ask-override')['covered_finding_ids'] == ['A', 'B']
+
+
+def test_a_grant_not_covering_one_required_id_is_inadmissible(plan_context):
+    """An id outside the grant's covered set blocks the admission and is named."""
+    plan_id = 'merge-auth-covers-some'
+    _make_plan(plan_id)
+    cmd_merge_authorization_grant(_grant_args(plan_id, 'barrier-ask-override', HEAD_A, covered_finding_ids='A'))
+
+    result = cmd_merge_authorization_check(_check_args(plan_id, HEAD_A, require_covered_finding_ids='A,B'))
+
+    assert result['any_admissible'] is False
+    assert result['admissible_kinds'] == []
+    assert result['inadmissible_kinds'] == ['barrier-ask-override']
+    assert result['uncovered_finding_ids'] == ['B']
+    assert _record_for(result, 'barrier-ask-override')['uncovered_finding_ids'] == ['B']
+
+
+def test_a_grant_naming_no_ids_does_not_cover_a_required_set(plan_context):
+    """A class-only grant cannot stand in for ids the operator never saw."""
+    plan_id = 'merge-auth-no-ids'
+    _make_plan(plan_id)
+    cmd_merge_authorization_grant(_grant_args(plan_id, 'barrier-ask-override', HEAD_A))
+
+    result = cmd_merge_authorization_check(_check_args(plan_id, HEAD_A, require_covered_finding_ids='A'))
+
+    assert result['any_admissible'] is False
+    assert result['uncovered_finding_ids'] == ['A']
+
+
+def test_a_class_only_check_keeps_the_old_reading(plan_context):
+    """With no required set, coverage plays no part in admissibility."""
+    plan_id = 'merge-auth-class-only'
+    _make_plan(plan_id)
+    cmd_merge_authorization_grant(_grant_args(plan_id, 'barrier-ask-override', HEAD_A))
+
+    result = cmd_merge_authorization_check(_check_args(plan_id, HEAD_A))
+
+    assert result['any_admissible'] is True
+    assert result['required_finding_ids'] == []
+    assert result['uncovered_finding_ids'] == []
+
+
+# =============================================================================
 # check — the lapse rule (D5a) and the re-seek (D5b)
 # =============================================================================
 

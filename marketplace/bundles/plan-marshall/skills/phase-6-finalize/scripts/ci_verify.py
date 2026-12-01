@@ -115,7 +115,7 @@ refused: CI passed, but the step record does not say so.
 
 Subprocess seams (``_run_ci_checks_status``, ``_run_manage_ci_artifacts_persist``,
 ``_run_manage_findings_add``, ``_run_mark_step_done``, ``_run_git_rev_parse_head``,
-``_run_review_roster``, ``_run_ci_pr_view``, ``_run_log_decision``)
+``run_review_roster``, ``_run_ci_pr_view``, ``_run_log_decision``)
 are split out so the orchestration body is testable without a live CI provider,
 a live git worktree, or live plan state.
 
@@ -218,6 +218,41 @@ _MERGE_STATE_DIRTY: frozenset[str] = frozenset({'dirty', 'cannot_be_merged', 'ca
 #: ``unknown`` is GitHub's placeholder, ``checking`` / ``unchecked`` are
 #: GitLab's two not-yet-computed states.
 _MERGE_STATE_UNREADABLE: frozenset[str] = frozenset({'', 'unknown', 'checking', 'unchecked'})
+
+#: The merge states that are READ and are not a conflict. Anything outside
+#: ``_MERGE_STATE_DIRTY`` / ``_MERGE_STATE_UNREADABLE`` / this set is an
+#: unrecognised value, and an unrecognised state is refused rather than passed:
+#: the check exists to prove the state was READ, and a value no arm can place
+#: proves the opposite.
+_MERGE_STATE_ACCEPTED: frozenset[str] = frozenset(
+    {
+        # GitHub mergeable_state values that are read and are not a conflict.
+        'clean',
+        'blocked',
+        'behind',
+        'unstable',
+        'has_hooks',
+        'draft',
+        # GitLab merge_status / detailed_merge_status values that are read and
+        # are not a conflict.
+        'can_be_merged',
+        'commits_status',
+        'discussions_not_resolved',
+        'draft_status',
+        'mergeable',
+        'need_rebase',
+        'not_approved',
+        'not_open',
+        'preparing',
+        'requested_changes',
+        'security_policy_pipeline_checking',
+        'security_policy_violations',
+        'status_checks_must_pass',
+        'ci_must_pass',
+        'ci_still_running',
+        'approvals_syncing',
+    }
+)
 
 #: The sentinel a check row carries when the provider reports no workflow name.
 _NO_WORKFLOW_SENTINEL: str = '-'
@@ -398,7 +433,7 @@ def _configured_bot_tokens(roster: dict) -> frozenset[str]:
     return frozenset(tokens)
 
 
-def _is_review_bot_check(entry: dict, bot_tokens: frozenset[str]) -> bool:
+def is_review_bot_check(entry: dict, bot_tokens: frozenset[str]) -> bool:
     """Return True when a check row is a configured review bot's status context.
 
     A bot publishes its status under a name carrying its kind
@@ -454,7 +489,7 @@ def _split_check_population(
     evaluated: list[dict] = []
     bots: list[dict] = []
     for entry in normalized_checks:
-        (bots if _is_review_bot_check(entry, bot_tokens) else evaluated).append(entry)
+        (bots if is_review_bot_check(entry, bot_tokens) else evaluated).append(entry)
     return evaluated, bots
 
 
@@ -546,6 +581,10 @@ def _green_gate_refusal(
     if merge_state in _MERGE_STATE_DIRTY:
         return _SUBTYPE_MERGE_STATE_DIRTY, (
             f'the pull request merge state is {merge_state.upper()} — it conflicts with its base branch'
+        )
+    if merge_state not in _MERGE_STATE_ACCEPTED:
+        return _SUBTYPE_MERGE_STATE_UNREADABLE, (
+            f'the pull request reported an unrecognised merge state ({merge_state})'
         )
 
     if not evaluated_checks:
@@ -808,7 +847,7 @@ def _run_ci_checks_status(plan_id: str, pr_number: int, worktree_path: str) -> d
     return _run_proxy(cmd, worktree_path)
 
 
-def _run_review_roster(plan_id: str, worktree_path: str) -> dict:
+def run_review_roster(plan_id: str, worktree_path: str) -> dict:
     """Read the configured review-bot roster via ``review_completeness roster``.
 
     The read distinguishes an unreadable roster from a readable empty one, which
@@ -818,6 +857,26 @@ def _run_review_roster(plan_id: str, worktree_path: str) -> dict:
     """
     cmd = _proxy_cmd(_REVIEW_COMPLETENESS_NOTATION, 'roster', '--plan-id', plan_id)
     return _run_proxy(cmd, worktree_path)
+
+
+def review_bot_tokens(plan_id: str, worktree_path: str, roster_runner=None) -> frozenset[str]:
+    """The CONFIGURED review-bot tokens, shared by every consumer that splits rows.
+
+    One derivation for the verify gate and the ``ci_complete_precondition``
+    bot-only-red rule: the configured roster is the population a reviewer's status
+    context is recognised against, so a bot one consumer sets aside is the same bot
+    the other sets aside. An unreadable roster yields the empty set here (the
+    verify gate refuses on the roster payload's own status); an ANSWERED empty
+    roster also yields the empty set, and a row naming no configured kind is a CI
+    row.
+    """
+    roster_fn = roster_runner or run_review_roster
+    roster = roster_fn(plan_id, worktree_path)
+    if roster.get('status') != 'success' and not _roster_is_absent(roster):
+        return frozenset()
+    if roster.get('status') != 'success':
+        return frozenset()
+    return _configured_bot_tokens(roster)
 
 
 def _run_ci_pr_view(plan_id: str, pr_number: int, worktree_path: str) -> dict:
@@ -1075,7 +1134,7 @@ def verify(
         mark_done_runner: Test seam for :func:`_run_mark_step_done`.
         git_head_resolver: Test seam for :func:`_run_git_rev_parse_head` —
             ``(worktree_path) -> str``.
-        roster_runner: Test seam for :func:`_run_review_roster` —
+        roster_runner: Test seam for :func:`run_review_roster` —
             ``(plan_id, worktree_path) -> dict``.
         pr_view_runner: Test seam for :func:`_run_ci_pr_view` —
             ``(plan_id, pr_number, worktree_path) -> dict``.
@@ -1089,7 +1148,7 @@ def verify(
     findings_fn = findings_runner or _run_manage_findings_add
     mark_done_fn = mark_done_runner or _run_mark_step_done
     head_fn = git_head_resolver or _run_git_rev_parse_head
-    roster_fn = roster_runner or _run_review_roster
+    roster_fn = roster_runner or run_review_roster
     pr_view_fn = pr_view_runner or _run_ci_pr_view
     decision_fn = decision_log_runner or _run_log_decision
 
@@ -1139,7 +1198,7 @@ def verify(
     # status, not a CI failure: it is removed from the failing set for the same
     # reason it is removed from the population.
     threaded_failing = [_normalize_check_entry(c) for c in (failing_checks or [])]
-    threaded_failing = [entry for entry in threaded_failing if not _is_review_bot_check(entry, bot_tokens)]
+    threaded_failing = [entry for entry in threaded_failing if not is_review_bot_check(entry, bot_tokens)]
 
     # The published population is the evidence the verdict was actually decided
     # over: the evaluated snapshot PLUS any threaded failing check it does not
@@ -1204,7 +1263,19 @@ def verify(
     # checks read, an unreadable roster, an unreadable or conflicting merge
     # state, and a population carrying no workflow-run check each refuse.
     population_verdict = _population_verdict(evaluated_all)
-    would_be_green = final_status == 'success' and not threaded_failing
+    # A red RUN whose only non-passing rows are configured review bots is NOT a CI
+    # failure: the bots' own status contexts are set aside from the evaluated
+    # population, so with that population passing and no threaded failing CI check
+    # there is nothing to triage. Reading the threaded run verdict as the final
+    # verdict in that state produced `needs_triage` with an empty failing set.
+    bot_only_red = (
+        final_status == 'failure'
+        and not threaded_failing
+        and population_verdict == 'passing'
+        and any(str(row.get('conclusion') or '').strip().lower() not in _PASSING_CONCLUSIONS for row in bot_rows)
+    )
+    effective_status = 'success' if bot_only_red else final_status
+    would_be_green = effective_status == 'success' and not threaded_failing
     refusal: tuple[str, str] | None = None
     if would_be_green and population_verdict == 'pending':
         refusal = (
@@ -1297,6 +1368,7 @@ def verify(
             'status': 'success',
             'plan_id': plan_id,
             'final_status': final_status,
+            'evaluated_final_status': effective_status,
             'outcome': green_outcome,
             'run_id': run_id,
             'head_sha': head_sha,
@@ -1304,6 +1376,7 @@ def verify(
             **({'persist_skipped_reason': persist_skipped_reason} if persist_skipped_reason else {}),
             'findings_filed': 0,
             'step_marked_done': step_marked_done,
+            **({'bot_only_red': True} if bot_only_red else {}),
             **population,
             **decision_extra,
         }

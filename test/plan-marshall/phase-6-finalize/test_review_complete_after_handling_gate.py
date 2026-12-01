@@ -61,8 +61,8 @@ class _AuthorizationRecorder:
         self.verdict = verdict
         self.calls: list[tuple] = []
 
-    def __call__(self, plan_id, head):
-        self.calls.append((plan_id, head))
+    def __call__(self, plan_id, head, required_finding_ids):
+        self.calls.append((plan_id, head, required_finding_ids))
         return dict(self.verdict)
 
 

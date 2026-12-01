@@ -413,3 +413,75 @@ def test_the_tolerant_reader_skips_a_json_line_that_is_not_an_object(tmp_path: P
     entries = _ledger_core.read_entries(ledger)
 
     assert entries == [{'kind': 'build', 'status': 'success'}, {'kind': 'job'}]
+
+
+# ---------------------------------------------------------------------------
+# The recovering reader — newest-row recovery over a corrupted interior line
+# ---------------------------------------------------------------------------
+
+
+def test_the_recovering_reader_skips_a_malformed_interior_line(tmp_path: Path) -> None:
+    """A corrupt interior line cannot be newer than a valid row after it."""
+    import _ledger_core
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "job", "job_id": "old"}\nnot json\n{"kind": "job", "job_id": "new"}\n')
+
+    entries = _ledger_core.read_entries_recovering(ledger)
+
+    assert entries == [{'kind': 'job', 'job_id': 'old'}, {'kind': 'job', 'job_id': 'new'}]
+
+
+def test_the_recovering_reader_skips_a_non_object_interior_line(tmp_path: Path) -> None:
+    """A bare array in the middle is not a row, and a later row is newer than it."""
+    import _ledger_core
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "job", "job_id": "old"}\n[1, 2]\n{"kind": "job", "job_id": "new"}\n')
+
+    entries = _ledger_core.read_entries_recovering(ledger)
+
+    assert entries == [{'kind': 'job', 'job_id': 'old'}, {'kind': 'job', 'job_id': 'new'}]
+
+
+def test_the_recovering_reader_refuses_a_malformed_final_line(tmp_path: Path) -> None:
+    """A torn tail may BE the newest evidence, so recovery refuses it."""
+    import _ledger_core
+    import pytest
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "job", "job_id": "old"}\n{"kind": "job", "job_id": "ne\n')
+
+    with pytest.raises(_ledger_core.LedgerReadError) as excinfo:
+        _ledger_core.read_entries_recovering(ledger)
+
+    assert 'line 2' in str(excinfo.value)
+
+
+def test_the_recovering_reader_refuses_a_non_object_final_line(tmp_path: Path) -> None:
+    """The final line being a non-row is still an unreadable newest row."""
+    import _ledger_core
+    import pytest
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "job", "job_id": "old"}\nnull\n')
+
+    with pytest.raises(_ledger_core.LedgerReadError) as excinfo:
+        _ledger_core.read_entries_recovering(ledger)
+
+    assert 'line 2' in str(excinfo.value)
+    assert 'not a JSON object' in str(excinfo.value)
+
+
+def test_the_recovering_reader_ignores_trailing_blank_lines(tmp_path: Path) -> None:
+    """A blank line after the last row does not move the tail onto it."""
+    import _ledger_core
+    import pytest
+
+    ledger = tmp_path / 'change-ledger.jsonl'
+    ledger.write_bytes(b'{"kind": "job", "job_id": "old"}\nnot json\n\n')
+
+    with pytest.raises(_ledger_core.LedgerReadError) as excinfo:
+        _ledger_core.read_entries_recovering(ledger)
+
+    assert 'line 2' in str(excinfo.value)
