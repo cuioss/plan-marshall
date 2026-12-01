@@ -296,19 +296,22 @@ DEFAULT_PROJECT = {
 # structure examples and its `decision_confidence_threshold` default table), and
 # every other surface xrefs this constant rather than repeating the number.
 #
-# `epic_md_warn_bytes` (int >= 1, default `90000`) is the size of an epic's
+# `epic_md_warn_bytes` (int >= 1, default `80000`) is the size of an epic's
 # `epic.md` above which the orchestrator's read verbs raise an ADVISORY
-# compaction flag naming `cleanup` as the remedy. The figure is chosen from the
-# sizes the compaction report measured on a real epic: an uncompacted
-# 108,721-byte `epic.md` trips it, and the 69,499 bytes that same epic held after
-# one `cleanup` pass does not. It is advisory only — it never blocks a verb — so a
-# project with unusually large epics raises it rather than living with a flag it
-# has decided to ignore.
+# compaction flag naming `cleanup` as the remedy. The figure is bounded by the
+# sizes a real compaction measured: an uncompacted 108,721-byte `epic.md` trips
+# it, and the 69,499 bytes that same epic held after one `cleanup` pass does not.
+# It is set low enough to trip a live epic that has GROWN past a compaction and
+# left the next pass deferred — this repository's `live-blockers` measures 87,390
+# bytes with its own resume anchor recording that deferral — because that is the
+# under-delivery the flag exists to surface. It is advisory only: it never blocks
+# a verb, so a project with unusually large epics raises it rather than living
+# with a flag it has decided to ignore.
 DEFAULT_ORCHESTRATOR = {
     'auto_emit': False,
     'decision_confidence_threshold': 90,
     'effort': {},
-    'epic_md_warn_bytes': 90000,
+    'epic_md_warn_bytes': 80000,
     'parallelization_scope': 1,
     'use_worktree': False,
 }

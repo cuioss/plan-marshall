@@ -9,10 +9,14 @@ owed fact into the verbatim history, where nobody watching for owed work reads i
 keeping it whole leaves settled narrative in the forward-facing file. The rule is
 therefore to SPLIT it: the settled narrative relocates verbatim to the end of
 ``history.md``, the owed fact becomes one row of ``owner-register.md``, and a
-pointer stays at the origin. No text is lost.
+pointer stays at the origin.
 
-These tests pin the RESULT shape the rule prescribes, and that the detector reads
-that result as ``relocated`` rather than as an unrelocated candidate.
+The split is the ORCHESTRATOR's inline prose act — no code performs it — so the
+fixture below performs the rule and these tests pin the two properties that make
+it trustworthy: the text is PARTITIONED (every fragment lands in exactly one
+destination, nothing is lost, nothing is duplicated, the origin keeps only the
+pointer) and the detector reads the resulting shape as ``relocated`` with
+``compact`` staying green.
 """
 
 from pathlib import Path
@@ -40,11 +44,19 @@ SETTLED_NARRATIVE = 'The landing merged at be59e6a75, the row was stamped and th
 #: ledger. Moving it into the verbatim history would bury it.
 OWED_FACT = 'the base-evidence worktree lb-179-review-quota-wait-budget-base is still on disk'
 
+#: The mixed entry as ``epic.md`` carried it BEFORE the split. Both halves live in
+#: this ONE string, so a split that loses or duplicates either half fails below.
+ORIGINAL_ENTRY = f'- **PLAN-01 landed and shipped** — {SETTLED_NARRATIVE} Still owed: {OWED_FACT}.'
+
+#: The destination heading the settled half relocates under. It carries the plan id,
+#: which keeps the origin inside the detector's population.
+HISTORY_HEADING = 'PLAN-01 landing residue'
+
 #: The pointer the split leaves at the origin. It names the destination heading in
 #: double quotes so `relocated_pointer_reachable` resolves it, and it still carries
 #: the plan id, which is what keeps the entry inside the detector's population.
 POINTER = (
-    '> ↪ Archived to history.md § "PLAN-01 landing residue" — settled narrative moved verbatim; '
+    f'> ↪ Archived to history.md § "{HISTORY_HEADING}" — settled narrative moved verbatim; '
     'the owed fact is one row of owner-register.md'
 )
 
@@ -126,28 +138,29 @@ def _write_epic(plan_context, open_defects: tuple[str, ...]) -> Path:
     return path
 
 
-def _write_history(plan_context) -> Path:
-    """``history.md`` as the split leaves it: the settled narrative verbatim, appended."""
-    path = _epic_dir(plan_context) / 'history.md'
-    path.write_text(
-        f'# History\n\nThe verbatim record of this epic.\n\n## PLAN-01 landing residue\n\n{SETTLED_NARRATIVE}\n',
-        encoding='utf-8',
-    )
-    return path
+def _split_entry(plan_context) -> None:
+    """Perform the documented split on :data:`ORIGINAL_ENTRY`, in its three moves.
 
+    This is the act the rule prescribes for the orchestrator: append the settled half
+    verbatim to the end of ``history.md``, make the owed half one row of
+    ``owner-register.md``, and leave a pointer at the origin.
+    """
+    history = _epic_dir(plan_context) / 'history.md'
+    existing = history.read_text(encoding='utf-8') if history.is_file() else '# History\n\n## Preamble\n'
+    history.write_text(f'{existing}\n## {HISTORY_HEADING}\n\n{SETTLED_NARRATIVE}\n', encoding='utf-8')
 
-def _write_register(plan_context) -> Path:
-    """``owner-register.md`` as the split leaves it: ONE row carrying the owed fact."""
-    path = _epic_dir(plan_context) / 'owner-register.md'
-    path.write_text(
+    register = _epic_dir(plan_context) / 'owner-register.md'
+    register.write_text(
         '# Owner Register\n\n'
         'One row per fact still owed outside this epic ledger.\n\n'
         '| Fact | Owner | Source |\n'
         '|------|-------|--------|\n'
-        f'| {OWED_FACT} | the operator | `epic.md` § Open Defects, relocated to `history.md` § PLAN-01 landing residue |\n',
+        f'| {OWED_FACT} | the operator | `epic.md` § Open Defects, relocated to '
+        f'`history.md` § {HISTORY_HEADING} |\n',
         encoding='utf-8',
     )
-    return path
+
+    _write_epic(plan_context, (POINTER,))
 
 
 def _register_rows(text: str) -> list[str]:
@@ -156,53 +169,80 @@ def _register_rows(text: str) -> list[str]:
     return rows[2:]
 
 
+def _texts(plan_context) -> dict[str, str]:
+    root = _epic_dir(plan_context)
+    return {
+        'epic': (root / 'epic.md').read_text(encoding='utf-8'),
+        'history': (root / 'history.md').read_text(encoding='utf-8'),
+        'register': (root / 'owner-register.md').read_text(encoding='utf-8'),
+    }
+
+
 def _run() -> dict:
     result: dict = cmd_compact(_COMPACT_ARGS)
     return result
 
 
 # =============================================================================
-# The split's result shape
+# The split PARTITIONS the text, and the detector reads the result
 # =============================================================================
 
 
 class TestMixedEntrySplit:
-    def test_a_split_entry_is_relocated_and_compact_stays_green(self, plan_context):
+    def test_each_half_lands_in_exactly_one_destination(self, plan_context):
         _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
-        _write_epic(plan_context, (POINTER,))
-        _write_history(plan_context)
-        _write_register(plan_context)
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
+        _split_entry(plan_context)
+
+        texts = _texts(plan_context)
+
+        assert SETTLED_NARRATIVE in texts['history']
+        assert SETTLED_NARRATIVE not in texts['epic'], 'the settled half was COPIED, not moved'
+        assert SETTLED_NARRATIVE not in texts['register']
+        assert OWED_FACT in texts['register']
+        assert OWED_FACT not in texts['epic'], 'the owed half was COPIED, not moved'
+        assert OWED_FACT not in texts['history'], 'the owed fact was buried in the verbatim history'
+
+    def test_the_owed_fact_is_exactly_one_register_row(self, plan_context):
+        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
+        _split_entry(plan_context)
+
+        rows = _register_rows(_texts(plan_context)['register'])
+
+        assert len(rows) == 1
+        assert OWED_FACT in rows[0]
+
+    def test_the_origin_keeps_a_pointer_and_none_of_the_original_text(self, plan_context):
+        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
+        _split_entry(plan_context)
+
+        epic = _texts(plan_context)['epic']
+
+        assert POINTER in epic
+        assert ORIGINAL_ENTRY not in epic, 'the pre-split entry is still at the origin'
+
+    def test_the_split_entry_reads_relocated_and_compact_stays_green(self, plan_context):
+        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
+        _split_entry(plan_context)
 
         result = _run()
 
+        assert result['status'] == 'success'
         assert [row['disposition'] for row in result['relocation_candidates']] == ['relocated']
         assert {row['invariant']: row['verdict'] for row in result['invariants']} == {
             'queue_spec_bidirectional': 'ok',
             'relocated_pointer_reachable': 'ok',
         }
 
-    def test_no_text_is_lost_across_the_two_destinations(self, plan_context):
-        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
-        _write_epic(plan_context, (POINTER,))
-        _write_history(plan_context)
-        _write_register(plan_context)
-
-        _run()
-
-        history = (_epic_dir(plan_context) / 'history.md').read_text(encoding='utf-8')
-        register = (_epic_dir(plan_context) / 'owner-register.md').read_text(encoding='utf-8')
-
-        assert SETTLED_NARRATIVE in history, 'the settled half did not relocate verbatim'
-        assert OWED_FACT in register, 'the owed fact did not land in the register'
-        assert len(_register_rows(register)) == 1, 'the owed fact must be exactly ONE register row'
-
     def test_the_unsplit_entry_is_the_under_delivery_signal(self, plan_context):
         # The matched negative control: the same entry with the split NOT performed
         # reads as a candidate. A detector that reported `relocated` for both would
         # be reading the plan id alone, not the act.
-        unsplit = f'- **PLAN-01 landed and shipped** — {SETTLED_NARRATIVE} The owed part: {OWED_FACT}.'
         _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
-        _write_epic(plan_context, (unsplit,))
+        _write_epic(plan_context, (ORIGINAL_ENTRY,))
 
         result = _run()
 

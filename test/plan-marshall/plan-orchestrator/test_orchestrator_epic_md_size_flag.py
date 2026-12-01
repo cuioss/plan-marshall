@@ -29,11 +29,14 @@ cmd_resume_summary = _orch.cmd_resume_summary
 SLUG = 'fixture-size-flag-epic'
 FIXED_TIMESTAMP = '2020-01-01T00:00:00Z'
 
-#: The knob's seeded default, asserted below against the two figures the source
-#: report measured on another epic: an uncompacted 108,721-byte ``epic.md`` has to
-#: trip it and a freshly compacted 69,499-byte one must not.
+#: The knob's seeded default, asserted below against the figures that bound it: an
+#: uncompacted 108,721-byte ``epic.md`` has to trip it, a freshly compacted
+#: 69,499-byte one must not, and a live epic that has GROWN past a compaction with
+#: the next pass deferred (this repository's ``live-blockers``) must trip it too —
+#: that last one is the under-delivery the flag exists to surface.
 UNCOMPACTED_REPORT_BYTES = 108_721
 COMPACTED_REPORT_BYTES = 69_499
+DEFERRED_LIVE_EPIC_BYTES = 87_390
 
 _RESUME_ARGS = parse_ns(
     _ORCH_BUNDLE,
@@ -190,18 +193,26 @@ class TestSizeFlag:
 
 
 class TestKnob:
-    def test_the_knob_is_read_through_the_configuration_verb(self):
+    def test_the_configuration_verb_accepts_the_field_and_returns_a_positive_integer(self):
+        # A SMOKE test over the subprocess seam, and that is all it can be: the knob
+        # is project configuration, so a fixture cannot control it and the value
+        # comes from the checkout's own marshal.json. What it does catch is the
+        # failure this seam actually has — a field name the verb refuses, an
+        # executor that cannot be resolved, a non-integer payload — each of which
+        # resolves to `None` here and to an `unknown` flag in the report.
         value = _orch._epic_md_warn_bytes()
 
         assert isinstance(value, int) and not isinstance(value, bool)
         assert value >= 1
 
-    def test_the_seeded_default_sits_between_the_reported_figures(self):
-        # The default is chosen so an uncompacted epic trips it and a freshly
-        # compacted one does not — the two figures the source report measured.
+    def test_the_seeded_default_bounds_the_figures_it_was_chosen_from(self):
+        # An uncompacted epic trips it, a freshly compacted one does not, and a live
+        # epic that has grown past a compaction with the next pass deferred trips it
+        # too — the last is the under-delivery the flag exists to surface.
         seeded = _config_defaults.DEFAULT_ORCHESTRATOR['epic_md_warn_bytes']
 
         assert COMPACTED_REPORT_BYTES < seeded < UNCOMPACTED_REPORT_BYTES
+        assert seeded < DEFERRED_LIVE_EPIC_BYTES
         assert 'epic_md_warn_bytes' in _config_defaults.ORCHESTRATOR_KNOWN_KEYS
 
     def test_the_block_validator_accepts_a_byte_count_and_refuses_the_rest(self):

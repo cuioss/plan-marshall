@@ -29,6 +29,10 @@ Known scalar fields:
         must STRICTLY exceed before the ``handle-open`` verb decides it; ``100``
         means nothing is decided without the operator. Unset reads carry the
         seeded default from ``DEFAULT_ORCHESTRATOR`` with ``set: false``.
+    ``epic_md_warn_bytes``  int >= 1 — the ``epic.md`` byte size above which the
+        orchestrator's read verbs raise the advisory compaction flag naming
+        ``cleanup``. Advisory only: it never blocks a verb. Unset reads carry the
+        seeded default from ``DEFAULT_ORCHESTRATOR`` with ``set: false``.
 
 ``use_worktree`` is anchored on the MAIN checkout for both directions, so every
 checkout agrees on it. ``get`` reports the main-anchored effective value — the

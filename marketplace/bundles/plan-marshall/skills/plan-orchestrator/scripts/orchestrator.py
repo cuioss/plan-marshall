@@ -8395,6 +8395,16 @@ def _disposition(text: str) -> str:
     return DISPOSITION_KEPT if reason else DISPOSITION_UNCLASSIFIED
 
 
+def _names_plan_id(text: str, plan_id: str) -> bool:
+    """Whether ``text`` names ``plan_id`` as a WHOLE id, not as a prefix of a longer one.
+
+    A raw substring test reads ``PLAN-LB-185`` as a mention of ``PLAN-LB-18``, so the
+    match carries the same trailing terminator the plan-id grammar does: the id must
+    not be followed by another alphanumeric.
+    """
+    return re.search(rf'{re.escape(plan_id)}(?![0-9A-Za-z])', text) is not None
+
+
 def _carried_by_live_plan(root: Path, first_id: str, plan_ids: list[str], live_ids: set[str]) -> bool:
     """Whether a LIVE plan the entry names already carries the entry's subject.
 
@@ -8411,7 +8421,7 @@ def _carried_by_live_plan(root: Path, first_id: str, plan_ids: list[str], live_i
         if spec is None:
             continue
         spec_text, _ = _read_spec(spec)
-        if spec_text is not None and first_id in spec_text:
+        if spec_text is not None and _names_plan_id(spec_text, first_id):
             return True
     return False
 

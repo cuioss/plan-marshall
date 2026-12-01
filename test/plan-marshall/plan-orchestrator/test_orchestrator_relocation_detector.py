@@ -216,6 +216,20 @@ class TestScanState:
         assert result['relocation_scan'] == 'not_examined'
         assert result['relocation_scan_reason'] == 'refused_closed'
 
+    def test_a_missing_store_tree_reports_not_examined(self, plan_context):
+        result = cmd_compact(_variant(_COMPACT_ARGS, slug='absent-relocation-epic'))
+
+        assert result['error'] == 'not_found'
+        assert result['relocation_scan'] == 'not_examined'
+        assert result['relocation_scan_reason'] == 'not_found'
+
+    def test_an_invalid_slug_reports_not_examined(self):
+        result = cmd_compact(_variant(_COMPACT_ARGS, slug='../evil'))
+
+        assert result['error'] == 'invalid_slug'
+        assert result['relocation_scan'] == 'not_examined'
+        assert result['relocation_scan_reason'] == 'invalid_slug'
+
     def test_epic_md_bytes_is_the_file_length(self, plan_context):
         epic_path = _live_epic(plan_context, open_defects=(SETTLED_ENTRY,))
 
@@ -343,6 +357,21 @@ class TestQualification:
         assert _candidates(result) == []
         assert _population(result, 'Open Defects')['entries_examined'] == 1
 
+    def test_a_longer_plan_id_in_the_carrier_spec_is_not_the_entrys_id(self, plan_context):
+        # `PLAN-02` must not be "carried" by a spec that only mentions `PLAN-021`:
+        # a raw substring test would read the longer id as a mention of the shorter.
+        entry = '- **PLAN-02 carries this residue** — it also names PLAN-03'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-02'), _row('PLAN-03')],
+            spec_bodies={'PLAN-03': '\n## Objective\n\nAbsorbs PLAN-021 and nothing else.\n'},
+            open_defects=(entry,),
+        )
+
+        result = _run()
+
+        assert _candidates(result) == []
+
     def test_an_entry_with_no_plan_id_is_examined_but_never_a_candidate(self, plan_context):
         _live_epic(plan_context, open_defects=('- a defect no plan owns — source: observation',))
 
@@ -412,6 +441,17 @@ class TestPopulation:
         result = _run()
 
         assert result['relocation_archive_state'] == 'absent'
+
+    def test_an_unlistable_archive_reports_its_own_state(self, plan_context, monkeypatch):
+        # The state that decides whether archived ids can rule an entry out: an
+        # archive that could not be listed is NOT an empty one, and the report says
+        # which it was.
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(SETTLED_ENTRY,))
+        monkeypatch.setattr(_orch, 'read_archived_rows', lambda root: _orch.QueueRead(state=_orch.QUEUE_UNLISTABLE))
+
+        result = _run()
+
+        assert result['relocation_archive_state'] == 'unlistable'
 
     def test_an_archived_row_is_terminal(self, plan_context):
         # An archived row lives in queue/archive/ and carries no live status at

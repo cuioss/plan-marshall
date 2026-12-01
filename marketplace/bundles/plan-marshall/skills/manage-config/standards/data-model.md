@@ -38,7 +38,7 @@ JSON structure and field definitions for project configuration.
     "auto_emit": false,
     "use_worktree": false,
     "decision_confidence_threshold": 90,
-    "epic_md_warn_bytes": 90000
+    "epic_md_warn_bytes": 80000
   },
   "plan": {
     "open_in_ide": true,
@@ -260,7 +260,7 @@ A top-level block **sibling of `plan`** (not a child of it) governing the epic-o
     "auto_emit": false,
     "use_worktree": false,
     "decision_confidence_threshold": 90,
-    "epic_md_warn_bytes": 90000
+    "epic_md_warn_bytes": 80000
   }
 }
 ```
@@ -331,7 +331,7 @@ Read/write via `manage-config orchestrator get/set --field decision_confidence_t
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `epic_md_warn_bytes` | int (`>= 1`) | `90000` | The `epic.md` byte size above which the `plan-orchestrator` READ verbs — `status`, `next` and `resume-summary` — raise the ADVISORY compaction flag, whose `cleanup` value names the remedy. The default is chosen from the sizes a real compaction measured: an uncompacted 108,721-byte `epic.md` trips it, and the 69,499 bytes that same epic held after one `cleanup` pass does not. The flag never blocks a verb, never suppresses a candidate and never changes an admission test; a closed epic is never flagged, because `cleanup` refuses a frozen tree. A size or a knob that cannot be read reports `unknown` rather than a clean "below the knob". `bool`, a non-integer string, a float and a non-positive number are refused by both `set` and the block validator, and nothing is written. |
+| `epic_md_warn_bytes` | int (`>= 1`) | `80000` | The `epic.md` byte size above which the `plan-orchestrator` READ verbs — `status`, `next` and `resume-summary` — raise the ADVISORY compaction flag, whose `cleanup` value names the remedy. The default is bounded by the sizes a real compaction measured: an uncompacted 108,721-byte `epic.md` trips it, and the 69,499 bytes that same epic held after one `cleanup` pass does not. It is set low enough to trip a live epic that has GROWN past a compaction with the next pass deferred — this repository's `live-blockers` measures 87,390 bytes with its own resume anchor recording that deferral — because that is the under-delivery the flag exists to surface. The flag never blocks a verb, never suppresses a candidate and never changes an admission test; a closed epic is never flagged, because `cleanup` refuses a frozen tree. A size or a knob that cannot be read reports `unknown` rather than a clean "below the knob". `bool`, a non-integer string, a float and a non-positive number are refused by both `set` and the block validator, and nothing is written. |
 
 Read/write via `manage-config orchestrator get/set --field epic_md_warn_bytes`; `get` on an unset field returns the seeded figure with `set: false`. See [`api-reference.md` § Noun: orchestrator](api-reference.md#noun-orchestrator).
 

@@ -152,7 +152,7 @@ def test_sync_defaults_backfills_orchestrator_block(plan_context):
         'auto_emit': False,
         'decision_confidence_threshold': 90,
         'effort': {},
-        'epic_md_warn_bytes': 90000,
+        'epic_md_warn_bytes': 80000,
         'parallelization_scope': 1,
         'use_worktree': False,
     }, 'the fully-seeded orchestrator block must be back-filled'
@@ -182,7 +182,7 @@ def test_sync_defaults_backfills_new_knobs_into_legacy_block(plan_context):
         'auto_emit': False,
         'decision_confidence_threshold': 90,
         'effort': {},
-        'epic_md_warn_bytes': 90000,
+        'epic_md_warn_bytes': 80000,
         'parallelization_scope': 1,
         'use_worktree': False,
     }
@@ -256,7 +256,7 @@ def test_sync_defaults_preserves_populated_orchestrator_block(plan_context):
         'use_worktree': True,
         'auto_emit': False,
         'decision_confidence_threshold': 90,
-        'epic_md_warn_bytes': 90000,
+        'epic_md_warn_bytes': 80000,
     }
     assert 'orchestrator.use_worktree' not in result['added']
     # the present block is not re-reported as an added top-level path

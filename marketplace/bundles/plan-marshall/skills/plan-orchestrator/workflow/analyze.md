@@ -257,7 +257,7 @@ python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator com
   --slug {slug}
 ```
 
-Report its `epic_md_bytes`, `relocation_candidate_count` and `relocation_population[]` in this verb's output, and name `cleanup` as the remedy when the count is non-zero or `epic_md_compaction_flag` is `cleanup`. ⛔ **`analyze` relocates nothing** — relocation stays `cleanup`'s act, and this is the stage's READ-ONLY half: the one thing the call writes is `queue-view.md`, through the same deterministic renderer item 6 already ran, so over a current view it writes nothing at all. A `relocation_scan` of `not_examined` means the read did not happen — the stage refused — and then `relocation_scan_reason` carries the refusal code: report that state, never a zero candidate count nobody measured.
+Report its `epic_md_bytes`, `relocation_candidate_count` and `relocation_population[]` in this verb's output, and name `cleanup` as the remedy when the count is non-zero. ⛔ **`analyze` relocates nothing** — relocation stays `cleanup`'s act, and this is the stage's READ-ONLY half: the one thing the call writes is `queue-view.md`, through the same deterministic renderer item 6 already ran, so over a current view it writes nothing at all. A `relocation_scan` of `not_examined` means the read did not happen — the stage refused — and then `relocation_scan_reason` carries the refusal code: report that state, never a zero candidate count nobody measured. The size flag itself is `resume-summary`'s (`epic_md_compaction_flag`), not this read's; a Step 4 that finds no candidate still leaves a raised flag to the queue read that reports it.
 
 ### Step 5: Mid-flight observation — minimal reconciliation
 
@@ -376,6 +376,9 @@ watches_added: {N}
 epic_md_bytes: {N} | unknown
 relocation_candidate_count: {N} | unknown
 relocation_scan: examined | not_examined
+relocation_population[P]{section,section_present,entries_examined,candidates}:
+  Open Defects,true,14,3
+  Watches,true,9,1
 overlap_prompts[P]{plan,candidate,shared_file_count,answer}:
   PLAN-NN,PLAN-KK,2,emit
 emitted[E]{plan,command}:

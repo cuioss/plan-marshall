@@ -1981,7 +1981,7 @@ def test_get_default_config_seeds_orchestrator_block_with_every_knob():
         'auto_emit': False,
         'decision_confidence_threshold': 90,
         'effort': {},
-        'epic_md_warn_bytes': 90000,
+        'epic_md_warn_bytes': 80000,
         'parallelization_scope': 1,
         'use_worktree': False,
     }
