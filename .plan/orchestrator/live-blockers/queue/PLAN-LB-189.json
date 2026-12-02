@@ -1,11 +1,11 @@
 {
-  "id": "PLAN-LB-188",
-  "slug": "relocation-detector-silent-drop",
-  "workstream": "WS-03",
+  "id": "PLAN-LB-189",
+  "slug": "build-verdict-tie-fail-closed",
+  "workstream": "WS-05",
   "status": "staged",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",
   "landing": "",
-  "seq": 188
+  "seq": 189
 }
