@@ -762,6 +762,18 @@ class TestEntryBoundaries:
         assert [row['disposition'] for row in rows] == ['candidate']
         assert rows[0]['keep_reason'] == ''
 
+    def test_a_markdown_link_shaped_marker_is_not_a_keep_marker(self, plan_context):
+        # `[keep: owed_outside](url)` at the start of a line is a LINK, not the
+        # orchestrator's decision: only whitespace may follow the closing bracket.
+        entry = f'{SETTLED_ENTRY}\n[keep: owed_outside](https://example.invalid/why)'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['candidate']
+        assert rows[0]['keep_reason'] == ''
+
     def test_a_column_zero_marker_after_a_blank_line_belongs_to_its_entry(self, plan_context):
         # The marker is written under its bullet even when a blank line separates
         # them; reading it as a new entry dropped the decision entirely.

@@ -35,12 +35,20 @@ _COMPACT_ARGS = parse_ns(_ORCH_BUNDLE, _ORCH_SKILL, _ORCH_SCRIPT, 'compact', '--
 
 _CLEANUP_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'cleanup.md'
 _ANALYZE_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'analyze.md'
+_SKILL_DOC = Path(_orch.__file__).resolve().parent.parent / 'SKILL.md'
 _MODEL_DOC = (
     Path(_orch.__file__).resolve().parent.parent.parent
     / 'persona-plan-orchestrator'
     / 'standards'
     / 'orchestration-model.md'
 )
+
+
+def _unclassified_reason_values() -> set[str]:
+    """The reason vocabulary the CODE declares — never a hand-written mirror."""
+    values = {value for name, value in vars(_orch).items() if name.startswith('UNCLASSIFIED_') and isinstance(value, str)}
+    assert values, 'no UNCLASSIFIED_* constants were found — the doc-sync check would be vacuous'
+    return values
 
 #: The field names the report must carry, each stated in the Output fence AND in
 #: Step 8 — the fence is the shape, Step 8 is the obligation that produces it.
@@ -257,16 +265,23 @@ class TestCleanupDocument:
         fence = self._output_fence()
 
         assert 'unclassified_reason' in fence
-        for reason in (
-            'no_row',
-            'status_unknown',
-            'archive_unlisted',
-            'carrier_ambiguous',
-            'carrier_unreadable',
-            'keep_marker_unreadable',
-            'keep_marker_contradictory',
-        ):
+        for reason in _unclassified_reason_values():
             assert reason in self._step_8(), f'cleanup Step 8 never names the {reason!r} unclassified reason'
+
+    def test_every_declared_unclassified_reason_is_documented(self):
+        # The diff documents a closed vocabulary and the code declares it; a constant
+        # added to one side must not ship while the other side omits it. The set is
+        # derived from the module itself, so this cannot drift with a hand-written
+        # mirror.
+        reasons = _unclassified_reason_values()
+        step = self._step_8()
+        compact = _SKILL_DOC.read_text(encoding='utf-8')
+        compact_start = compact.index('### compact')
+        compact_section = compact[compact_start : compact.index('### archive-plan', compact_start)]
+
+        for reason in reasons:
+            assert reason in step, f'cleanup Step 8 never names {reason!r}'
+            assert reason in compact_section, f'SKILL.md § compact never names {reason!r}'
 
     def test_step_8_distinguishes_the_population_from_the_candidate_count(self):
         # The population's `candidates` column counts every QUALIFYING entry; the

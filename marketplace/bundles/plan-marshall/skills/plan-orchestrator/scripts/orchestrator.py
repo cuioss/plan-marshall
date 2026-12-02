@@ -8345,9 +8345,10 @@ RELOCATION_SCAN_NOT_EXAMINED = 'not_examined'
 #: the prose after the em dash is free text and is never parsed.
 #:
 #: The match is ANCHORED to a line of its own — only leading whitespace may precede
-#: the marker — because an entry legitimately QUOTES the marker shape while
-#: discussing it, and a prose quotation is not the orchestrator's decision.
-_KEEP_MARKER_RE = re.compile(r'^[ \t]*\[keep:(?P<reason>[^\]\n]*)\]', re.MULTILINE)
+#: the marker and only whitespace may follow it — because an entry legitimately
+#: QUOTES the marker shape while discussing it, and a Markdown link whose label
+#: happens to look like a marker is a link, not the orchestrator's decision.
+_KEEP_MARKER_RE = re.compile(r'^[ \t]*\[keep:(?P<reason>[^\]\n]*)\][ \t]*$', re.MULTILINE)
 
 #: A plan id as PROSE carries it — the ``PLAN-``-prefixed half only. The bare
 #: ``{SLUG}-{DIGITS}`` half is worn by the external citations this epic's entries
