@@ -35,6 +35,7 @@ _COMPACT_ARGS = parse_ns(_ORCH_BUNDLE, _ORCH_SKILL, _ORCH_SCRIPT, 'compact', '--
 
 _CLEANUP_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'cleanup.md'
 _ANALYZE_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'analyze.md'
+_CONDENSE_DOC = Path(_orch.__file__).resolve().parent.parent / 'workflow' / 'condense.md'
 _SKILL_DOC = Path(_orch.__file__).resolve().parent.parent / 'SKILL.md'
 _MODEL_DOC = (
     Path(_orch.__file__).resolve().parent.parent.parent
@@ -261,41 +262,54 @@ class TestCleanupDocument:
         # The two states must be stated as a rule, not left to a reader's guess.
         assert 'population' in step
 
+    def _reason_owner(self) -> str:
+        """The ONE section that states the unclassified vocabulary: ``SKILL.md`` § compact."""
+        text = _SKILL_DOC.read_text(encoding='utf-8')
+        start = text.index('### compact')
+        return text[start : text.index('### archive-plan', start)]
+
     def test_the_candidates_row_schema_names_the_unclassified_reason(self):
         # A row the detector could not grade says WHICH state stopped it, and the
         # shape an operator reads has to carry that field — else the reasons are a
-        # vocabulary nothing publishes.
+        # vocabulary nothing publishes. The vocabulary itself is stated ONCE, at the
+        # report's own definition; this fence names the field, not the tokens.
         fence = self._output_fence()
 
         assert 'unclassified_reason' in fence
         for reason in _unclassified_reason_values():
-            assert reason in self._step_8(), f'cleanup Step 8 never names the {reason!r} unclassified reason'
+            assert reason in self._reason_owner(), f'SKILL.md § compact never names the {reason!r} reason'
 
     def test_every_declared_unclassified_reason_is_documented(self):
         # The diff documents a closed vocabulary and the code declares it; a constant
         # added to one side must not ship while the other side omits it. The set is
         # derived from the module itself, so this cannot drift with a hand-written
-        # mirror.
+        # mirror — and it is stated in ONE owner, which the operating procedure links
+        # to rather than restating.
         reasons = _unclassified_reason_values()
+        owner = self._reason_owner()
         step = self._step_8()
-        compact = _SKILL_DOC.read_text(encoding='utf-8')
-        compact_start = compact.index('### compact')
-        compact_section = compact[compact_start : compact.index('### archive-plan', compact_start)]
 
         for reason in reasons:
-            assert reason in step, f'cleanup Step 8 never names {reason!r}'
-            assert reason in compact_section, f'SKILL.md § compact never names {reason!r}'
+            assert reason in owner, f'SKILL.md § compact never names {reason!r}'
+        assert 'SKILL.md' in step and '§ compact' in step, (
+            'cleanup Step 8 restates the vocabulary instead of linking it'
+        )
 
     def test_step_8_distinguishes_the_population_from_the_candidate_count(self):
         # The population's `candidates` column counts every QUALIFYING entry; the
         # report's `relocation_candidate_count` counts the `candidate` disposition
         # alone. Two numbers under one word must be told apart where both are
-        # defined, or a reader reconciles them by guesswork.
+        # defined, or a reader reconciles them by guesswork. They are defined once,
+        # at the report's own definition, and the procedure links to it.
+        owner = self._reason_owner()
         step = self._step_8()
 
-        assert 'relocation_candidate_count' in step
-        assert 'disposition' in step
-        assert 'qualif' in step.lower()
+        assert 'relocation_candidate_count' in owner
+        assert 'qualif' in owner.lower()
+        assert 'disposition' in owner
+        assert 'SKILL.md' in step and '§ compact' in step, (
+            'cleanup Step 8 restates the two counts instead of linking them'
+        )
 
 
 # =============================================================================
@@ -318,6 +332,27 @@ class TestAnalyzeOutput:
 
         assert 'relocation_archive_state' in fence
         assert 'relocation_archive_unreadable_count' in fence
+
+
+# =============================================================================
+# The torn-generation exception copies its owner's wording
+# =============================================================================
+
+
+class TestTornGenerationWording:
+    """`condense` owns the torn-generation rule; the ledger model cites it.
+
+    A paraphrase of an owner's rule is a second statement that drifts, so the
+    exception clause is carried verbatim rather than rewritten.
+    """
+
+    CLAUSE = 'nothing preceded by a cited line range is removed, so every cited range keeps its position'
+
+    def test_the_model_quotes_the_condense_clause_verbatim(self):
+        assert self.CLAUSE in _CONDENSE_DOC.read_text(encoding='utf-8')
+        assert self.CLAUSE in _MODEL_DOC.read_text(encoding='utf-8'), (
+            'orchestration-model.md paraphrases the torn-generation exception instead of quoting condense.md'
+        )
 
 
 # =============================================================================
