@@ -3071,8 +3071,10 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
     interrupted forward move leaves a live row with an archived spec (or the
     reverse), and the archive verb refuses that pair as ``half_archived``
     forever. ``--restore`` is the sanctioned repair for BOTH halves — it moves
-    whichever side is missing back into place — so the verb never leaves a state
-    the operator must fix by hand. A pair already live is an idempotent success
+    whichever side is missing back into place — so it resolves a half state rather
+    than leaving it for the operator, and the one repair it cannot complete (a
+    raising move, a refused rollback) is REPORTED as the half state it leaves,
+    never raised with nothing said. A pair already live is an idempotent success
     reported as ``already_live``.
     """
     live_row = row_path(root, plan_id)
