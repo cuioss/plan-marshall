@@ -46,9 +46,12 @@ _MODEL_DOC = (
 
 def _unclassified_reason_values() -> set[str]:
     """The reason vocabulary the CODE declares — never a hand-written mirror."""
-    values = {value for name, value in vars(_orch).items() if name.startswith('UNCLASSIFIED_') and isinstance(value, str)}
+    values = {
+        value for name, value in vars(_orch).items() if name.startswith('UNCLASSIFIED_') and isinstance(value, str)
+    }
     assert values, 'no UNCLASSIFIED_* constants were found — the doc-sync check would be vacuous'
     return values
+
 
 #: The field names the report must carry, each stated in the Output fence AND in
 #: Step 8 — the fence is the shape, Step 8 is the obligation that produces it.
