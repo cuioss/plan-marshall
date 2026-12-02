@@ -39,6 +39,7 @@ from _mark_step_done_fixtures import (
     _real_head,
     _record_override_answer,
     _seed_build_rows,
+    _tmp_repo_two_heads,
     cmd_mark_step_done,
     read_status,
     write_status,
@@ -693,6 +694,42 @@ def test_an_identical_replay_at_an_unresolved_tree_is_still_admitted(plan_contex
 
     assert replay['status'] == 'success', replay
     assert replay['changed'] is False
+
+
+def test_an_unresolved_tree_replay_with_a_new_anchor_is_refused(plan_context, monkeypatch, tmp_path):
+    """The unresolved-tree replay exception needs the WHOLE completion unchanged.
+
+    The override identity alone cannot tell one unresolved tree from another, so the
+    replay is a re-call of the SAME completion. Repeating the override values with a
+    different valid ``--head-at-completion`` is a NEW completion, not an idempotent
+    re-call, and the spent answer cannot admit it without a fresh operator answer.
+    """
+    plan_id = 'mark-step-build-override-unresolved-new-anchor'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    monkeypatch.setattr(_mark_step, 'compute_worktree_sha', lambda _root: None)
+    _record_override_answer(plan_id)
+    new_sha, old_sha = _tmp_repo_two_heads(tmp_path, monkeypatch)
+
+    first = _mark(
+        plan_id,
+        head_at_completion=old_sha,
+        build_verdict_override='the worktree cannot be hashed, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+
+    replay = _mark(
+        plan_id,
+        head_at_completion=new_sha,
+        build_verdict_override='the worktree cannot be hashed, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert replay['status'] == 'error', replay
+    assert replay['error'] == 'build_verdict_override_answer_consumed'
 
 
 def test_blank_override_is_refused(plan_context, monkeypatch):
@@ -1719,6 +1756,33 @@ def test_the_restamp_admits_a_red_superseded_by_a_later_green_of_the_same_arm(pl
 
     assert result['status'] == 'success', result
     assert _persisted_step(plan_id)['display_detail'] == 'gate green at the committed head'
+
+
+def test_the_restamp_supersedes_a_rerun_with_reordered_modules(plan_context, monkeypatch):
+    """The scope is a SET: `-pl a,b` and `-pl b,a` name the same module scope.
+
+    A red ``module-tests -pl a,b`` followed by a green ``module-tests -pl b,a`` is the
+    same-scope rerun the newer row decides, so the re-stamp must not refuse on it.
+    """
+    plan_id = 'mark-step-build-restamp-module-order'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='module-tests -pl a,b', status='error'),
+            _build_row(plan_id, command_args='module-tests -pl b,a', status='success'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'success', result
 
 
 def test_the_restamp_refuses_when_the_later_observation_is_a_red_scoped_gate(plan_context, monkeypatch):

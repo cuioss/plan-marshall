@@ -593,14 +593,16 @@ def _build_row_identity(entry: dict[str, Any]) -> tuple[str, tuple[str, ...]] | 
     """The ``(arm, scope_tokens)`` a ``kind=build`` row records, or ``None``.
 
     The identity is the same pair the verdict selects on: the canonical command the
-    row ran, and the module tokens it named (an empty tuple is the whole tree). A row
-    whose command arguments the shared scope reader cannot parse has no identity at
-    all — it asserts neither an arm nor a blast radius.
+    row ran, and the module tokens it named (an empty tuple is the whole tree). The
+    tokens are normalized to a sorted SET, so ``-pl a,b`` and ``-pl b,a`` are one
+    scope — the module selection is a set, and a rerun that reorders it must supersede
+    the earlier row. A row whose command arguments the shared scope reader cannot
+    parse has no identity at all — it asserts neither an arm nor a blast radius.
     """
     scope = parse_row_scope(entry)
     if scope is None:
         return None
-    return (scope.canonical, scope.scope_tokens)
+    return (scope.canonical, tuple(sorted(set(scope.scope_tokens))))
 
 
 def _build_row_status(entry: dict[str, Any]) -> str | None:
@@ -1065,6 +1067,37 @@ def _recorded_override(
     }
 
 
+def _completion_is_unchanged(
+    existing: Any,
+    outcome: str,
+    display_detail: str | None,
+    head_at_completion: str | None,
+    loop_back_target: str | None,
+    loop_back_cause: str | None,
+    facts: dict[str, str] | None,
+) -> bool:
+    """Whether the call would write the step entry already on record, override aside.
+
+    This is the idempotency comparison's NON-override half, computed BEFORE the
+    consumption check so an unresolved-tree replay can require it. A stored
+    ``loop_back`` entry written before the cause existed reads as :data:`FIX_CAUSE`,
+    the same normalization the idempotent branch applies.
+    """
+    if not isinstance(existing, dict):
+        return False
+    existing_cause = existing.get('loop_back_cause')
+    if existing.get('outcome') == 'loop_back' and existing_cause is None:
+        existing_cause = FIX_CAUSE
+    return (
+        existing.get('outcome') == outcome
+        and existing.get('display_detail') == display_detail
+        and existing.get('head_at_completion') == head_at_completion
+        and existing.get('loop_back_target') == loop_back_target
+        and existing_cause == loop_back_cause
+        and existing.get('facts') == facts
+    )
+
+
 def _halt_consumption(status: dict[str, Any], phase: str, step: str) -> Any:
     """The halt answer's ``consumed`` marking for ``(phase, step)``, or ``None``.
 
@@ -1089,6 +1122,7 @@ def _override_provenance(
     reason: Any = None,
     build_status: str | None = None,
     prior_override: Any = None,
+    entry_unchanged: bool = False,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Judge an override's RECORDED operator answer; ``(None, answer)`` admits it.
 
@@ -1136,6 +1170,10 @@ def _override_provenance(
         build_status: The refused row's status, likewise part of an identical replay.
         prior_override: The override already stored on the step entry, or ``None``;
             an identical replay of it is admitted without a consumption refusal.
+        entry_unchanged: Whether the call would write the step entry already on record
+            apart from the override. The unresolved-tree replay exception requires it:
+            the same override values at a different anchor is a NEW completion, not an
+            idempotent re-call, so the spent answer cannot admit it.
 
     Returns:
         ``(refusal, None)`` when the recorded answer does not hold, or
@@ -1236,9 +1274,12 @@ def _override_provenance(
         same_tree = isinstance(consumed_tree, str) and isinstance(worktree_sha, str) and consumed_tree == worktree_sha
         if not (same_refusal and same_tree):
             # An IDENTICAL replay is the one admission the idempotent re-call contract
-            # keeps: the call would write the very override already on the record.
+            # keeps: the call would write the very override AND the very completion
+            # already on the record. The completion half is load-bearing for an
+            # unresolved tree, where the override identity alone cannot tell one tree
+            # from another — a changed anchor is a new completion, not a replay.
             replay = _recorded_override(reason, refused, worktree_sha, build_status, recorded)
-            if not (isinstance(prior_override, dict) and prior_override == replay):
+            if not (isinstance(prior_override, dict) and prior_override == replay and entry_unchanged):
                 return {
                     'status': 'error',
                     'plan_id': plan_id,
@@ -1804,6 +1845,12 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
         # The override already on the record, if any: an EXACT replay of it is the one
         # admission the consumption binding keeps, so the idempotent re-call survives.
         prior_override = existing_record.get(BUILD_VERDICT_OVERRIDE_KEY) if isinstance(existing_record, dict) else None
+        # The non-override half of the idempotency comparison, computed BEFORE the
+        # consumption check so an unresolved-tree replay can require it: a changed
+        # anchor or narrative is a new completion, not an idempotent re-call.
+        entry_unchanged = _completion_is_unchanged(
+            existing_record, outcome, display_detail, head_at_completion, loop_back_target, loop_back_cause, facts
+        )
         anchor_move_admitted = False
         gated_steps, gate_set_warning = _build_gated_step_set()
         override_reason = getattr(args, 'build_verdict_override', None)
@@ -1857,6 +1904,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                 reason=override_reason,
                 build_status=None,
                 prior_override=prior_override,
+                entry_unchanged=entry_unchanged,
             )
             if provenance_refusal is not None:
                 return provenance_refusal
@@ -1904,6 +1952,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                         reason=override_reason,
                         build_status=build_verdict['build_status'],
                         prior_override=prior_override,
+                        entry_unchanged=entry_unchanged,
                     )
                     if provenance_refusal is not None:
                         return provenance_refusal
