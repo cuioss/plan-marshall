@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-188",
+  "slug": "relocation-detector-silent-drop",
+  "workstream": "WS-03",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "rb-lb-188-relocation-detector-silent-drop",
+  "pr": "2087",
+  "landing": "landings/PLAN-LB-188.md",
+  "seq": 188
+}
