@@ -3,20 +3,23 @@
 
 A completion claim — ``done`` or ``skipped`` — on a build-gated phase-6 step says
 the tree passed its build gate, so the handler reads the change-ledger's
-``kind=build`` rows and requires the last GATE-ARM WHOLE-TREE row stamped against the
-plan worktree's CURRENT currency hash to carry ``status: success``. The row is
-selected by the tree it observed, the arm it ran and the scope it claimed: a green
-narrower arm at the same tree is not a green gate, and a gate scoped to one module is
-not a green whole tree (the one exception is the shape a project whose whole-tree arm
-cannot run leaves behind — no whole-tree gate row anywhere, where the per-bundle rows
-are its gate evidence). An unreadable ledger, an absent row, no gate arm among the
-rows, a row for another tree, a row whose tree is unrecorded and an unresolvable
-tree hash are each a refusal with its own code, as is every non-success status.
+``kind=build`` rows stamped against the plan worktree's CURRENT currency hash and
+applies ONE supersession rule: a readable row is superseded only by a later row of
+the same arm and scope (an unreadable row by any later row), and every row not
+superseded must carry a readable ``success``. The row is selected by the tree it
+observed, the arm it ran and the scope it claimed: a green narrower arm at the same
+tree is not a green gate, and a gate scoped to one module is not a green whole tree
+(the one exception is the shape a project whose whole-tree arm cannot run leaves
+behind — no whole-tree gate row anywhere, where each scope's per-bundle row is its
+own evidence). An unreadable ledger, an absent row, no gate arm among the rows, a
+row for another tree, a row whose tree is unrecorded and an unresolvable tree hash
+are each a refusal with its own code, as is every unsuperseded non-success status.
 The operator's explicit ``--build-verdict-override`` admits the write, is recorded
 on the entry, and requires a RECORDED operator answer on the step's answered halt —
 the label alone mints nothing. The item-5f re-stamp admits an anchor move over a
 tree no build observed only when this plan's newest whole-tree gate row is green and
-no later own observation of any arm is red, status-less or of unreadable arm.
+every later own observation not superseded by a later own row of the same arm and
+scope is green.
 
 The ledger is pinned in memory and the current-tree hash is a fixed literal, so
 these tests exercise the verdict logic rather than the machine they run on.
@@ -28,6 +31,7 @@ from typing import Any
 
 from _mark_step_done_fixtures import (
     CURRENT_TREE_SHA,
+    _answer_via_production,
     _args,
     _build_row,
     _make_plan,
@@ -35,6 +39,7 @@ from _mark_step_done_fixtures import (
     _real_head,
     _record_override_answer,
     _seed_build_rows,
+    _tmp_repo_two_heads,
     cmd_mark_step_done,
     read_status,
     write_status,
@@ -412,8 +417,10 @@ def test_the_admitted_override_spends_the_answer(plan_context, monkeypatch):
 def test_a_fresh_answer_admits_the_next_refusal(plan_context, monkeypatch):
     """A re-recorded answer is a new decision, so it is not spent by the earlier one.
 
-    The fixture re-records the same option at the same timestamp on purpose: what
-    releases the second override is the fresh ANSWER, not a clock reading.
+    The second answer is written through ``cmd_halt_answer`` — the PRODUCTION path that
+    replaces the answer wholesale and so clears the earlier ``consumed`` marking — not
+    through a fixture that writes the answer dict itself. What releases the second
+    override is that fresh answer, not a clock reading.
     """
     plan_id = 'mark-step-build-override-fresh-answer'
     _make_plan(plan_id)
@@ -426,6 +433,10 @@ def test_a_fresh_answer_admits_the_next_refusal(plan_context, monkeypatch):
         override_label=_OVERRIDE_LABEL,
     )
     assert first['status'] == 'success', first
+    assert _halt_answer(plan_id)['consumed'] == {
+        'refused': 'build_verdict_not_success',
+        'worktree_sha': CURRENT_TREE_SHA,
+    }
 
     moved_tree = 'e' * 64
     _seed_build_rows(
@@ -433,7 +444,9 @@ def test_a_fresh_answer_admits_the_next_refusal(plan_context, monkeypatch):
         [_build_row(plan_id, worktree_sha=moved_tree, status='error')],
         current_sha=moved_tree,
     )
-    _record_override_answer(plan_id)
+    answered = _answer_via_production(plan_id)
+    assert answered['status'] == 'success', answered
+    assert 'consumed' not in _halt_answer(plan_id)
     second = _mark(
         plan_id,
         display_detail='gate green at the committed head',
@@ -551,6 +564,172 @@ def test_the_unchanged_replay_persists_a_new_consumption_mark(plan_context, monk
         'refused': 'build_verdict_not_success',
         'worktree_sha': CURRENT_TREE_SHA,
     }
+
+
+def test_an_identical_replay_over_an_existing_consumption_is_admitted(plan_context, monkeypatch):
+    """The idempotent re-call survives even when the answer is already spent.
+
+    The complement of the pre-marking test above: here the answer already carries its
+    ``consumed`` marking, and the byte-identical re-call still reports ``changed: false``.
+    """
+    plan_id = 'mark-step-build-override-replay-spent'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
+
+    first = _mark(
+        plan_id,
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+    assert _halt_answer(plan_id)['consumed'] == {
+        'refused': 'build_verdict_not_success',
+        'worktree_sha': CURRENT_TREE_SHA,
+    }
+
+    replay = _mark(
+        plan_id,
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert replay['status'] == 'success', replay
+    assert replay['changed'] is False
+    assert _halt_answer(plan_id)['consumed'] == {
+        'refused': 'build_verdict_not_success',
+        'worktree_sha': CURRENT_TREE_SHA,
+    }
+
+
+def test_a_different_refusal_code_at_the_same_tree_is_refused(plan_context, monkeypatch):
+    """The consumption binds the CODE too: a different refusal at the same tree is spent."""
+    plan_id = 'mark-step-build-override-consumed-same-tree-new-code'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    _record_override_answer(plan_id)
+
+    first = _mark(
+        plan_id,
+        build_verdict_override='known flaky arm, re-run green by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+
+    # The same current tree, but the ledger now answers with a DIFFERENT refusal code.
+    _seed_build_rows(monkeypatch, [])
+    second = _mark(
+        plan_id,
+        display_detail='gate green at the committed head',
+        build_verdict_override='the ledger was wiped, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert second['status'] == 'error', second
+    assert second['error'] == 'build_verdict_override_answer_consumed'
+    assert second['consumed_for'] == {'refused': 'build_verdict_not_success', 'worktree_sha': CURRENT_TREE_SHA}
+
+
+def test_an_unresolved_tree_is_never_the_same_tree(plan_context, monkeypatch):
+    """``None == None`` is not "the same tree": an unknown tree asserts no blast radius.
+
+    An answer consumed on a refusal that recorded no tree cannot admit a second
+    override while the tree stays unresolvable — the operator answered for a tree
+    nobody could name, so a later refusal on the same code is a new decision.
+    """
+    plan_id = 'mark-step-build-override-unresolved-tree'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    monkeypatch.setattr(_mark_step, 'compute_worktree_sha', lambda _root: None)
+    _record_override_answer(plan_id)
+
+    first = _mark(
+        plan_id,
+        build_verdict_override='the worktree cannot be hashed, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+    assert _persisted_step(plan_id)['build_verdict_override']['worktree_sha'] is None
+
+    second = _mark(
+        plan_id,
+        display_detail='gate green at the committed head',
+        build_verdict_override='a second, later decision the operator never made',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert second['status'] == 'error', second
+    assert second['error'] == 'build_verdict_override_answer_consumed'
+    assert second['consumed_for'] == {'refused': 'build_worktree_sha_unresolvable', 'worktree_sha': None}
+
+
+def test_an_identical_replay_at_an_unresolved_tree_is_still_admitted(plan_context, monkeypatch):
+    """The idempotent re-call survives an unresolved tree: the exact same override is a replay."""
+    plan_id = 'mark-step-build-override-unresolved-replay'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    monkeypatch.setattr(_mark_step, 'compute_worktree_sha', lambda _root: None)
+    _record_override_answer(plan_id)
+
+    first = _mark(
+        plan_id,
+        build_verdict_override='the worktree cannot be hashed, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+
+    replay = _mark(
+        plan_id,
+        build_verdict_override='the worktree cannot be hashed, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert replay['status'] == 'success', replay
+    assert replay['changed'] is False
+
+
+def test_an_unresolved_tree_replay_with_a_new_anchor_is_refused(plan_context, monkeypatch, tmp_path):
+    """The unresolved-tree replay exception needs the WHOLE completion unchanged.
+
+    The override identity alone cannot tell one unresolved tree from another, so the
+    replay is a re-call of the SAME completion. Repeating the override values with a
+    different valid ``--head-at-completion`` is a NEW completion, not an idempotent
+    re-call, and the spent answer cannot admit it without a fresh operator answer.
+    """
+    plan_id = 'mark-step-build-override-unresolved-new-anchor'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')])
+    monkeypatch.setattr(_mark_step, 'compute_worktree_sha', lambda _root: None)
+    _record_override_answer(plan_id)
+    new_sha, old_sha = _tmp_repo_two_heads(tmp_path, monkeypatch)
+
+    first = _mark(
+        plan_id,
+        head_at_completion=old_sha,
+        build_verdict_override='the worktree cannot be hashed, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+    assert first['status'] == 'success', first
+
+    replay = _mark(
+        plan_id,
+        head_at_completion=new_sha,
+        build_verdict_override='the worktree cannot be hashed, gate re-run by hand',
+        operator_answer=_OVERRIDE_ANSWER,
+        override_label=_OVERRIDE_LABEL,
+    )
+
+    assert replay['status'] == 'error', replay
+    assert replay['error'] == 'build_verdict_override_answer_consumed'
 
 
 def test_blank_override_is_refused(plan_context, monkeypatch):
@@ -962,6 +1141,12 @@ def test_the_gate_set_refusal_answer_is_bound_to_its_tree(plan_context, monkeypa
 
 _OVERRIDE_ARGUMENT = re.compile(r'--(?:operator-answer|override-label|option|selected)\s+"([^"]+)"')
 
+#: A ``build_*`` code named in prose, in backticks.
+_BUILD_CODE = re.compile(r'`(build_[a-z0-9_]+)`')
+
+#: A first cell of the manage-status error-code table, whose second cell is the exit code.
+_TABLE_ROW_CODE = re.compile(r'^\| `([a-z][a-z0-9_]+)` \| 0 \|', re.MULTILINE)
+
 
 def test_the_documented_override_label_matches_the_accepted_population():
     """EVERY documented occurrence of the override option is the accepted label.
@@ -986,6 +1171,71 @@ def test_the_documented_override_label_matches_the_accepted_population():
         repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/pre-push-quality-gate.md'
     ).read_text(encoding='utf-8')
     assert label in gate, f'pre-push-quality-gate.md does not name the override label {label!r}'
+
+
+def test_the_phase6_restamp_refusal_list_names_every_table_code():
+    """The re-stamp refusal list and the error-code table cannot drift apart.
+
+    The list at ``phase-6-finalize/SKILL.md`` names the codes a re-stamp can refuse
+    with when no override is supplied; the manage-status error-code table is the single
+    declaration of those codes. A code the table declares but the list omits is exactly
+    the omission that dropped ``build_gate_set_unreadable``, so every such table code
+    must appear in the list, and the list may name no code the table does not declare.
+    """
+    repo_root = Path(__file__).parents[3]
+    phase_6 = (repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/SKILL.md').read_text(
+        encoding='utf-8'
+    )
+    start = phase_6.index('The re-stamp can be REFUSED.')
+    end = phase_6.index('(c) IF the porcelain output is empty', start)
+    listed = set(_BUILD_CODE.findall(phase_6[start:end]))
+
+    skill = (repo_root / 'marketplace/bundles/plan-marshall/skills/manage-status/SKILL.md').read_text(encoding='utf-8')
+    table_codes = set(_TABLE_ROW_CODE.findall(skill))
+    # `build_verdict_other_head` is the re-anchor TRIGGER, not a refusal, and the
+    # override codes only appear when an override is supplied, so neither belongs to
+    # the no-override re-stamp refusal list.
+    population = {
+        code
+        for code in table_codes
+        if code.startswith('build_')
+        and code != 'build_verdict_other_head'
+        and not code.startswith('build_verdict_override_')
+    }
+    assert 'build_gate_set_unreadable' in listed, 'the re-stamp refusal list omits build_gate_set_unreadable'
+    assert population <= listed, (
+        f'codes the error-code table declares but the re-stamp refusal list omits: {sorted(population - listed)}'
+    )
+    assert listed <= population, (
+        f'the re-stamp refusal list names codes the error-code table does not declare: {sorted(listed - population)}'
+    )
+
+
+def test_no_document_states_the_superseded_scope_or_tree_rules():
+    """The decided rules replace the old sentences, and the owner states them once.
+
+    No document may say the newest row at the tree decides across scopes, nor that every
+    refusal but one carries its tree. The per-scope and unknown-tree rules now live once
+    in the manage-status tie section; the other documents cross-reference it.
+    """
+    repo_root = Path(__file__).parents[3]
+    superseded = (
+        'the newest one at the tree decides',
+        'every waivable refusal except `build_worktree_sha_unresolvable`',
+    )
+    docs = [
+        repo_root / 'marketplace/bundles/plan-marshall/skills/manage-status/SKILL.md',
+        repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/SKILL.md',
+        repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/pre-push-quality-gate.md',
+    ]
+    for doc in docs:
+        text = doc.read_text(encoding='utf-8').lower()
+        for claim in superseded:
+            assert claim.lower() not in text, f'{doc.name} still states the superseded rule: {claim!r}'
+
+    owner = docs[0].read_text(encoding='utf-8')
+    assert 'newest row of EVERY distinct scope' in owner
+    assert 'An unknown tree is never the same tree' in owner
 
 
 def test_a_loop_back_on_a_gated_step_is_not_gated_on_the_build_verdict(plan_context, monkeypatch):
@@ -1048,7 +1298,7 @@ def test_a_newer_red_narrower_arm_refuses_a_green_gate_row(plan_context, monkeyp
 
 
 def test_a_newer_row_with_an_unreadable_arm_refuses(plan_context, monkeypatch):
-    """A row whose arm cannot be parsed is still the newest observation of the tree."""
+    """A newest row whose arm cannot be parsed and whose status is red conceals a red."""
     _make_plan(_PLAN)
     _seed_build_rows(
         monkeypatch,
@@ -1064,6 +1314,32 @@ def test_a_newer_row_with_an_unreadable_arm_refuses(plan_context, monkeypatch):
     assert result['error'] == 'build_verdict_unreadable'
     assert result['build_status'] == 'error'
     assert _persisted_step() is None
+
+
+def test_a_scoped_red_behind_a_newer_narrower_green_still_refuses(plan_context, monkeypatch):
+    """A scoped gate red is not hidden by a newer green of a different arm and scope.
+
+    Rows at T: `quality-gate` green (whole tree), `quality-gate plan-marshall` red, then
+    `module-tests` green. The newer narrower green has a different arm and scope, so it
+    never supersedes the scoped red, and first completion refuses.
+    """
+    plan_id = 'mark-step-build-verdict-hidden-scoped-red'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='quality-gate plan-marshall', status='error'),
+            _build_row(plan_id, command_args='module-tests', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_not_success'
+    assert result['build_status'] == 'error'
+    assert _persisted_step(plan_id) is None
 
 
 def test_a_module_scoped_green_gate_does_not_override_a_red_whole_tree_gate(plan_context, monkeypatch):
@@ -1163,6 +1439,56 @@ def test_a_scoped_red_gate_row_refuses_in_the_degraded_shape(plan_context, monke
     assert _persisted_step(plan_id) is None
 
 
+def test_the_degraded_reader_requires_each_scopes_newest_row_to_be_green(plan_context, monkeypatch):
+    """No whole-tree gate row: one scope's green never admits another scope's red.
+
+    Rows `quality-gate bundle-a` red then `quality-gate bundle-b` green at tree T must
+    refuse both completion claims — the degraded reader reads the newest row of EACH
+    distinct scope, not the newest row across scopes.
+    """
+    plan_id = 'mark-step-build-verdict-degraded-two-bundles'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate bundle-a', status='error'),
+            _build_row(plan_id, command_args='quality-gate bundle-b', status='success'),
+        ],
+    )
+
+    done = _mark(plan_id)
+    assert done['status'] == 'error', done
+    assert done['error'] == 'build_verdict_not_success'
+    assert done['build_status'] == 'error'
+    assert _persisted_step(plan_id) is None
+
+    skipped = cmd_mark_step_done(
+        _args(plan_id, '6-finalize', _GATED_STEP, 'skipped', display_detail='gate arms did not run')
+    )
+    assert skipped['status'] == 'error', skipped
+    assert skipped['error'] == 'build_verdict_not_success'
+    assert _persisted_step(plan_id) is None
+
+
+def test_the_degraded_reader_admits_a_same_scope_rerun_and_another_scope(plan_context, monkeypatch):
+    """The newer row of a scope decides that scope: a red then green rerun is superseded."""
+    plan_id = 'mark-step-build-verdict-degraded-rerun'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate bundle-a', status='error'),
+            _build_row(plan_id, command_args='quality-gate bundle-a', status='success'),
+            _build_row(plan_id, command_args='quality-gate bundle-b', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
 def test_the_degraded_reader_refuses_over_an_unreadable_arm_row(plan_context, monkeypatch):
     """In the degraded shape every observation of the tree must be readable.
 
@@ -1230,12 +1556,13 @@ def test_a_restamp_over_a_tree_observed_only_narrowly_is_refused(plan_context, m
 
 
 def test_an_older_unreadable_arm_row_does_not_block_a_later_green_gate_row(plan_context, monkeypatch):
-    """An old unparseable row is history: only a LATER unknown may pass an earlier green.
+    """An old unparseable row is history: a later readable green supersedes it.
 
     A build tool can flag its own canonical (Maven's ``quality-gate`` IS ``verify
-    -Ppre-commit``), so its rows parse to no arm. Refusing on any such row would make a
-    tree that a readable whole-tree gate later passed permanently unwritable, which is
-    why the ordinary reader inspects the NEWEST observation only.
+    -Ppre-commit``), so its rows parse to no arm. An unreadable row is superseded by
+    ANY later row, so refusing on an old one would make a tree that a readable
+    whole-tree gate later passed permanently unwritable; only the newest unparseable
+    row — one nothing later supersedes — can conceal a red.
     """
     plan_id = 'mark-step-build-verdict-old-unreadable'
     _make_plan(plan_id)
@@ -1351,10 +1678,10 @@ def test_the_restamp_reads_this_plans_newest_narrower_arm_row(plan_context, monk
     """A newer red narrower arm of this plan refuses the anchor move.
 
     The earlier reading — that a narrower arm's red row "is not the gate's red row" —
-    let a plan re-anchor out of a tree whose newest observation was red, while the
-    first-completion path refuses on exactly that state through the all-arm rule. The
-    two paths now judge the same facts: the newest whole-tree gate row must be green,
-    and nothing observed after it may be red or unreadable.
+    let a plan re-anchor out of a tree whose newest observation was red. The re-stamp
+    now applies the same rule as first completion: a row is superseded only by a later
+    row of the same arm and scope, and every row not superseded must carry a readable
+    ``success``. A newer red ``module-tests`` row is unsuperseded, so it refuses.
     """
     plan_id = 'mark-step-build-restamp-narrow-arm'
     _make_plan(plan_id)
@@ -1402,6 +1729,62 @@ def test_the_restamp_admits_when_the_later_own_observation_is_green(plan_context
     assert _persisted_step(plan_id)['outcome'] == 'done'
 
 
+def test_the_restamp_admits_a_red_superseded_by_a_later_green_of_the_same_arm(plan_context, monkeypatch):
+    """A red that a later green of the SAME arm and scope superseded no longer refuses.
+
+    Own rows after the gate row: `module-tests` red then `module-tests` green. First
+    completion already admits this state (the newer row of the scope decides); the
+    re-stamp now applies the same rule instead of refusing on the superseded red.
+    """
+    plan_id = 'mark-step-build-restamp-superseded-red'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='module-tests', status='error'),
+            _build_row(plan_id, command_args='module-tests', status='success'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['display_detail'] == 'gate green at the committed head'
+
+
+def test_the_restamp_supersedes_a_rerun_with_reordered_modules(plan_context, monkeypatch):
+    """The scope is a SET: `-pl a,b` and `-pl b,a` name the same module scope.
+
+    A red ``module-tests -pl a,b`` followed by a green ``module-tests -pl b,a`` is the
+    same-scope rerun the newer row decides, so the re-stamp must not refuse on it.
+    """
+    plan_id = 'mark-step-build-restamp-module-order'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='module-tests -pl a,b', status='error'),
+            _build_row(plan_id, command_args='module-tests -pl b,a', status='success'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'success', result
+
+
 def test_the_restamp_refuses_when_the_later_observation_is_a_red_scoped_gate(plan_context, monkeypatch):
     """A later module-scoped gate row is an observation too: a red one refuses the move."""
     plan_id = 'mark-step-build-restamp-scoped-red'
@@ -1425,9 +1808,43 @@ def test_the_restamp_refuses_when_the_later_observation_is_a_red_scoped_gate(pla
     assert result['error'] == 'build_verdict_restamp_not_success'
 
 
-def test_the_restamp_refuses_a_later_observation_whose_arm_cannot_be_read(plan_context, monkeypatch):
-    """A green status with no readable arm is unknown, exactly as the completion path reads it."""
+def test_the_restamp_refuses_a_red_row_whose_arm_cannot_be_read(plan_context, monkeypatch):
+    """An unreadable arm beside a non-success status conceals a failed build.
+
+    A green status with no readable arm vouches for itself (see the companion test
+    below), but an unreadable arm whose status is red names no arm and no success, so
+    the anchor move is refused exactly as the completion reader refuses it.
+    """
     plan_id = 'mark-step-build-restamp-unreadable-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    moved_tree = 'e' * 64
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+            _build_row(plan_id, command_args='quality-gate --fix', status='error'),
+        ],
+        current_sha=moved_tree,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_unreadable'
+
+
+def test_the_restamp_admits_a_green_row_whose_arm_cannot_be_read(plan_context, monkeypatch):
+    """A readable ``success`` with an unreadable arm vouches for itself, at the re-stamp too.
+
+    The re-stamp now shares the first-completion predicate: a row superseded only by a
+    later same-arm same-scope row, and every row not superseded must carry a readable
+    ``success``. A green ``quality-gate --fix`` row is a success whichever arm it ran,
+    so it no longer refuses where first completion admits.
+    """
+    plan_id = 'mark-step-build-restamp-unreadable-arm-green'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
@@ -1444,8 +1861,8 @@ def test_the_restamp_refuses_a_later_observation_whose_arm_cannot_be_read(plan_c
 
     result = _mark(plan_id, display_detail='gate green at the committed head')
 
-    assert result['status'] == 'error', result
-    assert result['error'] == 'build_verdict_restamp_unreadable'
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
 
 
 def test_a_later_green_observation_does_not_clear_an_earlier_red_one(plan_context, monkeypatch):
