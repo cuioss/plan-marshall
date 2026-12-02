@@ -12,6 +12,7 @@ import os
 import sys
 from argparse import Namespace
 from types import SimpleNamespace
+from typing import Any
 
 from conftest import load_script_module
 
@@ -123,6 +124,24 @@ def _record_override_answer(
     if answered:
         record['answer'] = {'selected': label, 'answered_at': '2025-01-01T00:00:00+00:00'}
     write_status(plan_id, status)
+
+
+def _answer_via_production(
+    plan_id: str,
+    *,
+    phase: str = '6-finalize',
+    step: str = 'pre-push-quality-gate',
+    selected: str | None = None,
+) -> Any:
+    """Answer the recorded escalation through the PRODUCTION ``halt answer`` path.
+
+    ``_record_override_answer`` writes the answer dict itself, which never runs
+    ``cmd_halt_answer`` — the production writer that replaces the answer wholesale and
+    so clears a prior ``consumed`` marking. This helper drives that path, so a test
+    proving "a fresh answer releases the next refusal" exercises the real writer.
+    """
+    label = selected if selected is not None else _mark_step.BUILD_OVERRIDE_LABELS[0]
+    return _halt.cmd_halt_answer(Namespace(plan_id=plan_id, phase=phase, step=step, selected=label))
 
 
 def _seed_green_build_row(monkeypatch, plan_id: str) -> None:
