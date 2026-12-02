@@ -360,17 +360,6 @@ class TestDispositions:
         assert [row['disposition'] for row in rows] == ['kept']
         assert rows[0]['keep_reason'] == reason
 
-    def test_a_keep_marker_with_an_unknown_reason_is_unclassified(self, plan_context):
-        entry = f'{SETTLED_ENTRY}\n[keep: because the operator said so]'
-        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
-
-        result = _run()
-
-        rows = _candidates(result)
-        assert [row['disposition'] for row in rows] == ['unclassified']
-        assert rows[0]['unclassified_reason'] == 'keep_marker_unreadable'
-        assert rows[0]['keep_reason'] == ''
-
     def test_a_pointer_wins_over_a_marker(self, plan_context):
         # An entry can carry BOTH — a relocated origin the orchestrator also marked.
         # The relocation is the fact the detector reports: the marker is a decision
@@ -385,26 +374,6 @@ class TestDispositions:
         result = _run()
 
         assert [row['disposition'] for row in _candidates(result)] == ['relocated']
-
-    def test_a_carrier_only_entry_cannot_be_kept_for_an_uncarried_plan(self, plan_context):
-        # The marker says the live plan has NOT absorbed it; the qualification says it
-        # HAS. `kept` would hide a relocation the carrier already performed, so the
-        # contradiction resolves to `unclassified`.
-        entry = (
-            '- **PLAN-02 carries this residue** — it also names PLAN-03\n[keep: live_plan_not_carrying — contradictory]'
-        )
-        _live_epic(
-            plan_context,
-            rows=[_row('PLAN-02'), _row('PLAN-03')],
-            spec_bodies={'PLAN-03': '\n## Objective\n\nAbsorbs the PLAN-02 residue.\n'},
-            open_defects=(entry,),
-        )
-
-        result = _run()
-
-        rows = _candidates(result)
-        assert [row['disposition'] for row in rows] == ['unclassified']
-        assert rows[0]['unclassified_reason'] == 'keep_marker_contradictory'
 
     def test_the_same_marker_is_kept_when_the_ids_are_terminal(self, plan_context):
         # The matched control: the marker is only contradictory for a CARRIER-ONLY
@@ -676,6 +645,59 @@ class TestUnclassifiableEntries:
         assert rows[0]['unclassified_reason'] == 'carrier_unreadable'
         assert result['relocation_unclassified_count'] == 1
 
+    def test_a_keep_marker_with_an_unknown_reason_is_unclassified(self, plan_context):
+        entry = f'{SETTLED_ENTRY}\n[keep: because the operator said so]'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['unclassified']
+        assert rows[0]['unclassified_reason'] == 'keep_marker_unreadable'
+        assert rows[0]['keep_reason'] == ''
+
+    def test_a_carrier_only_entry_cannot_be_kept_for_an_uncarried_plan(self, plan_context):
+        # The marker says the live plan has NOT absorbed it; the qualification says it
+        # HAS. `kept` would hide a relocation the carrier already performed, so the
+        # contradiction resolves to `unclassified`.
+        entry = (
+            '- **PLAN-02 carries this residue** — it also names PLAN-03\n[keep: live_plan_not_carrying — contradictory]'
+        )
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-02'), _row('PLAN-03')],
+            spec_bodies={'PLAN-03': '\n## Objective\n\nAbsorbs the PLAN-02 residue.\n'},
+            open_defects=(entry,),
+        )
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['unclassified']
+        assert rows[0]['unclassified_reason'] == 'keep_marker_contradictory'
+
+    def test_more_than_one_live_carrier_is_ambiguous(self, plan_context):
+        # Two live plans that both name the entry carry it twice, which the detector
+        # cannot grade. The branch already answered so before this plan; the case
+        # exists because it had no test at all.
+        entry = '- **PLAN-01 residue** — carried by PLAN-02 and PLAN-03'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-01'), _row('PLAN-02'), _row('PLAN-03')],
+            spec_bodies={
+                'PLAN-02': '\n## Objective\n\nAbsorbs the PLAN-01 residue.\n',
+                'PLAN-03': '\n## Objective\n\nAlso absorbs the PLAN-01 residue.\n',
+            },
+            open_defects=(entry,),
+        )
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['unclassified']
+        assert rows[0]['unclassified_reason'] == 'carrier_ambiguous'
+        assert result['relocation_unclassified_count'] == 1
+
     def test_no_relocated_or_unclassified_row_carries_a_keep_reason(self, plan_context):
         # `cleanup.md` says the field is empty unless the disposition is `kept`.
         # An entry carrying both a pointer and a marker, and one carrying an
@@ -785,6 +807,186 @@ class TestEntryBoundaries:
         rows = _candidates(result)
         assert [row['disposition'] for row in rows] == ['kept']
         assert rows[0]['keep_reason'] == 'owed_outside'
+
+    def test_a_quoted_line_below_a_pointer_belongs_to_the_pointer_entry(self, plan_context):
+        # A multi-line blockquote is ONE origin. Its second line names a shipped
+        # plan id, so opening an entry per quoted line adds a false `candidate` row
+        # and inflates `entries_examined`.
+        pointer = '> ↪ Archived to history.md § "PLAN-01 residue"'
+        quoted = '> the owed fact now lives in owner-register.md (PLAN-02)'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-01', 'shipped'), _row('PLAN-02', 'shipped')],
+            open_defects=(f'{pointer}\n{quoted}',),
+        )
+        (_epic_dir(plan_context) / 'history.md').write_text(
+            '# History\n\n## PLAN-01 residue\n\nThe residue, verbatim.\n', encoding='utf-8'
+        )
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['relocated']
+        assert _population(result, 'Open Defects')['entries_examined'] == 1
+        assert result['relocation_candidate_count'] == 0
+
+    def test_a_bare_quote_spacer_opens_no_entry(self, plan_context):
+        # A `>` spacer inside a quote is not a subject: opening an entry for it
+        # counted a line that holds nothing.
+        pointer = '> ↪ Archived to history.md § "PLAN-01 residue"'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-01', 'shipped')],
+            open_defects=(f'{pointer}\n>\n> the residue, verbatim',),
+        )
+        (_epic_dir(plan_context) / 'history.md').write_text(
+            '# History\n\n## PLAN-01 residue\n\nThe residue, verbatim.\n', encoding='utf-8'
+        )
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['relocated']
+        assert _population(result, 'Open Defects')['entries_examined'] == 1
+
+    def test_a_tab_led_item_opens_an_entry_of_its_own(self, plan_context):
+        # CommonMark accepts a tab after the marker. A space-only pattern drops the
+        # item with no row and no count.
+        entry = '-\t**PLAN-01 landed and shipped** — a tab-led item'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['candidate']
+        assert _population(result, 'Open Defects')['entries_examined'] == 1
+
+    def test_a_pointer_written_as_a_list_item_is_checked_for_reachability(self, plan_context):
+        # The pointer written as a list item is the same act, so a dangling one
+        # must report `violated` rather than `ok`.
+        pointer = '- ↪ Archived to history.md § "PLAN-01 residue the fixture never wrote"'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(pointer,))
+        (_epic_dir(plan_context) / 'history.md').write_text('# History\n\n## Something else\n', encoding='utf-8')
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['relocated']
+        verdicts = {row['invariant']: row['verdict'] for row in result['invariants']}
+        assert verdicts['relocated_pointer_reachable'] == 'violated'
+
+    @pytest.mark.parametrize(
+        ('marker_line', 'reason'),
+        [
+            ('[keep: open_item — see [PR](https://example.invalid/u)]', 'open_item'),
+            ('[keep: owed_outside — the action remains] trailing prose', 'owed_outside'),
+            ('  - [keep: owed_outside — the action remains]', 'owed_outside'),
+            ('> [keep: owed_outside — the action remains]', 'owed_outside'),
+        ],
+        ids=['bracket-in-why', 'trailing-text', 'nested-bullet', 'quoted'],
+    )
+    def test_a_marker_written_in_a_legal_shape_is_read(self, plan_context, marker_line, reason):
+        # The prose after the em dash is free text, so a why that holds a bracket, a
+        # marker beside trailing prose, one in a nested bullet and one inside a quote
+        # are all the orchestrator's decision — not silence.
+        entry = f'{SETTLED_ENTRY}\n{marker_line}'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['kept']
+        assert rows[0]['keep_reason'] == reason
+
+
+# =============================================================================
+# A disposition settles an entry whose ids this ledger cannot place
+# =============================================================================
+
+
+class TestSettledForeignId:
+    """A pointer or a marker settles an entry naming an id another repository owns.
+
+    That id has no row here and never will, so grading it before the disposition
+    left the entry `unclassified/no_row` however it was settled — and the count
+    could never return to zero without a manual discount.
+    """
+
+    FOREIGN = 'PLAN-V2-224'
+
+    @classmethod
+    def _entry(cls, tail: str) -> str:
+        return f'- **PLAN-01 landed and shipped** — it also cites {cls.FOREIGN}\n{tail}'
+
+    def test_a_keep_marker_clears_an_entry_naming_a_foreign_id(self, plan_context):
+        entry = self._entry('[keep: owed_outside — the citation belongs to another repository]')
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['kept']
+        assert rows[0]['keep_reason'] == 'owed_outside'
+        assert result['relocation_unclassified_count'] == 0
+
+    def test_a_pointer_clears_an_entry_naming_a_foreign_id(self, plan_context):
+        # The pointer is written INSIDE the entry (an indented continuation line), so
+        # it is the entry's own disposition rather than an origin of its own.
+        entry = self._entry('  ↪ Archived to history.md § "PLAN-01 residue"')
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+        (_epic_dir(plan_context) / 'history.md').write_text(
+            '# History\n\n## PLAN-01 residue\n\nThe residue, verbatim.\n', encoding='utf-8'
+        )
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['relocated']
+        assert result['relocation_unclassified_count'] == 0
+
+    def test_an_unsettled_entry_naming_a_foreign_id_is_still_no_row(self, plan_context):
+        # The matched control: the same entry with no disposition still fails closed.
+        entry = self._entry('')
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['unclassified_reason'] for row in rows] == ['no_row']
+        assert result['relocation_unclassified_count'] == 1
+
+    def test_an_entry_citing_only_terminal_rows_still_reads_candidate(self, plan_context):
+        entry = '- **PLAN-01 and PLAN-02 landed** — two shipped residues'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-01', 'shipped'), _row('PLAN-02', 'shipped')],
+            open_defects=(entry,),
+        )
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['candidate']
+
+
+# =============================================================================
+# One derivation of the carried-only contradiction
+# =============================================================================
+
+
+class TestSharedContradictionPredicate:
+    """The carried-only contradiction is derived once and read by both graders.
+
+    The disposition and its unclassified reason must agree on the same predicate.
+    Patching the one shared helper is what proves they READ it: a grader that
+    re-derives the predicate inline ignores the patch and answers the other way.
+    """
+
+    def test_both_graders_read_the_one_predicate(self, monkeypatch):
+        entry = f'{SETTLED_ENTRY}\n[keep: live_plan_not_carrying — the successor has not absorbed it]'
+
+        assert _orch._marker_contradicts_qualification(entry, carried_only=True) is True
+        assert _orch._disposition(entry, carried_only=True) == 'unclassified'
+        assert _orch._unclassified_reason(entry, carried_only=True) == 'keep_marker_contradictory'
+
+        monkeypatch.setattr(_orch, '_marker_contradicts_qualification', lambda text, *, carried_only: False)
+
+        assert _orch._disposition(entry, carried_only=True) == 'kept'
+        assert _orch._unclassified_reason(entry, carried_only=True) == 'keep_marker_unreadable'
 
 
 # =============================================================================
