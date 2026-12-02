@@ -1127,6 +1127,39 @@ class TestArchivePlanCorrectnessMinors:
         assert [row['reason'] for row in result['skipped']] == ['move_failed']
         assert 'the spec was restored' in result['skipped'][0]['detail']
 
+    def test_a_raising_spec_rollback_on_restore_is_reported_not_raised(self, plan_context, monkeypatch):
+        """The restore-side conflict rollback runs in a handler: a raising rollback
+        must be refused in the report, never propagated over the half state."""
+        slug = 'archive-plan-minors-restore-rollback-raise'
+        epic = _seed(plan_context, slug, [])
+        archived = epic / 'queue' / 'archive'
+        archived.mkdir(parents=True, exist_ok=True)
+        (archived / 'PLAN-01.json').write_text(json.dumps(_plan('PLAN-01')), encoding='utf-8')
+        archived_plans = epic / 'plans' / 'archive'
+        archived_plans.mkdir(parents=True, exist_ok=True)
+        (archived_plans / 'PLAN-01-plan-01.md').write_text('# PLAN-01\n', encoding='utf-8')
+        calls = {'count': 0}
+
+        def _move(source, destination):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                Path(destination).parent.mkdir(parents=True, exist_ok=True)
+                Path(source).rename(destination)
+                return False
+            if calls['count'] == 2:
+                return 'archive_conflict'
+            raise OSError('rollback denied')
+
+        monkeypatch.setattr(_orch, '_move_ledger_file', _move)
+
+        result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, restore=True, plan_id='PLAN-01'))
+
+        assert [row['reason'] for row in result['skipped']] == ['move_failed'], result['skipped']
+        assert 'rollback raised OSError' in result['skipped'][0]['detail']
+        spec_moves = [row for row in result['moved'] if row['kind'] == 'spec']
+        assert len(spec_moves) == 1, 'the completed spec move was dropped from the report'
+        assert result['population']['files_moved'] == 1
+
     def test_the_refusal_lists_name_every_archive_refusal(self):
         """The skill names every refusal the script can emit, derived from its constants."""
         expected = {
