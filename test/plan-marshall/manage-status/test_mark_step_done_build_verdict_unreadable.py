@@ -25,6 +25,8 @@ from _mark_step_done_fixtures import (
     read_status,
 )
 
+import conftest
+
 _GATED_STEP = 'pre-push-quality-gate'
 _MOVED_TREE_SHA = 'e' * 64
 #: A gate canonical a build tool can flag, so the scope reader cannot parse it: the
@@ -279,11 +281,10 @@ def test_the_answer_helper_builds_its_namespace_with_the_real_parser(plan_contex
     _make_plan(plan_id)
     _record_override_answer(plan_id)
     calls: list[tuple] = []
-    real_parse_ns = _fixtures.parse_ns
 
     def _spy(*args, **kwargs):
         calls.append(args)
-        return real_parse_ns(*args, **kwargs)
+        return conftest.parse_ns(*args, **kwargs)
 
     monkeypatch.setattr(_fixtures, 'parse_ns', _spy, raising=False)
 
