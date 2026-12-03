@@ -342,7 +342,7 @@ The result supplies, and nothing below is spelled from anywhere else:
 | branch | `{branch} = {prefix}{plan}`; one closed set supplies the prefix — the canonical `feature/` (a new capability), `fix/` (a bug fix) and `chore/` (docs or maintenance), plus a prefix the project's configured `working_prefixes` declares. The two sources are one set with no precedence between them |
 | base branch | `base_branch` (the project's own base branch, never a spelling of it) |
 | inbox sender id | `sender_id` |
-| inbox read command | `inbox_read_command` |
+| inbox read command | `inbox_read_command`: run it verbatim. It reads the mailbox addressed by `sender_id` (`rb-{plan}`), the address the orchestrator delivers a runbook plan's mail to; never rebuild it from the bare `{plan}`, which is no mailbox address |
 | progress file | `progress_file` |
 | landing file | `landing_file` |
 | build commands | `build` |
