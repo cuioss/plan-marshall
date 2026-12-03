@@ -5,8 +5,9 @@ A ``kind=build`` row whose command arguments name no readable arm or scope is
 UNREADABLE, and it is cleared only by a later READABLE success that covers the WHOLE
 TREE — a narrower or unknown-arm row never clears it. The ordinary reader and the
 honest-degradation reader apply that one rule, so a stray unreadable row is judged the
-same way in both. These cases live apart from the long build-verdict module because
-they pin the fail-closed edge the other module's fixtures grew too large to carry.
+same way in both. The cases live in their own module so the long build-verdict module
+stays focused on the original tie, and each pins one edge of the fail-closed rule with
+its matched positive control in the same case.
 """
 
 from pathlib import Path
@@ -55,8 +56,8 @@ def _persisted_step(plan_id: str):
 def test_a_narrower_green_never_clears_an_unreadable_red(plan_context, monkeypatch, outcome):
     """The unreadable row could be the whole-tree gate, so a scoped green cannot clear it.
 
-    The paired whole-tree case below is the matched positive control: the same ledger
-    with the trailing green widened to the whole tree admits.
+    The matched control runs in the same case: the same ledger with the trailing green
+    widened to the whole tree admits.
     """
     plan_id = f'mark-step-unreadable-narrow-{outcome}'
     _make_plan(plan_id)
@@ -84,11 +85,6 @@ def test_a_narrower_green_never_clears_an_unreadable_red(plan_context, monkeypat
     assert result['error'] == 'build_verdict_unreadable'
     assert _persisted_step(plan_id) is None
 
-
-def test_a_later_readable_whole_tree_success_clears_an_unreadable_row(plan_context, monkeypatch):
-    """A whole-tree success proves the build the unreadable row could have been red."""
-    plan_id = 'mark-step-unreadable-whole-tree'
-    _make_plan(plan_id)
     _seed_build_rows(
         monkeypatch,
         [
@@ -98,9 +94,9 @@ def test_a_later_readable_whole_tree_success_clears_an_unreadable_row(plan_conte
         ],
     )
 
-    result = _mark(plan_id)
+    admitted = _mark(plan_id)
 
-    assert result['status'] == 'success', result
+    assert admitted['status'] == 'success', admitted
     assert _persisted_step(plan_id)['outcome'] == 'done'
 
 
@@ -179,6 +175,32 @@ def test_the_degraded_restamp_refuses_an_earlier_scopes_red(plan_context, monkey
     assert _persisted_step(plan_id)['display_detail'] == 'gate green'
 
 
+def test_the_whole_tree_restamp_reading_is_unchanged(plan_context, monkeypatch):
+    """With a whole-tree gate row present, the re-stamp reads the rows after it.
+
+    A red narrower arm recorded BEFORE the gate row is that row's history: the gate's
+    own later whole-tree verdict stands, exactly as it does without this change. Only
+    the degraded shape (no whole-tree gate row) reads every own row at the tree.
+    """
+    plan_id = 'mark-step-unreadable-whole-tree-restamp'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='module-tests', status='error'),
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+        ],
+        current_sha=_MOVED_TREE_SHA,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'success', result
+
+
 def test_first_completion_and_the_restamp_refuse_the_same_ledger(plan_context, monkeypatch):
     """One predicate judges the same rows, whichever reader asks.
 
@@ -214,7 +236,8 @@ def test_rows_of_different_goal_sets_do_not_supersede_each_other(plan_context, m
     """``clean test`` and ``clean compile`` share a canonical but observed different work.
 
     Both parse to ``clean`` with an empty scope, so the goals they ran are what tells
-    them apart; without that, a compile-only success would clear a failed test run.
+    them apart; without that, a compile-only success would clear a failed test run. The
+    matched control runs in the same case: a rerun of the SAME goals supersedes the red.
     """
     plan_id = 'mark-step-unreadable-goal-sets'
     _make_plan(plan_id)
@@ -232,11 +255,6 @@ def test_rows_of_different_goal_sets_do_not_supersede_each_other(plan_context, m
     assert result['status'] == 'error', result
     assert result['error'] == 'build_verdict_not_success'
 
-
-def test_a_same_goal_set_rerun_supersedes_the_older_row(plan_context, monkeypatch):
-    """A rerun that ran the SAME goals is the expected shape: its newer row decides."""
-    plan_id = 'mark-step-unreadable-goal-rerun'
-    _make_plan(plan_id)
     _seed_build_rows(
         monkeypatch,
         [
@@ -246,9 +264,9 @@ def test_a_same_goal_set_rerun_supersedes_the_older_row(plan_context, monkeypatc
         ],
     )
 
-    result = _mark(plan_id)
+    admitted = _mark(plan_id)
 
-    assert result['status'] == 'success', result
+    assert admitted['status'] == 'success', admitted
 
 
 def test_the_unchanged_decision_is_delegated_to_the_shared_comparison(plan_context, monkeypatch):
@@ -307,7 +325,7 @@ def test_the_tie_is_stated_once_and_the_others_link():
         repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/pre-push-quality-gate.md',
     ]
 
-    assert 'only by a later READABLE success that covers the WHOLE TREE' in owner
+    assert owner.count('only by a later READABLE success that covers the WHOLE TREE') == 1
     for doc in restating:
         text = doc.read_text(encoding='utf-8')
         assert 'gate evidence row' in text, f'{doc.name} no longer names the gate evidence rows it reads'

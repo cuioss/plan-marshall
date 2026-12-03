@@ -683,15 +683,16 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     retire a later red one, and a prefix would be read as complete. An absent
     ledger is still an answer (no rows); an unreadable one is its own refusal.
 
-    The row is selected by the TREE it observed, the ARM it ran AND the SCOPE it
-    claimed, never by the plan that ran the build: the ledger is one shared file
-    per repository and a build row is evidence about a tree, which is why the
-    freshness gate's own predicate is tree-scoped too. ``plan_id`` names the plan
+    The row is selected by the TREE it observed, the ARM it ran, the SCOPE it claimed
+    and the GOAL SET it ran, never by the plan that ran the build: the ledger is one
+    shared file per repository and a build row is evidence about a tree, which is why
+    the freshness gate's own predicate is tree-scoped too. ``plan_id`` names the plan
     only to resolve the worktree that is hashed; a row written under another plan
     for this same tree is still an observation of this tree. The arm is part of the
     identity because a green narrower arm (``module-tests``) at the same tree is not
-    a green gate, and the scope is part of it because the same arm run over one
-    module is not a green whole tree.
+    a green gate, the scope is part of it because the same arm run over one module is
+    not a green whole tree, and the goal set is part of it because ``clean test`` and
+    ``clean compile`` are different observations however alike their canonical looks.
 
     Every outcome that is not an observed ``success`` for this tree is a
     refusal, each with its own code and an actionable message:
@@ -707,29 +708,29 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
       is the only observation here, and a scoped observation cannot speak for the
       gate. Reached only when the ledger holds a whole-tree gate row somewhere, so
       the honest-degradation shape is not mistaken for it.
-    * ``build_verdict_no_own_gate_row`` — no whole-tree gate row matches this tree
-      and THIS plan has recorded no whole-tree gate row at all, so neither a
-      completion nor a re-anchor has an own observation to rest on.
+    * ``build_verdict_no_own_gate_row`` — no gate row counts as gate evidence for this
+      tree and THIS plan has recorded none that does, so neither a completion nor a
+      re-anchor has an own observation to rest on.
     * ``build_verdict_other_head`` — the ledger holds gate rows, but none for
       this tree. The verdict carries the observation a re-stamp has to consult
       before admitting the anchor move: this plan's newest own build observation
-      when a later one is not a readable green, otherwise its newest whole-tree
-      gate row — with that row's ``recorded_worktree_sha``, ``build_status`` and
+      when a later one is not a readable green, otherwise its newest gate evidence
+      row — with that row's ``recorded_worktree_sha``, ``build_status`` and
       ``log_file``.
     * ``build_verdict_newest_row_unhashed`` — no row matches this tree AND this
-      plan's newest whole-tree gate row carries no tree hash, so which tree it
+      plan's newest gate evidence row carries no tree hash, so which tree it
       observed is unknown and an earlier green row may not stand in for it.
     * ``build_verdict_unreadable`` — an observation of this tree not superseded by a
-      later row of the same arm and scope carries no readable ``status``, or records
-      command arguments whose arm or scope cannot be read AND carries no readable
-      ``success`` (the unreadable arm may conceal a failed build; a readable success
-      rules that out). The degraded shape applies the same rule, so an unreadable row
-      is cleared only by a later readable whole-tree success.
+      later row of the same arm, scope and goal set carries no readable ``status``, or
+      records command arguments whose arm or scope cannot be read AND carries no
+      readable ``success`` (the unreadable arm may conceal a failed build; a readable
+      success rules that out). The degraded shape applies the same rule, so an
+      unreadable row is cleared only by a later readable whole-tree success.
     * ``build_verdict_not_success`` — an observation of this tree not superseded by a
-      later row of the same arm and scope carries a readable status that is not
-      ``success`` (a red, timed-out, killed or undetermined build). A same-scope
-      rerun's newer green supersedes the older red; a green of a different arm or
-      scope does not.
+      later row of the same arm, scope and goal set carries a readable status that is
+      not ``success`` (a red, timed-out, killed or undetermined build). A same-scope
+      rerun's newer green supersedes the older red; a green of a different arm, scope
+      or goal set does not.
 
     The caller adds the refusals of its own around this function: an underivable
     build-gated step set (``build_gate_set_unreadable``), a blank
@@ -895,8 +896,9 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
                 'worktree_sha': current_sha,
                 'message': (
                     f'Step {step!r} is build-gated, the current tree {current_sha!r} has no gate '
-                    'row of its own, and this plan has recorded no gate evidence row at all, '
-                    'so the anchor move has no green observation of its own gate to rest on. '
+                    'row of its own, and this plan has recorded no gate row that counts as gate '
+                    'evidence here, so the anchor move has no green observation of its own gate '
+                    'to rest on. '
                     'Nothing was written. Run the gate and record its row, or pass '
                     "--build-verdict-override with the operator's stated reason and the "
                     'recorded operator answer it requires.'
@@ -932,16 +934,25 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
             }
         # A later own observation governs when it is not a readable green: the anchor
         # move rests on this plan's build history being green, not on one green row
-        # early in it. The predicate runs over this plan's own rows — the same rule and
-        # the same row set the first-completion reader applies — so every own row not
-        # superseded by a later row of the same arm, scope and goal set must carry a
-        # readable ``success``. An earlier bundle's red is therefore refused even where
-        # a later bundle's green is the newest gate evidence, which is exactly the
-        # degraded shape where each per-bundle row is the gate's evidence and no single
-        # whole-tree row anchors the read. The NEWEST unsuperseded failure governs, so
-        # the message names the latest divergence rather than the earliest one.
-        own_rows = [rows[index] for index in own_positions]
-        failure = _unsuperseded_failure(own_rows)
+        # early in it. The predicate is the one the first-completion reader applies —
+        # every row in the read set not superseded by a later row of the same arm,
+        # scope and goal set must carry a readable ``success``. The READ SET is where a
+        # whole-tree gate row changes the shape: with one present, the rows after the
+        # newest gate evidence row are read, exactly as before; with none (the
+        # honest-degradation shape, where each per-bundle row IS the gate's evidence),
+        # every own row at the gate-evidence tree is read as well, so one bundle's red
+        # is refused even where another bundle's green is the newest of them. The
+        # NEWEST unsuperseded failure governs, so the message names the latest
+        # divergence rather than the earliest one.
+        if whole_tree_gate_rows:
+            read_rows = [rows[index] for index in own_positions if index > gate_index]
+        else:
+            read_rows = [
+                rows[index]
+                for index in own_positions
+                if index > gate_index or rows[index].get('worktree_sha') == newest_sha
+            ]
+        failure = _unsuperseded_failure(read_rows)
         offending = failure[0] if failure is not None else None
         governing = offending if offending is not None else newest
         governing_sha = governing.get('worktree_sha')
