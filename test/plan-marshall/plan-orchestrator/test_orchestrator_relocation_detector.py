@@ -894,6 +894,18 @@ class TestEntryBoundaries:
         verdicts = {row['invariant']: row['verdict'] for row in result['invariants']}
         assert verdicts['relocated_pointer_reachable'] == 'violated'
 
+    def test_a_marker_inside_a_quoted_fence_is_an_example(self, plan_context):
+        # A quoted fenced block is a FENCE, so the marker in it is an example the
+        # entry quotes, not the orchestrator's decision.
+        entry = f'{SETTLED_ENTRY}\n  > ~~~\n  > [keep: owed_outside — example]\n  > ~~~'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['candidate']
+        assert rows[0]['keep_reason'] == ''
+
     def test_a_section_that_opens_with_a_quote_still_reports_it(self, plan_context):
         # A quoted line with no entry above it opens one, so a plan id written in a
         # leading quote is reported rather than dropped without a row.

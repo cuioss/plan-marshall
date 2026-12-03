@@ -1191,6 +1191,13 @@ _BULLET_RE = re.compile(r'^(?P<indent>[ \t]*)-[ \t]+(?P<text>.*)$')
 #: because a ``# comment`` inside a fence is not a heading and a ``- item``
 #: inside one is not a bullet. Any line-wise markdown detector owes the same
 #: fence suppression for the same reason.
+#: One or more CommonMark block-quote markers, at the head of a line. A quoted
+#: fenced block is STILL a fence: ``> ~~~`` opens one inside the quote, so the
+#: fence predicate reads a line through its quote prefix rather than around it.
+#: Without the strip, a code example quoted inside an entry was read as live
+#: text — a keep marker inside the example then became the orchestrator's decision.
+_QUOTE_PREFIX_RE = re.compile(r'^(?: {0,3}>[ \t]?)+')
+
 _FENCE_DELIMITER_RE = re.compile(r'^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$')
 
 #: The backtick fence character, bound once so :func:`_fenced_mask` can name the
@@ -3933,12 +3940,18 @@ def _fenced_mask(lines: list[str]) -> list[bool]:
     ``# comment`` inside a fenced example matches :data:`_HEADING_RE` and
     truncates the enclosing section, which silently narrows a population while
     the count that rides beside it still reports the full denominator.
+
+    A fence inside a BLOCK QUOTE is a fence too: the delimiter is read through its
+    quote prefix (:data:`_QUOTE_PREFIX_RE`), so a quoted code example is masked
+    like any other and its text never reaches the scanners as live content.
     """
     mask = [False] * len(lines)
     open_char = ''
     open_length = 0
     for index, line in enumerate(lines):
-        match = _FENCE_DELIMITER_RE.match(line)
+        # A block-quoted fence is a fence: read the delimiter through the quote
+        # prefix, so a code example inside a quote cannot contribute live text.
+        match = _FENCE_DELIMITER_RE.match(_QUOTE_PREFIX_RE.sub('', line))
         if match is None:
             mask[index] = bool(open_char)
             continue
