@@ -718,10 +718,9 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
       re-anchor has an own observation to rest on.
     * ``build_verdict_other_head`` — the ledger holds gate rows, but none for
       this tree. The verdict carries the observation a re-stamp has to consult
-      before admitting the anchor move: this plan's newest own build observation
-      among the rows the tie reads when one of them is not a readable green,
-      otherwise its newest gate evidence row — with that row's
-      ``recorded_worktree_sha``, ``build_status`` and ``log_file``.
+      before admitting the anchor move: the newest own row among those the tie reads
+      that is not a readable ``success``, otherwise its newest gate evidence row —
+      with that row's ``recorded_worktree_sha``, ``build_status`` and ``log_file``.
     * ``build_verdict_newest_row_unhashed`` — no row matches this tree AND this
       plan's newest gate evidence row carries no tree hash, so which tree it
       observed is unknown and an earlier green row may not stand in for it.

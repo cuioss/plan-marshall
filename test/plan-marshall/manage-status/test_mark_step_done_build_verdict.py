@@ -1684,8 +1684,9 @@ def test_the_restamp_reads_this_plans_newest_narrower_arm_row(plan_context, monk
     """A newer red narrower arm of this plan refuses the anchor move.
 
     The re-stamp applies the same rule as first completion: a row is superseded only by
-    a later row of the same arm, scope and goal set, and every row not superseded must
-    carry a readable ``success``. A newer red ``module-tests`` row is unsuperseded, so
+    a later row of the same arm, scope and goal set, and every row in the read set not
+    superseded must carry a readable ``success``. A newer red ``module-tests`` row is
+    unsuperseded, so
     the anchor move is refused and the record keeps its earlier detail.
     """
     plan_id = 'mark-step-build-restamp-narrow-arm'
@@ -1845,7 +1846,8 @@ def test_the_restamp_admits_a_green_row_whose_arm_cannot_be_read(plan_context, m
     """A readable ``success`` with an unreadable arm vouches for itself, at the re-stamp too.
 
     The re-stamp shares the first-completion predicate: a row is superseded only by a
-    later same-identity row, and every row not superseded must carry a readable
+    later same-identity row, and every row in the read set not superseded must carry a
+    readable
     ``success``. A green ``quality-gate --fix`` row is a success whichever arm it ran,
     so it admits exactly where first completion admits.
     """
