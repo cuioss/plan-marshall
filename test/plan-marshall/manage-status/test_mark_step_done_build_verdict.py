@@ -5,21 +5,24 @@ A completion claim — ``done`` or ``skipped`` — on a build-gated phase-6 step
 the tree passed its build gate, so the handler reads the change-ledger's
 ``kind=build`` rows stamped against the plan worktree's CURRENT currency hash and
 applies ONE supersession rule: a readable row is superseded only by a later row of
-the same arm and scope (an unreadable row by any later row), and every row not
-superseded must carry a readable ``success``. The row is selected by the tree it
-observed, the arm it ran and the scope it claimed: a green narrower arm at the same
-tree is not a green gate, and a gate scoped to one module is not a green whole tree
-(the one exception is the shape a project whose whole-tree arm cannot run leaves
-behind — no whole-tree gate row anywhere, where each scope's per-bundle row is its
-own evidence). An unreadable ledger, an absent row, no gate arm among the rows, a
-row for another tree, a row whose tree is unrecorded and an unresolvable tree hash
-are each a refusal with its own code, as is every unsuperseded non-success status.
-The operator's explicit ``--build-verdict-override`` admits the write, is recorded
-on the entry, and requires a RECORDED operator answer on the step's answered halt —
-the label alone mints nothing. The item-5f re-stamp admits an anchor move over a
-tree no build observed only when this plan's newest whole-tree gate row is green and
-every later own observation not superseded by a later own row of the same arm and
-scope is green.
+the same arm, scope and goal set, an unreadable row only by a later readable success
+that covers the whole tree, and every row not superseded must carry a readable
+``success``. The row is selected by the tree it observed, the arm it ran, the scope
+it claimed and the goals it ran: a green narrower arm at the same tree is not a green
+gate, a gate scoped to one module is not a green whole tree, and ``clean compile`` is
+not ``clean test`` (the one evidence-shape exception is the honest-degradation shape
+a project whose whole-tree arm cannot run leaves behind — no whole-tree gate row
+anywhere, where each scope's per-bundle row is its own evidence, judged by the same
+rule). An unreadable ledger, an absent row, no gate arm among the rows, a row for
+another tree, a row whose tree is unrecorded and an unresolvable tree hash are each a
+refusal with its own code, as is every unsuperseded non-success status. The
+operator's explicit ``--build-verdict-override`` admits the write, is recorded on the
+entry, and requires a RECORDED operator answer on the step's answered halt — the
+label alone mints nothing. The item-5f re-stamp admits an anchor move over a tree no
+build observed only when this plan's newest gate evidence row is green and every own
+observation the tie reads — the rows after that one, or every own row in the degraded
+shape — not superseded by a later own row of the same arm, scope and goal set is
+green.
 
 The ledger is pinned in memory and the current-tree hash is a fixed literal, so
 these tests exercise the verdict logic rather than the machine they run on.
@@ -48,6 +51,10 @@ from _mark_step_done_fixtures import (
 _GATED_STEP = 'pre-push-quality-gate'
 _PLAN = 'mark-step-build-verdict'
 _OTHER_TREE_SHA = 'd' * 64
+#: The tree an anchor has moved past: a row at the pinned CURRENT tree is "older".
+_MOVED_TREE_SHA = 'e' * 64
+#: A gate canonical the scope reader cannot parse: the row names no readable arm.
+_UNREADABLE_GATE_ARGS = 'quality-gate --fix'
 
 #: One operator-selection pair: the answer IS the option label the operator was
 #: shown, which is what the merge-authorization grant's comparison requires.
@@ -373,7 +380,7 @@ def test_an_override_answer_does_not_carry_to_a_later_tree(plan_context, monkeyp
     )
     assert first['status'] == 'success', first
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [_build_row(plan_id, worktree_sha=moved_tree, status='error')],
@@ -438,7 +445,7 @@ def test_a_fresh_answer_admits_the_next_refusal(plan_context, monkeypatch):
         'worktree_sha': CURRENT_TREE_SHA,
     }
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [_build_row(plan_id, worktree_sha=moved_tree, status='error')],
@@ -475,7 +482,7 @@ def test_a_store_refusal_answer_is_bound_to_its_tree(plan_context, monkeypatch):
     assert first['status'] == 'success', first
     assert _persisted_step(plan_id)['build_verdict_override']['worktree_sha'] == CURRENT_TREE_SHA
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(monkeypatch, [], current_sha=moved_tree)
     second = _mark(
         plan_id,
@@ -511,7 +518,7 @@ def test_a_ledger_refusal_answer_is_bound_to_its_tree(plan_context, monkeypatch)
     assert first['status'] == 'success', first
     assert _persisted_step(plan_id)['build_verdict_override']['worktree_sha'] == CURRENT_TREE_SHA
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(monkeypatch, [], current_sha=moved_tree)
     monkeypatch.setattr(_mark_step, 'read_entries_strict', _partial_read)
     second = _mark(
@@ -823,7 +830,7 @@ def test_a_restamp_of_a_recorded_done_moves_the_anchor_over_an_unbuilt_tree(plan
     first = _mark(plan_id)
     assert first['status'] == 'success', first
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(monkeypatch, [_build_row(plan_id)], current_sha=moved_tree)
     second = _mark(plan_id, display_detail='gate green at the committed head')
 
@@ -842,7 +849,7 @@ def test_a_refire_that_built_red_on_the_new_tree_is_refused(plan_context, monkey
     first = _mark(plan_id)
     assert first['status'] == 'success', first
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [_build_row(plan_id), _build_row(plan_id, worktree_sha=moved_tree, status='error')],
@@ -868,7 +875,7 @@ def test_a_restamp_over_a_red_newest_row_at_another_tree_is_refused(plan_context
     first = _mark(plan_id)
     assert first['status'] == 'success', first
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')], current_sha=moved_tree)
     second = _mark(plan_id, display_detail='gate green at the committed head')
 
@@ -889,7 +896,7 @@ def test_a_restamp_over_a_status_less_newest_row_is_refused(plan_context, monkey
     first = _mark(plan_id)
     assert first['status'] == 'success', first
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status=None)], current_sha=moved_tree)
     second = _mark(plan_id, display_detail='gate green at the committed head')
 
@@ -906,7 +913,7 @@ def test_a_restamp_over_a_hashless_newest_row_is_refused(plan_context, monkeypat
     first = _mark(plan_id)
     assert first['status'] == 'success', first
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [_build_row(plan_id), _build_row(plan_id, worktree_sha=None, status='error')],
@@ -964,7 +971,7 @@ def test_an_admitted_anchor_move_preserves_the_recorded_waiver(plan_context, mon
     )
     assert first['status'] == 'success', first
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     # The newest own gate row is green, so the anchor move is admitted and the
     # prior waiver rides it rather than being dropped from the record.
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='success')], current_sha=moved_tree)
@@ -995,7 +1002,7 @@ def test_a_recorded_waiver_does_not_admit_a_red_newest_row_restamp(plan_context,
     )
     assert first['status'] == 'success', first
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(monkeypatch, [_build_row(plan_id, status='error')], current_sha=moved_tree)
     second = _mark(plan_id, display_detail='gate green at the committed head')
 
@@ -1124,7 +1131,7 @@ def test_the_gate_set_refusal_answer_is_bound_to_its_tree(plan_context, monkeypa
     )
     assert first['status'] == 'success', first
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(monkeypatch, [], current_sha=moved_tree)
     second = _mark(
         plan_id,
@@ -1304,7 +1311,7 @@ def test_a_newer_row_with_an_unreadable_arm_refuses(plan_context, monkeypatch):
         monkeypatch,
         [
             _build_row(_PLAN, command_args='quality-gate', status='success'),
-            _build_row(_PLAN, command_args='quality-gate --fix', status='error'),
+            _build_row(_PLAN, command_args=_UNREADABLE_GATE_ARGS, status='error'),
         ],
     )
 
@@ -1490,18 +1497,18 @@ def test_the_degraded_reader_admits_a_same_scope_rerun_and_another_scope(plan_co
 
 
 def test_the_degraded_reader_refuses_over_an_unreadable_arm_row(plan_context, monkeypatch):
-    """In the degraded shape every observation of the tree must be readable.
+    """In the degraded shape a row whose arm does not parse still blocks when scoped.
 
     There the reader goes looking for a whole-tree gate row among scoped ones, so a row
-    whose arm does not parse may be that very run: a newer scoped green must not step
-    over it.
+    whose arm does not parse may be that very run: a newer scoped green does not step
+    over it. Only a later readable whole-tree success clears it.
     """
     plan_id = 'mark-step-build-verdict-degraded-unreadable'
     _make_plan(plan_id)
     _seed_build_rows(
         monkeypatch,
         [
-            _build_row(plan_id, command_args='quality-gate --fix', status='error'),
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
             _build_row(plan_id, command_args='quality-gate plan-marshall', status='success'),
         ],
     )
@@ -1539,7 +1546,7 @@ def test_a_restamp_over_a_tree_observed_only_narrowly_is_refused(plan_context, m
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
@@ -1556,13 +1563,12 @@ def test_a_restamp_over_a_tree_observed_only_narrowly_is_refused(plan_context, m
 
 
 def test_an_older_unreadable_arm_row_does_not_block_a_later_green_gate_row(plan_context, monkeypatch):
-    """An old unparseable row is history: a later readable green supersedes it.
+    """A later readable whole-tree success clears an old unparseable row.
 
     A build tool can flag its own canonical (Maven's ``quality-gate`` IS ``verify
-    -Ppre-commit``), so its rows parse to no arm. An unreadable row is superseded by
-    ANY later row, so refusing on an old one would make a tree that a readable
-    whole-tree gate later passed permanently unwritable; only the newest unparseable
-    row — one nothing later supersedes — can conceal a red.
+    -Ppre-commit``), so its rows parse to no arm. An unreadable row is cleared only by
+    a later READABLE success that covers the whole tree, so an old one beside a later
+    whole-tree gate run does not block it, while a narrower green leaves it in place.
     """
     plan_id = 'mark-step-build-verdict-old-unreadable'
     _make_plan(plan_id)
@@ -1592,7 +1598,7 @@ def test_an_unreadable_arm_beside_a_green_status_admits(plan_context, monkeypatc
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate', status='success'),
-            _build_row(plan_id, command_args='quality-gate --fix', status='success'),
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='success'),
         ],
     )
 
@@ -1633,7 +1639,7 @@ def test_the_restamp_ignores_another_plans_newest_gate_row(plan_context, monkeyp
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
@@ -1657,7 +1663,7 @@ def test_the_restamp_refuses_when_this_plans_own_gate_row_is_red(plan_context, m
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
@@ -1677,18 +1683,18 @@ def test_the_restamp_refuses_when_this_plans_own_gate_row_is_red(plan_context, m
 def test_the_restamp_reads_this_plans_newest_narrower_arm_row(plan_context, monkeypatch):
     """A newer red narrower arm of this plan refuses the anchor move.
 
-    The earlier reading — that a narrower arm's red row "is not the gate's red row" —
-    let a plan re-anchor out of a tree whose newest observation was red. The re-stamp
-    now applies the same rule as first completion: a row is superseded only by a later
-    row of the same arm and scope, and every row not superseded must carry a readable
-    ``success``. A newer red ``module-tests`` row is unsuperseded, so it refuses.
+    The re-stamp applies the same rule as first completion: a row is superseded only by
+    a later row of the same arm, scope and goal set, and every row in the read set not
+    superseded must carry a readable ``success``. A newer red ``module-tests`` row is
+    unsuperseded, so
+    the anchor move is refused and the record keeps its earlier detail.
     """
     plan_id = 'mark-step-build-restamp-narrow-arm'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
@@ -1713,7 +1719,7 @@ def test_the_restamp_admits_when_the_later_own_observation_is_green(plan_context
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
@@ -1730,18 +1736,18 @@ def test_the_restamp_admits_when_the_later_own_observation_is_green(plan_context
 
 
 def test_the_restamp_admits_a_red_superseded_by_a_later_green_of_the_same_arm(plan_context, monkeypatch):
-    """A red that a later green of the SAME arm and scope superseded no longer refuses.
+    """A red that a later green of the SAME arm and scope supersedes does not refuse.
 
-    Own rows after the gate row: `module-tests` red then `module-tests` green. First
-    completion already admits this state (the newer row of the scope decides); the
-    re-stamp now applies the same rule instead of refusing on the superseded red.
+    Own rows after the gate row: `module-tests` red then `module-tests` green. The
+    newer row of that scope decides, and the re-stamp applies the same rule rather than
+    refusing on the superseded red.
     """
     plan_id = 'mark-step-build-restamp-superseded-red'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
@@ -1769,7 +1775,7 @@ def test_the_restamp_supersedes_a_rerun_with_reordered_modules(plan_context, mon
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
@@ -1792,7 +1798,7 @@ def test_the_restamp_refuses_when_the_later_observation_is_a_red_scoped_gate(pla
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
@@ -1820,12 +1826,12 @@ def test_the_restamp_refuses_a_red_row_whose_arm_cannot_be_read(plan_context, mo
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate', status='success'),
-            _build_row(plan_id, command_args='quality-gate --fix', status='error'),
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
         ],
         current_sha=moved_tree,
     )
@@ -1839,22 +1845,23 @@ def test_the_restamp_refuses_a_red_row_whose_arm_cannot_be_read(plan_context, mo
 def test_the_restamp_admits_a_green_row_whose_arm_cannot_be_read(plan_context, monkeypatch):
     """A readable ``success`` with an unreadable arm vouches for itself, at the re-stamp too.
 
-    The re-stamp now shares the first-completion predicate: a row superseded only by a
-    later same-arm same-scope row, and every row not superseded must carry a readable
+    The re-stamp shares the first-completion predicate: a row is superseded only by a
+    later same-identity row, and every row in the read set not superseded must carry a
+    readable
     ``success``. A green ``quality-gate --fix`` row is a success whichever arm it ran,
-    so it no longer refuses where first completion admits.
+    so it admits exactly where first completion admits.
     """
     plan_id = 'mark-step-build-restamp-unreadable-arm-green'
     _make_plan(plan_id)
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate', status='success'),
-            _build_row(plan_id, command_args='quality-gate --fix', status='success'),
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='success'),
         ],
         current_sha=moved_tree,
     )
@@ -1876,7 +1883,7 @@ def test_a_later_green_observation_does_not_clear_an_earlier_red_one(plan_contex
     _seed_build_rows(monkeypatch, [_build_row(plan_id)])
     assert _mark(plan_id)['status'] == 'success'
 
-    moved_tree = 'e' * 64
+    moved_tree = _MOVED_TREE_SHA
     _seed_build_rows(
         monkeypatch,
         [
