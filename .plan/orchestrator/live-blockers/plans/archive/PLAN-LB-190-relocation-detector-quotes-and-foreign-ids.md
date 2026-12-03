@@ -133,17 +133,21 @@ after the change.
   `orchestrator.py:3201`, `:3209`.
 - HYPOTHESIS: `_move_ledger_file` can refuse without raising, so the `[]` return is reachable — confirm/refute
   at `orchestrator.py` § `_move_ledger_file` (verify-at-outline; not re-read).
+  - verdict: corroborated | checked_at: 52c4dfb8ea726e7a06d0bf996b9b4dd8751bf67e | by: live-blockers/analyze | rescoped: n/a | evidence: _move_ledger_file returns archive_conflict without raising when the destination exists, so the refused-rollback [] return was reachable; the merge returns the completed move (orchestrator.py:3235)
 - HYPOTHESIS: a list-item pointer is not matched by the reachability check — confirm/refute at
   `orchestrator.py:1060` § the pointer reader of `relocated_pointer_reachable` (verify-at-outline; not re-read).
+  - verdict: corroborated | checked_at: 52c4dfb8ea726e7a06d0bf996b9b4dd8751bf67e | by: live-blockers/analyze | rescoped: n/a | evidence: At base the pointer regex carried no list marker, so a list-item pointer was not matched by the reachability check; the merge adds the shared _LIST_MARKER grammar (orchestrator.py:1074)
 - HYPOTHESIS: the knob tests' positive cases pass in a fixture `cwd` through a relative executor path —
   confirm/refute at `orchestrator.py:5325` § `_script_payload` and
   `test/plan-marshall/plan-orchestrator/test_orchestrator_epic_md_size_flag.py` (verify-at-outline; the leaf's
   reading).
+  - verdict: corroborated | checked_at: 52c4dfb8ea726e7a06d0bf996b9b4dd8751bf67e | by: live-blockers/analyze | rescoped: n/a | evidence: At base _script_payload passed a relative .plan/execute-script.py with the fixture as cwd, so the knob tests' fallback resolved inside the fixture; the merge anchors it at cwd_checkout_root() (orchestrator.py:5410)
 - HYPOTHESIS: the live `epic.md` and `settled.md` carry no list-item pointers or multi-line quotes, so no
   entry changes disposition on the epic when the parser changes — confirm/refute with `compact --slug
   live-blockers` before and after the change (verify-at-outline).
 - HYPOTHESIS: `condense.md:124` states the torn-generation exception in the wording `orchestration-model.md:156`
   inverts — confirm/refute at those two lines (verify-at-outline; the leaf's cite).
+  - verdict: corroborated | checked_at: 52c4dfb8ea726e7a06d0bf996b9b4dd8751bf67e | by: live-blockers/analyze | rescoped: n/a | evidence: orchestration-model.md carried condense.md's torn-generation clause with an added 'ever'; the merge removes exactly that word (orchestration-model.md:159), pinned by TestTornGenerationWording
 - Verify-first clause: the HYPOTHESIS claims are settled by the outline against the implementing source before
   it scopes; a refuted claim re-scopes the deliverable it governs, and the rollback and reachability claims
   may end as no change with the evidence recorded.
