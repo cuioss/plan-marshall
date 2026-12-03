@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-190",
+  "slug": "relocation-detector-quotes-and-foreign-ids",
+  "workstream": "WS-03",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "rb-lb-190-relocation-detector-quotes-and-foreign-ids",
+  "pr": "2092",
+  "landing": "landings/PLAN-LB-190.md",
+  "seq": 190
+}
