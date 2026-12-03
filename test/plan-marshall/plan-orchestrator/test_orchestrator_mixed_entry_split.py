@@ -195,7 +195,10 @@ class TestMixedEntrySplit:
     def test_the_whole_entry_body_is_the_two_fragments_and_reads_candidate(self, plan_context):
         # Non-vacuity guard for the partition claim rolled into the detector read:
         # if the entry carried a third fragment, a split could drop it and the
-        # shape assertions below would still pass.
+        # shape assertions below would still pass. This case is also the unsplit
+        # CONTROL for every split case below: the same entry with the act NOT
+        # performed reads `candidate`, so a detector that reported `relocated` for
+        # both would be reading the plan id alone.
         _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
         _write_epic(plan_context, (ORIGINAL_ENTRY,))
 
@@ -203,15 +206,6 @@ class TestMixedEntrySplit:
 
         assert ORIGINAL_ENTRY[2:] == f'{SETTLED_FRAGMENT} {OWED_FRAGMENT}'
         assert dispositions == ['candidate']
-
-    def test_the_unsplit_entry_is_the_under_delivery_signal(self, plan_context):
-        # The matched negative control: the same entry with the split NOT performed
-        # reads as a candidate. A detector that reported `relocated` for both would
-        # be reading the plan id alone, not the act.
-        _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
-        _write_epic(plan_context, (ORIGINAL_ENTRY,))
-
-        assert self._dispositions() == ['candidate']
 
     def test_the_split_entry_reads_relocated_and_the_unsplit_one_reads_candidate(self, plan_context):
         _write_ledger(plan_context, [_row('PLAN-01', 'shipped')])
@@ -244,7 +238,10 @@ class TestMixedEntrySplit:
 
         assert [row['disposition'] for row in rows] == ['relocated']
         assert rows[0]['plan_ids'] == 'PLAN-01'
-        assert OWED_FRAGMENT not in rows[0]['entry'], 'the owed half is still inside the origin label'
+        # The origin ITSELF is the evidence: the report's `entry` label is capped at
+        # 160 characters, so an absence checked there would prove nothing beyond the
+        # cap.
+        assert OWED_FRAGMENT not in _epic_text(plan_context), 'the owed half is still inside the origin'
         assert result['relocation_candidate_count'] == 0
 
         # The control still carries the entry BODY at the origin, and it reads as a
@@ -254,4 +251,4 @@ class TestMixedEntrySplit:
         unsplit = _run()['relocation_candidates']
 
         assert [row['disposition'] for row in unsplit] == ['candidate']
-        assert SETTLED_FRAGMENT in unsplit[0]['entry']
+        assert unsplit[0]['entry'].startswith('**PLAN-01 landed'), 'the control origin is not carrying the entry body'

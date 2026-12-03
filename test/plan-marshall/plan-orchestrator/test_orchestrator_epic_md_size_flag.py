@@ -252,6 +252,33 @@ class TestKnob:
 
         assert _orch._epic_md_warn_bytes(project_dir=project) is None
 
+    def test_a_relative_executor_fallback_still_reads_the_fixture(self, plan_context, monkeypatch):
+        # The executor path's own fallback is the relative `.plan/execute-script.py`.
+        # Resolved inside the child's fixture cwd it names nothing, so every read
+        # fails: the positive case cannot pass and the negative control passes for
+        # the wrong reason. Anchored in the CALLER's directory, both answers are real.
+        monkeypatch.setattr(_orch, '_executor_path', lambda: '.plan/execute-script.py')
+        empty = self._fixture_checkout(plan_context, 'knob-checkout-fallback-empty', '{"orchestrator": {}}')
+        seeded = self._fixture_checkout(
+            plan_context, 'knob-checkout-fallback-set', '{"orchestrator": {"epic_md_warn_bytes": 424242}}'
+        )
+
+        assert (
+            _orch._epic_md_warn_bytes(project_dir=empty) == _config_defaults.DEFAULT_ORCHESTRATOR['epic_md_warn_bytes']
+        )
+        assert _orch._epic_md_warn_bytes(project_dir=seeded) == 424242
+
+    def test_a_wrongly_set_knob_is_refused_rather_than_defaulted(self, plan_context):
+        # A figure the knob's own validator refuses must not fall back to the
+        # seeded default: an unreadable setting is reported as one. The behaviour
+        # already held at 3a78f5c21, so this case is a control (`order: none`); the
+        # base-red half of the clause is the relative-executor case above.
+        project = self._fixture_checkout(
+            plan_context, 'knob-checkout-invalid', '{"orchestrator": {"epic_md_warn_bytes": 0}}'
+        )
+
+        assert _orch._epic_md_warn_bytes(project_dir=project) is None
+
     def test_the_seeded_default_bounds_the_figures_it_was_chosen_from(self):
         # An uncompacted epic trips it, a freshly compacted one does not, and the
         # default sits in the LOWER HALF of that band — so an epic that has grown
@@ -339,3 +366,16 @@ class TestDocuments:
                 if line.startswith('| `orchestrator.epic_md_warn_bytes`')
             ]
             assert rows, f'{document} has no orchestrator.epic_md_warn_bytes table row'
+
+    def test_the_closed_epic_sentence_is_stated_once_and_linked(self):
+        # The rule is a property of the flag, so it is stated where the flag is
+        # defined and linked from the places that report it. Four restatements of
+        # one sentence are four edits waiting to disagree.
+        rule = 'closed epic never reads the threshold'
+        skill = _SKILL_DIR / 'SKILL.md'
+        assert rule in skill.read_text(encoding='utf-8').lower(), 'SKILL.md no longer states the closed-epic rule'
+
+        for document in (_ORCHESTRATE_DOC, _DATA_MODEL_DOC):
+            text = document.read_text(encoding='utf-8')
+            assert rule not in text.lower(), f'{document.name} restates the closed-epic rule'
+            assert 'plan-orchestrator/SKILL.md' in text, f'{document.name} never links to the rule it dropped'
