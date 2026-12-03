@@ -6,8 +6,8 @@ UNREADABLE, and it is cleared only by a later READABLE success that covers the W
 TREE — a narrower or unknown-arm row never clears it. The ordinary reader and the
 honest-degradation reader apply that one rule, so a stray unreadable row is judged the
 same way in both. The cases live in their own module so the long build-verdict module
-stays focused on the original tie, and each pins one edge of the fail-closed rule with
-its matched positive control in the same case.
+stays focused on the original tie; each defect case carries its matched positive
+control where a control applies.
 """
 
 from pathlib import Path
@@ -57,7 +57,7 @@ def test_a_narrower_green_never_clears_an_unreadable_red(plan_context, monkeypat
     """The unreadable row could be the whole-tree gate, so a scoped green cannot clear it.
 
     The matched control runs in the same case: the same ledger with the trailing green
-    widened to the whole tree admits.
+    replaced by a whole-tree gate success admits.
     """
     plan_id = f'mark-step-unreadable-narrow-{outcome}'
     _make_plan(plan_id)
@@ -175,12 +175,39 @@ def test_the_degraded_restamp_refuses_an_earlier_scopes_red(plan_context, monkey
     assert _persisted_step(plan_id)['display_detail'] == 'gate green'
 
 
+def test_the_degraded_restamp_refuses_a_red_at_another_earlier_tree(plan_context, monkeypatch):
+    """A bundle's red at one earlier tree is not cleared by another bundle's green at a second.
+
+    The degraded shape reads every own row, so spreading the bundles across trees cannot
+    hide one bundle's red behind another's green — the same facts first completion
+    refuses at the red bundle's tree.
+    """
+    plan_id = 'mark-step-unreadable-degraded-restamp-cross-tree'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate bundle-a', status='error', worktree_sha='1' * 64),
+            _build_row(plan_id, command_args='quality-gate bundle-b', status='success', worktree_sha='2' * 64),
+        ],
+        current_sha=_MOVED_TREE_SHA,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_not_success'
+
+
 def test_the_whole_tree_restamp_reading_is_unchanged(plan_context, monkeypatch):
     """With a whole-tree gate row present, the re-stamp reads the rows after it.
 
     A red narrower arm recorded BEFORE the gate row is that row's history: the gate's
     own later whole-tree verdict stands, exactly as it does without this change. Only
-    the degraded shape (no whole-tree gate row) reads every own row at the tree.
+    the degraded shape (no whole-tree gate row) reads every own row.
     """
     plan_id = 'mark-step-unreadable-whole-tree-restamp'
     _make_plan(plan_id)

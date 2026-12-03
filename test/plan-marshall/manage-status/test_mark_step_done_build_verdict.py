@@ -20,7 +20,8 @@ operator's explicit ``--build-verdict-override`` admits the write, is recorded o
 entry, and requires a RECORDED operator answer on the step's answered halt — the
 label alone mints nothing. The item-5f re-stamp admits an anchor move over a tree no
 build observed only when this plan's newest gate evidence row is green and every own
-observation not superseded by a later own row of the same arm, scope and goal set is
+observation the tie reads — the rows after that one, or every own row in the degraded
+shape — not superseded by a later own row of the same arm, scope and goal set is
 green.
 
 The ledger is pinned in memory and the current-tree hash is a fixed literal, so

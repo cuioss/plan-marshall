@@ -165,11 +165,13 @@ LATER row of the SAME arm, scope and goal set, an UNREADABLE row (one whose comm
 arguments name no arm or scope) only by a later READABLE success that covers the
 WHOLE TREE, and every row not superseded must carry a readable ``success``. Every
 row at the tree is inspected, so a scoped red is not hidden
-behind a newer narrower green (see :func:`_unsuperseded_failure`). The row is selected by the tree it
-observed, the arm it ran and the scope it claimed, never by the plan that ran the
+behind a newer narrower green (see :func:`_unsuperseded_failure`). The row is selected
+by the tree it observed, the arm it ran, the scope it claimed and the goals it ran,
+never by the plan that ran the
 build — one shared ledger, and a build row is evidence about a tree; a green
-narrower arm (``module-tests``) at the same tree is not a green gate, and a gate
-scoped to one module is not a green whole tree. The one exception is the
+narrower arm (``module-tests``) at the same tree is not a green gate, a gate
+scoped to one module is not a green whole tree, and ``clean compile`` is not
+``clean test``. The one exception is the
 honest-degradation shape ``pre-push-quality-gate`` documents: a project whose
 whole-tree arm cannot run records only per-bundle rows, so when the ledger holds
 NO whole-tree gate row at all those scoped rows are its gate evidence — read per
@@ -181,10 +183,11 @@ code, so an unknown verdict is never read as a pass: an unreadable ledger
 arm among the rows (``build_verdict_no_gate_arm``), an unresolvable current tree
 (``build_worktree_sha_unresolvable``), rows that observed this tree but no
 whole-tree gate row among them (``build_verdict_no_whole_tree_gate_row``), no
-whole-tree gate row for this tree and none of this plan's own
-(``build_verdict_no_own_gate_row``), no whole-tree gate row for this tree (``build_verdict_other_head``), this plan's newest whole-tree gate row
-with no tree hash (``build_verdict_newest_row_unhashed``), a whole-tree gate row for
-this tree with no readable status (``build_verdict_unreadable``), a row of this tree
+gate row that counts as gate evidence for this tree and none of this plan's own
+(``build_verdict_no_own_gate_row``), no whole-tree gate row for this tree (``build_verdict_other_head``), this plan's newest gate evidence row
+with no tree hash (``build_verdict_newest_row_unhashed``), a row of this tree not
+superseded by a later row of the same identity with no readable status
+(``build_verdict_unreadable``), a row of this tree
 whose command arguments name no readable arm and no readable success (the same code),
 and a non-success
 status (``build_verdict_not_success``). ``--build-verdict-override REASON`` is the
@@ -199,7 +202,7 @@ the answer then carries the refusal code and the tree it waived, and a later
 override on the same answer for a different refusal is refused
 (``build_verdict_override_answer_consumed``), so one operator decision cannot
 authorise a second, later build. A MISSING tree is never the same tree: an
-unresolved tree on either side is no match, so one answer no longer admits
+unresolved tree on either side is no match, so one answer never admits
 completions at any later tree while the tree stays unresolvable; the identical
 replay is still admitted, so the idempotent re-call survives. The tie binds every completion
 claim, including a re-fire: a re-fired step that ran a build leaves an observable
@@ -208,8 +211,10 @@ row and is judged by it. One narrow exemption covers the item-5f
 auto-fixes, so the anchor moved to a commit no build could have observed — and it
 is scoped to this plan's own build history: an already-``done`` record is admitted
 over a ``build_verdict_other_head`` only when this plan's newest gate evidence row
-carries ``status: success`` and every own observation not superseded by a later own
-row of the same arm, scope and goal set is green, and such an observation refuses
+carries ``status: success`` and every own observation the tie reads — the rows after
+that one, or every own row where the ledger holds no whole-tree gate row — not
+superseded by a later own row of the same arm, scope and goal set is green, and such
+an observation refuses
 with ``build_verdict_restamp_not_success`` / ``build_verdict_restamp_unreadable``. The
 exemption is never "the record already says done", and another plan's row never
 stands in for this plan's gate.
@@ -714,9 +719,9 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     * ``build_verdict_other_head`` — the ledger holds gate rows, but none for
       this tree. The verdict carries the observation a re-stamp has to consult
       before admitting the anchor move: this plan's newest own build observation
-      when a later one is not a readable green, otherwise its newest gate evidence
-      row — with that row's ``recorded_worktree_sha``, ``build_status`` and
-      ``log_file``.
+      among the rows the tie reads when one of them is not a readable green,
+      otherwise its newest gate evidence row — with that row's
+      ``recorded_worktree_sha``, ``build_status`` and ``log_file``.
     * ``build_verdict_newest_row_unhashed`` — no row matches this tree AND this
       plan's newest gate evidence row carries no tree hash, so which tree it
       observed is unknown and an earlier green row may not stand in for it.
@@ -940,18 +945,13 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         # whole-tree gate row changes the shape: with one present, the rows after the
         # newest gate evidence row are read, exactly as before; with none (the
         # honest-degradation shape, where each per-bundle row IS the gate's evidence),
-        # every own row at the gate-evidence tree is read as well, so one bundle's red
-        # is refused even where another bundle's green is the newest of them. The
-        # NEWEST unsuperseded failure governs, so the message names the latest
-        # divergence rather than the earliest one.
+        # every own row is read, so one bundle's red is refused however many trees the
+        # ledger spreads its bundles across. The NEWEST unsuperseded failure governs,
+        # so the message names the latest divergence rather than the earliest one.
         if whole_tree_gate_rows:
             read_rows = [rows[index] for index in own_positions if index > gate_index]
         else:
-            read_rows = [
-                rows[index]
-                for index in own_positions
-                if index > gate_index or rows[index].get('worktree_sha') == newest_sha
-            ]
+            read_rows = [rows[index] for index in own_positions]
         failure = _unsuperseded_failure(read_rows)
         offending = failure[0] if failure is not None else None
         governing = offending if offending is not None else newest
@@ -1326,9 +1326,11 @@ def _restamp_anchor_refusal(
 
     The exemption admits an anchor move over a tree no build observed only when this
     plan's build history was green at its newest point: its newest gate evidence row is
-    green AND every own observation not superseded by a later own row of the same arm,
-    scope and goal set is green. A red, status-less or unreadable observation that no
-    later same-identity row superseded refuses with a re-stamp code of its own, so
+    green AND every own observation the tie reads — the rows after that one, or every
+    own row where the ledger holds no whole-tree gate row — not superseded by a later
+    own row of the same arm, scope and goal set is green. A red, status-less or
+    unreadable observation that no later same-identity row superseded refuses with a
+    re-stamp code of its own, so
     "an older row was green" can never stand in for an observation of the tree
     being staked; another plan's row is not consulted at all, and a narrower arm's
     green cannot speak for the gate.
@@ -1446,15 +1448,14 @@ def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]
 def _emit_completion_marker(plan_id: str, phase: str, step: str, outcome: str, suppress: bool) -> None:
     """Emit the ``[STEP] … Completed step:`` work-log line from the handshake write.
 
-    Recording a finalize step's terminal outcome and emitting its completion line
-    used to be TWO obligations: this ``mark-step-done`` write PLUS a separate,
-    hand-written ``manage-logging work "[STEP] …"`` step in the phase-6-finalize
-    dispatcher prose. A step could satisfy the handshake and still leave no
-    operational-log trace, because the prose instruction was easy to skip and
-    nothing read the log back to confirm it — the invariant and the log line could
-    drift, and only ever toward silence. Fusing the emission to the write makes
-    them ONE action: the line now rides every terminal recording, so the two
-    records can no longer diverge.
+    Recording a finalize step's terminal outcome and emitting its completion line are
+    ONE action: this ``mark-step-done`` write emits the line, so no separate,
+    hand-written ``manage-logging work "[STEP] …"`` step is needed in the
+    phase-6-finalize dispatcher prose. A separate instruction is skippable, and
+    nothing reads the log back to confirm it, so the invariant and the log line could
+    drift — and only ever toward silence. Fusing the emission to the write makes them
+    one action: the line rides every terminal recording, so the two records cannot
+    diverge.
 
     Scoped to the finalize phase — the only phase whose dispatcher emits, and whose
     dispatch audit consumes, this marker — so the emission surface (and that
