@@ -127,14 +127,18 @@ after the change.
   outside a constructed ledger — confirm/refute at `_cmd_mark_step.py` § `parse_row_scope` and the
   `command_args` the build wrappers record (verify-at-outline; the leaf named `quality-gate --fix`, not
   re-run).
+  - verdict: corroborated | checked_at: f3892e1da6aa79b6618e7c153373c249a9433a25 | by: live-blockers/analyze | rescoped: n/a | evidence: _freshness_crosscheck.py:852-854 parse_row_scope returns None for an unknown flag; -Ppre-commit is outside _SCOPE_FLAGS, so a Maven verify -Ppre-commit row is unreadable
 - HYPOTHESIS: two rows of different goal sets or tools can share one supersession identity — confirm/refute at
   `_cmd_mark_step.py:605` and `marketplace/bundles/plan-marshall/skills/manage-tasks/scripts/_freshness_crosscheck.py` § the identity helper (verify-at-outline; the leaf cited `:900`, not re-read).
+  - verdict: corroborated | checked_at: f3892e1da6aa79b6618e7c153373c249a9433a25 | by: live-blockers/analyze | rescoped: n/a | evidence: _cmd_mark_step.py:598-613 _build_row_identity; at base parse_row_scope dropped goal positionals so clean test and clean compile both read as ('clean',()). The identity helper lives in _cmd_mark_step.py, not in _freshness_crosscheck.py as the claim named
 - HYPOTHESIS: the operator override clears a tree an unreadable row would otherwise leave unwritable — confirm/refute
   at `_cmd_mark_step.py:1274-1290` (verify-at-outline; if it does not, report to the operator before
   scoping Deliverable 1).
+  - verdict: corroborated | checked_at: f3892e1da6aa79b6618e7c153373c249a9433a25 | by: live-blockers/analyze | rescoped: n/a | evidence: _cmd_mark_step.py _override_provenance still waives a build_verdict_unreadable refusal with recorded provenance; the replay comparison at :1290 is intact
 - HYPOTHESIS: `manage-status/SKILL.md:505` and `phase-6-finalize/SKILL.md:1427` carry the "whole-tree gate
   row" wording and `pre-push-quality-gate.md:542` the restatement — confirm/refute at those lines
   (verify-at-outline; the leaf's cites, not re-read).
+  - verdict: corroborated | checked_at: f3892e1da6aa79b6618e7c153373c249a9433a25 | by: live-blockers/analyze | rescoped: n/a | evidence: The superseded wording sat at manage-status/SKILL.md, phase-6-finalize/SKILL.md and pre-push-quality-gate.md:542; all three are rewritten in the merge diff
 - Verify-first clause: the HYPOTHESIS claims are settled by the outline against the implementing source
   before it scopes; a refuted claim re-scopes the deliverable it governs, and the override claim may end the
   plan's Deliverable 1 as a report to the operator.
