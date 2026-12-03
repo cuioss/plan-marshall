@@ -1194,6 +1194,35 @@ class TestArchivePlanCorrectnessMinors:
         assert [row['reason'] for row in result['skipped']] == ['archive_conflict']
         assert 'spec rollback was refused' in result['skipped'][0]['detail']
 
+    def test_a_successful_spec_rollback_on_restore_reports_no_move(self, plan_context, monkeypatch):
+        """A rollback that puts the spec back leaves nothing moved, so nothing is counted."""
+        slug = 'archive-plan-minors-restore-rollback-returned'
+        epic = _seed(plan_context, slug, [])
+        archived = epic / 'queue' / 'archive'
+        archived.mkdir(parents=True, exist_ok=True)
+        (archived / 'PLAN-01.json').write_text(json.dumps(_plan('PLAN-01')), encoding='utf-8')
+        archived_plans = epic / 'plans' / 'archive'
+        archived_plans.mkdir(parents=True, exist_ok=True)
+        (archived_plans / 'PLAN-01-plan-01.md').write_text('# PLAN-01\n', encoding='utf-8')
+        calls = {'count': 0}
+
+        def _move(source, destination):
+            calls['count'] += 1
+            if calls['count'] == 2:
+                return 'archive_conflict'
+            Path(destination).parent.mkdir(parents=True, exist_ok=True)
+            Path(source).rename(destination)
+            return False
+
+        monkeypatch.setattr(_orch, '_move_ledger_file', _move)
+
+        result = cmd_archive_plan(_variant(_ARCHIVE_PLAN_ARGS, slug=slug, restore=True, plan_id='PLAN-01'))
+
+        assert result['moved'] == [], 'a returned spec was still reported as moved'
+        assert result['population']['files_moved'] == 0
+        assert [row['reason'] for row in result['skipped']] == ['archive_conflict']
+        assert 'the spec was returned' in result['skipped'][0]['detail']
+
     def test_the_refusal_lists_name_every_archive_refusal(self):
         """The skill names every refusal the script can emit, derived from its constants."""
         expected = {

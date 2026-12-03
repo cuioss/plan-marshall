@@ -1038,6 +1038,13 @@ def _end_marker(name: str) -> str:
     return f'<!-- END GENERATED: {name} -->'
 
 
+#: The bullet and ordered-list markers an entry may be written with, as ONE
+#: alternation. The entry grammar (:data:`_ENTRY_BULLET_RE`), the pointer reader
+#: and the keep-marker opener all compose it, so a marker added to the grammar is
+#: read by every one of them instead of by the entry splitter alone.
+_LIST_MARKER = r'(?:[-*+]|\d+[.)])'
+
+
 #: A settled-narrative relocation pointer left at a section's origin in
 #: ``epic.md``. It names the destination FILE and heading in double quotes, so
 #: the compact stage can verify the pointer RESOLVES — a reader following the old
@@ -1059,8 +1066,12 @@ def _end_marker(name: str) -> str:
 #: dangling one reported ``ok``.
 #: The relocation itself is the orchestrator's judgement act; this regex is only
 #: the reachability check's parser and the disposition's reader.
+#:
+#: The list-marker alternation is :data:`_LIST_MARKER`, the same fragment
+#: :data:`_ENTRY_BULLET_RE` is built from, so a change to the entry grammar reaches
+#: every reader of it instead of leaving one behind.
 _RELOCATION_POINTER_RE = re.compile(
-    r'^[ \t]*(?:>[ \t]*)?(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:↪[^\n]*?(?P<target_a>settled\.md|history\.md)'
+    rf'^[ \t]*(?:>[ \t]*)?(?:{_LIST_MARKER}[ \t]+)?(?:↪[^\n]*?(?P<target_a>settled\.md|history\.md)'
     r'|(?:Archived|Relocated)\s+to\s+`?(?P<target_b>settled\.md|history\.md))'
     r'[^"\n]*§\s*"(?P<heading>[^"]+)"',
     re.MULTILINE,
@@ -3211,8 +3222,10 @@ def _restore_one_plan(root: Path, plan_id: str) -> tuple[list[dict[str, Any]], d
                 }
             # The REFUSED rollback leaves the same half state the raising one does —
             # the spec is live — so it is reported the same way: with the completed
-            # move kept, never as an empty report that undercounts `files_moved`.
-            return moved, {
+            # move kept, never as an empty report that undercounts `files_moved`. A
+            # rollback that SUCCEEDED put the spec back, so nothing remains moved and
+            # the empty set is the report.
+            return (moved if rollback else []), {
                 'plan': plan_id,
                 'reason': conflict,
                 'detail': (
@@ -8365,7 +8378,7 @@ RELOCATION_SCAN_NOT_EXAMINED = 'not_examined'
 #: bracket of its own is part of the marker, not the end of it
 #: (:func:`_keep_marker_reason` balances them). A ``[keep: {reason}](url)`` label
 #: is the one shape refused outright, which is what keeps a markdown link a link.
-_KEEP_MARKER_OPEN_RE = re.compile(r'^[ \t]*(?:>[ \t]*)?(?:(?:[-*+]|\d+[.)])[ \t]+)?\[keep:')
+_KEEP_MARKER_OPEN_RE = re.compile(rf'^[ \t]*(?:>[ \t]*)?(?:{_LIST_MARKER}[ \t]+)?\[keep:')
 
 #: A plan id as PROSE carries it — the ``PLAN-``-prefixed half only. The bare
 #: ``{SLUG}-{DIGITS}`` half is worn by the external citations this epic's entries
@@ -8382,7 +8395,7 @@ _PLAN_ID_PROSE_RE = re.compile(PLAN_ID_PREFIXED_SEGMENT)
 #: of the entry above it (this epic's Open Defects carry nested notes that way),
 #: so admitting one here would split one entry into several and count the same
 #: subject twice.
-_ENTRY_BULLET_RE = re.compile(r'^(?P<marker>[-*+]|\d+[.)])[ \t]+(?P<body>.*)$')
+_ENTRY_BULLET_RE = re.compile(rf'^(?P<marker>{_LIST_MARKER})[ \t]+(?P<body>.*)$')
 
 #: A top-level block quote, at COLUMN 0 — the shape a relocated origin can be left
 #: in when nothing but the pointer remains. Only a POINTER line
