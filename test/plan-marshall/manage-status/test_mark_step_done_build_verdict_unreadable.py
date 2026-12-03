@@ -1,0 +1,363 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Unreadable build rows, the degraded re-stamp read, and the shared rule's pins.
+
+A ``kind=build`` row whose command arguments name no readable arm or scope is
+UNREADABLE, and it is cleared only by a later READABLE success that covers the WHOLE
+TREE — a narrower or unknown-arm row never clears it. The ordinary reader and the
+honest-degradation reader apply that one rule, so a stray unreadable row is judged the
+same way in both. The cases live in their own module so the long build-verdict module
+stays focused on the original tie; each defect case carries its matched positive
+control where a control applies.
+"""
+
+from pathlib import Path
+from typing import Any
+
+import _mark_step_done_fixtures as _fixtures
+import pytest
+from _mark_step_done_fixtures import (
+    _args,
+    _build_row,
+    _make_plan,
+    _real_head,
+    _record_override_answer,
+    _seed_build_rows,
+    cmd_mark_step_done,
+    read_status,
+)
+
+import conftest
+
+_GATED_STEP = 'pre-push-quality-gate'
+_MOVED_TREE_SHA = 'e' * 64
+#: A gate canonical a build tool can flag, so the scope reader cannot parse it: the
+#: row names no readable arm and no readable scope.
+_UNREADABLE_GATE_ARGS = 'quality-gate --fix'
+#: Maven records tool-native goals in ``command_args``; the reader drops them from the
+#: scope, so they must survive in the row identity or ``clean test`` and ``clean
+#: compile`` collapse into one observation.
+_MAVEN = 'plan-marshall:build-maven:maven'
+
+
+def _mark(plan_id: str, **overrides: Any):
+    """Mark the build-gated step ``done`` with the arguments every case shares."""
+    kwargs: dict[str, Any] = {'display_detail': 'gate green', 'head_at_completion': _real_head()}
+    kwargs.update(overrides)
+    return cmd_mark_step_done(_args(plan_id, '6-finalize', _GATED_STEP, 'done', **kwargs))
+
+
+def _persisted_step(plan_id: str):
+    metadata = read_status(plan_id).get('metadata') or {}
+    phase_steps = metadata.get('phase_steps') or {}
+    return (phase_steps.get('6-finalize') or {}).get(_GATED_STEP)
+
+
+@pytest.mark.parametrize('outcome', ['done', 'skipped'])
+def test_a_narrower_green_never_clears_an_unreadable_red(plan_context, monkeypatch, outcome):
+    """The unreadable row could be the whole-tree gate, so a scoped green cannot clear it.
+
+    The matched control runs in the same case: the same ledger with the trailing green
+    replaced by a whole-tree gate success admits.
+    """
+    plan_id = f'mark-step-unreadable-narrow-{outcome}'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
+            _build_row(plan_id, command_args='module-tests bundle-a'),
+        ],
+    )
+
+    result = cmd_mark_step_done(
+        _args(
+            plan_id,
+            '6-finalize',
+            _GATED_STEP,
+            outcome,
+            display_detail='gate green',
+            head_at_completion=_real_head(),
+        )
+    )
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
+            _build_row(plan_id, command_args='verify'),
+        ],
+    )
+
+    admitted = _mark(plan_id)
+
+    assert admitted['status'] == 'success', admitted
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_the_degraded_reader_judges_a_stray_unreadable_row_by_the_same_rule(plan_context, monkeypatch):
+    """The degraded shape changes which rows are evidence, never how they are judged.
+
+    The ledger holds no whole-tree gate row, so the per-bundle row is the gate's
+    evidence. A stray unreadable red is cleared by the later whole-tree success exactly
+    as the ordinary reader clears it; the narrower-green case above is the negative
+    control that keeps the degraded reader refusing when the clearing row is scoped.
+    """
+    plan_id = 'mark-step-unreadable-degraded-stray'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate bundle-a'),
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
+            _build_row(plan_id, command_args='module-tests'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_an_unreadable_row_carrying_a_readable_success_is_not_a_failure(plan_context, monkeypatch):
+    """An unreadable ARM beside a readable ``success`` vouches for its own row.
+
+    In the degraded shape the row is still an observation of the tree, but the success
+    is readable, so nothing about it conceals a failed build.
+    """
+    plan_id = 'mark-step-unreadable-degraded-success'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate bundle-a'),
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_the_degraded_restamp_refuses_an_earlier_scopes_red(plan_context, monkeypatch):
+    """An earlier bundle's red is not hidden by a later bundle's green.
+
+    Both rows are at the earlier tree, no whole-tree gate row exists, and the current
+    tree holds none: the anchor move must read every bundle's newest row, not only the
+    rows after the newest gate row.
+    """
+    plan_id = 'mark-step-unreadable-degraded-restamp'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate bundle-a', status='error'),
+            _build_row(plan_id, command_args='quality-gate bundle-b', status='success'),
+        ],
+        current_sha=_MOVED_TREE_SHA,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_not_success'
+    assert _persisted_step(plan_id)['display_detail'] == 'gate green'
+
+
+def test_the_degraded_restamp_refuses_a_red_at_another_earlier_tree(plan_context, monkeypatch):
+    """A bundle's red at one earlier tree is not cleared by another bundle's green at a second.
+
+    The degraded shape reads every own row, so spreading the bundles across trees cannot
+    hide one bundle's red behind another's green — the same facts first completion
+    refuses at the red bundle's tree.
+    """
+    plan_id = 'mark-step-unreadable-degraded-restamp-cross-tree'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate bundle-a', status='error', worktree_sha='1' * 64),
+            _build_row(plan_id, command_args='quality-gate bundle-b', status='success', worktree_sha='2' * 64),
+        ],
+        current_sha=_MOVED_TREE_SHA,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_not_success'
+
+
+def test_the_whole_tree_restamp_reading_is_unchanged(plan_context, monkeypatch):
+    """With a whole-tree gate row present, the re-stamp reads the rows after it.
+
+    A red narrower arm recorded BEFORE the gate row is that row's history: the gate's
+    own later whole-tree verdict stands, exactly as it does without this change. Only
+    the degraded shape (no whole-tree gate row) reads every own row.
+    """
+    plan_id = 'mark-step-unreadable-whole-tree-restamp'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='module-tests', status='error'),
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+        ],
+        current_sha=_MOVED_TREE_SHA,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'success', result
+
+
+def test_first_completion_and_the_restamp_refuse_the_same_ledger(plan_context, monkeypatch):
+    """One predicate judges the same rows, whichever reader asks.
+
+    First completion reads the rows at the current tree; the re-stamp reads the same
+    rows once the tree has moved. Both refuse, and both name the same offending row.
+    """
+    restamp_plan = 'mark-step-unreadable-parity-restamp'
+    first_plan = 'mark-step-unreadable-parity-first'
+    _make_plan(restamp_plan)
+    _make_plan(first_plan)
+    _seed_build_rows(monkeypatch, [_build_row(restamp_plan)])
+    assert _mark(restamp_plan)['status'] == 'success'
+
+    ledger = [
+        _build_row(restamp_plan, command_args='quality-gate bundle-a', status='error', log_file='.plan/temp/a.log'),
+        _build_row(restamp_plan, command_args='quality-gate bundle-b', status='success'),
+    ]
+    _seed_build_rows(monkeypatch, ledger)
+    first = _mark(first_plan)
+
+    _seed_build_rows(monkeypatch, ledger, current_sha=_MOVED_TREE_SHA)
+    restamp = _mark(restamp_plan, display_detail='gate green at the committed head')
+
+    assert first['status'] == 'error', first
+    assert first['error'] == 'build_verdict_not_success'
+    assert restamp['status'] == 'error', restamp
+    assert restamp['error'] == 'build_verdict_restamp_not_success'
+    assert first['build_status'] == restamp['build_status'] == 'error'
+    assert first['log_file'] == restamp['log_file'] == '.plan/temp/a.log'
+
+
+def test_rows_of_different_goal_sets_do_not_supersede_each_other(plan_context, monkeypatch):
+    """``clean test`` and ``clean compile`` share a canonical but observed different work.
+
+    Both parse to ``clean`` with an empty scope, so the goals they ran are what tells
+    them apart; without that, a compile-only success would clear a failed test run. The
+    matched control runs in the same case: a rerun of the SAME goals supersedes the red.
+    """
+    plan_id = 'mark-step-unreadable-goal-sets'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean compile', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_not_success'
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test', status='success'),
+        ],
+    )
+
+    admitted = _mark(plan_id)
+
+    assert admitted['status'] == 'success', admitted
+
+
+def test_the_unchanged_decision_is_delegated_to_the_shared_comparison(plan_context, monkeypatch):
+    """``changed: false`` is decided by ``_completion_is_unchanged``, not a second copy.
+
+    Forcing that one function to report a difference must turn an identical re-call
+    into a re-fire; a field added to the function therefore changes both the unchanged
+    path and the replay exception at once.
+    """
+    plan_id = 'mark-step-unreadable-shared-comparison'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    first = _mark(plan_id)
+    assert first['status'] == 'success', first
+
+    monkeypatch.setattr(_fixtures._mark_step, '_completion_is_unchanged', lambda *args, **kwargs: False)
+    second = _mark(plan_id)
+
+    assert second['status'] == 'success', second
+    assert second['changed'] is True, 'the unchanged-entry decision did not consult the shared comparison'
+
+
+def test_the_answer_helper_builds_its_namespace_with_the_real_parser(plan_context, monkeypatch):
+    """The fixture drives ``halt answer`` through the script's own parser.
+
+    A hand-built ``Namespace`` carries only the attributes its author remembered; the
+    production parser's namespace carries every default the CLI applies.
+    """
+    plan_id = 'mark-step-unreadable-fixture-parser'
+    _make_plan(plan_id)
+    _record_override_answer(plan_id)
+    calls: list[tuple] = []
+
+    def _spy(*args, **kwargs):
+        calls.append(args)
+        return conftest.parse_ns(*args, **kwargs)
+
+    monkeypatch.setattr(_fixtures, 'parse_ns', _spy, raising=False)
+
+    assert _fixtures._answer_via_production(plan_id) is not None
+    assert calls, 'the answer helper must build its namespace through the project parser'
+    assert calls[0][:4] == ('plan-marshall', 'manage-status', 'manage-status.py', 'halt')
+
+
+def test_the_tie_is_stated_once_and_the_others_link():
+    """The owner states the rule once; the two restating documents link to it.
+
+    A restated rule drifts from the owner silently, so the documents that describe the
+    degraded completion and the re-anchor name the gate evidence rows and point at the
+    owner instead of repeating its supersession rule.
+    """
+    repo_root = Path(__file__).parents[3]
+    owner = (repo_root / 'marketplace/bundles/plan-marshall/skills/manage-status/SKILL.md').read_text(encoding='utf-8')
+    restating = [
+        repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/SKILL.md',
+        repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/pre-push-quality-gate.md',
+    ]
+
+    assert owner.count('only by a later READABLE success that covers the WHOLE TREE') == 1
+    for doc in restating:
+        text = doc.read_text(encoding='utf-8')
+        assert 'gate evidence row' in text, f'{doc.name} no longer names the gate evidence rows it reads'
+        assert 'manage-status/SKILL.md' in text, f'{doc.name} does not link to the owner'
+        assert 'not superseded by a later row of the same arm and scope' not in text, (
+            f'{doc.name} restates the supersession rule instead of linking to it'
+        )
+        assert 'newest whole-tree gate row is green' not in text, f'{doc.name} restates the re-anchor rule'
