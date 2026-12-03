@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-189",
+  "slug": "build-verdict-tie-fail-closed",
+  "workstream": "WS-05",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "rb-lb-189-build-verdict-tie-fail-closed",
+  "pr": "2091",
+  "landing": "landings/PLAN-LB-189.md",
+  "seq": 189
+}
