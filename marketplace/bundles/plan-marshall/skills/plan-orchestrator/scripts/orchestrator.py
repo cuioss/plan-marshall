@@ -3941,27 +3941,45 @@ def _fenced_mask(lines: list[str]) -> list[bool]:
     truncates the enclosing section, which silently narrows a population while
     the count that rides beside it still reports the full denominator.
 
-    A fence inside a BLOCK QUOTE is a fence too: the delimiter is read through its
-    quote prefix (:data:`_QUOTE_PREFIX_RE`), so a quoted code example is masked
-    like any other and its text never reaches the scanners as live content.
+    A fence inside a BLOCK QUOTE is a fence too: its delimiter is read through the
+    quote prefix (:data:`_QUOTE_PREFIX_RE`), while a fence opened OUTSIDE a quote
+    keeps reading the raw line — inside a plain fence a `> ~~~` line is literal
+    code, not a delimiter. The container a fence was opened in is tracked, so a
+    quoted fence also ENDS where its quote does: a non-blank line without the `>`
+    marker closes it and is itself read normally, instead of masking the rest of the
+    document.
     """
     mask = [False] * len(lines)
     open_char = ''
     open_length = 0
+    open_quoted = False
     for index, line in enumerate(lines):
-        # A block-quoted fence is a fence: read the delimiter through the quote
-        # prefix, so a code example inside a quote cannot contribute live text.
-        match = _FENCE_DELIMITER_RE.match(_QUOTE_PREFIX_RE.sub('', line))
+        # A fence inside a BLOCK QUOTE is a fence, and the two containers are kept
+        # apart: a fence opened OUTSIDE a quote is never closed by a quoted line
+        # (inside a plain fence `> ~~~` is literal code), and a fence opened inside
+        # one ends when the quote does (a non-blank line without the `>` marker),
+        # so a quoted example can never mask the rest of the document.
+        quoted = _QUOTE_PREFIX_RE.match(line) is not None
+        candidate = _QUOTE_PREFIX_RE.sub('', line) if quoted else line
+        if open_char:
+            if open_quoted and not quoted and line.strip():
+                open_char, open_length, open_quoted = '', 0, False
+            else:
+                mask[index] = True
+                closing = _FENCE_DELIMITER_RE.match(candidate if open_quoted else line)
+                if (
+                    closing is not None
+                    and closing.group('fence')[0] == open_char
+                    and len(closing.group('fence')) >= open_length
+                    and not closing.group('info').strip()
+                ):
+                    open_char, open_length, open_quoted = '', 0, False
+                continue
+        match = _FENCE_DELIMITER_RE.match(candidate)
         if match is None:
-            mask[index] = bool(open_char)
             continue
         run = match.group('fence')
         info = match.group('info')
-        if open_char:
-            mask[index] = True
-            if run[0] == open_char and len(run) >= open_length and not info.strip():
-                open_char, open_length = '', 0
-            continue
         if run[0] == _BACKTICK and _BACKTICK in info:
             # Not an opening fence: a backtick fence's info string may not carry
             # a backtick, so this is an ordinary paragraph line — the shape a
@@ -3969,7 +3987,7 @@ def _fenced_mask(lines: list[str]) -> list[bool]:
             # inline code. Masking it would swallow the rest of the document.
             continue
         mask[index] = True
-        open_char, open_length = run[0], len(run)
+        open_char, open_length, open_quoted = run[0], len(run), quoted
     return mask
 
 

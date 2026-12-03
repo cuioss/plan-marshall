@@ -906,6 +906,44 @@ class TestEntryBoundaries:
         assert [row['disposition'] for row in rows] == ['candidate']
         assert rows[0]['keep_reason'] == ''
 
+    def test_a_quoted_delimiter_inside_a_plain_fence_is_code(self, plan_context):
+        # Inside a plain fence `> ~~~` is literal code. Reading it as a delimiter
+        # would close the fence early and turn the example marker below into the
+        # entry's decision — the marker after the real closing delimiter is the one
+        # that counts.
+        entry = (
+            f'{SETTLED_ENTRY}\n'
+            '  ~~~\n'
+            '  > ~~~\n'
+            '  > [keep: open_item — example]\n'
+            '  ~~~\n'
+            '[keep: owed_outside — the real marker]'
+        )
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['kept']
+        assert rows[0]['keep_reason'] == 'owed_outside'
+
+    def test_a_quoted_fence_ends_where_its_quote_does(self, plan_context):
+        # A quoted fence left open must not mask the heading and every entry after
+        # it: the block quote, and with it the fence, ends at the next unquoted
+        # non-blank line.
+        first = '- **PLAN-01 settled** — residue one\n  > ~~~\n  > literal code'
+        second = '- **PLAN-02 landed and shipped** — residue two'
+        _live_epic(
+            plan_context,
+            rows=[_row('PLAN-01', 'shipped'), _row('PLAN-02', 'shipped')],
+            open_defects=(first, second),
+        )
+
+        result = _run()
+
+        assert _population(result, 'Open Defects')['entries_examined'] == 2
+        assert [row['disposition'] for row in _candidates(result)] == ['candidate', 'candidate']
+
     def test_a_section_that_opens_with_a_quote_still_reports_it(self, plan_context):
         # A quoted line with no entry above it opens one, so a plan id written in a
         # leading quote is reported rather than dropped without a row.
