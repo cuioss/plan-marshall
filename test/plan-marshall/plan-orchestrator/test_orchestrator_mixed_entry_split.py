@@ -251,4 +251,4 @@ class TestMixedEntrySplit:
         unsplit = _run()['relocation_candidates']
 
         assert [row['disposition'] for row in unsplit] == ['candidate']
-        assert SETTLED_FRAGMENT in _epic_text(plan_context)
+        assert unsplit[0]['entry'].startswith('**PLAN-01 landed'), 'the control origin is not carrying the entry body'

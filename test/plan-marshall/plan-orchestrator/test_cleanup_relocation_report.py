@@ -295,7 +295,7 @@ class TestCleanupDocument:
             'cleanup Step 8 restates the vocabulary instead of linking it'
         )
 
-    def test_step_8_distinguishes_the_population_from_the_candidate_count(self):
+    def test_the_population_is_distinguished_once_and_step_8_links_to_it(self):
         # The population's `candidates` column counts every QUALIFYING entry; the
         # report's `relocation_candidate_count` counts the `candidate` disposition
         # alone. Two numbers under one word must be told apart where both are

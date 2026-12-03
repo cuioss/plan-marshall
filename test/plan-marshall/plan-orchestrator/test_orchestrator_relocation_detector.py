@@ -698,6 +698,23 @@ class TestUnclassifiableEntries:
         assert rows[0]['unclassified_reason'] == 'carrier_ambiguous'
         assert result['relocation_unclassified_count'] == 1
 
+    def test_a_read_carrier_beside_an_unreadable_spec_is_unclassified(self, plan_context):
+        # One spec that names the entry does not discharge a second spec nobody
+        # could read: that spec could be the second carrier, so `carried` would be
+        # an answer the detector cannot support.
+        entry = '- **PLAN-01 residue** — it also names PLAN-02 and PLAN-03'
+        _write_ledger(plan_context, [_row('PLAN-01'), _row('PLAN-02'), _row('PLAN-03')])
+        _write_spec(plan_context, 'PLAN-01')
+        _write_spec(plan_context, 'PLAN-02', body='\n## Objective\n\nAbsorbs the PLAN-01 residue.\n')
+        _write_epic(plan_context, open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['unclassified']
+        assert rows[0]['unclassified_reason'] == 'carrier_unreadable'
+        assert result['relocation_unclassified_count'] == 1
+
     def test_no_relocated_or_unclassified_row_carries_a_keep_reason(self, plan_context):
         # `cleanup.md` says the field is empty unless the disposition is `kept`.
         # An entry carrying both a pointer and a marker, and one carrying an
@@ -786,7 +803,8 @@ class TestEntryBoundaries:
 
     def test_a_markdown_link_shaped_marker_is_not_a_keep_marker(self, plan_context):
         # `[keep: owed_outside](url)` at the start of a line is a LINK, not the
-        # orchestrator's decision: only whitespace may follow the closing bracket.
+        # orchestrator's decision: the bracket that closes the label is followed
+        # directly by `(`, which no marker's own closing bracket is.
         entry = f'{SETTLED_ENTRY}\n[keep: owed_outside](https://example.invalid/why)'
         _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
 
@@ -825,7 +843,9 @@ class TestEntryBoundaries:
 
         result = _run()
 
-        assert [row['disposition'] for row in _candidates(result)] == ['relocated']
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['relocated']
+        assert rows[0]['plan_ids'] == 'PLAN-01; PLAN-02'
         assert _population(result, 'Open Defects')['entries_examined'] == 1
         assert result['relocation_candidate_count'] == 0
 
@@ -870,6 +890,30 @@ class TestEntryBoundaries:
         assert [row['disposition'] for row in _candidates(result)] == ['relocated']
         verdicts = {row['invariant']: row['verdict'] for row in result['invariants']}
         assert verdicts['relocated_pointer_reachable'] == 'violated'
+
+    def test_a_section_that_opens_with_a_quote_still_reports_it(self, plan_context):
+        # A quoted line with no entry above it opens one, so a plan id written in a
+        # leading quote is reported rather than dropped without a row.
+        entry = '> a quoted residue naming PLAN-01'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        assert [row['disposition'] for row in _candidates(result)] == ['candidate']
+        assert _population(result, 'Open Defects')['entries_examined'] == 1
+
+    def test_a_link_shaped_marker_with_a_trailing_bracket_is_still_a_link(self, plan_context):
+        # The label's own closing bracket is followed by `(`, so the line is a link
+        # however many brackets follow it — a later `]` must not be read as the
+        # marker's.
+        entry = f'{SETTLED_ENTRY}\n[keep: owed_outside](https://example.invalid/why) [see]'
+        _live_epic(plan_context, rows=[_row('PLAN-01', 'shipped')], open_defects=(entry,))
+
+        result = _run()
+
+        rows = _candidates(result)
+        assert [row['disposition'] for row in rows] == ['candidate']
+        assert rows[0]['keep_reason'] == ''
 
     @pytest.mark.parametrize(
         ('marker_line', 'reason'),

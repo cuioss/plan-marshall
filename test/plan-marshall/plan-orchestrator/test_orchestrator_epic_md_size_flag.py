@@ -270,7 +270,9 @@ class TestKnob:
 
     def test_a_wrongly_set_knob_is_refused_rather_than_defaulted(self, plan_context):
         # A figure the knob's own validator refuses must not fall back to the
-        # seeded default: an unreadable setting is reported as one.
+        # seeded default: an unreadable setting is reported as one. The behaviour
+        # already held at 3a78f5c21, so this case is a control (`order: none`); the
+        # base-red half of the clause is the relative-executor case above.
         project = self._fixture_checkout(
             plan_context, 'knob-checkout-invalid', '{"orchestrator": {"epic_md_warn_bytes": 0}}'
         )

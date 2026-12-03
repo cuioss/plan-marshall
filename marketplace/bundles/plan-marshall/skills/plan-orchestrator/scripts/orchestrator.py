@@ -5353,18 +5353,18 @@ def _script_payload(
     a FIXTURE checkout's configuration instead of the one the calling process
     happens to sit in. The executor path is resolved by :func:`_executor_path`
     from THIS checkout (that resolver's own relative fallback is documented
-    there), and it is made ABSOLUTE against the CALLER's directory before the child
-    is started: a relative ``.plan/execute-script.py`` would otherwise be resolved
-    inside ``cwd`` — absent in a fixture, and another checkout's map anywhere else
-    — so the child still dispatches through this checkout's script map whatever
-    directory it runs in.
+    there), and a relative fallback is made absolute against the CHECKOUT root
+    before the child is started: resolved inside ``cwd`` it would name nothing in a
+    fixture, and resolved against a process cwd that is not the checkout it would
+    name the wrong file — so the child dispatches through this checkout's script
+    map whatever directory it runs in.
     """
     env = None
     if project_config:
         env = {key: value for key, value in os.environ.items() if key != 'PLAN_BASE_DIR'}
     executor = _executor_path()
-    if cwd is not None:
-        executor = str(Path(executor).resolve())
+    if cwd is not None and not Path(executor).is_absolute():
+        executor = str((Path(cwd_checkout_root()) / executor).resolve())
     argv = [sys.executable, executor, notation, *arguments]
     try:
         completed = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env, cwd=cwd)
@@ -8362,14 +8362,10 @@ RELOCATION_SCAN_NOT_EXAMINED = 'not_examined'
 #: Markdown link whose label happens to look like a marker is a link, not the
 #: orchestrator's decision. The closing bracket is not the first ``]`` on the line:
 #: the prose after the em dash is FREE TEXT, so a why that contains a link or a
-#: bracket of its own is part of the marker, not the end of it. A ``(`` directly
-#: after the closing bracket is the one trailing shape refused, which is what keeps
-#: ``[keep: {reason}](url)`` a link. Any other trailing text is outside the marker
-#: and is not parsed.
-_KEEP_MARKER_RE = re.compile(
-    r'^[ \t]*(?:>[ \t]*)?(?:(?:[-*+]|\d+[.)])[ \t]+)?\[keep:(?P<reason>.*?)\](?![(])',
-    re.MULTILINE,
-)
+#: bracket of its own is part of the marker, not the end of it
+#: (:func:`_keep_marker_reason` balances them). A ``[keep: {reason}](url)`` label
+#: is the one shape refused outright, which is what keeps a markdown link a link.
+_KEEP_MARKER_OPEN_RE = re.compile(r'^[ \t]*(?:>[ \t]*)?(?:(?:[-*+]|\d+[.)])[ \t]+)?\[keep:')
 
 #: A plan id as PROSE carries it — the ``PLAN-``-prefixed half only. The bare
 #: ``{SLUG}-{DIGITS}`` half is worn by the external citations this epic's entries
@@ -8394,10 +8390,11 @@ _ENTRY_BULLET_RE = re.compile(r'^(?P<marker>[-*+]|\d+[.)])[ \t]+(?P<body>.*)$')
 #: own: a pointer placed directly under a bullet belongs to the origin it points
 #: FROM, and folding it into the entry above would report that entry as
 #: ``relocated`` while losing the pointer's own origin entirely. Every OTHER quoted
-#: line — a multi-line blockquote's second line, a bare ``>`` spacer — is a
-#: continuation of the entry above it, which is how it read before the pointer rule
-#: existed; opening an entry per quoted line would split one blockquote into a
-#: ``candidate`` row per line and inflate ``entries_examined``.
+#: line — a multi-line blockquote's second line, a bare ``>`` spacer — continues the
+#: entry above it (or opens one where the section starts with the quote), which is
+#: how it read before the pointer rule existed; opening an entry per quoted line
+#: would split one blockquote into a ``candidate`` row per line and inflate
+#: ``entries_examined``, while dropping a leading quote would lose its plan ids.
 _ENTRY_QUOTE_RE = re.compile(r'^> ?')
 
 #: A LEVEL-ONE heading. It ends the current ``##`` section: an appendix or a new
@@ -8421,8 +8418,9 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
     is the shape a relocated origin is left in when nothing but the pointer
     remains, and a pointer line written directly under a bullet must not be absorbed
     into the bullet above it. Every other quoted line — a blockquote's second line,
-    a bare ``>`` spacer — continues the entry above it, so a multi-line quote stays
-    one entry and its later lines are not reported as entries of their own.
+    a bare ``>`` spacer — continues the entry above it (and opens one where none is
+    open yet), so a multi-line quote stays one entry and no quoted plan id is
+    dropped without a row.
 
     A blank line is a POSSIBLE boundary, so the decision waits for the next line:
     an INDENTED line below it is still that entry's continuation, as is a keep
@@ -8475,17 +8473,23 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
                 current = {'section': section, 'line': index + 1, 'lines': [line]}
                 entries.append(current)
             continue
-        if _ENTRY_QUOTE_RE.match(line) and _RELOCATION_POINTER_RE.match(line):
+        if _ENTRY_QUOTE_RE.match(line):
             # A POINTER line opens its own origin: a pointer written under a bullet
             # points FROM that bullet, and reading it as the bullet's continuation
             # would report the bullet as relocated. Any other quoted line — a
-            # multi-line blockquote's later line, a bare `>` spacer — falls through
-            # to the continuation rule below.
-            current = None
+            # multi-line blockquote's later line, a bare `>` spacer — is a
+            # continuation of the entry above it, and when there is no entry above
+            # (the section opens with a quote) it opens one, so a plan id written in
+            # a leading quote is never dropped without a row.
+            if _RELOCATION_POINTER_RE.match(line) or current is None:
+                current = None
+                after_blank = False
+                if section:
+                    current = {'section': section, 'line': index + 1, 'lines': [line]}
+                    entries.append(current)
+                continue
+            current['lines'].append(line)
             after_blank = False
-            if section:
-                current = {'section': section, 'line': index + 1, 'lines': [line]}
-                entries.append(current)
             continue
         if current is not None and (not after_blank or line[:1].isspace() or _own_line_keep_marker(line)):
             current['lines'].append(line)
@@ -8514,9 +8518,41 @@ def _plan_ids_in(text: str) -> list[str]:
     return list(dict.fromkeys(_PLAN_ID_PROSE_RE.findall(text)))
 
 
+def _keep_marker_reason(line: str) -> str | None:
+    """The free-text why of a keep-marker line, or ``None`` when the line is not one.
+
+    The marker's closing bracket is the one that balances every bracket opened in
+    the why, so a why holding ``[PR](url)`` is part of the marker. The opener is
+    anchored to a line of its own — behind nothing but indentation, an enclosing
+    ``>`` and a list marker — so a marker quoted mid-sentence, or inside a code
+    span, is prose and is never read as the orchestrator's act.
+
+    A ``[keep: …](url)`` label IS a link, not the marker, and it is refused at the
+    one bracket that closes the label: that bracket is followed directly by ``(``.
+    Refusing the whole line (rather than accepting a later ``]``) is what keeps the
+    trailing-bracket shape from being read as a decision.
+    """
+    opened = _KEEP_MARKER_OPEN_RE.match(line)
+    if opened is None:
+        return None
+    rest = line[opened.end() :]
+    depth = 0
+    for position, character in enumerate(rest):
+        if character == '[':
+            depth += 1
+        elif character == ']':
+            if depth:
+                depth -= 1
+                continue
+            if rest[position + 1 : position + 2] == '(':
+                return None
+            return rest[:position]
+    return None
+
+
 def _own_line_keep_marker(line: str) -> bool:
     """Whether ``line`` is a keep marker on a line of its own."""
-    return _KEEP_MARKER_RE.match(line) is not None
+    return _keep_marker_reason(line) is not None
 
 
 def _keep_reason(text: str) -> str | None:
@@ -8526,11 +8562,13 @@ def _keep_reason(text: str) -> str | None:
     outside :data:`KEEP_REASONS` is a marker the detector cannot read through, and
     it resolves the entry to ``unclassified`` rather than to a guessed ``kept``.
     """
-    match = _KEEP_MARKER_RE.search(text)
-    if match is None:
-        return None
-    words = match.group('reason').split()
-    return words[0] if words and words[0] in KEEP_REASONS else ''
+    for line in text.split('\n'):
+        why = _keep_marker_reason(line)
+        if why is None:
+            continue
+        words = why.split()
+        return words[0] if words and words[0] in KEEP_REASONS else ''
+    return None
 
 
 def _marker_contradicts_qualification(text: str, *, carried_only: bool) -> bool:
@@ -8725,7 +8763,9 @@ def _relocation_candidates(
     marker settles an entry naming an id this ledger cannot place: such an entry
     reads ``relocated`` or ``kept`` and is not reported ``no_row``. An entry
     carrying neither — including one whose marker the detector cannot read through
-    — is graded on its ids as above.
+    — is graded on its ids as above. A settled entry is reported with its
+    disposition but stays OUTSIDE the population when its ids do not qualify it:
+    the population is a property of the ids and the carrier, not of the disposition.
 
     Returns ``(candidates, population)``. Each candidate row carries ``section``,
     ``line``, ``plan_ids``, ``disposition``, ``keep_reason``,
@@ -8734,11 +8774,11 @@ def _relocation_candidates(
     every row whose disposition is not ``unclassified``. Each population row
     carries ``section``, ``section_present``, ``entries_examined`` and
     ``candidates``, so a zero says which zero it is. ``candidates`` counts the
-    QUALIFYING entries — every plan id terminal, carried by a live plan named, or
-    SETTLED by a pointer or a marker — while a row the detector could not place,
-    and an entry whose live plan has not absorbed it yet, appear in neither; the
-    report's ``relocation_candidate_count`` counts the ``candidate`` disposition
-    alone.
+    QUALIFYING entries — every plan id terminal, or carried by a live plan named —
+    while a row the detector could not place, a settled entry whose ids do not
+    place, and an entry whose live plan has not absorbed it yet all appear in
+    neither; the report's ``relocation_candidate_count`` counts the ``candidate``
+    disposition alone.
     """
     entries, present = _narrative_entries(epic_text)
     terminal_ids = {str(row.get('id', '')) for row in rows if str(row.get('status', '')) in TERMINAL_PLAN_STATUSES}
@@ -8772,8 +8812,10 @@ def _relocation_candidates(
             # orchestrator WROTE into the entry, and it settles the entry whatever
             # the ids resolve to — an id another repository owns has no row here
             # and never will, so grading it before the disposition would leave a
-            # settled entry unclassifiable for good.
-            qualified[entry['section']] += 1
+            # settled entry unclassifiable for good. The entry is REPORTED with that
+            # disposition but stays OUTSIDE the population: qualification is a
+            # property of the ids and the carrier, and a settled entry that places
+            # nowhere is exactly the row the population excludes.
             candidates.append(
                 _candidate_row(
                     entry,
