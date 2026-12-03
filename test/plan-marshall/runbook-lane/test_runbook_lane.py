@@ -45,7 +45,9 @@ from pathlib import Path
 from typing import Any
 
 import _github_pr
+import pytest
 from _flat_install_fixtures import flat_install_tree, run_script_in_flat
+from _ledger_fixtures import write_ledger
 
 from conftest import (
     MARKETPLACE_ROOT,
@@ -3047,9 +3049,10 @@ def test_the_mailbox_read_and_write_address_the_same_plan(tmp_path: Path) -> Non
     data = _run_resolve(spec, tmp_path)
 
     assert f'--slug {data["slug"]}' in data['inbox_read_command']
-    assert f'--plan-id {data["plan"]}' in data['inbox_read_command']
+    assert f'--plan-id {data["sender_id"]}' in data['inbox_read_command']
     assert f'--slug {data["slug"]}' in data['inbox_write_command']
-    assert f'--sender-id rb-{data["plan"]}' in data['inbox_write_command']
+    assert f'--sender-id {data["sender_id"]}' in data['inbox_write_command']
+    assert data['sender_id'] == f'rb-{data["plan"]}'
 
 
 def test_the_mailbox_read_command_is_the_orchestrator_s_own_surface(tmp_path: Path) -> None:
@@ -3068,7 +3071,84 @@ def test_the_mailbox_read_command_is_the_orchestrator_s_own_surface(tmp_path: Pa
     namespace = parse_ns('plan-marshall', 'plan-orchestrator', 'orchestrator.py', 'inbox', 'read', *flags)
 
     assert namespace.slug == data['slug']
-    assert namespace.plan_id == data['plan']
+    assert namespace.plan_id == data['sender_id']
+
+
+_ORCHESTRATOR_SCRIPT = 'orchestrator.py'
+
+
+def _orchestrator(env: dict[str, str], *argv: str) -> Any:
+    return run_script(
+        get_scripts_dir('plan-marshall', 'plan-orchestrator') / _ORCHESTRATOR_SCRIPT, *argv, env_overrides=env
+    )
+
+
+@pytest.mark.parametrize(
+    ('spec_name', 'row_id', 'row_slug'),
+    [
+        # The shape six lanes met: the plan id leads with a digit, so the bare id
+        # fails the validator before any mailbox is looked at.
+        ('PLAN-228-cli-routed-minors.md', 'PLAN-228', 'cli-routed-minors'),
+        # A letter-leading id passes the validator, which is the quieter half of the
+        # defect: it reads a directory nothing is ever delivered to.
+        ('PLAN-LB-66-runbook-lane-skill.md', 'PLAN-LB-66', 'runbook-lane-skill'),
+    ],
+)
+def test_the_mailbox_read_command_reads_the_mailbox_a_write_delivers_to(
+    tmp_path: Path, spec_name: str, row_id: str, row_slug: str
+) -> None:
+    """The printed read command, run as printed, sees what `--target-plan rb-…` delivered.
+
+    Both sides are driven through the orchestrator's real verbs against one epic:
+    the write names the lane's runbook address, and the read is the command
+    `resolve` prints, executed verbatim. The count is the claim — a read that is
+    refused, or that probes another directory, returns no message here.
+    """
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_name=spec_name)
+    data = _run_resolve(spec, tmp_path)
+
+    env = {'PLAN_BASE_DIR': str(tmp_path / 'orchestrator-base')}
+    epic = Path(env['PLAN_BASE_DIR']) / 'orchestrator' / data['slug']
+    assert _orchestrator(env, 'scaffold', '--slug', data['slug']).success
+    write_ledger(
+        epic,
+        {
+            'kind': 'orchestrator',
+            'phase': 'orchestrating',
+            'plans': [{'id': row_id, 'slug': row_slug, 'status': 'running', 'lane': 'runbook'}],
+            'resume_anchor': '',
+        },
+    )
+    payload = tmp_path / 'note.md'
+    payload.write_text('an advisory for the running lane', encoding='utf-8')
+    written = _orchestrator(
+        env,
+        'inbox',
+        'write',
+        '--slug',
+        data['slug'],
+        '--sender-type',
+        'orchestrator',
+        '--sender-id',
+        'orchestrator',
+        '--kind',
+        'finding',
+        '--payload-file',
+        str(payload),
+        '--target-plan',
+        data['sender_id'],
+    )
+    assert written.success, written.stderr
+    assert written.toon()['destination'] == 'mailbox', 'the arrangement did not deliver to the lane mailbox'
+
+    argv = data['inbox_read_command'].split()
+    read = _orchestrator(env, *argv[argv.index('inbox') :])
+
+    assert read.success, read.stderr
+    result = read.toon()
+    assert result['status'] == 'success', result
+    assert result['count'] == 1
+    assert result['mailbox_dir'] == str(Path(written.toon()['path']).parent)
 
 
 def test_the_lane_text_reads_the_mailbox_at_three_points() -> None:

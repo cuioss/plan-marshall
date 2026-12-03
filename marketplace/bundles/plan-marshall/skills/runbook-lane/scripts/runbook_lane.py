@@ -5030,12 +5030,16 @@ def cmd_resolve(args: argparse.Namespace) -> dict[str, Any]:
         'python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator inbox write '
         f'--slug {slug} --sender-type plan --sender-id {sender_id} --kind landing --payload-file {landing_file}'
     )
-    # The READ half of the same channel: the orchestrator delivers a plan's mail to
-    # ``inbox/to/{plan_id}/``, so the lane reads its own mailbox through the verb
-    # that resolves that address — never by opening a path under the epic tree.
+    # The READ half of the same channel. The orchestrator delivers a runbook plan's
+    # mail to ``inbox/to/{sender_id}/`` — a runbook row answers to its ``rb-{plan}``
+    # sender id, which is the address a ``--target-plan`` write must name — so the
+    # lane reads that same address through the verb that resolves it, never by
+    # opening a path under the epic tree. The bare ``{plan_id}`` is NOT an address:
+    # a digit-leading one fails the validator (``invalid_target_plan``), and a
+    # letter-leading one passes it and reads a directory nothing is delivered to.
     inbox_read_command = (
         'python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator inbox read '
-        f'--slug {slug} --plan-id {plan_id}'
+        f'--slug {slug} --plan-id {sender_id}'
     )
 
     resolved: dict[str, Any] = {
