@@ -555,10 +555,17 @@ class RowScope:
             EMPTY means whole-tree, which is why an unreadable row must never be
             represented as a ``RowScope`` with no tokens: see
             :func:`parse_row_scope`, which returns ``None`` for that case.
+        goal_tokens: The tool-native goals / tasks / script names a goal-positional
+            row ran beyond its canonical (``clean test`` → ``('test',)``). EMPTY for a
+            notation whose positionals are modules, where the goals are the scope
+            already. Two rows that agree on canonical and scope but ran different
+            goals are different observations, so this keeps ``clean test`` from
+            superseding ``clean compile``.
     """
 
     canonical: str
     scope_tokens: tuple[str, ...]
+    goal_tokens: tuple[str, ...] = ()
 
 
 def load_analysis_vocabulary() -> tuple[AnalysisVocabulary | None, str | None]:
@@ -869,7 +876,9 @@ def parse_row_scope(entry: dict[str, Any]) -> RowScope | None:
     if not payload:
         return None
     notation = entry.get('notation')
-    if isinstance(notation, str) and notation in _GOAL_POSITIONAL_NOTATIONS:
+    is_goal_positional = isinstance(notation, str) and notation in _GOAL_POSITIONAL_NOTATIONS
+    goals: tuple[str, ...] = tuple(payload[1:]) if is_goal_positional else ()
+    if is_goal_positional:
         # The remaining positionals are the tool's own goals, tasks or script
         # names. They narrow nothing, so they are dropped rather than read as a
         # module scope: ``run test`` is a whole-tree run, and only the tool's own
@@ -896,7 +905,7 @@ def parse_row_scope(entry: dict[str, Any]) -> RowScope | None:
             derived = _gradle_subproject_scope(payload)
             if not derived:
                 return None
-            return RowScope(canonical=payload[0], scope_tokens=derived + tuple(scope))
+            return RowScope(canonical=payload[0], scope_tokens=derived + tuple(scope), goal_tokens=goals)
         payload = payload[:1]
     elif notation != _PYPROJECT_NOTATION and len(payload) > 1:
         return None
@@ -907,7 +916,7 @@ def parse_row_scope(entry: dict[str, Any]) -> RowScope | None:
         # selected the modules, so the blast radius is unreadable rather than the
         # widest possible one.
         return None
-    return RowScope(canonical=payload[0], scope_tokens=tuple(payload[1:] + scope))
+    return RowScope(canonical=payload[0], scope_tokens=tuple(payload[1:] + scope), goal_tokens=goals)
 
 
 def _payload_without_executor_run_flags(tokens: list[str]) -> list[str] | None:

@@ -1423,9 +1423,9 @@ FOR each step_id in manifest.phase_6.steps:
 
           The re-stamp can be REFUSED. The build-verdict tie reads the change-ledger
           before it moves the anchor, and every refusal writes NOTHING — the record keeps
-          its pre-commit SHA. The anchor move itself is admitted only when THIS plan's
-          newest whole-tree gate row is green AND every later own observation not
-          superseded by a later own row of the same arm and scope is green — the rule is
+          its pre-commit SHA. The anchor move itself is admitted only over a green own
+          build history; which gate evidence rows the tie reads, and the rule that
+          decides them — its supersession rule and its row identity included — is
           stated once in [`../manage-status/SKILL.md`](../manage-status/SKILL.md) §
           "Build-verdict tie (build-gated phase-6 steps)". The re-anchor refusals are
           `build_verdict_restamp_not_success`, `build_verdict_restamp_unreadable` and

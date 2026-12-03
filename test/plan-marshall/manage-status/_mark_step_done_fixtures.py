@@ -14,7 +14,7 @@ from argparse import Namespace
 from types import SimpleNamespace
 from typing import Any
 
-from conftest import load_script_module
+from conftest import load_script_module, parse_ns
 
 _lifecycle = load_script_module('plan-marshall', 'manage-status', '_cmd_lifecycle.py', '_mark_step_lifecycle')
 
@@ -139,9 +139,29 @@ def _answer_via_production(
     ``cmd_halt_answer`` — the production writer that replaces the answer wholesale and
     so clears a prior ``consumed`` marking. This helper drives that path, so a test
     proving "a fresh answer releases the next refusal" exercises the real writer.
+
+    The namespace is built by the script's OWN parser (``parse_ns``), not by hand, so
+    every default the production CLI applies reaches the handler and a renamed flag or
+    a changed default the answer path depends on is exercised rather than papered over.
     """
     label = selected if selected is not None else _mark_step.BUILD_OVERRIDE_LABELS[0]
-    return _halt.cmd_halt_answer(Namespace(plan_id=plan_id, phase=phase, step=step, selected=label))
+    args = parse_ns(
+        'plan-marshall',
+        'manage-status',
+        'manage-status.py',
+        'halt',
+        'answer',
+        '--plan-id',
+        plan_id,
+        '--phase',
+        phase,
+        '--step',
+        step,
+        '--selected',
+        label,
+        register=False,
+    )
+    return _halt.cmd_halt_answer(args)
 
 
 def _seed_green_build_row(monkeypatch, plan_id: str) -> None:
