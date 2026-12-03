@@ -8425,7 +8425,8 @@ def _narrative_entries(text: str) -> tuple[list[dict[str, Any]], set[str]]:
     A blank line is a POSSIBLE boundary, so the decision waits for the next line:
     an INDENTED line below it is still that entry's continuation, as is a keep
     marker written at column 0 on a line of its own (the marker is written under
-    its bullet even when the blank line separates them), while any other column-0
+    its bullet even when the blank line separates them), as is a QUOTED line (a
+    blockquote is a continuation of the subject above it), while any other column-0
     line below it starts something new. A heading BELOW the ``##`` level ends an
     entry without changing the section, so an annotation subsection folds back
     into the section that carries it; a LEVEL-ONE heading ends the section itself.
@@ -8531,6 +8532,11 @@ def _keep_marker_reason(line: str) -> str | None:
     one bracket that closes the label: that bracket is followed directly by ``(``.
     Refusing the whole line (rather than accepting a later ``]``) is what keeps the
     trailing-bracket shape from being read as a decision.
+
+    A why whose brackets do not balance (``[keep: owed_outside — see the
+    [operator]``) is still free text: with no balanced closing bracket in reach, the
+    LAST ``]`` on the line closes the marker, so a stray ``[`` never makes the
+    decision invisible.
     """
     opened = _KEEP_MARKER_OPEN_RE.match(line)
     if opened is None:
@@ -8547,7 +8553,10 @@ def _keep_marker_reason(line: str) -> str | None:
             if rest[position + 1 : position + 2] == '(':
                 return None
             return rest[:position]
-    return None
+    last = rest.rfind(']')
+    if last < 0 or rest[last + 1 : last + 2] == '(':
+        return None
+    return rest[:last]
 
 
 def _own_line_keep_marker(line: str) -> bool:
@@ -8763,9 +8772,10 @@ def _relocation_candidates(
     marker settles an entry naming an id this ledger cannot place: such an entry
     reads ``relocated`` or ``kept`` and is not reported ``no_row``. An entry
     carrying neither — including one whose marker the detector cannot read through
-    — is graded on its ids as above. A settled entry is reported with its
-    disposition but stays OUTSIDE the population when its ids do not qualify it:
-    the population is a property of the ids and the carrier, not of the disposition.
+    — is graded on its ids as above. A settled entry joins the population only when
+    its ids or a carrier qualify it; one that places nowhere is still reported with
+    its disposition, because qualification is a property of the ids and the
+    carrier, not of the disposition.
 
     Returns ``(candidates, population)``. Each candidate row carries ``section``,
     ``line``, ``plan_ids``, ``disposition``, ``keep_reason``,
@@ -8813,9 +8823,11 @@ def _relocation_candidates(
             # the ids resolve to — an id another repository owns has no row here
             # and never will, so grading it before the disposition would leave a
             # settled entry unclassifiable for good. The entry is REPORTED with that
-            # disposition but stays OUTSIDE the population: qualification is a
-            # property of the ids and the carrier, and a settled entry that places
-            # nowhere is exactly the row the population excludes.
+            # disposition and joins the population only when its ids (or a carrier)
+            # qualify it: a settled entry that places nowhere is exactly the row the
+            # population excludes.
+            if all_terminal or carried_only:
+                qualified[entry['section']] += 1
             candidates.append(
                 _candidate_row(
                     entry,

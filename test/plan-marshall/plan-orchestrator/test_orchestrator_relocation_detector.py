@@ -384,6 +384,9 @@ class TestDispositions:
         result = _run()
 
         assert [row['disposition'] for row in _candidates(result)] == ['kept']
+        # A terminal id still qualifies it, so the population counts it even though
+        # the disposition is `kept`.
+        assert _population(result, 'Open Defects')['candidates'] == 1
 
     def test_a_pointer_only_origin_after_a_blank_line_is_its_own_entry(self, plan_context):
         # A blank line is a POSSIBLE boundary: an unrelocated bullet above it must not
@@ -920,10 +923,11 @@ class TestEntryBoundaries:
         [
             ('[keep: open_item — see [PR](https://example.invalid/u)]', 'open_item'),
             ('[keep: owed_outside — the action remains] trailing prose', 'owed_outside'),
+            ('[keep: owed_outside — see the [operator]', 'owed_outside'),
             ('  - [keep: owed_outside — the action remains]', 'owed_outside'),
             ('> [keep: owed_outside — the action remains]', 'owed_outside'),
         ],
-        ids=['bracket-in-why', 'trailing-text', 'nested-bullet', 'quoted'],
+        ids=['bracket-in-why', 'trailing-text', 'unbalanced-bracket', 'nested-bullet', 'quoted'],
     )
     def test_a_marker_written_in_a_legal_shape_is_read(self, plan_context, marker_line, reason):
         # The prose after the em dash is free text, so a why that holds a bracket, a
@@ -968,6 +972,9 @@ class TestSettledForeignId:
         assert [row['disposition'] for row in rows] == ['kept']
         assert rows[0]['keep_reason'] == 'owed_outside'
         assert result['relocation_unclassified_count'] == 0
+        # The foreign id places nowhere, so the settled entry is reported but the
+        # population does not count it.
+        assert _population(result, 'Open Defects')['candidates'] == 0
 
     def test_a_pointer_clears_an_entry_naming_a_foreign_id(self, plan_context):
         # The pointer is written INSIDE the entry (an indented continuation line), so
