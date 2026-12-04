@@ -255,7 +255,7 @@ def test_append_is_visible_to_enumerate_and_surfaces(plan_context, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _assert_refused_and_unchanged(plan_context, tmp_path, *, code: str, spec: Path | None = None) -> dict:
+def _assert_refused_and_unchanged(plan_context, tmp_path, *, code: str, spec: Path | None = None) -> None:
     before = None if spec is None else spec.read_bytes()
 
     result = cmd_append(_args(tmp_path))
@@ -264,7 +264,6 @@ def _assert_refused_and_unchanged(plan_context, tmp_path, *, code: str, spec: Pa
     assert result['error'] == code
     if spec is not None and before is not None:
         assert spec.read_bytes() == before
-    return result
 
 
 def test_a_launched_row_is_refused(plan_context, tmp_path):

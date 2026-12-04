@@ -241,6 +241,8 @@ from _orchestrator_ledger import (
 )
 from epic_spec_parser import (
     DELIVERABLE_ABSENT,
+    DELIVERABLE_EMPTY,
+    DELIVERABLE_PARSED,
     DELIVERABLE_STATES,
     DELIVERABLE_UNREADABLE,
     DELIVERABLES_HEADING_RE,
@@ -5612,6 +5614,8 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         return _error(args.slug, 'deliverables_absent', 'the spec carries no ## Deliverables section')
     if facts.deliverable_status == DELIVERABLE_UNREADABLE:
         return _error(args.slug, 'deliverables_unreadable', 'the ## Deliverables section holds no numbered item')
+    if facts.deliverable_status not in (DELIVERABLE_PARSED, DELIVERABLE_EMPTY):
+        return _error(args.slug, 'deliverables_unreadable', 'the ## Deliverables section cannot be counted')
     surface_start, surface_end = _section_span(lines, EXPECTED_SURFACE_HEADING_RE, fenced)
     if surface_start < 0:
         return _error(args.slug, 'surface_absent', 'the spec carries no ## Expected Surface section')
