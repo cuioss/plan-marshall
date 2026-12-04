@@ -331,3 +331,96 @@ class TestResumeSummaryIsReadOnly:
         for line in result['summary'].split('\n'):
             if not line.startswith('**Inbox (derived)**'):
                 assert line in view
+
+
+# =============================================================================
+# emit-state — the slot figure and the outstanding-emit read
+# =============================================================================
+
+_EMIT_ARGS = parse_ns(_ORCH_BUNDLE, _ORCH_SKILL, _ORCH_SCRIPT, 'emit-state', '--slug', SLUG, register=False)
+
+
+def _decision_log(root: Path, lines: list[str]) -> Path:
+    logs = root / 'logs'
+    logs.mkdir(parents=True, exist_ok=True)
+    path = logs / 'decision.log'
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return path
+
+
+class TestEmitState:
+    """The launch-slot figure and the outstanding-emit verdict."""
+
+    def test_running_rows_count_toward_the_in_flight_slot_figure(self, plan_context):
+        # The defect this closes: a plan already running was invisible to R.
+        _seed(plan_context, [_row('PLAN-01', status='running'), _row('PLAN-02')])
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['launched_count'] == 0
+        assert result['running_count'] == 1
+        assert result['in_flight_count'] == 1
+        assert result['running'] == ['PLAN-01']
+
+    def test_launched_and_running_are_both_counted(self, plan_context):
+        _seed(
+            plan_context,
+            [_row('PLAN-01', status='launched'), _row('PLAN-02', status='running'), _row('PLAN-03')],
+        )
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert (result['launched_count'], result['running_count'], result['in_flight_count']) == (1, 1, 2)
+
+    def test_no_decision_log_reads_as_no_outstanding_emit(self, plan_context):
+        _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02')])
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['emit_log_state'] == 'absent'
+        assert result['outstanding_emit'] == 'false'
+        assert result['outstanding_emit_plans'] == []
+
+    def test_an_emit_record_for_a_still_staged_row_is_outstanding(self, plan_context):
+        root = _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02')])
+        _decision_log(root, ['[2020-01-01T00:00:00Z] [INFO] [abc123] emit-record: PLAN-01'])
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['emit_log_state'] == 'present'
+        assert result['outstanding_emit'] == 'true'
+        assert result['outstanding_emit_plans'] == ['PLAN-01']
+
+    def test_an_emit_record_for_a_launched_row_is_not_outstanding(self, plan_context):
+        # The emit was confirmed: the row is no longer staged, so nothing is owed.
+        root = _seed(plan_context, [_row('PLAN-01', status='launched')])
+        _decision_log(root, ['[2020-01-01T00:00:00Z] [INFO] [abc123] emit-record: PLAN-01'])
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['outstanding_emit'] == 'false'
+        assert result['outstanding_emit_plans'] == []
+
+    def test_a_free_prose_emit_decision_is_not_a_machine_emit_record(self, plan_context):
+        # The pre-existing human line names a shortfall plan too; reading it
+        # would over-report outstanding emits. Only the emit-record prefix counts.
+        root = _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02')])
+        _decision_log(
+            root, ['[2020-01-01T00:00:00Z] [INFO] [abc123] emit decision: PLAN-02 emitted, PLAN-01 shortfall']
+        )
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['outstanding_emit'] == 'false'
+
+    def test_an_unreadable_decision_log_reports_unknown(self, plan_context):
+        root = _seed(plan_context, [_row('PLAN-01')])
+        logs = root / 'logs'
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / 'decision.log').write_bytes(b'\xff\xfe not utf-8')
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['emit_log_state'] == 'unreadable'
+        assert result['outstanding_emit'] == 'unknown'
+        assert result['outstanding_emit_reason']
