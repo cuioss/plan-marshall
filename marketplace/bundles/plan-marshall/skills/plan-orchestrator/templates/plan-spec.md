@@ -23,9 +23,14 @@ workstream: WS-NN
 
 ## Deliverables
 
-{Enumerate the expected deliverables. A spec approaching ~6 deliverables is
-presumptively split before its command is emitted — record the split-or-proceed
-rationale as an epic decision.}
+{Enumerate the expected deliverables as a TOP-LEVEL NUMBERED list (`1.`, `2.`, …).
+`plan-marshall:plan-orchestrator:orchestrator corpus append-deliverable` numbers a new
+item from the count of numbered items read here, so a section written as a table or
+as prose alone is reported `unreadable` by the reader and the append verb refuses it.
+The reader is `plan-marshall:script-shared`'s `epic_spec_parser`; `corpus enumerate`
+publishes the count per spec. A spec approaching ~6 deliverables is presumptively
+split before its command is emitted — record the split-or-proceed rationale as an
+epic decision.}
 
 ⛔ **A deliverable that serves an existing consumer unchanged** ("keep the consumer as is")
 enumerates that consumer's consumer-visible field and edge set in the deliverable, with one
@@ -145,6 +150,20 @@ gate silently rather than being refused there.}
 
 - {OBSERVED|HYPOTHESIS}: `{path}`:{line} — `{symbol}` (verify-at-outline when HYPOTHESIS)
 
+**Append-only entries.** A bullet whose paths the plan only APPENDS to — it adds to a
+file without rewriting existing content — ends with the marker `[append]`, for example
+``- OBSERVED: `doc/guide.adoc` [append]``. The marker is bullet-scoped: every path in
+that bullet resolves to intent `append`, and an unmarked bullet is intent `rewrite`.
+The overlap count weighs the four intent pairings differently: rewrite/rewrite,
+rewrite/append and append/rewrite count one file each, while append/append counts half
+a file — a reduced weight, not a non-conflicting one, because adjacent appends to one
+file still conflict in git and the resolution is to keep both hunks. `overlap_count` is
+the RAW shared-file count; `overlap_weight` is the weighted figure the prompt threshold
+(`2` or more) is applied to. An unmarked entry therefore counts exactly as it did
+before the marker existed. `corpus surfaces`
+publishes the intent on every `claimed[]` / `excluded[]` entry and `corpus cross-check`
+publishes each side's intent on every overlap row.
+
 ⛔ **An entry is a FULL repo-relative path.** A bare FILE NAME whose suffix a repository file carries
 (`b.py`) is reported as unresolved by the reader rather than resolved against a sibling: write
 `marketplace/bundles/x/b.py`, never `b.py`. The reader's bare-name test is a stated suffix vocabulary,
@@ -154,7 +173,13 @@ authoring rule is the full path, not the reader's report.
 ## Dependencies and Sequencing
 
 {Plans that must land first, known overlaps that force sequencing, and adjacency notes —
-surfaces this plan sits next to without touching, which a reader needs to avoid re-deriving.}
+surfaces this plan sits next to without touching, which a reader needs to avoid re-deriving.
+
+The `- Depends on:` bullet is MACHINE-READ, not prose: the reader parses it into plan ids
+and `corpus dependencies` resolves each one's current state. `next` sequences a spec whose
+declared dependency is not yet `shipped` or `landed`, and sequences one whose declaration it
+cannot read or whose dependency has no queue row. Write `none` when there is no dependency;
+an absent bullet and `none` both admit.}
 
 - Depends on: {PLAN-NN or none}
 - Overlaps with: {PLAN-NN surfaces or none}
