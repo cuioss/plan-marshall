@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-191",
+  "slug": "depends-on-gate",
+  "workstream": "WS-03",
+  "status": "superseded",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "",
+  "pr": "",
+  "landing": "",
+  "seq": 191
+}
