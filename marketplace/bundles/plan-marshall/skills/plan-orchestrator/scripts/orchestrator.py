@@ -40,6 +40,11 @@ per-concern layout; no code path here opens a queue row or the anchor itself.
   ``shared_slugs[]`` (N queued rows sharing one slug), and
   ``epic_slug_matches[]`` (any queued row whose slug equals the epic slug).
   All four report and none rewrites.
+- ``emit-state --slug S`` — a READ that answers whether an emit may be
+  outstanding: it counts ``launched`` and ``running`` rows together (the slot
+  figure ``R``) and derives ``outstanding_emit`` from the decision log's
+  ``emit-record:`` lines against the queue rows, reporting ``unknown`` when the
+  log or an emitted plan's row could not be read.
 - ``regenerate-view --slug S`` — write the generated, git-tracked
   ``queue-view.md`` atomically from :func:`render_queue_view`. It is also the
   remedy for a merge conflict in that file: it never reads the file it writes,
@@ -59,7 +64,7 @@ per-concern layout; no code path here opens a queue row or the anchor itself.
   makes no ``epic.md`` write. Refuses a closed epic (``refused_closed``):
   compaction is a live-epic operation only. The narrative-versus-settled
   RELOCATION judgement is NOT here; it stays LLM.
-- ``corpus {epics,enumerate,read,spec-skills,cross-check,surfaces,declaration-currency,verdicts,lint-done-whens,set-verdict}`` — the
+- ``corpus {epics,enumerate,read,spec-skills,cross-check,surfaces,declaration-currency,verdicts,lint-done-whens,set-verdict,dependencies,append-deliverable}`` — the
   epic population and the epic's staged
   spec corpus: enumerate every epic slug in the store (``epics`` — the one
   slug-free verb, partitioned into active and archived, publishing the roots it
@@ -79,15 +84,20 @@ per-concern layout; no code path here opens a queue row or the anchor itself.
   ``## Expected Surface`` with its derivation status and the population the
   comparison was drawn from (``surfaces`` — the read verb the disjointness gate
   decides on, so that verdict is a parser decision rather than a reader's
-  judgement over a rendered cell), reconcile a landed footprint against OTHER
+  judgement over a rendered cell), publish each spec's declared dependencies with
+  each dependency's current state and the dependency admission verdict
+  (``dependencies`` — the read the fourth ``next`` admission test decides on),
+  reconcile a landed footprint against OTHER
   staged specs' declared surfaces by symmetric difference with containment
   (``declaration-currency`` — the cross-spec direction with its own unevaluated
   state and reported footprint base anchor), and read/write the re-grounding
   verdict field defined once in
   ``persona-plan-orchestrator/standards/orchestration-model.md``
-  § Re-Grounding Verdict Field. ``set-verdict`` is the group's single write
+  § Re-Grounding Verdict Field. ``set-verdict`` is the group's verdict write
   action and the ONLY code path that formats a ``verdict:`` line; ``verdicts``
-  is the only one that interprets one.
+  is the only one that interprets one. ``append-deliverable`` appends one
+  deliverable (read from a staged file) to a staged spec and is the group's
+  other write action.
 - ``cleanup restart-check --slug S`` — the restart-readiness verdict: one row
   per observed signal, each carrying its own three-valued verdict, its own
   evidence, and the population it was derived from, plus the floor over every
@@ -166,6 +176,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import plan_logging
 import plugin_registry
 import spec_skills
 from _cmd_sibling_collision import (
@@ -233,13 +244,32 @@ from _orchestrator_ledger import (
     write_layout,
 )
 from epic_spec_parser import (
+    APPEND_MARKER,
+    DELIVERABLE_ABSENT,
+    DELIVERABLE_EMPTY,
+    DELIVERABLE_PARSED,
+    DELIVERABLE_STATES,
+    DELIVERABLE_UNREADABLE,
+    DELIVERABLES_HEADING_RE,
+    DEPENDENCY_STATES,
+    DEPENDENCY_UNREADABLE,
+    EXPECTED_SURFACE_HEADING_RE,
+    INTENT_APPEND,
+    INTENT_REWRITE,
+    INTENT_WEIGHTS,
     PLAN_ID_PREFIXED_SEGMENT,
     PLAN_ID_SEGMENT,
     SpecClaim,
     UnclassifiableSpecError,
     classify_spec,
+    content_mask,
+    numbered_item_indices,
+    plan_id_of,
+    read_spec_facts,
+    resolves_as_surface_entry,
 )
 from file_ops import (
+    atomic_write_file,
     cwd_checkout_root,
     get_archived_orchestrator_dir,
     get_orchestrator_store_root,
@@ -251,7 +281,7 @@ from file_ops import (
 )
 from input_validation import validate_plan_id
 from marketplace_paths import names_real_plan
-from orchestrator_worktree import orchestrator_use_worktree
+from orchestrator_worktree import OrchestratorStoreUnavailable, orchestrator_use_worktree
 from toon_parser import parse_toon, serialize_toon
 
 ORCHESTRATOR_STORE = 'orchestrator'
@@ -4049,6 +4079,23 @@ def _claimed_paths(claim: SpecClaim | None) -> set[str]:
     return {entry.path for entry in claim.claimed}
 
 
+def _claimed_intents(claim: SpecClaim | None) -> dict[str, str]:
+    """Each claimed path's settled intent, keyed by path.
+
+    A path claimed twice with different intents resolves to ``rewrite``, the more
+    cautious of the two: the plan is doing more than appending to it. A path
+    absent from the map is ``rewrite`` by the reader's own default.
+    """
+    if claim is None:
+        return {}
+    intents: dict[str, str] = {}
+    for entry in claim.claimed:
+        if intents.get(entry.path) == INTENT_REWRITE:
+            continue
+        intents[entry.path] = entry.intent
+    return intents
+
+
 def _surface_state(path: Path, repo_root: Path) -> tuple[str, SpecClaim | None]:
     """Classify one spec into the :data:`SURFACE_STATES` vocabulary.
 
@@ -4118,8 +4165,10 @@ def cmd_corpus_surfaces(args: argparse.Namespace) -> dict[str, Any]:
         )
         if claim is None:
             continue
-        claimed.extend({'plan_id': plan_id, 'path': e.path, 'kind': e.kind} for e in claim.claimed)
-        excluded.extend({'plan_id': plan_id, 'path': e.path, 'kind': e.kind} for e in claim.excluded)
+        claimed.extend({'plan_id': plan_id, 'path': e.path, 'kind': e.kind, 'intent': e.intent} for e in claim.claimed)
+        excluded.extend(
+            {'plan_id': plan_id, 'path': e.path, 'kind': e.kind, 'intent': e.intent} for e in claim.excluded
+        )
         unresolved.extend({'plan_id': plan_id, 'raw': raw} for raw in claim.unresolved)
 
     indeterminate = sum(tally[state] for state in SURFACE_INDETERMINATE_STATES)
@@ -5149,20 +5198,35 @@ def cmd_corpus_enumerate(args: argparse.Namespace) -> dict[str, Any]:
     matched: set[Path] = set()
     row_records: list[dict[str, Any]] = []
     rows_without_spec: list[dict[str, str]] = []
+    deliverable_tally = dict.fromkeys(DELIVERABLE_STATES, 0)
     for row in rows:
         plan_id = str(row.get('id', ''))
         row_status = str(row.get('status', ''))
         spec = next((path for path in specs if _spec_matches_row(path, plan_id)), None) if plan_id else None
         if spec is not None:
             matched.add(spec)
+            facts = read_spec_facts(spec)
+            deliverable_count: int | None = facts.deliverable_count
+            deliverable_status: str = facts.deliverable_status
+            dependency_status: str = facts.dependency_status
+            dependencies: list[str] = list(facts.dependencies)
+            deliverable_tally[deliverable_status] += 1
         else:
             rows_without_spec.append({'id': plan_id, 'status': row_status})
+            deliverable_count = None
+            deliverable_status = ''
+            dependency_status = ''
+            dependencies = []
         row_records.append(
             {
                 'id': plan_id,
                 'status': row_status,
                 'spec': spec.name if spec is not None else '',
                 'excluded_reason': RUNNING_STATUS if row_status == RUNNING_STATUS else '',
+                'deliverable_count': deliverable_count,
+                'deliverable_status': deliverable_status,
+                'dependency_status': dependency_status,
+                'dependencies': dependencies,
             }
         )
     unreadable = [
@@ -5180,6 +5244,10 @@ def cmd_corpus_enumerate(args: argparse.Namespace) -> dict[str, Any]:
         'specs_scanned': len(specs) - len(unreadable),
         'status_tally': [{'status': name, 'count': count} for name, count in sorted(tally.items())],
         'rows': row_records,
+        'deliverable_specs_scanned': sum(1 for record in row_records if record['deliverable_status']),
+        'deliverable_state_tally': [
+            {'deliverable_status': state, 'count': deliverable_tally[state]} for state in DELIVERABLE_STATES
+        ],
         'rows_without_spec_count': len(rows_without_spec),
         'rows_without_spec': rows_without_spec,
         'specs_without_row_count': sum(1 for spec in specs if spec not in matched),
@@ -5188,6 +5256,613 @@ def cmd_corpus_enumerate(args: argparse.Namespace) -> dict[str, Any]:
         'unreadable': unreadable,
         'unreadable_row_count': len(unreadable_rows),
         'unreadable_rows': unreadable_rows,
+    }
+
+
+DEPENDENCY_STATE_NO_ROW = 'no_such_row'
+DEPENDENCY_STATE_UNREADABLE = 'unreadable'
+DEPENDENCY_STATE_VOCABULARY = (*sorted(VALID_STATUS_VOCABULARY), DEPENDENCY_STATE_NO_ROW, DEPENDENCY_STATE_UNREADABLE)
+
+#: How a dependency's state was obtained. ``none`` pairs only with a
+#: ``no_such_row`` or ``unreadable`` state, never with a real status.
+DEPENDENCY_ROW_LIVE = 'live'
+DEPENDENCY_ROW_ARCHIVED = 'archived'
+DEPENDENCY_ROW_NONE = 'none'
+DEPENDENCY_ROW_SOURCES = (DEPENDENCY_ROW_LIVE, DEPENDENCY_ROW_ARCHIVED, DEPENDENCY_ROW_NONE)
+
+#: The admission outcome of one spec's dependency declaration.
+DEPENDENCY_ADMITTED = 'admitted'
+DEPENDENCY_BLOCKED = 'blocked'
+DEPENDENCY_INDETERMINATE = 'indeterminate'
+DEPENDENCY_ADMISSION_STATES = (DEPENDENCY_ADMITTED, DEPENDENCY_BLOCKED, DEPENDENCY_INDETERMINATE)
+
+
+def _dependency_state(
+    plan_id: str,
+    live_rows: dict[str, str],
+    archived_rows: dict[str, str] | None,
+    unreadable_ids: frozenset[str] = frozenset(),
+) -> tuple[str, str]:
+    """Resolve one declared dependency to ``(state, row_source)``.
+
+    A live row's status wins. Otherwise the archived row's status is used.
+    A row found in neither is ``no_such_row`` UNLESS ``queue/archive/`` could
+    not be listed (``archived_rows`` is ``None``) or the id names a row file the
+    ledger could not READ (``unreadable_ids``), in which case the absence cannot
+    be proven and the state is ``unreadable`` — never ``no_such_row``
+    (ADR-019). A status outside the vocabulary is ``unreadable`` for the same
+    reason: the ledger's unreadable rows are absent from ``plans`` precisely so
+    that absence is not read as "no such row".
+    """
+    if plan_id in live_rows:
+        status = live_rows[plan_id]
+        return (status if status in VALID_STATUS_VOCABULARY else DEPENDENCY_STATE_UNREADABLE, DEPENDENCY_ROW_LIVE)
+    if plan_id in unreadable_ids:
+        return DEPENDENCY_STATE_UNREADABLE, DEPENDENCY_ROW_NONE
+    archived = archived_rows if archived_rows is not None else {}
+    if plan_id in archived:
+        status = archived[plan_id]
+        return (
+            status if status in VALID_STATUS_VOCABULARY else DEPENDENCY_STATE_UNREADABLE,
+            DEPENDENCY_ROW_ARCHIVED,
+        )
+    if archived_rows is None:
+        return DEPENDENCY_STATE_UNREADABLE, DEPENDENCY_ROW_NONE
+    return DEPENDENCY_STATE_NO_ROW, DEPENDENCY_ROW_NONE
+
+
+def _unreadable_row_ids(rows: tuple[dict[str, str], ...]) -> frozenset[str]:
+    """The plan ids of row files a read could not decode, keyed by file stem."""
+    return frozenset(Path(str(entry.get('file', ''))).stem for entry in rows if str(entry.get('file', '')))
+
+
+def cmd_corpus_dependencies(args: argparse.Namespace) -> dict[str, Any]:
+    """Publish every spec's declared dependencies with each one's current state.
+
+    The read the fourth ``next`` admission test decides on, so the verdict is a
+    parser decision with a stated population rather than a reader's judgement
+    over sequencing prose. For each staged spec it resolves the ``- Depends on:``
+    bullet through the shared reader, then places each declared plan id in the
+    live queue, the queue archive, or neither.
+
+    Admission fails closed (ADR-019):
+    - ``admitted`` only when every declared dependency is a row whose status is
+      in :data:`SHIPPED_PLAN_STATUSES`, or when the spec declares no dependency;
+    - ``blocked`` when a dependency's row exists at any other status, with a
+      reason naming that plan;
+    - ``indeterminate`` when the declaration could not be read, a declared
+      dependency has no row, or the archive could not be listed.
+
+    Read-only. Every count rides with the population it was computed over.
+    """
+    invalid = _validate_slug(args.slug)
+    if invalid:
+        return _error(args.slug, 'invalid_slug', invalid)
+    ledger = _read_ledger(args.slug, allow_archived=True)
+    refusal = _ledger_refusal(args.slug, ledger)
+    if refusal is not None:
+        return refusal
+    root = _epic_root(args.slug, allow_archived=True)
+    live_rows = {
+        str(row.get('id', '')): str(row.get('status', ''))
+        for row in _ordered_plans(ledger.document)
+        if str(row.get('id', ''))
+    }
+    archived_read = read_archived_rows(root)
+    archived_rows: dict[str, str] | None = None
+    if archived_read.state != QUEUE_UNLISTABLE:
+        archived_rows = {
+            str(row.get('id', '')): str(row.get('status', '')) for row in archived_read.rows if str(row.get('id', ''))
+        }
+    unreadable_ids = _unreadable_row_ids(ledger.unreadable_rows) | _unreadable_row_ids(archived_read.unreadable_rows)
+    specs = _spec_paths(root)
+    rows: list[dict[str, Any]] = []
+    dependency_tally = dict.fromkeys(DEPENDENCY_STATES, 0)
+    admission_tally = dict.fromkeys(DEPENDENCY_ADMISSION_STATES, 0)
+    state_tally = dict.fromkeys(DEPENDENCY_STATE_VOCABULARY, 0)
+    dependencies_total = 0
+    for spec in specs:
+        facts = read_spec_facts(spec)
+        dependency_tally[facts.dependency_status] += 1
+        dependencies: list[dict[str, str]] = []
+        blocking: list[dict[str, str]] = []
+        indeterminate = facts.dependency_status == DEPENDENCY_UNREADABLE
+        for dependency_id in facts.dependencies:
+            state, row_source = _dependency_state(dependency_id, live_rows, archived_rows, unreadable_ids)
+            dependencies_total += 1
+            state_tally[state] += 1
+            entry = {'plan_id': dependency_id, 'state': state, 'row_source': row_source}
+            dependencies.append(entry)
+            if state in (DEPENDENCY_STATE_NO_ROW, DEPENDENCY_STATE_UNREADABLE):
+                indeterminate = True
+            elif state not in SHIPPED_PLAN_STATUSES:
+                blocking.append(entry)
+        if facts.dependency_status == DEPENDENCY_UNREADABLE:
+            admission = DEPENDENCY_INDETERMINATE
+            reason = f'dependency declaration unreadable in {spec.name}'
+        elif indeterminate:
+            missing = [entry['plan_id'] for entry in dependencies if entry['state'] == DEPENDENCY_STATE_NO_ROW]
+            if missing:
+                reason = 'dependency has no row: ' + _OVERLAP_JOIN.join(missing)
+            elif archived_rows is None:
+                reason = 'dependency state indeterminate — the queue archive could not be listed'
+            else:
+                unreadable_dependencies = [
+                    entry['plan_id'] for entry in dependencies if entry['state'] == DEPENDENCY_STATE_UNREADABLE
+                ]
+                reason = 'dependency state unreadable: ' + _OVERLAP_JOIN.join(unreadable_dependencies)
+            admission = DEPENDENCY_INDETERMINATE
+        elif blocking:
+            admission = DEPENDENCY_BLOCKED
+            reason = 'depends on ' + ', '.join(f'{entry["plan_id"]} at {entry["state"]}' for entry in blocking)
+        else:
+            admission = DEPENDENCY_ADMITTED
+            reason = ''
+        admission_tally[admission] += 1
+        rows.append(
+            {
+                'plan_id': plan_id_of(spec.name),
+                'spec': spec.name,
+                'dependency_status': facts.dependency_status,
+                'dependencies': dependencies,
+                'admission': admission,
+                'reason': reason,
+            }
+        )
+    return {
+        'status': 'success',
+        'operation': 'corpus-dependencies',
+        'slug': args.slug,
+        'store': ORCHESTRATOR_STORE,
+        'governing_authority': SURFACE_GOVERNING_AUTHORITY,
+        'specs_total': len(specs),
+        'specs_scanned': len(rows),
+        'dependencies_total': dependencies_total,
+        'dependency_state_tally': [
+            {'state': state, 'count': state_tally[state]} for state in DEPENDENCY_STATE_VOCABULARY
+        ],
+        'dependency_status_tally': [
+            {'dependency_status': state, 'count': dependency_tally[state]} for state in DEPENDENCY_STATES
+        ],
+        'admission_tally': [
+            {'admission': state, 'count': admission_tally[state]} for state in DEPENDENCY_ADMISSION_STATES
+        ],
+        'specs': rows,
+    }
+
+
+# --- corpus append-deliverable ------------------------------------------------
+#
+# The verb that adds ONE deliverable to a STAGED spec. Everything it appends is
+# DATA read from a staged file — never a shell argument — and the spec is written
+# in one atomic replace only after every refusal has been checked.
+
+#: A Done-when unit opens with its label (italic/bold forms the corpus writes) or
+#: with a heading that names it. The locator is tolerant of both, and of the
+#: label opening a paragraph that wraps across several lines.
+_APPEND_DONE_WHEN_LABEL_RE = re.compile(r'^[*_ \t]{0,4}done[\s-]+when\b', re.IGNORECASE)
+_APPEND_DONE_WHEN_HEADING_RE = re.compile(r'^ {0,3}#{1,6}[ \t]+.*done[\s-]+when', re.IGNORECASE)
+
+#: The child-line indentation a numbered deliverable's `Skills:` / `Persona:`
+#: lines carry, matching the template.
+_DELIVERABLE_CHILD = '   '
+
+#: Every CommonMark bullet marker, for the cosmetic "is the previous line a
+#: list item" check the appended surface bullets use. The reader honours all
+#: three, so the check must too.
+_ANY_BULLET_RE = re.compile(r'^[ \t]*[-+*][ \t]+')
+
+
+def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, str]:
+    """Read and validate the staged deliverable file, returning ``(payload, reason)``.
+
+    The payload is a JSON object carrying ``title`` (non-empty), ``surface`` (a
+    non-empty list of paths, each a string or an object with ``path`` and an
+    optional ``intent``), and ``done_when`` (non-empty). ``skills`` (a list of
+    notations) and ``persona`` are optional. A file that cannot be read or does
+    not match this shape returns ``(None, reason)`` with a specific reason, never
+    a partially accepted payload.
+    """
+    try:
+        data = json.loads(file_path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None, 'file_not_found'
+    except (OSError, ValueError):
+        return None, 'unreadable'
+    if not isinstance(data, dict):
+        return None, 'not_an_object'
+    title = data.get('title')
+    if not isinstance(title, str) or not title.strip():
+        return None, 'missing_title'
+    if title.splitlines() != [title]:
+        return None, 'invalid_title'
+    raw_surface = data.get('surface')
+    if not isinstance(raw_surface, list) or not raw_surface:
+        return None, 'missing_surface'
+    entries: list[dict[str, str]] = []
+    seen: dict[str, int] = {}
+    for item in raw_surface:
+        if isinstance(item, str):
+            path, intent = item.strip(), INTENT_REWRITE
+        elif isinstance(item, dict) and isinstance(item.get('path'), str):
+            path, intent = item['path'].strip(), str(item.get('intent', INTENT_REWRITE))
+        else:
+            return None, 'invalid_surface_entry'
+        if not path or path.splitlines() != [path] or '`' in path or APPEND_MARKER.casefold() in path.casefold():
+            return None, 'invalid_surface_entry'
+        if intent not in (INTENT_REWRITE, INTENT_APPEND):
+            return None, 'invalid_intent'
+        if path in seen:
+            # The more cautious intent wins, matching the reader's own
+            # path-conflict rule (rewrite over append).
+            existing = entries[seen[path]]
+            if existing['intent'] == INTENT_APPEND and intent == INTENT_REWRITE:
+                existing['intent'] = INTENT_REWRITE
+            continue
+        seen[path] = len(entries)
+        entries.append({'path': path, 'intent': intent})
+    done_when = data.get('done_when')
+    if not isinstance(done_when, str) or not done_when.strip():
+        return None, 'missing_done_when'
+    if done_when.splitlines() != [done_when]:
+        return None, 'invalid_done_when'
+    skills = data.get('skills', [])
+    if not isinstance(skills, list) or any(not isinstance(s, str) or not s.strip() for s in skills):
+        return None, 'invalid_skills'
+    persona = data.get('persona')
+    if persona is not None and (not isinstance(persona, str) or not persona.strip()):
+        return None, 'invalid_persona'
+    return (
+        {
+            'title': title.strip(),
+            'surface': entries,
+            'done_when': done_when.strip(),
+            'skills': [skill.strip() for skill in skills],
+            'persona': persona.strip() if isinstance(persona, str) else None,
+        },
+        '',
+    )
+
+
+def _done_when_span(lines: list[str], masked: list[bool]) -> tuple[int, int] | None:
+    """Locate the Done-when block as ``[start, end)``, or ``None`` when absent.
+
+    A label opens a paragraph that runs to the next blank line or heading; a
+    heading opens a body that runs to the next heading. Masked lines — fenced or
+    indented code — are skipped.
+    """
+    for index, line in enumerate(lines):
+        if masked[index]:
+            continue
+        if _APPEND_DONE_WHEN_HEADING_RE.match(line):
+            end = index + 1
+            while end < len(lines) and (masked[end] or not _HEADING_RE.match(lines[end])):
+                end += 1
+            return (index + 1, end)
+        if _APPEND_DONE_WHEN_LABEL_RE.match(line):
+            end = index + 1
+            while end < len(lines):
+                if masked[end]:
+                    end += 1
+                    continue
+                if not lines[end].strip() or _HEADING_RE.match(lines[end]):
+                    break
+                end += 1
+            return (index, end)
+    return None
+
+
+def _last_item_block_end(lines: list[str], start: int, end: int, last_item: int) -> int:
+    """The index one past the LAST numbered item's full block.
+
+    The block includes indented child content, including a child block that is
+    separated from the item by blank lines (a CommonMark list item may carry a
+    blank line before its nested content). It ends at the next non-indented line
+    or at the section end.
+    """
+    index = last_item + 1
+    while index < end:
+        line = lines[index]
+        if not line.strip():
+            probe = index + 1
+            while probe < end and not lines[probe].strip():
+                probe += 1
+            if probe < end and lines[probe][:1] in (' ', '\t'):
+                index = probe
+                continue
+            break
+        if line[:1] in (' ', '\t'):
+            index += 1
+            continue
+        break
+    return index
+
+
+def _apply_edits(
+    lines: list[str], edits: list[tuple[int, list[str]]], replacements: list[tuple[int, str]]
+) -> list[str]:
+    """Apply in-place replacements and insertions without shifting unconsumed indices.
+
+    Insertions are applied from the highest index down. Two insertions at the
+    SAME index are applied in reverse declaration order, so the block declared
+    first ends up first in the result.
+    """
+    result = list(lines)
+    for index, text in replacements:
+        result[index] = text
+    ordered = sorted(enumerate(edits), key=lambda pair: (pair[1][0], pair[0]), reverse=True)
+    for _, (index, block) in ordered:
+        result[index:index] = block
+    return result
+
+
+def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
+    """Append one deliverable, read from a staged file, to a staged spec.
+
+    Numbers the item, unions its declared surface paths into
+    ``## Expected Surface``, appends its Done-when clause, and writes the spec in
+    one atomic replace. Every refusal is checked BEFORE anything is written and
+    carries a distinct code: an unsafe slug (``invalid_slug``), an absent or
+    unreadable ledger (``file_not_found`` / ``legacy_layout`` /
+    ``ledger_unreadable``), a malformed staged file (``invalid_deliverable_file``),
+    an archived spec (``spec_archived``), an absent or ambiguous spec
+    (``spec_not_found`` / ``ambiguous_spec``), a malformed ``--plan`` or a spec
+    escaping the corpus (``invalid_plan`` / ``spec_escapes_corpus``), a spec with
+    no queue row (``row_absent``), a ``launched``/``running`` row
+    (``row_in_flight``), a terminal row (``row_terminal``), any other
+    non-``staged`` row (``row_not_staged``), an absent or unreadable Deliverables
+    section (``deliverables_absent`` / ``deliverables_unreadable``), and an
+    absent or unreadable Expected Surface section (``surface_absent`` /
+    ``surface_unreadable``).
+
+    Reports the new ``deliverable_count``, the surface entries ADDED (paths not
+    already claimed or excluded) and the plan's shared-file figure against
+    in-flight work, computed by the same ``corpus cross-check`` read the gate
+    uses.
+    """
+    invalid = _validate_slug(args.slug)
+    if invalid:
+        return _error(args.slug, 'invalid_slug', invalid)
+    ledger = _read_ledger(args.slug, allow_archived=False)
+    refusal = _ledger_refusal(args.slug, ledger)
+    if refusal is not None:
+        return refusal
+    root = _epic_root(args.slug)
+    payload, reason = _load_deliverable_payload(Path(args.file))
+    if payload is None:
+        return _error(args.slug, 'invalid_deliverable_file', f'the staged deliverable file is not usable: {reason}')
+    repo_root = Path(cwd_checkout_root())
+    unresolvable = [
+        entry['path'] for entry in payload['surface'] if not resolves_as_surface_entry(entry['path'], repo_root)
+    ]
+    if unresolvable:
+        return _error(
+            args.slug,
+            'invalid_deliverable_file',
+            'the surface path(s) the spec reader cannot resolve: ' + _OVERLAP_JOIN.join(unresolvable),
+        )
+    spec, spec_error = _resolve_corpus_spec(args.slug, args.plan)
+    if spec is None:
+        # Distinguish an archived spec from an absent one: the archive is where a
+        # terminal plan's spec was relocated, so the refusal names the fact.
+        archived, _ = _archived_specs(root)
+        if any(_spec_matches_row(path, args.plan) for path in archived):
+            return _error(args.slug, 'spec_archived', f'plan {args.plan!r} is archived; a live staged spec is required')
+        if spec_error is None:
+            return _error(args.slug, 'spec_not_found', f'plan {args.plan!r} has no staged spec')
+        return spec_error
+    plan_id = plan_id_of(spec.name)
+    rows = _ordered_plans(ledger.document)
+    row = next((candidate for candidate in rows if str(candidate.get('id', '')) == plan_id), None)
+    if row is None:
+        return _error(args.slug, 'row_absent', f'plan {plan_id!r} has no queue row')
+    status = str(row.get('status', ''))
+    if status in IN_FLIGHT_PLAN_STATUSES:
+        return _error(
+            args.slug, 'row_in_flight', f'plan {plan_id!r} is {status}; only a staged spec may be appended to'
+        )
+    if status in TERMINAL_PLAN_STATUSES:
+        return _error(args.slug, 'row_terminal', f'plan {plan_id!r} is {status}; only a staged spec may be appended to')
+    if status != 'staged':
+        return _error(
+            args.slug, 'row_not_staged', f'plan {plan_id!r} is {status}; only a staged spec may be appended to'
+        )
+
+    with held_guard(root / QUEUE_GUARD_FILE):
+        return _append_deliverable_locked(args, plan_id, spec, payload, repo_root, root)
+
+
+def _append_deliverable_locked(
+    args: argparse.Namespace,
+    plan_id: str,
+    spec: Path,
+    payload: dict[str, Any],
+    repo_root: Path,
+    root: Path,
+) -> dict[str, Any]:
+    """Apply the append while holding the queue guard.
+
+    The read-through-publish span runs under the SAME ``queue.lock``
+    ``queue --transition`` and a sibling append take, and the row's status is
+    re-read INSIDE the guard — so a transition or a second append that raced the
+    handler's first read is either serialized before this span or makes it
+    refuse, never silently overwritten.
+    """
+    current_row, _ = read_row_file(row_path(root, plan_id))
+    current_status = str(current_row.get('status', '')) if current_row is not None else ''
+    if current_status != 'staged':
+        if current_status in IN_FLIGHT_PLAN_STATUSES:
+            return _error(
+                args.slug,
+                'row_in_flight',
+                f'plan {plan_id!r} is {current_status}; only a staged spec may be appended to',
+            )
+        if current_status in TERMINAL_PLAN_STATUSES:
+            return _error(
+                args.slug,
+                'row_terminal',
+                f'plan {plan_id!r} is {current_status}; only a staged spec may be appended to',
+            )
+        return _error(
+            args.slug, 'row_not_staged', f'plan {plan_id!r} is {current_status}; only a staged spec may be appended to'
+        )
+
+    text, read_error = _read_spec(spec)
+    if text is None:
+        return _error(args.slug, 'surface_unreadable', f'the spec could not be read: {read_error}')
+    lines = text.splitlines()
+    masked = content_mask(lines)
+    facts = read_spec_facts(spec)
+    if facts.deliverable_status == DELIVERABLE_ABSENT:
+        return _error(args.slug, 'deliverables_absent', 'the spec carries no ## Deliverables section')
+    if facts.deliverable_status == DELIVERABLE_UNREADABLE:
+        return _error(args.slug, 'deliverables_unreadable', 'the ## Deliverables section holds no numbered item')
+    if facts.deliverable_status not in (DELIVERABLE_PARSED, DELIVERABLE_EMPTY):
+        return _error(args.slug, 'deliverables_unreadable', 'the ## Deliverables section cannot be counted')
+    surface_start, surface_end = _section_span(lines, EXPECTED_SURFACE_HEADING_RE, masked)
+    if surface_start < 0:
+        return _error(args.slug, 'surface_absent', 'the spec carries no ## Expected Surface section')
+    try:
+        claim = classify_spec(spec, repo_root)
+    except UnclassifiableSpecError:
+        return _error(args.slug, 'surface_unreadable', 'the ## Expected Surface section could not be read')
+    known = {entry.path for entry in (*claim.claimed, *claim.excluded)} | set(claim.unresolved)
+    added = [entry for entry in payload['surface'] if entry['path'] not in known]
+    duplicate = [entry['path'] for entry in payload['surface'] if entry['path'] in known]
+    append_declared = {entry.path for entry in (*claim.claimed, *claim.excluded) if entry.intent == INTENT_APPEND}
+    upgraded: list[str] = []
+    upgrade_replacements: list[tuple[int, str]] = []
+    for entry in payload['surface']:
+        if entry['intent'] != INTENT_REWRITE or entry['path'] not in append_declared:
+            continue
+        for index, line in enumerate(lines):
+            if masked[index]:
+                continue
+            if f'`{entry["path"]}`' in line and APPEND_MARKER in line:
+                upgrade_replacements.append((index, line.replace(APPEND_MARKER, '').rstrip()))
+                upgraded.append(entry['path'])
+                break
+
+    new_number = facts.deliverable_count + 1
+    item_lines = [f'{new_number}. {payload["title"]}']
+    if payload['skills']:
+        item_lines.append(f'{_DELIVERABLE_CHILD}- Skills: {", ".join(payload["skills"])}')
+    if payload['persona']:
+        item_lines.append(f'{_DELIVERABLE_CHILD}- Persona: {payload["persona"]}')
+
+    deliverable_start, deliverable_end = _section_span(lines, DELIVERABLES_HEADING_RE, masked)
+    item_indices = numbered_item_indices(lines, deliverable_start, deliverable_end, masked)
+    if item_indices is None:
+        return _error(args.slug, 'deliverables_unreadable', 'the numbered list restarts at a lower indent')
+    if item_indices:
+        insert_at = _last_item_block_end(lines, deliverable_start, deliverable_end, item_indices[-1])
+    else:
+        # An EMPTY section has no item to anchor after; the first item goes at
+        # the first non-blank body position, and its Done-when follows it.
+        insert_at = deliverable_start
+        while insert_at < deliverable_end and not lines[insert_at].strip():
+            insert_at += 1
+    # A blank line separates the new item from whatever follows it when that
+    # following line is not already blank.
+    trailing_blank = not (insert_at < len(lines) and lines[insert_at].strip())
+    done_span = _done_when_span(lines, masked)
+    item_block = list(item_lines)
+    if done_span is None:
+        # No Done-when block exists: the new item carries one, separated from the
+        # item by a blank and from whatever follows by a blank.
+        item_block += ['', f'Done when: {payload["done_when"]}']
+    if not trailing_blank:
+        item_block.append('')
+
+    edits: list[tuple[int, list[str]]] = [(insert_at, item_block)]
+    replacements: list[tuple[int, str]] = list(upgrade_replacements)
+
+    if added:
+        bullet_lines = [
+            f'- OBSERVED: `{entry["path"]}`' + (' [append]' if entry['intent'] == INTENT_APPEND else '')
+            for entry in added
+        ]
+        surface_insert = surface_end
+        while surface_insert > surface_start and not lines[surface_insert - 1].strip():
+            surface_insert -= 1
+        # A blank line before the bullets keeps them a list when the section's
+        # last content line was prose (not an existing bullet of any marker); a
+        # trailing blank keeps the next heading separated when the section had no
+        # trailing blank of its own.
+        previous_is_prose = (
+            surface_insert > surface_start
+            and lines[surface_insert - 1].strip()
+            and not _ANY_BULLET_RE.match(lines[surface_insert - 1])
+        )
+        prefix = [''] if previous_is_prose else []
+        suffix = [''] if surface_insert == surface_end else []
+        edits.append((surface_insert, [*prefix, *bullet_lines, *suffix]))
+
+    if done_span is not None:
+        done_start, done_end = done_span
+        anchor = None
+        for index in range(done_end - 1, done_start - 1, -1):
+            if lines[index].strip() and not masked[index]:
+                anchor = index
+                break
+        if anchor is not None:
+            current = lines[anchor].rstrip()
+            if current.endswith('.'):
+                current = current[:-1]
+            separator = ' ' if current.endswith(';') else '; '
+            replacements.append((anchor, f'{current}{separator}{payload["done_when"]}'))
+        else:
+            edits.append((done_start, [f'Done when: {payload["done_when"]}', '']))
+
+    new_lines = _apply_edits(lines, edits, replacements)
+    new_text = '\n'.join(new_lines) + ('\n' if text.endswith('\n') else '')
+    atomic_write_file(spec, new_text)
+
+    updated = read_spec_facts(spec)
+    shared_count: Any = 'unknown'
+    prompt_required: Any = 'unknown'
+    comparison_determinate: Any = 'unknown'
+    comparison_reason: str = ''
+    shared_files: list[str] = []
+    try:
+        cross_check = cmd_corpus_cross_check(argparse.Namespace(slug=args.slug))
+    except Exception as error:
+        cross_check = {'status': 'error', 'error': 'cross_check_failed', 'message': str(error)}
+    if cross_check.get('status') == 'success':
+        comparison = next(
+            (row for row in cross_check.get('spec_comparisons', []) if row.get('spec') == spec.name), None
+        )
+        if comparison is not None:
+            shared_count = comparison.get('max_shared_file_count', 0)
+            prompt_required = comparison.get('overlap_prompt_required', False)
+            comparison_determinate = comparison.get('comparison_determinate', True)
+            comparison_reason = str(comparison.get('reason', ''))
+            shared_files = [
+                row.get('overlapping_files', '')
+                for row in cross_check.get('gate_overlap_matches', [])
+                if row.get('spec') == spec.name
+            ]
+    return {
+        'status': 'success',
+        'operation': 'corpus-append-deliverable',
+        'slug': args.slug,
+        'store': ORCHESTRATOR_STORE,
+        'plan_id': plan_id,
+        'spec': spec.name,
+        'deliverable_count': updated.deliverable_count,
+        'deliverable_status': updated.deliverable_status,
+        'items_added': 1,
+        'entries_added_count': len(added),
+        'entries_added': [entry['path'] for entry in added],
+        'entries_already_declared_count': len(duplicate),
+        'entries_already_declared': duplicate,
+        'entries_upgraded_count': len(upgraded),
+        'entries_upgraded': upgraded,
+        'max_shared_file_count': shared_count,
+        'overlap_prompt_required': prompt_required,
+        'comparison_determinate': comparison_determinate,
+        'comparison_reason': comparison_reason,
+        'shared_files': shared_files,
     }
 
 
@@ -6202,9 +6877,12 @@ def _spec_comparison_rows(
 
     The overlap columns read ``gate_overlap_matches``, the overlap rows whose
     candidate is a gate candidate. ``gate_overlap_count`` is how many of them
-    name the spec, ``max_shared_file_count`` the largest ``overlap_count``
+    name the spec, ``max_shared_file_count`` the largest ``overlap_weight``
     among those (0 when there is none), and ``overlap_prompt_required`` whether
-    that reaches :data:`OVERLAP_PROMPT_MIN_SHARED_FILES`.
+    that reaches :data:`OVERLAP_PROMPT_MIN_SHARED_FILES`. The weight is the
+    settled intent-aware figure: an unmarked pair weighs its raw shared-file
+    count, and only an append/append pairing is reduced (see
+    ``epic_spec_parser`` § Entry INTENT).
     """
     rows: list[dict[str, Any]] = []
     for spec in spec_names:
@@ -6213,7 +6891,9 @@ def _spec_comparison_rows(
             for member in gate.members
             if member[2] in CANDIDATE_NON_CONTRIBUTING_STATES and member[:2] != (CANDIDATE_KIND_CORPUS_SPEC, spec)
         )
-        shared = [row['overlap_count'] for row in gate_overlap_matches if row['spec'] == spec]
+        shared = [
+            row.get('overlap_weight', row['overlap_count']) for row in gate_overlap_matches if row['spec'] == spec
+        ]
         max_shared = max(shared, default=0)
         named = ', '.join(
             f'{kind} {name} {state} ({cause})' if cause else f'{kind} {name} {state}'
@@ -6355,11 +7035,12 @@ def _spec_record(epic_slug: str, path: Path, repo_root: Path) -> dict[str, Any] 
         'name': path.name,
         'pointers': _spec_pointers(text) | {_own_pointer(epic_slug, path.name)},
         'paths': _claimed_paths(claim) if admits else set(),
+        'intents': _claimed_intents(claim) if admits else {},
         'derivation_status': status,
     }
 
 
-def _source_spec_surface(pointers: set[str], repo_root: Path) -> set[str] | None:
+def _source_spec_surface(pointers: set[str], repo_root: Path) -> dict[str, str] | None:
     """The declared surface of the ONE spec a live plan was launched from, else ``None``.
 
     The second surface source of a live plan, consulted only when the plan has
@@ -6367,9 +7048,9 @@ def _source_spec_surface(pointers: set[str], repo_root: Path) -> set[str] | None
     ``source_id`` pointer set. A surface is returned only when that set names
     exactly one spec, the spec file exists inside its epic's ``plans/``
     directory (active tree, else the archived one), it is readable, and
-    :func:`_spec_record` reports it ``declarative``. The returned set is that
-    record's comparison paths, so the plan is compared on exactly what its
-    source spec contributes to the overlap matcher.
+    :func:`_spec_record` reports it ``declarative``. The returned mapping is that
+    record's comparison paths with each path's intent, so the plan is compared on
+    exactly what its source spec contributes to the overlap matcher.
 
     Every other case returns ``None`` and the plan stays indeterminate: no
     pointer, more than one pointer, a slug that is not a valid epic slug, a
@@ -6393,7 +7074,7 @@ def _source_spec_surface(pointers: set[str], repo_root: Path) -> set[str] | None
     record = _spec_record(slug, path, repo_root)
     if record is None or record['derivation_status'] != SURFACE_DECLARATIVE:
         return None
-    return set(record['paths'])
+    return {path: record['intents'].get(path, INTENT_REWRITE) for path in sorted(record['paths'])}
 
 
 def _live_footprint(plan_dir: Path) -> set[str] | None:
@@ -6492,17 +7173,20 @@ def _live_plan_records(repo_root: Path) -> tuple[list[dict[str, Any]], int]:
         pointers = _spec_pointers(source_id) if source_id else set()
         footprint = _live_footprint(plan_dir)
         paths = footprint or set()
+        intents: dict[str, str] = {}
         surface_source = LIVE_SURFACE_AFFECTED_FILES if paths else LIVE_SURFACE_NONE
         if footprint is not None and not footprint:
             declared = _source_spec_surface(pointers, repo_root)
             if declared is not None:
-                paths = declared
+                paths = set(declared)
+                intents = dict(declared)
                 surface_source = LIVE_SURFACE_SOURCE_SPEC
         records.append(
             {
                 'name': plan_id,
                 'pointers': pointers,
                 'paths': paths,
+                'intents': intents,
                 'comparable': surface_source != LIVE_SURFACE_NONE,
                 'surface_source': surface_source,
             }
@@ -6575,6 +7259,30 @@ def _covers(left: str, right: str) -> bool:
     return left == right or _contains(left, right) or _contains(right, left)
 
 
+def _intent_for_path(path: str, intents: dict[str, str]) -> str:
+    """The settled intent that covers ``path``, or ``rewrite`` when none does.
+
+    An overlap path can come from a CONTAINMENT match rather than an exact one —
+    a directory or recursive-glob claim keys the container, while the overlap row
+    names the contained file. The container's intent is the one that governs the
+    file, so a containment match is resolved through :func:`_contains` rather
+    than defaulting to ``rewrite`` and over-weighting the pair.
+
+    Resolution is MOST-SPECIFIC-FIRST and deterministic: an exact declaration
+    wins outright, and among containment matches the LONGEST declared key wins
+    (a ``test/fixtures/**`` claim over a ``test/**`` one), with the key itself as
+    the final tie-break so the answer never depends on dict order.
+    """
+    direct = intents.get(path)
+    if direct is not None:
+        return direct
+    matches = [(len(declared), declared, intent) for declared, intent in intents.items() if _contains(declared, path)]
+    if not matches:
+        return INTENT_REWRITE
+    matches.sort(reverse=True)
+    return matches[0][2]
+
+
 def _collision_rows(
     spec: dict[str, Any], candidate: dict[str, Any], kind: str
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -6587,6 +7295,14 @@ def _collision_rows(
     another entry's normalized path under :func:`_contains`. No third
     similarity notion is introduced, and neither row is
     ever a bare score: each names the overlapping surface.
+
+    Each overlap row also carries the settled INTENT of each side and the
+    weighted total, so the overlap count reflects a file one plan only APPENDS
+    to rather than reading it as a rewrite. ``overlap_count`` stays the raw
+    number of shared files (unchanged); ``overlap_weight`` is the sum of
+    :data:`INTENT_WEIGHTS` over each shared file's two intents, so an unmarked
+    pair weighs exactly its raw count. Per-file intents are published when a
+    side's shared entries do not share one intent.
     """
     shared_origin = sorted(spec['pointers'] & candidate['pointers'])
     exact = spec['paths'] & candidate['paths']
@@ -6610,17 +7326,30 @@ def _collision_rows(
         if shared_origin
         else None
     )
-    overlap_row = (
-        {
-            'spec': spec['name'],
-            'candidate_kind': kind,
-            'candidate': candidate['name'],
-            'overlap_count': len(overlap),
-            'overlapping_files': _OVERLAP_JOIN.join(overlap),
-        }
-        if overlap
-        else None
-    )
+    if not overlap:
+        return origin_row, None
+    spec_intents = spec.get('intents', {})
+    candidate_intents = candidate.get('intents', {})
+    weights: list[float] = []
+    per_file: list[str] = []
+    for path in overlap:
+        spec_intent = _intent_for_path(path, spec_intents)
+        candidate_intent = _intent_for_path(path, candidate_intents)
+        weights.append(INTENT_WEIGHTS.get((spec_intent, candidate_intent), 1.0))
+        per_file.append(f'{path}={spec_intent}/{candidate_intent}')
+    spec_side = {_intent_for_path(path, spec_intents) for path in overlap}
+    candidate_side = {_intent_for_path(path, candidate_intents) for path in overlap}
+    overlap_row = {
+        'spec': spec['name'],
+        'candidate_kind': kind,
+        'candidate': candidate['name'],
+        'overlap_count': len(overlap),
+        'overlap_weight': sum(weights),
+        'spec_intent': spec_side.pop() if len(spec_side) == 1 else 'mixed',
+        'candidate_intent': candidate_side.pop() if len(candidate_side) == 1 else 'mixed',
+        'shared_file_intents': _OVERLAP_JOIN.join(per_file),
+        'overlapping_files': _OVERLAP_JOIN.join(overlap),
+    }
     return origin_row, overlap_row
 
 
@@ -7416,6 +8145,123 @@ def _read_queue_spec_reconciliation(slug: str) -> tuple[str, str, str]:
             population,
         )
     return RECONCILE_RECONCILED, 'queue and specs reconcile both ways', population
+
+
+EMIT_STATE_TRUE = 'true'
+EMIT_STATE_FALSE = 'false'
+EMIT_STATE_UNKNOWN = 'unknown'
+EMIT_STATE_VALUES = (EMIT_STATE_TRUE, EMIT_STATE_FALSE, EMIT_STATE_UNKNOWN)
+
+#: The machine-readable emit-record prefix a decision-log message carries. The
+#: workflow's Step 6 writes one `emit-record: PLAN-NN ...` line per emit round,
+#: because the older free-prose `emit decision:` message is not reliably
+#: machine-recognisable (the prose after it names shortfall plans too).
+EMIT_RECORD_PREFIX = 'emit-record:'
+
+EMIT_LOG_PRESENT = 'present'
+EMIT_LOG_ABSENT = 'absent'
+EMIT_LOG_UNREADABLE = 'unreadable'
+EMIT_LOG_STATES = (EMIT_LOG_PRESENT, EMIT_LOG_ABSENT, EMIT_LOG_UNREADABLE)
+
+
+def _read_emit_records(slug: str) -> tuple[list[str] | None, str, str]:
+    """Read the decision log's emit records as plan ids.
+
+    Returns ``(plan_ids, log_state, reason)``. ``log_state`` is ``present`` when
+    the log was read (including a read that found no emit record), ``absent``
+    when the log file does not exist, and ``unreadable`` when it exists but
+    cannot be read — the last also returns ``None`` for the ids so a caller never
+    reads a failed read as "no emit".
+    """
+    try:
+        log_path = plan_logging.get_log_path(slug, 'decision', store=ORCHESTRATOR_STORE)
+    except OrchestratorStoreUnavailable as error:
+        return None, EMIT_LOG_UNREADABLE, f'the decision-log path is unavailable: {error}'
+    if not log_path.exists():
+        return [], EMIT_LOG_ABSENT, ''
+    try:
+        content = log_path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as error:
+        return None, EMIT_LOG_UNREADABLE, f'the decision log could not be read: {error}'
+    plan_ids: list[str] = []
+    for line in content.splitlines():
+        match = plan_logging.HEADER_PATTERN.match(line)
+        if match is None:
+            continue
+        message = match.group(4).strip()
+        if not message.startswith(EMIT_RECORD_PREFIX):
+            continue
+        plan_ids.extend(re.findall(PLAN_ID_SEGMENT, message[len(EMIT_RECORD_PREFIX) :]))
+    return plan_ids, EMIT_LOG_PRESENT, ''
+
+
+def cmd_emit_state(args: argparse.Namespace) -> dict[str, Any]:
+    """Report whether an emit may be outstanding, and the in-flight slot figure.
+
+    The deterministic read the ``next`` verb's Step 4 slot count and operator
+    question consume. It counts ``launched`` and ``running`` rows TOGETHER — the
+    slot figure is ``N − R`` over both — and derives ``outstanding_emit`` from
+    the decision log's ``emit-record:`` lines against the queue rows: an emitted
+    plan whose row is still ``staged`` is an emit the operator has not yet
+    confirmed, so the count of free slots may be short. An unreadable decision
+    log reports ``outstanding_emit: unknown`` (never ``false``), so ``next``
+    asks the operator rather than reading a failed read as no emit.
+
+    Read-only. Refuses an unsafe slug and an unreadable ledger like every other
+    queue reader.
+    """
+    invalid = _validate_slug(args.slug)
+    if invalid:
+        return _error(args.slug, 'invalid_slug', invalid)
+    ledger = _read_ledger(args.slug, allow_archived=True)
+    refusal = _ledger_refusal(args.slug, ledger)
+    if refusal is not None:
+        return refusal
+    rows = _ordered_plans(ledger.document)
+    statuses = {str(row.get('id', '')): str(row.get('status', '')) for row in rows if str(row.get('id', ''))}
+    unreadable_ids = _unreadable_row_ids(ledger.unreadable_rows)
+    launched = sorted(plan_id for plan_id, status in statuses.items() if status == 'launched')
+    running = sorted(plan_id for plan_id, status in statuses.items() if status == RUNNING_STATUS)
+    emit_ids, log_state, reason = _read_emit_records(args.slug)
+    if emit_ids is None:
+        outstanding = EMIT_STATE_UNKNOWN
+        outstanding_plans: list[str] = []
+    else:
+        outstanding_plans = sorted({plan_id for plan_id in emit_ids if statuses.get(plan_id) == 'staged'})
+        # A provable outstanding emit wins: the staged row is a fact whatever
+        # else could not be read. Only when no emit is provable does an
+        # unreadable row make the verdict unknown — never `false`.
+        unresolved = {plan_id for plan_id in emit_ids if plan_id in unreadable_ids}
+        if outstanding_plans:
+            outstanding = EMIT_STATE_TRUE
+        elif unresolved:
+            outstanding = EMIT_STATE_UNKNOWN
+            reason = 'an emitted plan row could not be read: ' + _OVERLAP_JOIN.join(sorted(unresolved))
+        else:
+            outstanding = EMIT_STATE_FALSE
+    return {
+        'status': 'success',
+        'operation': 'emit-state',
+        'slug': args.slug,
+        'store': ORCHESTRATOR_STORE,
+        'governing_authority': SURFACE_GOVERNING_AUTHORITY,
+        'rows_scanned': len(statuses),
+        'launched_count': len(launched),
+        'running_count': len(running),
+        'in_flight_count': len(launched) + len(running),
+        'launched': launched,
+        'running': running,
+        'emit_log_state': log_state,
+        'emit_record_plan_count': len(set(emit_ids or [])),
+        'unreadable_row_count': len(unreadable_ids),
+        'capacity_determinate': not unreadable_ids,
+        'capacity_reason': (
+            '' if not unreadable_ids else 'one or more queue rows could not be read; the in-flight count may be short'
+        ),
+        'outstanding_emit': outstanding,
+        'outstanding_emit_plans': outstanding_plans,
+        'outstanding_emit_reason': reason,
+    }
 
 
 def _corpus_signal(slug: str) -> dict[str, Any]:
@@ -9949,6 +10795,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     _add_slug_arg(resume)
     resume.set_defaults(handler=cmd_resume_summary)
 
+    emit_state = subparsers.add_parser(
+        'emit-state',
+        help=(
+            'Report launched/running counts and whether an emit may be outstanding, from the '
+            'decision log against the queue rows (read-only).'
+        ),
+        allow_abbrev=False,
+    )
+    _add_slug_arg(emit_state)
+    emit_state.set_defaults(handler=cmd_emit_state)
+
     regenerate = subparsers.add_parser(
         'regenerate-view',
         help=(
@@ -10137,10 +10994,10 @@ def _add_corpus_group(subparsers: Any) -> None:
 
     Sub-verbs: ``epics``, ``enumerate``, ``read``, ``spec-skills``, ``cross-check``,
     ``surfaces``, ``declaration-currency``, ``verdicts``, ``lint-done-whens``,
-    ``set-verdict``. All but ``set-verdict`` are read-only; ``set-verdict``
-    is the group's single write action, and the only surface in the tree that
-    formats a ``verdict:`` line. ``epics`` is the only one that takes no
-    ``--slug``: its subject is the whole store rather than one epic in it.
+    ``set-verdict``, ``dependencies``, ``append-deliverable``. All but
+    ``set-verdict`` and ``append-deliverable`` are read-only; those two are the
+    group's write actions. ``epics`` is the only one that takes no ``--slug``: its
+    subject is the whole store rather than one epic in it.
     """
     corpus = subparsers.add_parser(
         'corpus',
@@ -10175,6 +11032,35 @@ def _add_corpus_group(subparsers: Any) -> None:
     )
     _add_slug_arg(enumerate_specs)
     enumerate_specs.set_defaults(handler=cmd_corpus_enumerate)
+
+    dependencies = actions.add_parser(
+        'dependencies',
+        help=(
+            "Publish every spec's declared dependencies with each dependency's current "
+            'state and the dependency admission verdict (read-only).'
+        ),
+        allow_abbrev=False,
+    )
+    _add_slug_arg(dependencies)
+    dependencies.set_defaults(handler=cmd_corpus_dependencies)
+
+    append_deliverable = actions.add_parser(
+        'append-deliverable',
+        help=(
+            'Append one deliverable, read from a staged file, to a staged spec: number it, '
+            'union its surface paths, append its Done-when clause, atomic replace.'
+        ),
+        allow_abbrev=False,
+    )
+    _add_slug_arg(append_deliverable)
+    append_deliverable.add_argument('--plan', required=True, metavar='PLAN-NN', help='Staged plan id to append to.')
+    append_deliverable.add_argument(
+        '--file',
+        required=True,
+        metavar='PATH',
+        help='Staged JSON deliverable file (title, surface, done_when; optional skills/persona).',
+    )
+    append_deliverable.set_defaults(handler=cmd_corpus_append_deliverable)
 
     read_spec = actions.add_parser(
         'read',
