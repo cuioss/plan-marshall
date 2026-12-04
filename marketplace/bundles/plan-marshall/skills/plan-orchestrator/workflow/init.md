@@ -112,7 +112,7 @@ python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator pro
 ```
 
 - **`source: default`** — nothing is recorded yet. List the documents present with `profile list`, fire exactly ONE `AskUserQuestion` offering those names with `default` as the initial suggestion, and record the answer with `profile set` below. A defaulted answer is still recorded explicitly, so a later reader sees a decision rather than an absence.
-- **`source: metadata`** — the pointer is authoritative: skip the prompt and write nothing. A pointer naming a document this install does not hold is reported unevaluated with the stated `default` fallback (ADR-019); surface that fact to the operator and leave the pointer standing rather than silently rewriting it.
+- **`source: metadata`** — the pointer is authoritative: skip the prompt and write nothing. A pointer naming a document this install does not hold or cannot read is reported unevaluated with the stated `default` fallback (ADR-019); surface that fact to the operator and leave the pointer standing rather than silently rewriting it. A `pointer_state: invalid` value (a non-string or a name outside the grammar) is the same case: report it, do not overwrite it.
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator profile set \
@@ -125,6 +125,8 @@ python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator pro
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging decision \
   --plan-id {slug} --level INFO --message "plan_profile set to {name} ({fresh operator answer|default})" --store orchestrator
 ```
+
+**Re-entry reconciles the log.** The metadata write and the decision-log call are two acts in two stores, so an interrupted run can leave the first done and the second missing. On re-entry through the `source: metadata` branch, read the decision log for a `plan_profile set to {name}` line; when it is absent, write it now and record that this was a reconciliation. Never re-prompt for a pointer that is already recorded. Two concurrent first-time `init` runs both propose a value and the header's own read-modify-write serializes the writes, last one wins — exactly as `parallelization_scope` behaves.
 
 ### Step 6: Write the epic skeleton
 

@@ -318,6 +318,11 @@ DEFAULT_PLAN_PROFILE = 'default'
 #: BEING a profile: never offered as a selectable name.
 PLAN_PROFILE_NON_PROFILE_DOCS = frozenset({'readme', 'readme.md', 'index', 'index.md'})
 
+#: The name grammar a selectable plan-profile obeys. A pointer is validated
+#: against it before it is resolved or rendered, so a metadata value carrying
+#: newlines or Markdown is reported as invalid rather than reaching a rendering.
+PLAN_PROFILE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]*$')
+
 FILE_STATUS = 'status.json'
 
 #: The marker ``status`` appends to a staged RUNBOOK row whose lane worktree
@@ -1443,6 +1448,13 @@ def _available_plan_profiles() -> tuple[list[dict[str, str]], str]:
     never be published as "no profiles". The skeleton document (``README.md``)
     describes the set rather than being a profile, so it is not a name a caller
     can select.
+
+    A SYMLINK is never selectable: ``is_file()`` follows one, so a link planted in
+    this directory could offer a file outside it as a profile. Each remaining
+    entry carries its own ``document_state``, because a listable directory says
+    nothing about a document's readability — a document that cannot be read is
+    reported as ``unreadable`` and is never offered as a strategy a consumer can
+    apply.
     """
     directory = _plan_profiles_dir()
     try:
@@ -1451,57 +1463,100 @@ def _available_plan_profiles() -> tuple[list[dict[str, str]], str]:
         return [], 'absent'
     except OSError:
         return [], 'unreadable'
-    profiles = [
-        {'name': entry.stem, 'path': str(entry)}
-        for entry in entries
-        if entry.is_file() and entry.suffix == '.md' and entry.name.casefold() not in PLAN_PROFILE_NON_PROFILE_DOCS
-    ]
+    profiles: list[dict[str, str]] = []
+    for entry in entries:
+        if (
+            not entry.is_file()
+            or entry.is_symlink()
+            or entry.suffix != '.md'
+            or entry.name.casefold() in PLAN_PROFILE_NON_PROFILE_DOCS
+        ):
+            continue
+        try:
+            with open(entry, encoding='utf-8') as handle:
+                handle.read(1)
+            document_state = 'present'
+        except (OSError, UnicodeDecodeError):
+            document_state = 'unreadable'
+        profiles.append({'name': entry.stem, 'path': str(entry), 'document_state': document_state})
     return profiles, 'present'
+
+
+def _readable_profile_document(name: str, profiles: list[dict[str, str]]) -> tuple[str, str]:
+    """Resolve one valid profile name to ``(document_state, path)``.
+
+    A matching entry the listing already found unreadable is ``unreadable``, never
+    ``present``: a consumer sent to a document it cannot read never sees the
+    fallback this state exists to trigger.
+    """
+    document = next((row for row in profiles if row['name'] == name), None)
+    if document is None:
+        return 'missing', ''
+    if document['document_state'] != 'present':
+        return 'unreadable', ''
+    return 'present', document['path']
 
 
 def _plan_profile_state(status_doc: dict[str, Any]) -> dict[str, Any]:
     """Resolve one epic's plan-profile pointer to the document it names.
 
-    The pointer is the ``plan_profile`` metadata entry; an unset or empty value
-    means the epic carries the default. A pointer naming a document this install
-    does not hold is reported as ``unevaluated`` and the returned
-    ``effective_profile`` is the default — ADR-019's fallback, carried as the
-    ``falls_back_to_default`` fact so no consumer substitutes it silently.
+    The pointer is the ``plan_profile`` metadata entry. Three states are kept
+    apart, because they owe different reports:
 
-    ``document_state`` is ``present``, ``missing`` or ``unreadable``, and
-    ``profiles_dir_state`` says whether the directory was listed at all: an
-    unlistable directory never reports ``missing``, because absence was not
-    observed.
+    - ``absent`` — no entry, or an empty string: the epic carries the default.
+    - ``invalid`` — a non-string value, or text outside
+      :data:`PLAN_PROFILE_NAME_RE`. The value is NOT carried into ``name`` and is
+      never rendered, so a metadata write cannot inject instructions into a
+      summary.
+    - ``valid`` — a name-shaped pointer, resolved against the documents present.
+
+    A pointer that names a document this install does not hold, or holds but
+    cannot read, is ``unevaluated``: ``effective_profile`` is the default and
+    ``falls_back_to_default`` is true — ADR-019's fallback, carried as a fact so
+    no consumer substitutes it silently. ``document_state`` is ``present``,
+    ``missing`` or ``unreadable``, and ``profiles_dir_state`` says whether the
+    directory was listed at all: an unlistable directory never reports
+    ``missing``, because absence was not observed.
     """
     metadata = status_doc.get('metadata')
     raw = metadata.get(PLAN_PROFILE_METADATA_FIELD) if isinstance(metadata, dict) else None
-    pointer = raw.strip() if isinstance(raw, str) and raw.strip() else ''
+    if isinstance(raw, str) and raw.strip():
+        candidate = raw.strip()
+        pointer_state = 'valid' if PLAN_PROFILE_NAME_RE.match(candidate) else 'invalid'
+        pointer = candidate if pointer_state == 'valid' else ''
+    elif raw is None or (isinstance(raw, str) and not raw.strip()):
+        candidate = ''
+        pointer_state = 'absent'
+        pointer = ''
+    else:
+        candidate = ''
+        pointer_state = 'invalid'
+        pointer = ''
     profiles, directory_state = _available_plan_profiles()
     name = pointer or DEFAULT_PLAN_PROFILE
-    source = 'metadata' if pointer else 'default'
-    if directory_state == 'present':
-        document = next((row for row in profiles if row['name'] == name), None)
-        document_state = 'present' if document is not None else 'missing'
-        document_path = document['path'] if document is not None else ''
+    source = 'metadata' if pointer_state != 'absent' else 'default'
+    if pointer_state == 'invalid':
+        document_state, document_path = 'missing', ''
+    elif directory_state == 'present':
+        document_state, document_path = _readable_profile_document(name, profiles)
     elif directory_state == 'unreadable':
-        document_state = 'unreadable'
-        document_path = ''
+        document_state, document_path = 'unreadable', ''
     else:
         # An absent document directory holds no document at all, so the pointer
         # names nothing — which is a MISSING document, not an unread one.
-        document_state = 'missing'
-        document_path = ''
+        document_state, document_path = 'missing', ''
     effective = name if document_state == 'present' else DEFAULT_PLAN_PROFILE
     return {
         'field': PLAN_PROFILE_METADATA_FIELD,
         'profile': pointer,
         'source': source,
+        'pointer_state': pointer_state,
         'name': name,
         'effective_profile': effective,
         'document_state': document_state,
         'document_present': document_state == 'present',
         'document_path': document_path,
-        'falls_back_to_default': effective != name,
+        'falls_back_to_default': document_state != 'present',
         'profiles_dir': str(_plan_profiles_dir()),
         'profiles_dir_state': directory_state,
         'profiles_available': sorted(row['name'] for row in profiles),
@@ -1563,11 +1618,11 @@ def cmd_profile_set(args: argparse.Namespace) -> dict[str, Any]:
     if invalid:
         return _error(args.slug, 'invalid_slug', invalid)
     name = (args.profile or '').strip()
-    if not name:
+    if not name or not PLAN_PROFILE_NAME_RE.match(name):
         return _error(
             args.slug,
             'invalid_plan_profile',
-            '--profile names no plan-profile; nothing was written',
+            '--profile names no name-shaped plan-profile; nothing was written',
             available=sorted(row['name'] for row in _available_plan_profiles()[0]),
         )
     profiles, directory_state = _available_plan_profiles()
@@ -1580,18 +1635,35 @@ def cmd_profile_set(args: argparse.Namespace) -> dict[str, Any]:
             profiles_dir=str(_plan_profiles_dir()),
         )
     available = sorted(row['name'] for row in profiles)
-    document = next((row for row in profiles if row['name'] == name), None)
-    if document is None:
+    document_state, document_path = _readable_profile_document(name, profiles)
+    if document_state == 'missing':
         return _error(
             args.slug,
             'unknown_plan_profile',
             f"no plan-profile document named '{name}' is present; nothing was written",
             available=available,
         )
+    if document_state == 'unreadable':
+        return _error(
+            args.slug,
+            'plan_profile_document_unreadable',
+            f"the plan-profile document named '{name}' could not be read, so it cannot be "
+            'validated as a strategy; nothing was written',
+            available=available,
+        )
     probe = _probe_status_document(args.slug)
     refusal = _header_refusal(args.slug, probe)
     if refusal is not None:
         return refusal
+    _header_state, header, _detail = read_header(_epic_root(args.slug))
+    existing_metadata = header.get('metadata')
+    if existing_metadata is not None and not isinstance(existing_metadata, dict):
+        return _error(
+            args.slug,
+            'metadata_not_an_object',
+            'status.json carries a metadata entry that is not a JSON object; writing the '
+            'profile would replace it, so nothing was written',
+        )
     outcome = set_metadata_field(_epic_root(args.slug), PLAN_PROFILE_METADATA_FIELD, name)
     if outcome.get('legacy'):
         return _error(args.slug, **legacy_layout_error(args.slug))
@@ -1602,7 +1674,7 @@ def cmd_profile_set(args: argparse.Namespace) -> dict[str, Any]:
         'store': ORCHESTRATOR_STORE,
         'field': PLAN_PROFILE_METADATA_FIELD,
         'profile': name,
-        'document_path': document['path'],
+        'document_path': document_path,
     }
     if outcome.get('previous') is not None:
         result['previous_value'] = outcome['previous']
@@ -2163,10 +2235,12 @@ def _format_plan_line(plan: dict[str, Any]) -> str:
 def _format_plan_profile_line(plan_profile: dict[str, Any]) -> str:
     """Render the epic's plan-profile line for the START-HERE block.
 
-    A pointer naming no document is presented with the fallback it actually gets
-    (ADR-019): the line names the profile the epic records, says the document was
-    not found, and states the effective profile, so a silent substitution can
-    never be read from the rendering.
+    Only a grammar-valid name is ever interpolated; a malformed pointer never
+    reaches this rendering, because ``_plan_profile_state`` refuses to carry it
+    as ``name``. A pointer naming no readable document is presented with the
+    fallback it actually gets (ADR-019): the line names the profile the epic
+    records, says its document is missing or unreadable, and states the effective
+    profile, so a silent substitution can never be read from the rendering.
     """
     name = plan_profile.get('name', '')
     if plan_profile.get('document_state') == 'present':
@@ -2778,6 +2852,7 @@ def cmd_resume_summary(args: argparse.Namespace) -> dict[str, Any]:
         'view_current': view_current,
         'plan_profile': plan_profile['effective_profile'],
         'plan_profile_named': plan_profile['name'],
+        'plan_profile_pointer_state': plan_profile['pointer_state'],
         'plan_profile_source': plan_profile['source'],
         'plan_profile_document_state': plan_profile['document_state'],
         'plan_profile_document_path': plan_profile['document_path'],
@@ -9033,7 +9108,7 @@ def render_queue_view(
         '',
         '## START HERE',
         '',
-        _build_summary(view, archived=archived, plan_profile=_plan_profile_state(view)),
+        _build_summary(view, archived=archived),
         '',
         '## Ordered Queue',
         '',

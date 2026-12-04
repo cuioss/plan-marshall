@@ -1,8 +1,9 @@
 # `consolidating` Plan Profile
 
-Few plans, each carrying several deliverables. This is the strategy one epic already ran by hand to
-stop staging a separate closeout for every small finding. The operator still owns every fix-plan
-decision and every emit; this profile only decides what is worth a plan.
+Few plans, each carrying several deliverables. This profile decides that a finding is worth a plan
+only when it cannot be left alone, and that residue joins the plan already open for its workstream
+or surface instead of opening another one. The operator still owns every fix-plan decision and every
+emit. Change the number in the section below, and the orchestrator applies that cap.
 
 ## Creating plans
 

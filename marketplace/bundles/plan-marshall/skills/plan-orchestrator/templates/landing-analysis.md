@@ -85,11 +85,12 @@ against the merged code. Each row names the rule source and its verdict.}
 
 ## Minors kept here (no deliverable)
 
-{Every minor and info finding the landing carried, with its file and line, kept here instead of
-becoming a deliverable. Which severities stay in this record rather than becoming a deliverable is
-the epic's plan-profile's decision — read the profile document's **Handling leftovers** section at
-`standards/plan-profiles/` (`orchestrator profile get --slug {slug}` resolves the epic's
-`plan_profile`). Nothing in this section is planned; this record is where a later reader finds it.}
+{Every minor and info finding the landing carried that the epic's plan profile leaves unplanned,
+with its file and line. Which severities stay in this record rather than becoming a deliverable is
+the profile's decision — read its **Handling leftovers** section at `standards/plan-profiles/`
+(`orchestrator profile get --slug {slug}` resolves the epic's `plan_profile`). A finding the profile
+admits, or one the operator approved, is routed in Follow-Ups instead of here; what remains in this
+table is what nothing plans.}
 
 | Finding | Severity | File:line |
 |---------|----------|-----------|
@@ -160,7 +161,7 @@ access.}
 
 {New work this landing surfaces. **Where each one goes is the epic's plan-profile's decision**:
 which findings become a deliverable, which are appended to an open staged plan, and which stay in
-this record. Read the profile document's **Handling leftovers** section at
+this record. Read the profile document's **Handling leftovers** and **Creating plans** sections at
 `standards/plan-profiles/` (`orchestrator profile get --slug {slug}` resolves the epic's
 `plan_profile`) and record here the routing this run applied, naming that document. The template
 restates none of its rules.}

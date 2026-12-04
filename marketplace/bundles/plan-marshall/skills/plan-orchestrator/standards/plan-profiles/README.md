@@ -20,20 +20,10 @@ The epic records its profile in the `plan_profile` metadata entry of its header 
 beside `parallelization_scope`. `init` asks for it once per epic and records the answer; an epic
 that has never recorded one carries the default.
 
-```bash
-python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator profile list
-python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator profile get --slug {slug}
-python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator profile set --slug {slug} --profile {name}
-```
-
-`profile list` reports the documents present in this directory. `profile get` reports the epic's
-pointer together with the document it resolves to. `profile set` validates the name against the
-documents present and writes nothing when the name is unknown.
-
-**A pointer that names a missing or unreadable document is reported as unevaluated, and the epic
-falls back to `default` only with that fact stated** (ADR-019). `profile get` carries
-`document_state` and `falls_back_to_default` for exactly that report, and `resume-summary` renders
-the same fact in START HERE. No consumer silently substitutes the default.
+The three verbs that read and write the pointer — `profile list`, `profile get` and `profile set` —
+are specified once in [`plan-orchestrator/SKILL.md`](../../SKILL.md) § Canonical invocations →
+`profile list` (and its `get` / `set` subsections). That section owns their arguments, their states
+and ADR-019's unevaluated fallback; this document set does not restate them.
 
 The operator still owns every fix-plan decision and every emit. No profile removes that, and no
 profile stages a plan the operator did not word.
@@ -53,7 +43,7 @@ question. A profile adds prose inside a section; it never adds, renames or reord
 
 | Profile | Strategy |
 |---|---|
-| [`default`](default.md) | One plan per shippable unit; every follow-up recorded, none staged without the operator's word. The behaviour the orchestrator had before profiles existed. |
+| [`default`](default.md) | One plan per shippable unit; every follow-up recorded, none staged without the operator's word. |
 | [`consolidating`](consolidating.md) | Only the findings that cannot be left alone become a deliverable; residue is appended to an open staged plan until it holds the cap; closeouts of one workstream are folded. |
 
 ## Adding a profile

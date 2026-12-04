@@ -180,7 +180,7 @@ The limit is absolute: **by reading, no build, no test run, no write.** What onl
 
 #### Routing what the three-layer analysis finds
 
-Nothing the analysis finds in the merged code is fixed inline. **Which finding becomes a deliverable, which stays in the landing record, and what the record says about it is the epic's plan-profile's decision, not this document's.** Resolve the profile — `orchestrator profile get --slug {slug}` reports the epic's `plan_profile` pointer and the document it names, and an absent pointer is the default — then apply the **Handling leftovers** section of that document at [`standards/plan-profiles/`](../standards/plan-profiles/). This doc states none of those rules; it carries only the ledger mechanics below, which hold whatever profile the epic chose.
+Nothing the analysis finds in the merged code is fixed inline. **Which finding becomes a deliverable, which stays in the landing record, and what the record says about it is the epic's plan-profile's decision, not this document's.** Resolve the profile — `orchestrator profile get --slug {slug}` reports the epic's `plan_profile` pointer and the document it names, and an absent pointer is the default — then apply that document's **Handling leftovers** section for the severity routing and its **Creating plans** section for where the residue goes (appended to an open staged plan, or a new one). Both live under [`standards/plan-profiles/`](../standards/plan-profiles/). This doc states none of those rules; it carries only the ledger mechanics below, which hold whatever profile the epic chose.
 
 Two mechanics survive every profile:
 
@@ -270,7 +270,11 @@ Report its `epic_md_bytes`, `relocation_candidate_count`, `relocation_unclassifi
 
 ### Step 5b: Candidate-lesson message — per-item disposition
 
-Applies to each `lifecycle: live` `kind: candidate-lesson` message, and to each `lifecycle: live` `kind: finding` message Step 5 did not absorb into a Watch or Open Defect. A `stream-end` marker is NOT in scope however this reads: it carries `kind: finding` by design but is dispositioned at Step 3 item 2 and never reaches Step 5, so it is not a `finding` "Step 5 did not absorb" — it is a control record Step 5 was never offered. Exactly one of the four dispositions below is applied per message — **`Promote` is restricted to `kind: candidate-lesson`**; a `kind: finding` message carries no corpus body shape and may take only Fold, Stage, or Discard.
+Applies to each `lifecycle: live` `kind: candidate-lesson` message, and to each `lifecycle: live` `kind: finding` message Step 5 did not absorb into a Watch or Open Defect. A `stream-end` marker is NOT in scope however this reads: it carries `kind: finding` by design but is dispositioned at Step 3 item 2 and never reaches Step 5, so it is not a `finding` "Step 5 did not absorb" — it is a control record Step 5 was never offered.
+
+⛔ **A finding's eligibility for a plan is the epic's plan-profile's decision, not this table's.** Before a `kind: finding` message is given the Fold or Stage disposition, resolve the profile with `orchestrator profile get --slug {slug}` and apply that document's **Handling leftovers** and **Creating plans** sections: a finding the profile keeps in the landing record takes Step 5's absorb arm as a Watch or Open Defect entry instead, and one it admits is appended to an open staged plan or staged as a new one per the same sections. `Promote` on a `candidate-lesson` message is unaffected — the lessons corpus is not a plan.
+
+Exactly one of the four dispositions below is applied per message — **`Promote` is restricted to `kind: candidate-lesson`**; a `kind: finding` message carries no corpus body shape and may take only Fold, Stage, or Discard.
 
 | Disposition | Action |
 |-------------|--------|

@@ -1,6 +1,6 @@
 # `default` Plan Profile
 
-The behaviour the orchestrator had before plan-profiles existed, restated without changing it. An
+One plan per shippable unit, every follow-up recorded, none staged without the operator's word. An
 epic that records no profile carries this one.
 
 ## Creating plans
@@ -12,14 +12,17 @@ epic that records no profile carries this one.
   boundaries, and proceeding unsplit requires the rationale recorded as a decision. The real limit a
   plan is sized against is the code reviews and lane runs it will cost, not its deliverable count.
 - **Every staged spec is self-sufficient**, and nothing is staged without the operator's word. The
-  operator owns every emit, before and after this profile.
+  operator owns every emit.
 
 ## Distributing deliverables
 
 - **Each plan carries its own deliverables, listed as the numbered items of its spec's
-  `## Deliverables`.** A plan is emitted as staged; two plans are not merged into one.
-- **Distribution follows workstreams and surfaces**, which is what the disjointness gate compares.
-  Deliverables are not regrouped by finding count or severity.
+  `## Deliverables`.** A plan is emitted as staged.
+- **`cleanup` may regroup staged specs by component first and task second**, recording every move
+  with its source and its destination. Two guards bind every merge: a merge the orchestrator is not
+  confident in is labelled weak in the merged spec's own header and licensed to split back at
+  outline, and a merged spec re-counts its deliverables rather than summing them. The operator's
+  word applies a fold; the verb proposes it.
 
 ## Handling leftovers
 
