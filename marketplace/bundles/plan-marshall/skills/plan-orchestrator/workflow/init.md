@@ -100,11 +100,37 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging deci
   --plan-id {slug} --level INFO --message "{parallelization_scope set to N by operator on first init, or corrected on init re-entry from an invalid stored value to N, or defaulted to 1 after an invalid answer}" --store orchestrator
 ```
 
-### Step 5: Write the epic skeleton
+### Step 5: Record the plan profile (once per epic)
 
-Instantiate `{epic_dir}/epic.md` from [`templates/epic.md`](../templates/epic.md) via the Write tool — direct file access inside the epic's own tree is the direct-file-write carve-out. Fill the Vision section from the operator's framing and leave the `## Queue annotations` zone empty. `epic.md` is hand-written narrative only: START HERE and the Ordered Queue are not in it — they live in the generated `queue-view.md` (Step 6). Optionally seed `{epic_dir}/references.json` (external repos, PRs, source documents) the same way.
+The epic carries exactly one **plan-profile** — the strategy it creates plans, distributes deliverables over them and handles leftovers by. It is recorded in the `plan_profile` metadata entry, beside `parallelization_scope`, and an epic that records none carries `default`. The documents, the fixed section skeleton and the ADR-019 fallback are described in [`standards/plan-profiles/`](../standards/plan-profiles/).
 
-### Step 6: Set the resume anchor, render the view, and log
+Read the pointer first — the ask is idempotent and MUST be skipped when a profile is already recorded:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator profile get \
+  --slug {slug}
+```
+
+- **`source: default`** — nothing is recorded yet. List the documents present with `profile list`, fire exactly ONE `AskUserQuestion` offering those names with `default` as the initial suggestion, and record the answer with `profile set` below. A defaulted answer is still recorded explicitly, so a later reader sees a decision rather than an absence.
+- **`source: metadata`** — the pointer is authoritative: skip the prompt and write nothing. A pointer naming a document this install does not hold is reported unevaluated with the stated `default` fallback (ADR-019); surface that fact to the operator and leave the pointer standing rather than silently rewriting it.
+
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator profile set \
+  --slug {slug} --profile {name}
+```
+
+`profile set` validates the name against the documents present and refuses an unknown one, writing nothing. Log the outcome when a value was written, naming whether it came from a fresh answer or the default:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging decision \
+  --plan-id {slug} --level INFO --message "plan_profile set to {name} ({fresh operator answer|default})" --store orchestrator
+```
+
+### Step 6: Write the epic skeleton
+
+Instantiate `{epic_dir}/epic.md` from [`templates/epic.md`](../templates/epic.md) via the Write tool — direct file access inside the epic's own tree is the direct-file-write carve-out. Fill the Vision section from the operator's framing and leave the `## Queue annotations` zone empty. `epic.md` is hand-written narrative only: START HERE and the Ordered Queue are not in it — they live in the generated `queue-view.md` (Step 7). Optionally seed `{epic_dir}/references.json` (external repos, PRs, source documents) the same way.
+
+### Step 7: Set the resume anchor, render the view, and log
 
 Set the first resume anchor — the exact next action, typically "run /plan-orchestrator decompose slug={slug}". The value is written to the anchor file, `resume_anchor.md`, which Step 3 created empty:
 

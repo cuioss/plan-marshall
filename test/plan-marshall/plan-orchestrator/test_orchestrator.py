@@ -295,6 +295,7 @@ def _fixture_doc(
     plans: list[dict] | None = None,
     phase: str = 'orchestrating',
     resume_anchor: str = 'await PR #912 CI, then analyze landing',
+    metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A legacy-SHAPED fixture dict — the shape the assembled view hands back."""
     return {
@@ -304,7 +305,7 @@ def _fixture_doc(
         'workstreams': ['WS-01'],
         'plans': plans if plans is not None else [],
         'resume_anchor': resume_anchor,
-        'metadata': {},
+        'metadata': metadata if metadata is not None else {},
         'created': FIXED_TIMESTAMP,
         'updated': FIXED_TIMESTAMP,
     }
@@ -316,6 +317,7 @@ def _write_status(
     plans: list[dict] | None = None,
     phase: str = 'orchestrating',
     resume_anchor: str = 'await PR #912 CI, then analyze landing',
+    metadata: dict[str, Any] | None = None,
 ) -> Path:
     """Seed a per-concern kind=orchestrator ledger into the isolated store; return the epic root.
 
@@ -325,7 +327,7 @@ def _write_status(
     with a ``seq`` taken from its position.
     """
     root = _epic_dir(plan_context, slug)
-    write_ledger(root, _fixture_doc(plans, phase, resume_anchor))
+    write_ledger(root, _fixture_doc(plans, phase, resume_anchor, metadata))
     return root
 
 
@@ -2264,3 +2266,388 @@ class TestCli:
         result = run_script(SCRIPT_PATH, 'launch', '--slug', 'cli-epic', env_overrides=env)
 
         assert result.returncode == 2
+
+
+# =============================================================================
+# plan-profile
+# =============================================================================
+#
+# The epic's chosen strategy for creating plans, distributing deliverables and
+# handling leftovers. The script owns only the POINTER — list the documents, read
+# an epic's, set it validated against the documents present — and the documents
+# own the rules. The verb docs are asserted to name the document they read and to
+# carry none of its rules, the way the spec's Done-when states it.
+
+SKILL_DIR = Path(SCRIPT_PATH).parent.parent
+PLAN_PROFILE_DIR = SKILL_DIR / 'standards' / 'plan-profiles'
+PLAN_PROFILE_METADATA_FIELD = _orch.PLAN_PROFILE_METADATA_FIELD
+DEFAULT_PLAN_PROFILE = _orch.DEFAULT_PLAN_PROFILE
+
+#: The names this plan ships, and the skeleton every profile document carries.
+SHIPPED_PLAN_PROFILES = ('default', 'consolidating')
+PLAN_PROFILE_SKELETON = ('Creating plans', 'Distributing deliverables', 'Handling leftovers')
+
+_SECTION_HEADING_RE = re.compile(r'^## (.+)$', re.MULTILINE)
+
+_PROFILE_LIST_ARGS = parse_ns(
+    _ORCH_BUNDLE,
+    _ORCH_SKILL,
+    _ORCH_SCRIPT,
+    'profile',
+    'list',
+    register=False,
+)
+
+_PROFILE_GET_ARGS = parse_ns(
+    _ORCH_BUNDLE,
+    _ORCH_SKILL,
+    _ORCH_SCRIPT,
+    'profile',
+    'get',
+    '--slug',
+    _BASE_SLUG,
+    register=False,
+)
+
+_PROFILE_SET_ARGS = parse_ns(
+    _ORCH_BUNDLE,
+    _ORCH_SKILL,
+    _ORCH_SCRIPT,
+    'profile',
+    'set',
+    '--slug',
+    _BASE_SLUG,
+    '--profile',
+    DEFAULT_PLAN_PROFILE,
+    register=False,
+)
+
+cmd_profile_list = _orch.cmd_profile_list
+cmd_profile_get = _orch.cmd_profile_get
+cmd_profile_set = _orch.cmd_profile_set
+
+
+def _profile_list_args() -> argparse.Namespace:
+    return _variant(_PROFILE_LIST_ARGS)
+
+
+def _profile_get_args(slug: str) -> argparse.Namespace:
+    return _variant(_PROFILE_GET_ARGS, slug=slug)
+
+
+def _profile_set_args(slug: str, profile: str) -> argparse.Namespace:
+    return _variant(_PROFILE_SET_ARGS, slug=slug, profile=profile)
+
+
+class TestPlanProfileDocuments:
+    def test_should_ship_every_named_profile_as_a_document(self):
+        missing = [name for name in SHIPPED_PLAN_PROFILES if not (PLAN_PROFILE_DIR / f'{name}.md').is_file()]
+
+        assert missing == [], f'shipped plan-profile documents are absent: {missing}'
+
+    @pytest.mark.parametrize('name', SHIPPED_PLAN_PROFILES)
+    def test_should_carry_the_fixed_section_skeleton_and_nothing_else(self, name):
+        text = (PLAN_PROFILE_DIR / f'{name}.md').read_text(encoding='utf-8')
+
+        headings = tuple(_SECTION_HEADING_RE.findall(text))
+
+        assert headings == PLAN_PROFILE_SKELETON
+
+    @pytest.mark.parametrize(
+        'rule',
+        (
+            'Only a blocker, a major, a false claim, or a test that cannot fail',
+            'Minors and infos stay in the landing record with their file and line',
+            "lane's misstatement is stated once in the landing record",
+            'No closeout of a closeout whose landing has only minors',
+            'appended to an open staged plan of the same workstream or surface',
+            'configured cap of deliverables',
+            'Staged closeouts of one workstream with shared surfaces are folded',
+            '`superseded`',
+            '`orchestrator archive-plan`',
+        ),
+    )
+    def test_the_consolidating_profile_states_each_rule(self, rule):
+        text = (PLAN_PROFILE_DIR / 'consolidating.md').read_text(encoding='utf-8')
+
+        assert rule in text
+
+    def test_the_default_profile_keeps_the_operator_in_the_staging_decision(self):
+        text = (PLAN_PROFILE_DIR / 'default.md').read_text(encoding='utf-8')
+
+        assert 'to the operator at once' in text
+        assert "only on the operator's word" in text
+
+
+class TestProfileList:
+    def test_should_report_the_shipped_profiles_as_selectable(self):
+        result = cmd_profile_list(_profile_list_args())
+
+        names = [row['name'] for row in result['profiles']]
+        assert result['status'] == 'success'
+        assert result['operation'] == 'profile-list'
+        assert result['profiles_dir_state'] == 'present'
+        assert set(SHIPPED_PLAN_PROFILES) <= set(names)
+        assert result['profiles_count'] == len(result['profiles'])
+
+    def test_should_not_offer_the_skeleton_document_as_a_selectable_name(self):
+        result = cmd_profile_list(_profile_list_args())
+
+        names = [row['name'] for row in result['profiles']]
+        assert 'README' not in names
+        assert 'readme' not in names
+
+    def test_should_report_an_absent_directory_as_absent_rather_than_empty(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(_orch, '_plan_profiles_dir', lambda: tmp_path / 'no-such-directory')
+
+        result = cmd_profile_list(_profile_list_args())
+
+        assert result['status'] == 'success'
+        assert result['profiles_dir_state'] == 'absent'
+        assert result['profiles_count'] == 0
+        assert result['profiles'] == []
+
+    def test_should_refuse_an_unlistable_directory_rather_than_report_no_profiles(self, monkeypatch):
+        monkeypatch.setattr(_orch, '_available_plan_profiles', lambda: ([], 'unreadable'))
+
+        result = cmd_profile_list(_profile_list_args())
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'plan_profiles_unreadable'
+
+
+class TestProfileGet:
+    def test_should_default_an_epic_that_records_no_profile(self, plan_context):
+        _write_status(plan_context, 'profile-default-epic')
+
+        result = cmd_profile_get(_profile_get_args('profile-default-epic'))
+
+        assert result['status'] == 'success'
+        assert result['operation'] == 'profile-get'
+        assert result['source'] == 'default'
+        assert result['name'] == DEFAULT_PLAN_PROFILE
+        assert result['effective_profile'] == DEFAULT_PLAN_PROFILE
+        assert result['document_state'] == 'present'
+        assert result['falls_back_to_default'] is False
+        assert Path(result['document_path']).is_file()
+
+    def test_should_report_the_profile_the_epic_records(self, plan_context):
+        _write_status(plan_context, 'profile-set-epic', metadata={PLAN_PROFILE_METADATA_FIELD: 'consolidating'})
+
+        result = cmd_profile_get(_profile_get_args('profile-set-epic'))
+
+        assert result['source'] == 'metadata'
+        assert result['profile'] == 'consolidating'
+        assert result['name'] == 'consolidating'
+        assert result['effective_profile'] == 'consolidating'
+        assert result['document_state'] == 'present'
+        assert result['document_path'].endswith('consolidating.md')
+
+    def test_should_state_the_fallback_for_a_pointer_naming_no_document(self, plan_context):
+        _write_status(plan_context, 'profile-ghost-epic', metadata={PLAN_PROFILE_METADATA_FIELD: 'ghost'})
+
+        result = cmd_profile_get(_profile_get_args('profile-ghost-epic'))
+
+        assert result['name'] == 'ghost'
+        assert result['document_state'] == 'missing'
+        assert result['document_present'] is False
+        assert result['effective_profile'] == DEFAULT_PLAN_PROFILE
+        assert result['falls_back_to_default'] is True
+        assert result['profiles_dir_state'] == 'present'
+
+    def test_should_report_an_unlistable_directory_as_unreadable_not_missing(self, plan_context, monkeypatch):
+        _write_status(
+            plan_context,
+            'profile-unreadable-epic',
+            metadata={PLAN_PROFILE_METADATA_FIELD: 'consolidating'},
+        )
+        monkeypatch.setattr(_orch, '_available_plan_profiles', lambda: ([], 'unreadable'))
+
+        result = cmd_profile_get(_profile_get_args('profile-unreadable-epic'))
+
+        assert result['document_state'] == 'unreadable'
+        assert result['document_state'] != 'missing'
+        assert result['document_present'] is False
+        assert result['effective_profile'] == DEFAULT_PLAN_PROFILE
+        assert result['falls_back_to_default'] is True
+
+    def test_should_refuse_an_epic_that_does_not_exist(self, plan_context):
+        result = cmd_profile_get(_profile_get_args('no-such-epic'))
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'file_not_found'
+
+
+class TestProfileSet:
+    def test_should_write_the_pointer_and_read_it_back(self, plan_context):
+        root = _write_status(plan_context, 'profile-write-epic')
+
+        result = cmd_profile_set(_profile_set_args('profile-write-epic', 'consolidating'))
+        read_back = cmd_profile_get(_profile_get_args('profile-write-epic'))
+
+        assert result['status'] == 'success'
+        assert result['operation'] == 'profile-set'
+        assert result['field'] == PLAN_PROFILE_METADATA_FIELD
+        assert result['profile'] == 'consolidating'
+        assert _header(root)['metadata'][PLAN_PROFILE_METADATA_FIELD] == 'consolidating'
+        assert read_back['effective_profile'] == 'consolidating'
+
+    def test_should_leave_every_other_header_field_untouched(self, plan_context):
+        root = _write_status(plan_context, 'profile-intact-epic')
+        before = _header(root)
+
+        cmd_profile_set(_profile_set_args('profile-intact-epic', 'consolidating'))
+
+        after = _header(root)
+        assert {key: value for key, value in after.items() if key != 'metadata'} == {
+            key: value for key, value in before.items() if key != 'metadata'
+        }
+        assert after['metadata'] == {**before['metadata'], PLAN_PROFILE_METADATA_FIELD: 'consolidating'}
+
+    def test_should_refuse_an_unknown_name_and_write_nothing(self, plan_context):
+        root = _write_status(plan_context, 'profile-refuse-epic')
+        before = _snapshot(root)
+
+        result = cmd_profile_set(_profile_set_args('profile-refuse-epic', 'ghost'))
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'unknown_plan_profile'
+        assert set(SHIPPED_PLAN_PROFILES) <= set(result['available'])
+        assert _snapshot(root) == before
+
+    def test_should_refuse_an_empty_name_and_write_nothing(self, plan_context):
+        root = _write_status(plan_context, 'profile-empty-epic')
+        before = _snapshot(root)
+
+        result = cmd_profile_set(_profile_set_args('profile-empty-epic', '   '))
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'invalid_plan_profile'
+        assert _snapshot(root) == before
+
+    def test_should_refuse_an_epic_that_does_not_exist(self, plan_context):
+        result = cmd_profile_set(_profile_set_args('no-such-epic', DEFAULT_PLAN_PROFILE))
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'file_not_found'
+        assert not _epic_dir(plan_context, 'no-such-epic').exists()
+
+    def test_should_report_the_previous_value_on_overwrite(self, plan_context):
+        root = _write_status(plan_context, 'profile-overwrite-epic')
+        cmd_profile_set(_profile_set_args('profile-overwrite-epic', DEFAULT_PLAN_PROFILE))
+
+        result = cmd_profile_set(_profile_set_args('profile-overwrite-epic', 'consolidating'))
+
+        assert result['previous_value'] == DEFAULT_PLAN_PROFILE
+        assert _header(root)['metadata'][PLAN_PROFILE_METADATA_FIELD] == 'consolidating'
+
+
+class TestResumeSummaryPlanProfile:
+    def test_should_render_the_recorded_profile(self, plan_context):
+        _write_status(plan_context, 'summary-profile-epic', metadata={PLAN_PROFILE_METADATA_FIELD: 'consolidating'})
+
+        result = cmd_resume_summary(_variant(_RESUME_SUMMARY_ARGS, slug='summary-profile-epic'))
+
+        assert '**Plan profile**: consolidating' in result['summary']
+        assert result['plan_profile'] == 'consolidating'
+        assert result['plan_profile_source'] == 'metadata'
+        assert result['plan_profile_document_state'] == 'present'
+        assert result['plan_profile_falls_back_to_default'] is False
+
+    def test_should_render_the_default_when_the_epic_records_none(self, plan_context):
+        _write_status(plan_context, 'summary-default-epic')
+
+        result = cmd_resume_summary(_variant(_RESUME_SUMMARY_ARGS, slug='summary-default-epic'))
+
+        assert '**Plan profile**: default' in result['summary']
+        assert result['plan_profile'] == DEFAULT_PLAN_PROFILE
+        assert result['plan_profile_source'] == 'default'
+
+    def test_should_state_the_unevaluated_fallback_in_the_summary(self, plan_context):
+        _write_status(plan_context, 'summary-ghost-epic', metadata={PLAN_PROFILE_METADATA_FIELD: 'ghost'})
+
+        result = cmd_resume_summary(_variant(_RESUME_SUMMARY_ARGS, slug='summary-ghost-epic'))
+
+        assert 'document missing' in result['summary']
+        assert 'effective profile default' in result['summary']
+        assert result['plan_profile'] == DEFAULT_PLAN_PROFILE
+        assert result['plan_profile_named'] == 'ghost'
+        assert result['plan_profile_falls_back_to_default'] is True
+
+
+class TestProfileCli:
+    def test_should_list_profiles_through_the_cli(self, plan_context):
+        env = {'PLAN_BASE_DIR': str(plan_context.fixture_dir)}
+
+        result = run_script(SCRIPT_PATH, 'profile', 'list', env_overrides=env)
+
+        assert result.returncode == 0
+        assert 'status: success' in result.stdout
+        assert 'default' in result.stdout
+        assert 'consolidating' in result.stdout
+
+    def test_should_set_a_profile_through_the_cli(self, plan_context):
+        env = {'PLAN_BASE_DIR': str(plan_context.fixture_dir)}
+        _write_status(plan_context, 'cli-profile-epic')
+
+        result = run_script(
+            SCRIPT_PATH,
+            'profile',
+            'set',
+            '--slug',
+            'cli-profile-epic',
+            '--profile',
+            'consolidating',
+            env_overrides=env,
+        )
+
+        assert result.returncode == 0
+        assert 'operation: profile-set' in result.stdout
+        assert 'profile: consolidating' in result.stdout
+
+
+class TestProfileDocumentContract:
+    @pytest.mark.parametrize(
+        'relative_path',
+        ('workflow/analyze.md', 'workflow/cleanup.md', 'workflow/decompose.md', 'templates/landing-analysis.md'),
+    )
+    def test_each_consumer_document_names_the_profile_document_it_reads(self, relative_path):
+        text = (SKILL_DIR / relative_path).read_text(encoding='utf-8')
+
+        assert 'standards/plan-profiles/' in text
+
+    @pytest.mark.parametrize(
+        ('relative_path', 'restated_rule'),
+        (
+            ('workflow/analyze.md', 'becomes a staged fix-plan spec only on the operator'),
+            ('workflow/decompose.md', 'presumptively split along deliverable-group boundaries'),
+            ('workflow/cleanup.md', 'closeouts of one workstream'),
+            ('templates/landing-analysis.md', 'fold into an existing staged spec'),
+        ),
+    )
+    def test_no_consumer_document_restates_a_profile_rule(self, relative_path, restated_rule):
+        text = (SKILL_DIR / relative_path).read_text(encoding='utf-8')
+
+        assert restated_rule not in text
+
+    def test_the_template_carries_the_minors_section(self):
+        text = (SKILL_DIR / 'templates' / 'landing-analysis.md').read_text(encoding='utf-8')
+
+        assert '## Minors kept here (no deliverable)' in text
+
+    def test_the_standard_states_the_real_limit_and_the_advisory_guard(self):
+        text = (SKILL_DIR.parent / 'persona-plan-orchestrator' / 'standards' / 'orchestration-model.md').read_text(
+            encoding='utf-8'
+        )
+        start = text.index('## Scope-Bloat Split Guard')
+        end = text.index('\n## ', start + 1)
+        section = text[start:end]
+
+        assert 'advisory' in section
+        assert 'code reviews' in section
+
+    def test_skill_md_documents_the_profile_verb_and_the_pointer(self):
+        text = SKILL_MD_PATH.read_text(encoding='utf-8')
+
+        assert '`profile`' in text
+        assert PLAN_PROFILE_METADATA_FIELD in text
