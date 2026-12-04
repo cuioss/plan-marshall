@@ -40,6 +40,11 @@ per-concern layout; no code path here opens a queue row or the anchor itself.
   ``shared_slugs[]`` (N queued rows sharing one slug), and
   ``epic_slug_matches[]`` (any queued row whose slug equals the epic slug).
   All four report and none rewrites.
+- ``emit-state --slug S`` — a READ that answers whether an emit may be
+  outstanding: it counts ``launched`` and ``running`` rows together (the slot
+  figure ``R``) and derives ``outstanding_emit`` from the decision log's
+  ``emit-record:`` lines against the queue rows, reporting ``unknown`` when the
+  log or an emitted plan's row could not be read.
 - ``regenerate-view --slug S`` — write the generated, git-tracked
   ``queue-view.md`` atomically from :func:`render_queue_view`. It is also the
   remedy for a merge conflict in that file: it never reads the file it writes,
@@ -164,7 +169,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Collection
@@ -257,10 +261,13 @@ from epic_spec_parser import (
     SpecClaim,
     UnclassifiableSpecError,
     classify_spec,
+    content_mask,
+    numbered_item_indices,
     plan_id_of,
     read_spec_facts,
 )
 from file_ops import (
+    atomic_write_file,
     cwd_checkout_root,
     get_archived_orchestrator_dir,
     get_orchestrator_store_root,
@@ -5272,19 +5279,24 @@ def _dependency_state(
     plan_id: str,
     live_rows: dict[str, str],
     archived_rows: dict[str, str] | None,
+    unreadable_ids: frozenset[str] = frozenset(),
 ) -> tuple[str, str]:
     """Resolve one declared dependency to ``(state, row_source)``.
 
     A live row's status wins. Otherwise the archived row's status is used.
     A row found in neither is ``no_such_row`` UNLESS ``queue/archive/`` could
-    not be listed (``archived_rows`` is ``None``), in which case a missing
-    live row cannot be proven absent and reads ``unreadable`` — never
-    ``no_such_row`` (ADR-019). A status outside the vocabulary is
-    ``unreadable`` for the same reason.
+    not be listed (``archived_rows`` is ``None``) or the id names a row file the
+    ledger could not READ (``unreadable_ids``), in which case the absence cannot
+    be proven and the state is ``unreadable`` — never ``no_such_row``
+    (ADR-019). A status outside the vocabulary is ``unreadable`` for the same
+    reason: the ledger's unreadable rows are absent from ``plans`` precisely so
+    that absence is not read as "no such row".
     """
     if plan_id in live_rows:
         status = live_rows[plan_id]
         return (status if status in VALID_STATUS_VOCABULARY else DEPENDENCY_STATE_UNREADABLE, DEPENDENCY_ROW_LIVE)
+    if plan_id in unreadable_ids:
+        return DEPENDENCY_STATE_UNREADABLE, DEPENDENCY_ROW_NONE
     archived = archived_rows if archived_rows is not None else {}
     if plan_id in archived:
         status = archived[plan_id]
@@ -5295,6 +5307,11 @@ def _dependency_state(
     if archived_rows is None:
         return DEPENDENCY_STATE_UNREADABLE, DEPENDENCY_ROW_NONE
     return DEPENDENCY_STATE_NO_ROW, DEPENDENCY_ROW_NONE
+
+
+def _unreadable_row_ids(rows: tuple[dict[str, str], ...]) -> frozenset[str]:
+    """The plan ids of row files a read could not decode, keyed by file stem."""
+    return frozenset(Path(str(entry.get('file', ''))).stem for entry in rows if str(entry.get('file', '')))
 
 
 def cmd_corpus_dependencies(args: argparse.Namespace) -> dict[str, Any]:
@@ -5335,6 +5352,7 @@ def cmd_corpus_dependencies(args: argparse.Namespace) -> dict[str, Any]:
         archived_rows = {
             str(row.get('id', '')): str(row.get('status', '')) for row in archived_read.rows if str(row.get('id', ''))
         }
+    unreadable_ids = _unreadable_row_ids(ledger.unreadable_rows) | _unreadable_row_ids(archived_read.unreadable_rows)
     specs = _spec_paths(root)
     rows: list[dict[str, Any]] = []
     dependency_tally = dict.fromkeys(DEPENDENCY_STATES, 0)
@@ -5348,7 +5366,7 @@ def cmd_corpus_dependencies(args: argparse.Namespace) -> dict[str, Any]:
         blocking: list[dict[str, str]] = []
         indeterminate = facts.dependency_status == DEPENDENCY_UNREADABLE
         for dependency_id in facts.dependencies:
-            state, row_source = _dependency_state(dependency_id, live_rows, archived_rows)
+            state, row_source = _dependency_state(dependency_id, live_rows, archived_rows, unreadable_ids)
             dependencies_total += 1
             state_tally[state] += 1
             entry = {'plan_id': dependency_id, 'state': state, 'row_source': row_source}
@@ -5367,10 +5385,10 @@ def cmd_corpus_dependencies(args: argparse.Namespace) -> dict[str, Any]:
             elif archived_rows is None:
                 reason = 'dependency state indeterminate — the queue archive could not be listed'
             else:
-                unreadable_ids = [
+                unreadable_dependencies = [
                     entry['plan_id'] for entry in dependencies if entry['state'] == DEPENDENCY_STATE_UNREADABLE
                 ]
-                reason = 'dependency state unreadable: ' + _OVERLAP_JOIN.join(unreadable_ids)
+                reason = 'dependency state unreadable: ' + _OVERLAP_JOIN.join(unreadable_dependencies)
             admission = DEPENDENCY_INDETERMINATE
         elif blocking:
             admission = DEPENDENCY_BLOCKED
@@ -5449,10 +5467,13 @@ def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, s
     title = data.get('title')
     if not isinstance(title, str) or not title.strip():
         return None, 'missing_title'
+    if any(char in title for char in '\n\r'):
+        return None, 'invalid_title'
     raw_surface = data.get('surface')
     if not isinstance(raw_surface, list) or not raw_surface:
         return None, 'missing_surface'
     entries: list[dict[str, str]] = []
+    seen: set[str] = set()
     for item in raw_surface:
         if isinstance(item, str):
             path, intent = item.strip(), INTENT_REWRITE
@@ -5464,10 +5485,15 @@ def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, s
             return None, 'invalid_surface_entry'
         if intent not in (INTENT_REWRITE, INTENT_APPEND):
             return None, 'invalid_intent'
+        if path in seen:
+            continue
+        seen.add(path)
         entries.append({'path': path, 'intent': intent})
     done_when = data.get('done_when')
     if not isinstance(done_when, str) or not done_when.strip():
         return None, 'missing_done_when'
+    if any(char in done_when for char in '\n\r'):
+        return None, 'invalid_done_when'
     skills = data.get('skills', [])
     if skills and (not isinstance(skills, list) or any(not isinstance(s, str) or not s.strip() for s in skills)):
         return None, 'invalid_skills'
@@ -5486,24 +5512,25 @@ def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, s
     )
 
 
-def _done_when_span(lines: list[str], fenced: list[bool]) -> tuple[int, int] | None:
+def _done_when_span(lines: list[str], masked: list[bool]) -> tuple[int, int] | None:
     """Locate the Done-when block as ``[start, end)``, or ``None`` when absent.
 
     A label opens a paragraph that runs to the next blank line or heading; a
-    heading opens a body that runs to the next heading. Fenced lines are skipped.
+    heading opens a body that runs to the next heading. Masked lines — fenced or
+    indented code — are skipped.
     """
     for index, line in enumerate(lines):
-        if fenced[index]:
+        if masked[index]:
             continue
         if _APPEND_DONE_WHEN_HEADING_RE.match(line):
             end = index + 1
-            while end < len(lines) and (fenced[end] or not _HEADING_RE.match(lines[end])):
+            while end < len(lines) and (masked[end] or not _HEADING_RE.match(lines[end])):
                 end += 1
             return (index + 1, end)
         if _APPEND_DONE_WHEN_LABEL_RE.match(line):
             end = index + 1
             while end < len(lines):
-                if fenced[end]:
+                if masked[end]:
                     end += 1
                     continue
                 if not lines[end].strip() or _HEADING_RE.match(lines[end]):
@@ -5511,14 +5538,6 @@ def _done_when_span(lines: list[str], fenced: list[bool]) -> tuple[int, int] | N
                 end += 1
             return (index, end)
     return None
-
-
-def _numbered_item_indices(lines: list[str], start: int, end: int, fenced: list[bool]) -> list[int]:
-    """The indices of the top-level numbered items inside ``[start, end)``."""
-    return [index for index in range(start, end) if not fenced[index] and _NUMBERED_ITEM_PREFIX_RE.match(lines[index])]
-
-
-_NUMBERED_ITEM_PREFIX_RE = re.compile(r'^ {0,3}\d+[.)][ \t]+')
 
 
 def _last_item_block_end(lines: list[str], start: int, end: int, last_item: int) -> int:
@@ -5553,13 +5572,17 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
     Numbers the item, unions its declared surface paths into
     ``## Expected Surface``, appends its Done-when clause, and writes the spec in
     one atomic replace. Every refusal is checked BEFORE anything is written and
-    carries a distinct code: a ``launched``/``running`` row (``row_in_flight``),
-    any other non-``staged`` row, an archived spec (``spec_archived``), an absent
-    spec (``spec_not_found``), an ambiguous plan id (``ambiguous_spec``), and an
-    unreadable Deliverables or Expected Surface section
-    (``deliverables_absent`` / ``deliverables_unreadable`` / ``surface_absent`` /
-    ``surface_unreadable``). A malformed staged file is
-    ``invalid_deliverable_file``.
+    carries a distinct code: an unsafe slug (``invalid_slug``), an absent or
+    unreadable ledger (``file_not_found`` / ``legacy_layout`` /
+    ``ledger_unreadable``), a malformed staged file (``invalid_deliverable_file``),
+    an archived spec (``spec_archived``), an absent or ambiguous spec
+    (``spec_not_found`` / ``ambiguous_spec``), a spec with no queue row
+    (``row_absent``), a ``launched``/``running`` row (``row_in_flight``), a
+    terminal row (``row_terminal``), any other non-``staged`` row
+    (``row_not_staged``), an absent or unreadable Deliverables section
+    (``deliverables_absent`` / ``deliverables_unreadable``), and an absent or
+    unreadable Expected Surface section (``surface_absent`` /
+    ``surface_unreadable``).
 
     Reports the new ``deliverable_count``, the surface entries ADDED (paths not
     already claimed or excluded) and the plan's shared-file figure against
@@ -5608,7 +5631,7 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
     if text is None:
         return _error(args.slug, 'surface_unreadable', f'the spec could not be read: {read_error}')
     lines = text.splitlines()
-    fenced = _fenced_mask(lines)
+    masked = content_mask(lines)
     facts = read_spec_facts(spec)
     if facts.deliverable_status == DELIVERABLE_ABSENT:
         return _error(args.slug, 'deliverables_absent', 'the spec carries no ## Deliverables section')
@@ -5616,7 +5639,7 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         return _error(args.slug, 'deliverables_unreadable', 'the ## Deliverables section holds no numbered item')
     if facts.deliverable_status not in (DELIVERABLE_PARSED, DELIVERABLE_EMPTY):
         return _error(args.slug, 'deliverables_unreadable', 'the ## Deliverables section cannot be counted')
-    surface_start, surface_end = _section_span(lines, EXPECTED_SURFACE_HEADING_RE, fenced)
+    surface_start, surface_end = _section_span(lines, EXPECTED_SURFACE_HEADING_RE, masked)
     if surface_start < 0:
         return _error(args.slug, 'surface_absent', 'the spec carries no ## Expected Surface section')
     try:
@@ -5634,11 +5657,16 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
     if payload['persona']:
         item_lines.append(f'{_DELIVERABLE_CHILD}- Persona: {payload["persona"]}')
 
-    deliverable_start, deliverable_end = _section_span(lines, DELIVERABLES_HEADING_RE, fenced)
-    item_indices = _numbered_item_indices(lines, deliverable_start, deliverable_end, fenced)
-    if not item_indices:
-        return _error(args.slug, 'deliverables_unreadable', 'the ## Deliverables section holds no numbered item')
-    insert_at = _last_item_block_end(lines, deliverable_start, deliverable_end, item_indices[-1])
+    deliverable_start, deliverable_end = _section_span(lines, DELIVERABLES_HEADING_RE, masked)
+    item_indices = numbered_item_indices(lines, deliverable_start, deliverable_end, masked)
+    if item_indices:
+        insert_at = _last_item_block_end(lines, deliverable_start, deliverable_end, item_indices[-1])
+    else:
+        # An EMPTY section has no item to anchor after; item 1 goes at the first
+        # body line, so the section can legitimately receive its first entry.
+        insert_at = deliverable_start
+        while insert_at < deliverable_end and not lines[insert_at].strip():
+            insert_at += 1
     # A blank line separates the new item from whatever follows it when that
     # following line is not already blank.
     trailing_blank = not (insert_at < len(lines) and lines[insert_at].strip())
@@ -5655,11 +5683,14 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         surface_insert = surface_end
         while surface_insert > surface_start and not lines[surface_insert - 1].strip():
             surface_insert -= 1
-        if surface_insert == surface_end:
-            bullet_lines.append('')
-        edits.append((surface_insert, bullet_lines))
+        # A blank line before the bullets keeps them a list when the section's
+        # last content line was prose; a trailing blank keeps the next heading
+        # separated when the section had no trailing blank of its own.
+        prefix = [''] if surface_insert > surface_start and lines[surface_insert - 1].strip() else []
+        suffix = [''] if surface_insert == surface_end else []
+        edits.append((surface_insert, [*prefix, *bullet_lines, *suffix]))
 
-    done_span = _done_when_span(lines, fenced)
+    done_span = _done_when_span(lines, masked)
     if done_span is not None:
         done_start, done_end = done_span
         anchor = None
@@ -5669,6 +5700,8 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
                 break
         if anchor is not None:
             current = lines[anchor].rstrip()
+            if current.endswith('.'):
+                current = current[:-1]
             separator = ' ' if current.endswith(';') else '; '
             replacements.append((anchor, f'{current}{separator}{payload["done_when"]}'))
         else:
@@ -5683,13 +5716,16 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
 
     new_lines = _apply_edits(lines, edits, replacements)
     new_text = '\n'.join(new_lines) + ('\n' if text.endswith('\n') else '')
-    _atomic_replace_text(spec, new_text)
+    atomic_write_file(spec, new_text)
 
     updated = read_spec_facts(spec)
-    cross_check = cmd_corpus_cross_check(argparse.Namespace(slug=args.slug))
     shared_count: Any = 'unknown'
     prompt_required: Any = 'unknown'
     shared_files: list[str] = []
+    try:
+        cross_check = cmd_corpus_cross_check(argparse.Namespace(slug=args.slug))
+    except Exception as error:
+        cross_check = {'status': 'error', 'error': 'cross_check_failed', 'message': str(error)}
     if cross_check.get('status') == 'success':
         comparison = next(
             (row for row in cross_check.get('spec_comparisons', []) if row.get('spec') == spec.name), None
@@ -5710,6 +5746,7 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         'plan_id': plan_id,
         'spec': spec.name,
         'deliverable_count': updated.deliverable_count,
+        'deliverable_status': updated.deliverable_status,
         'items_added': 1,
         'entries_added_count': len(added),
         'entries_added': [entry['path'] for entry in added],
@@ -5719,21 +5756,6 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         'overlap_prompt_required': prompt_required,
         'shared_files': shared_files,
     }
-
-
-def _atomic_replace_text(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` via a sibling temp file and one ``os.replace``."""
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix='.append-', suffix='.tmp')
-    try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
-            handle.write(text)
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
 
 
 def _spec_within_corpus(path: Path, plans_dir: Path) -> bool:
@@ -7129,6 +7151,24 @@ def _covers(left: str, right: str) -> bool:
     return left == right or _contains(left, right) or _contains(right, left)
 
 
+def _intent_for_path(path: str, intents: dict[str, str]) -> str:
+    """The settled intent that covers ``path``, or ``rewrite`` when none does.
+
+    An overlap path can come from a CONTAINMENT match rather than an exact one —
+    a directory or recursive-glob claim keys the container, while the overlap row
+    names the contained file. The container's intent is the one that governs the
+    file, so a containment match is resolved through :func:`_contains` rather
+    than defaulting to ``rewrite`` and over-weighting the pair.
+    """
+    direct = intents.get(path)
+    if direct is not None:
+        return direct
+    for declared, intent in intents.items():
+        if _contains(declared, path) or _contains(path, declared):
+            return intent
+    return INTENT_REWRITE
+
+
 def _collision_rows(
     spec: dict[str, Any], candidate: dict[str, Any], kind: str
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -7179,12 +7219,12 @@ def _collision_rows(
     weights: list[float] = []
     per_file: list[str] = []
     for path in overlap:
-        spec_intent = spec_intents.get(path, INTENT_REWRITE)
-        candidate_intent = candidate_intents.get(path, INTENT_REWRITE)
+        spec_intent = _intent_for_path(path, spec_intents)
+        candidate_intent = _intent_for_path(path, candidate_intents)
         weights.append(INTENT_WEIGHTS.get((spec_intent, candidate_intent), 1.0))
         per_file.append(f'{path}={spec_intent}/{candidate_intent}')
-    spec_side = {spec_intents.get(path, INTENT_REWRITE) for path in overlap}
-    candidate_side = {candidate_intents.get(path, INTENT_REWRITE) for path in overlap}
+    spec_side = {_intent_for_path(path, spec_intents) for path in overlap}
+    candidate_side = {_intent_for_path(path, candidate_intents) for path in overlap}
     overlap_row = {
         'spec': spec['name'],
         'candidate_kind': kind,
@@ -8065,6 +8105,7 @@ def cmd_emit_state(args: argparse.Namespace) -> dict[str, Any]:
         return refusal
     rows = _ordered_plans(ledger.document)
     statuses = {str(row.get('id', '')): str(row.get('status', '')) for row in rows if str(row.get('id', ''))}
+    unreadable_ids = _unreadable_row_ids(ledger.unreadable_rows)
     launched = sorted(plan_id for plan_id, status in statuses.items() if status == 'launched')
     running = sorted(plan_id for plan_id, status in statuses.items() if status == RUNNING_STATUS)
     emit_ids, log_state, reason = _read_emit_records(args.slug)
@@ -8073,7 +8114,14 @@ def cmd_emit_state(args: argparse.Namespace) -> dict[str, Any]:
         outstanding_plans: list[str] = []
     else:
         outstanding_plans = sorted({plan_id for plan_id in emit_ids if statuses.get(plan_id) == 'staged'})
-        outstanding = EMIT_STATE_TRUE if outstanding_plans else EMIT_STATE_FALSE
+        # An emitted plan whose row file could not be read is not proof of "no
+        # emit": the row's status is unknown, so the verdict is unknown too.
+        unresolved = {plan_id for plan_id in emit_ids if plan_id in unreadable_ids}
+        if unresolved:
+            outstanding = EMIT_STATE_UNKNOWN
+            reason = 'an emitted plan row could not be read: ' + _OVERLAP_JOIN.join(sorted(unresolved))
+        else:
+            outstanding = EMIT_STATE_TRUE if outstanding_plans else EMIT_STATE_FALSE
     return {
         'status': 'success',
         'operation': 'emit-state',
@@ -8088,6 +8136,7 @@ def cmd_emit_state(args: argparse.Namespace) -> dict[str, Any]:
         'running': running,
         'emit_log_state': log_state,
         'emit_record_plan_count': len(set(emit_ids or [])),
+        'unreadable_row_count': len(unreadable_ids),
         'outstanding_emit': outstanding,
         'outstanding_emit_plans': outstanding_plans,
         'outstanding_emit_reason': reason,

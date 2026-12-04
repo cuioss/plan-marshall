@@ -424,3 +424,15 @@ class TestEmitState:
         assert result['emit_log_state'] == 'unreadable'
         assert result['outstanding_emit'] == 'unknown'
         assert result['outstanding_emit_reason']
+
+    def test_an_unreadable_row_for_an_emitted_plan_reports_unknown(self, plan_context):
+        # A failed row read is not proof of "no emit": the row's status is
+        # unknown, so the verdict must be unknown too (ADR-019).
+        root = _seed(plan_context, [_row('PLAN-01')])
+        _decision_log(root, ['[2020-01-01T00:00:00Z] [INFO] [abc123] emit-record: PLAN-05'])
+        (root / 'queue' / 'PLAN-05.json').write_text('{not json', encoding='utf-8')
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['unreadable_row_count'] == 1
+        assert result['outstanding_emit'] == 'unknown'

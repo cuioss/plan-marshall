@@ -8234,6 +8234,32 @@ class TestCorpusDependencies:
         assert sum(row['count'] for row in result['admission_tally']) == 1
         assert {row['admission'] for row in result['admission_tally']} == set(_orch.DEPENDENCY_ADMISSION_STATES)
 
+    def test_an_unreadable_dependency_row_is_indeterminate_not_absent(self, plan_context):
+        # The ledger omits an unreadable row from plans precisely so absence is
+        # never read as "no such row"; the dependency read must honour that.
+        _write_status(plan_context, [_row('PLAN-01')])
+        queue = _epic_dir(plan_context) / 'queue' / 'PLAN-05.json'
+        queue.write_text('{not json', encoding='utf-8')
+        _write_spec_body(plan_context, 'PLAN-01-own.md', _dependency_spec('PLAN-05'))
+
+        result = _orch.cmd_corpus_dependencies(_DEPENDENCIES_ARGS)
+
+        row = _dependency_row(result, 'PLAN-01-own.md')
+        assert row['admission'] == _orch.DEPENDENCY_INDETERMINATE
+        assert row['dependencies'][0]['state'] == _orch.DEPENDENCY_STATE_UNREADABLE
+
+    def test_a_dependency_status_outside_the_vocabulary_is_unreadable(self, plan_context):
+        _write_status(plan_context, [_row('PLAN-01')])
+        queue = _epic_dir(plan_context) / 'queue' / 'PLAN-07.json'
+        queue.write_text(json.dumps({**_row('PLAN-07'), 'status': 'bogus', 'seq': 7}), encoding='utf-8')
+        _write_spec_body(plan_context, 'PLAN-01-own.md', _dependency_spec('PLAN-07'))
+
+        result = _orch.cmd_corpus_dependencies(_DEPENDENCIES_ARGS)
+
+        row = _dependency_row(result, 'PLAN-01-own.md')
+        assert row['dependencies'][0]['state'] == _orch.DEPENDENCY_STATE_UNREADABLE
+        assert row['admission'] == _orch.DEPENDENCY_INDETERMINATE
+
 
 class TestStepFourConsumesTheDependencyGate:
     def test_step_four_names_the_dependency_test(self):
@@ -8312,6 +8338,19 @@ class TestOverlapIntentWeights:
         row = next(row for row in result['file_overlap_matches'] if row['spec'] == 'PLAN-01-alpha.md')
         assert row['overlap_weight'] == 2.0
         assert (row['spec_intent'], row['candidate_intent']) == ('append', 'rewrite')
+
+    def test_rewrite_beside_append_keeps_full_weight(self, plan_context):
+        # The other direction of the same pairing: the spec rewrites, the
+        # candidate appends. The rewriting side can clobber the append.
+        _write_status(plan_context, [_row('PLAN-01'), _row('PLAN-02', status='launched')])
+        _write_spec(plan_context, 'PLAN-01-alpha.md', surface_lines=_two_shared_surface(append=False))
+        _write_spec(plan_context, 'PLAN-02-beta.md', surface_lines=_two_shared_surface(append=True))
+
+        result = cmd_corpus_cross_check(_CROSS_CHECK_ARGS)
+
+        row = next(row for row in result['file_overlap_matches'] if row['spec'] == 'PLAN-01-alpha.md')
+        assert row['overlap_weight'] == 2.0
+        assert (row['spec_intent'], row['candidate_intent']) == ('rewrite', 'append')
 
     def test_each_shared_files_intent_is_published(self, plan_context):
         _write_status(plan_context, [_row('PLAN-01'), _row('PLAN-02', status='launched')])

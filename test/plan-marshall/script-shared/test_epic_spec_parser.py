@@ -1032,6 +1032,11 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
     [
         ('- Depends on: PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
         ('- Depends on: PLAN-195, PLAN-196', ('PLAN-195', 'PLAN-196'), spec_parser.DEPENDENCY_PARSED),
+        ('- **Depends on:** PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- Depends on — PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- Depends on - PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- Depends on/PLAN-195', (), spec_parser.DEPENDENCY_UNREADABLE),
+        ('- **Depends on:**', (), spec_parser.DEPENDENCY_UNREADABLE),
         ('- Depends on: none', (), spec_parser.DEPENDENCY_NONE),
         ('- Depends on: none.', (), spec_parser.DEPENDENCY_NONE),
         ('- Depends on:', (), spec_parser.DEPENDENCY_UNREADABLE),
@@ -1042,6 +1047,11 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
     ids=[
         'one-id',
         'two-ids',
+        'emphasis-wrapped',
+        'em-dash',
+        'dash',
+        'no-separator',
+        'emphasis-wrapped-empty',
         'none',
         'none-trailing-period',
         'empty-value',
@@ -1100,6 +1110,14 @@ def test_numbered_items_inside_a_fence_do_not_count(repo: Path, plans: Path) -> 
     claim = claim_for(plans, repo, 'PLAN-100.md', _machine_spec('- Depends on: none', deliverables))
 
     assert claim.deliverable_count == 1
+    assert claim.deliverable_status == spec_parser.DELIVERABLE_PARSED
+
+
+def test_nested_numbered_items_do_not_count_as_deliverables(repo: Path, plans: Path) -> None:
+    deliverables = '1. first\n   1. nested child\n2. second\n'
+    claim = claim_for(plans, repo, 'PLAN-100.md', _machine_spec('- Depends on: none', deliverables))
+
+    assert claim.deliverable_count == 2
     assert claim.deliverable_status == spec_parser.DELIVERABLE_PARSED
 
 

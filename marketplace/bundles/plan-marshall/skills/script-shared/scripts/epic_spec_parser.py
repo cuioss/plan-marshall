@@ -180,8 +180,17 @@ DELIVERABLES_HEADING_RE = re.compile(r'^ {0,3}##[ \t]+Deliverables(?:[ \t]+#+)?[
 #: CommonMark block-construct rule the other scanners honour.
 _NUMBERED_ITEM_RE = re.compile(r'^ {0,3}\d+[.)][ \t]+')
 
-#: The ``- Depends on:`` label, after a bullet marker has been stripped.
-_DEPENDS_ON_RE = re.compile(r'^depends on[ \t]*:[ \t]*(?P<value>.*)$', re.IGNORECASE)
+#: The ``- Depends on:`` label, after a bullet marker has been stripped. The
+#: separator is tolerant — the template's ``:``, plus the emphasis-wrapped
+#: ``**Depends on:**`` and the em-dash/dash forms the corpus writes — so a
+#: declaration an author punctuated differently is READ rather than mistaken for
+#: an absent one.
+_DEPENDS_ON_RE = re.compile(r'^[*_ \t]*depends on[*_ \t]*(?::|—|–|-(?=\s))[*_ \t]*(?P<value>.*)$', re.IGNORECASE)
+
+#: A bullet that ATTEMPTS a ``Depends on:`` declaration whatever its separator.
+#: A bullet matching this but not :data:`_DEPENDS_ON_RE` is an unparseable
+#: declaration, never an absent one (ADR-019).
+_DEPENDS_ON_ATTEMPT_RE = re.compile(r'^[*_ \t]*depends on\b', re.IGNORECASE)
 
 #: The explicit REJECTION of a letter-suffixed plan id, appended to both halves
 #: below so the refusal is stated once and inherited by every composer.
@@ -952,13 +961,16 @@ def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str,
     start, end = _section_span(lines, DEPENDENCIES_HEADING_RE, masked)
     if start < 0:
         return (), DEPENDENCY_ABSENT
-    values = [
-        match.group('value')
-        for bullet in _iter_bullets(lines, masked, start, end)
-        if (match := _DEPENDS_ON_RE.match(bullet)) is not None
-    ]
-    if not values:
+    bullets = _iter_bullets(lines, masked, start, end)
+    attempts = [bullet for bullet in bullets if _DEPENDS_ON_ATTEMPT_RE.match(bullet)]
+    if not attempts:
         return (), DEPENDENCY_ABSENT
+    values: list[str] = []
+    for bullet in attempts:
+        match = _DEPENDS_ON_RE.match(bullet)
+        if match is None:
+            return (), DEPENDENCY_UNREADABLE
+        values.append(match.group('value'))
     ids: list[str] = []
     saw_none = False
     saw_content = False
@@ -987,6 +999,40 @@ def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str,
     return tuple(dict.fromkeys(ids)), DEPENDENCY_PARSED
 
 
+def content_mask(lines: list[str]) -> list[bool]:
+    """Mark every line that sits inside a fenced OR an indented code block.
+
+    The union of the two masks the surface and claim scans already honour, so a
+    writer that locates a section by line uses the same line set a reader does.
+    """
+    fenced = _fenced_mask(lines)
+    return _mask_union(fenced, _indented_code_mask(lines, fenced))
+
+
+def numbered_item_indices(lines: list[str], start: int, end: int, masked: list[bool]) -> list[int]:
+    """The indices of the TOP-LEVEL numbered items inside ``[start, end)``.
+
+    The first numbered item's leading indentation defines the top level, and only
+    items at that indentation count. A nested numbered list (a child of a
+    deliverable) is therefore not counted, which keeps the deliverable count —
+    and the number a new item receives — equal to what a reader sees.
+    """
+    indent: int | None = None
+    indices: list[int] = []
+    for index in range(start, end):
+        if masked[index]:
+            continue
+        line = lines[index]
+        if _NUMBERED_ITEM_RE.match(line) is None:
+            continue
+        leading = len(line) - len(line.lstrip(' '))
+        if indent is None:
+            indent = leading
+        if leading == indent:
+            indices.append(index)
+    return indices
+
+
 def _read_deliverable_count(lines: list[str], masked: list[bool]) -> tuple[int, str]:
     """Count the top-level numbered items of ``## Deliverables`` and state the derivation.
 
@@ -999,20 +1045,10 @@ def _read_deliverable_count(lines: list[str], masked: list[bool]) -> tuple[int, 
     start, end = _section_span(lines, DELIVERABLES_HEADING_RE, masked)
     if start < 0:
         return 0, DELIVERABLE_ABSENT
-    count = 0
-    has_content = False
-    for index in range(start, end):
-        if masked[index]:
-            continue
-        line = lines[index]
-        if not line.strip():
-            continue
-        if _NUMBERED_ITEM_RE.match(line):
-            count += 1
-        else:
-            has_content = True
-    if count:
-        return count, DELIVERABLE_PARSED
+    indices = numbered_item_indices(lines, start, end, masked)
+    if indices:
+        return len(indices), DELIVERABLE_PARSED
+    has_content = any(not masked[index] and lines[index].strip() for index in range(start, end))
     if has_content:
         return 0, DELIVERABLE_UNREADABLE
     return 0, DELIVERABLE_EMPTY

@@ -193,7 +193,7 @@ def test_append_extends_the_done_when_clause(plan_context, tmp_path):
     cmd_append(_args(tmp_path))
 
     text = spec.read_text(encoding='utf-8')
-    assert 'Done when: the first clause holds.; the appended clause holds at the merge head' in text
+    assert 'Done when: the first clause holds; the appended clause holds at the merge head' in text
 
 
 def test_append_reports_an_already_declared_path_without_duplicating_it(plan_context, tmp_path):
@@ -230,6 +230,41 @@ def test_append_creates_a_done_when_when_the_spec_carries_none(plan_context, tmp
     cmd_append(_args(tmp_path))
 
     assert 'Done when: the appended clause holds at the merge head' in spec.read_text(encoding='utf-8')
+
+
+def test_append_round_trips_an_append_intent(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+
+    cmd_append(_args(tmp_path, **{'file': str(_payload(tmp_path, surface=[{'path': ADDED_PATH, 'intent': 'append'}]))}))
+
+    surface = spec.read_text(encoding='utf-8').split('## Expected Surface', 1)[1].split('##', 1)[0]
+    assert f'`{ADDED_PATH}` [append]' in surface
+
+
+def test_append_to_an_empty_deliverables_section_numbers_item_one(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    body = f'# PLAN-01: Fixture\n\n## Deliverables\n\n## Expected Surface\n\n- OBSERVED: `{EXISTING_PATH}`\n'
+    spec = _write_spec(plan_context, body=body)
+
+    result = cmd_append(_args(tmp_path))
+
+    assert result['deliverable_count'] == 1
+    text = spec.read_text(encoding='utf-8')
+    assert '1. a new deliverable' in text
+    assert 'Done when: the appended clause holds at the merge head' in text
+
+
+def test_append_does_not_change_the_spec_mode(plan_context, tmp_path):
+    # The atomic writer must preserve the target's permission bits; a mkstemp
+    # rename would silently drop them to 0600.
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+    spec.chmod(0o644)
+
+    cmd_append(_args(tmp_path))
+
+    assert spec.stat().st_mode & 0o777 == 0o644
 
 
 def test_append_is_visible_to_enumerate_and_surfaces(plan_context, tmp_path):
@@ -310,6 +345,27 @@ def test_an_ambiguous_plan_id_is_refused(plan_context, tmp_path):
     assert result['error'] == 'ambiguous_spec'
 
 
+def test_a_spec_with_no_queue_row_is_refused(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-99')])
+    spec = _write_spec(plan_context)
+
+    _assert_refused_and_unchanged(plan_context, tmp_path, code='row_absent', spec=spec)
+
+
+def test_a_terminal_row_is_refused(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01', status='shipped')])
+    spec = _write_spec(plan_context)
+
+    _assert_refused_and_unchanged(plan_context, tmp_path, code='row_terminal', spec=spec)
+
+
+def test_a_parked_row_is_refused(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01', status='parked')])
+    spec = _write_spec(plan_context)
+
+    _assert_refused_and_unchanged(plan_context, tmp_path, code='row_not_staged', spec=spec)
+
+
 def test_an_absent_deliverables_section_is_refused(plan_context, tmp_path):
     _seed(plan_context, [_row('PLAN-01')])
     body = '# PLAN-01\n\n## Expected Surface\n\n- OBSERVED: `marketplace/bundles/demo/SKILL.md`\n'
@@ -347,7 +403,10 @@ def test_a_malformed_staged_file_is_refused(plan_context, tmp_path):
     assert spec.read_bytes() == _SPEC_BODY.encode()
 
 
-@pytest.mark.parametrize('reason', ['missing_title', 'missing_surface', 'missing_done_when', 'invalid_intent'])
+@pytest.mark.parametrize(
+    'reason',
+    ['missing_title', 'missing_surface', 'missing_done_when', 'invalid_intent', 'invalid_title', 'invalid_done_when'],
+)
 def test_each_malformed_payload_shape_is_named(plan_context, tmp_path, reason):
     _seed(plan_context, [_row('PLAN-01')])
     _write_spec(plan_context)
@@ -356,6 +415,8 @@ def test_each_malformed_payload_shape_is_named(plan_context, tmp_path, reason):
         'missing_surface': {'title': 't', 'surface': [], 'done_when': 'x'},
         'missing_done_when': {'title': 't', 'surface': [ADDED_PATH], 'done_when': ''},
         'invalid_intent': {'title': 't', 'surface': [{'path': ADDED_PATH, 'intent': 'sideways'}], 'done_when': 'x'},
+        'invalid_title': {'title': 'x\n## Expected Surface', 'surface': [ADDED_PATH], 'done_when': 'x'},
+        'invalid_done_when': {'title': 't', 'surface': [ADDED_PATH], 'done_when': 'x\ny'},
     }
     path = tmp_path / 'payload.json'
     path.write_text(json.dumps(payloads[reason]), encoding='utf-8')
