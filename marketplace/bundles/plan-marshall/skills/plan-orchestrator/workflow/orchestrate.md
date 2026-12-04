@@ -82,7 +82,16 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status metada
   --plan-id {slug} --get --field parallelization_scope --store orchestrator
 ```
 
-Count `R`, the plans currently in `launched` status, and select up to `N − R` candidates — a block sized by the scope knob rather than a hardcoded single (at the default `N = 1` that block is exactly one). Walk `staged` plans in queue order whose dependencies (sequencing notes in their `{epic_dir}/plans/PLAN-NN-{plan_slug}.md` spec) are satisfied, and admit a candidate ONLY when all three admission tests below pass — **Disjoint**, **Prep-ready** and **Declared**:
+**Count `R` over `launched` AND `running` rows together.** A row in either status occupies a launch slot: a plan the operator has started but not yet marked `running` is still work in flight, and a plan already `running` is work in flight too. Read the slot figure and the outstanding-emit state together:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator emit-state \
+  --slug {slug}
+```
+
+Its `in_flight_count` is `R` (`launched_count` + `running_count`), and `outstanding_emit` says whether a previous round emitted a plan whose row is still `staged`. **When `outstanding_emit: true` and `auto_emit == false`, ask the operator which staged plans are already running before computing `N − R`**: an emit whose launch was never recorded is invisible in the row statuses, so the free-slot arithmetic would overcount. The question names every plan in `outstanding_emit_plans` and asks which are running; record each plan the operator confirms through the `queue --transition --status running` seam, and re-read `emit-state` afterwards so `R` reflects it. `outstanding_emit: unknown` (the decision log could not be read) is asked the same way rather than read as no emit. `auto_emit == true` needs no question for this: the emit records are its own and it records the `launched` transition itself.
+
+Then select up to `N − R` candidates — a block sized by the scope knob rather than a hardcoded single (at the default `N = 1` that block is exactly one). Walk `staged` plans in queue order whose dependencies (sequencing notes in their `{epic_dir}/plans/PLAN-NN-{plan_slug}.md` spec) are satisfied, and admit a candidate ONLY when all four admission tests below pass — **Disjoint**, **Prep-ready**, **Declared** and **Dependencies satisfied**:
 
 - **Disjoint** — decided from the PARSER, not from a reader's judgement over the rendered `Surface (expected)` cell. The test has two halves and they come from **two different reads**, because no single verb produces both. Read the corpus's declared surfaces once:
 
@@ -153,12 +162,35 @@ Four rules govern the outcome, every one of them decided by the parser rather th
   probes that failed in `missing_probed[]`): a spec whose deliverable names a skill or persona the
   installed bundles do not ship would launch a run told to apply a standard that is not there, and
   the lane stops on it anyway. A spec that declares nothing is legal (`declaration: none named`) and
+  emits. A spec that declares nothing is legal (`declaration: none named`) and
   passes — the template asks for the lines, it does not make them load-bearing. An unreadable spec is
   refused as `unreadable` by the verb itself, never passed as a declaration-less one.
 
-A candidate failing any admission test or the declaration gate is sequenced, not emitted. **Never emit, merely to fill a slot, a candidate the gate did not admit** — one whose multi-file overlap the operator declined, one whose surface or comparison is indeterminate, one that is unprepared, or one whose declaration names a skill the installed bundles do not ship. When fewer than `N − R` candidates qualify, report the shortfall with the blocking reason per candidate instead. Every reason is **derived from the blocking row**, never hand-typed:
+- **Dependencies satisfied** — decided from the PARSER, not from a reader's judgement over the
+  spec's sequencing prose. Read every spec's declared dependencies once:
+
+  ```bash
+  python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator corpus dependencies \
+    --slug {slug}
+  ```
+
+  A candidate is dependency-ready **iff** its `specs[]` row carries `admission: admitted`. A row
+  carrying `admission: blocked` is sequenced, and its `reason` — which names the dependency and its
+  current status — is the shortfall reason, transcribed verbatim. A row carrying
+  `admission: indeterminate` is **also sequenced**, never admitted: an unreadable `- Depends on:`
+  declaration, or a declared dependency with no row, is a fact this test could not establish and
+  never a satisfied one (ADR-019). The verb resolves the declaration through the same shared reader
+  `corpus surfaces` uses, and resolves each dependency's state against the live queue rows, the
+  queue archive, and the absence of both; a `no_such_row` or unreadable archive is indeterminate.
+  `None` declared (`- Depends on: none`) and an absent bullet both admit — neither names a dependency
+  that could block. The row and `spec` join by the same `PLAN-NN-` prefix rule every other Step 4
+  read uses.
+
+A candidate failing any admission test or the declaration gate is sequenced, not emitted. **Never emit, merely to fill a slot, a candidate the gate did not admit** — one whose multi-file overlap the operator declined, one whose surface or comparison is indeterminate, one that is unprepared, one whose declared dependency is not shipped, or one whose declaration names a skill the installed bundles do not ship. When fewer than `N − R` candidates qualify, report the shortfall with the blocking reason per candidate instead. Every reason is **derived from the blocking row**, never hand-typed:
 
 - A declaration reason names each missing skill from the `corpus spec-skills` payload (`missing skill: {notation}`), one per `missing_skills[]` entry, with the probes that failed available in `missing_probed[]`.
+
+- A dependency reason is the `reason` of the blocking `corpus dependencies` row, transcribed verbatim: a `blocked` row names the dependency plan id and its current status (`depends on PLAN-KK at staged`); an `indeterminate` row names the unreadable declaration or the dependency with no row. Neither is re-composed here.
 
 - A prep-ready reason names the claim and its verdict (`claim {claim_index}: contradicted, not re-scoped`, `claim {claim_index}: indeterminate — {quoted line}`), read from the blocking `corpus verdicts` row. A `scope: section` row carries no addressable ordinal, so its reason names the section instead — its `synthesised` field distinguishes an unreadable section never settled from one whose stamped verdict blocks on its own terms, and the two do not share a reason.
 - A disjointness reason is read from the blocking row of whichever read established it. A DECLINED OVERLAP names the shared files, the plan they are shared with, and that the operator declined (`shares {paths} with PLAN-KK — declined by the operator`), read from the overlap row the prompt surfaced — a `gate_overlap_matches[]` row for in-flight work, a `corpus_spec` row of `file_overlap_matches[]` for a candidate selected this round: `overlapping_files` supplies the paths and `candidate` the colliding plan or spec. An overlap the operator accepted is not a shortfall and carries no reason. An INDETERMINATE SURFACE — the candidate's OWN declaration — names the derivation status that made the check impossible (`surface indeterminate: {derivation_status} — no comparable path declared`), read from the `corpus surfaces` row. An INDETERMINATE COMPARISON — the other side of the same test — is the `reason` column of the candidate's own `spec_comparisons[]` row, transcribed verbatim rather than re-composed: it names each blocking candidate by kind, name and state. The three are separate reasons because they are separate facts: the first is a checked overlap the operator ruled on, the second is a candidate that declared nothing to check, the third is a comparison that never happened — and reporting any of them alike would hide exactly the case this gate was rebuilt to surface.
@@ -217,7 +249,16 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging deci
   --plan-id {slug} --level INFO --message "{emit decision: PLAN-NN emitted, disjointness verdict, each operator overlap answer}" --store orchestrator
 ```
 
-The message records each operator answer to a Step 4 overlap prompt — the candidate, the plan or spec it shares files with, the shared-file count, and whether the operator chose to emit or to hold back — so an emit that went ahead over a multi-file overlap is traceable to the decision that allowed it. A round that asked no overlap prompt says so.
+Write a second, machine-readable line carrying exactly the emitted plan ids, so `emit-state` can derive `outstanding_emit` deterministically:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging decision \
+  --plan-id {slug} --level INFO --message "emit-record: PLAN-NN PLAN-MM" --store orchestrator
+```
+
+The `emit-record:` prefix is the ONLY machine-recognised emit record; the free-prose line above it is for a human reader. List the plan ids of the emitted block on that line — and no other plan id, because the verb reads every `PLAN-`-prefixed token after the prefix. When the block is empty (every slot refused), write no `emit-record:` line: an empty emit is not an outstanding emit.
+
+The first message records each operator answer to a Step 4 overlap prompt — the candidate, the plan or spec it shares files with, the shared-file count, and whether the operator chose to emit or to hold back — so an emit that went ahead over a multi-file overlap is traceable to the decision that allowed it. A round that asked no overlap prompt says so. The `emit-record:` line is what `emit-state` reads against the queue rows on the next round.
 
 The anchor is written to the anchor file, `resume_anchor.md`:
 
@@ -265,7 +306,9 @@ epic_md_warn_bytes: {N} | unknown
 epic_md_compaction_flag: cleanup | none | unknown
 epic_md_compaction_reason: "epic.md is {N} bytes, above the {K}-byte orchestrator.epic_md_warn_bytes knob — run `cleanup` to relocate settled narrative to history.md"
 parallelization_scope: {N}
-launched_count: {R}
+launched_count: {L}
+running_count: {R}
+outstanding_emit: {true|false|unknown}
 specs_scanned: {P}
 claim_section_states[4]{state,count}:
   absent,{A}
@@ -326,11 +369,15 @@ shortfall[S]{plan,reason}:
   PLAN-PP,"claim 2: contradicted, not re-scoped"
   PLAN-QQ,"claim 0: indeterminate — {offending line}"
   PLAN-RR,"claim section: unreadable, not settled — {quoted first line}"
+  PLAN-SS,"depends on PLAN-KK at staged"
+  PLAN-TT,"dependency has no row: PLAN-KK"
 stale_verdicts[T]{plan,claim_index,sha,staleness_basis}:
   PLAN-NN,1,9f3a1c2,declared_surface_touched
 ```
 
 `display_detail` is ≤80 chars, ASCII, no trailing period. `emitted[]` is empty when no candidate qualifies; `shortfall[]` is empty when the block fills every slot, and otherwise names one blocking reason per unemittable candidate — every reason is derived from its blocking row (a `corpus verdicts` row for prep-readiness; a `corpus surfaces` row, a `spec_comparisons[]` row or the overlap row the operator declined for disjointness), never hand-typed. `overlap_prompts[]` carries one row per overlap prompt asked this round — the candidate plan, the plan or spec it shares files with, the shared-file count and the operator's answer — and is empty when no candidate shared more than one file with in-flight work or with a candidate selected earlier in the round. An `emit` answer leaves the candidate in `emitted[]`; a `hold_back` answer puts it in `shortfall[]`. `stale_verdicts[]` reports every row the parser flagged stale and carries no admission consequence: a candidate with stale verdicts and no blocking row is emitted normally. Each row carries the `staleness_basis` the flag was computed on, forwarded verbatim from its `corpus verdicts` row, so a row flagged because the spec's declared surface actually moved (`declared_surface_touched`) is distinguishable from one flagged because the comparison could not be made at all (`surface_not_declarative`, `tree_diff_unavailable`) — the fail-closed bases, which say the grounding was never checked rather than that it moved.
+
+`launched_count` and `running_count` are the two in-flight populations `R` is summed over (`emit-state`'s own `launched_count` and `running_count`); the slot block is `N − (launched_count + running_count)`. `outstanding_emit` is `emit-state`'s verdict — `true` when an emitted plan's row is still `staged`, `false` when no such emit exists, and `unknown` when the decision log could not be read — and `unknown` is reported as such rather than as no emit.
 
 `specs_scanned`, `claim_section_states[]` and `unreadable_claim_section_count` are forwarded from the same `corpus verdicts` read, so the reader sees how much of each section the parser could read and over what population that was computed. The tally spans the whole four-member vocabulary, so a state no spec is in reports a stated zero rather than being absent — `unreadable_claim_section_count: 0` beside a non-zero `specs_scanned` is a measured "nothing unreadable", never an unasked question.
 
