@@ -144,8 +144,11 @@ INTENT_STATES = (INTENT_REWRITE, INTENT_APPEND)
 #: yields inherits it. Written in square brackets — a token the surface grammar
 #: already reserves, since ``[`` and ``]`` are non-path characters and can never
 #: appear in a backticked path — so it cannot be mistaken for prose punctuation.
+#: Anchored at the END of the logical bullet: the mark declares the bullet's
+#: intent, so a commentary mention ("remove the old [append] marker") must not
+#: flip a rewrite to append.
 APPEND_MARKER = '[append]'
-APPEND_MARKER_RE = re.compile(re.escape(APPEND_MARKER), re.IGNORECASE)
+APPEND_MARKER_RE = re.compile(re.escape(APPEND_MARKER) + r'[ \t]*$', re.IGNORECASE)
 
 #: The settled overlap weight of each (spec intent, candidate intent) pairing,
 #: keyed in both orders. Published here so the orchestrator's overlap count
@@ -991,8 +994,15 @@ def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str,
                 continue
             text = ', '.join(segments)
         saw_content = True
-        found = [match.group(0) for match in re.finditer(PLAN_ID_PREFIXED_SEGMENT, text)]
+        found = [match.group(0) for match in re.finditer(PLAN_ID_SEGMENT, text)]
         if not found:
+            return (), DEPENDENCY_UNREADABLE
+        # Reject a declaration that only parses IN PART: every dependency token
+        # must be a plan id, so removing the ids must leave only separators.
+        remainder = text
+        for identifier in found:
+            remainder = remainder.replace(identifier, ' ', 1)
+        if re.sub(r'[,;\s]+', '', remainder):
             return (), DEPENDENCY_UNREADABLE
         ids.extend(found)
     if saw_none and saw_content:
@@ -1001,6 +1011,18 @@ def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str,
         return (), DEPENDENCY_NONE
     # Preserve declaration order, drop repeats.
     return tuple(dict.fromkeys(ids)), DEPENDENCY_PARSED
+
+
+def resolves_as_surface_entry(span: str, repo_root: Path) -> bool:
+    """Whether ``span`` is a path the surface reader will actually resolve.
+
+    The writer-side counterpart of :func:`_is_path_candidate`: a path the reader
+    cannot represent (a space, a backtick, a character in ``_NON_PATH_CHARS``, or
+    a path whose first segment is not a real top-level entry) would be written
+    into the section and then silently ignored by every consumer. The append verb
+    refuses it rather than reporting it as added.
+    """
+    return _is_path_candidate(span, repo_root) and (_is_rooted(span, repo_root) or (repo_root / span).exists())
 
 
 def content_mask(lines: list[str]) -> list[bool]:
@@ -1013,28 +1035,33 @@ def content_mask(lines: list[str]) -> list[bool]:
     return _mask_union(fenced, _indented_code_mask(lines, fenced))
 
 
-def numbered_item_indices(lines: list[str], start: int, end: int, masked: list[bool]) -> list[int]:
+def numbered_item_indices(lines: list[str], start: int, end: int, masked: list[bool]) -> list[int] | None:
     """The indices of the TOP-LEVEL numbered items inside ``[start, end)``.
 
-    The first numbered item's leading indentation defines the top level, and only
-    items at that indentation count. A nested numbered list (a child of a
-    deliverable) is therefore not counted, which keeps the deliverable count —
-    and the number a new item receives — equal to what a reader sees.
+    The FIRST numbered item's leading indentation defines the top level, and only
+    items at that indentation count. A nested numbered list (a deeper child) is
+    therefore not counted, which keeps the deliverable count — and the number a
+    new item receives — equal to what a reader sees.
+
+    Returns ``None`` for a layout the writer cannot extend safely: a numbered item
+    SHALLOWER than the first one (a list that restarts at a lower indent part-way
+    through). Refusing is the fail-closed answer — counting it either way would
+    under-count and let the writer emit a duplicate number.
     """
-    indent: int | None = None
-    indices: list[int] = []
+    items: list[tuple[int, int]] = []
     for index in range(start, end):
         if masked[index]:
             continue
         line = lines[index]
         if _NUMBERED_ITEM_RE.match(line) is None:
             continue
-        leading = len(line) - len(line.lstrip(' '))
-        if indent is None:
-            indent = leading
-        if leading == indent:
-            indices.append(index)
-    return indices
+        items.append((index, len(line) - len(line.lstrip(' '))))
+    if not items:
+        return []
+    top = items[0][1]
+    if any(indent < top for _, indent in items):
+        return None
+    return [index for index, indent in items if indent == top]
 
 
 def _read_deliverable_count(lines: list[str], masked: list[bool]) -> tuple[int, str]:
@@ -1050,6 +1077,8 @@ def _read_deliverable_count(lines: list[str], masked: list[bool]) -> tuple[int, 
     if start < 0:
         return 0, DELIVERABLE_ABSENT
     indices = numbered_item_indices(lines, start, end, masked)
+    if indices is None:
+        return 0, DELIVERABLE_UNREADABLE
     if indices:
         return len(indices), DELIVERABLE_PARSED
     has_content = any(not masked[index] and lines[index].strip() for index in range(start, end))

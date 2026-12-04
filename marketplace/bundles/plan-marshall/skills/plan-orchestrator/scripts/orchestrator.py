@@ -266,6 +266,7 @@ from epic_spec_parser import (
     numbered_item_indices,
     plan_id_of,
     read_spec_facts,
+    resolves_as_surface_entry,
 )
 from file_ops import (
     atomic_write_file,
@@ -5473,7 +5474,7 @@ def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, s
     title = data.get('title')
     if not isinstance(title, str) or not title.strip():
         return None, 'missing_title'
-    if any(char in title for char in '\n\r'):
+    if title.splitlines() != [title]:
         return None, 'invalid_title'
     raw_surface = data.get('surface')
     if not isinstance(raw_surface, list) or not raw_surface:
@@ -5487,7 +5488,7 @@ def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, s
             path, intent = item['path'].strip(), str(item.get('intent', INTENT_REWRITE))
         else:
             return None, 'invalid_surface_entry'
-        if not path or any(char in path for char in '\n\r`') or APPEND_MARKER.casefold() in path.casefold():
+        if not path or path.splitlines() != [path] or '`' in path or APPEND_MARKER.casefold() in path.casefold():
             return None, 'invalid_surface_entry'
         if intent not in (INTENT_REWRITE, INTENT_APPEND):
             return None, 'invalid_intent'
@@ -5503,10 +5504,10 @@ def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, s
     done_when = data.get('done_when')
     if not isinstance(done_when, str) or not done_when.strip():
         return None, 'missing_done_when'
-    if any(char in done_when for char in '\n\r'):
+    if done_when.splitlines() != [done_when]:
         return None, 'invalid_done_when'
     skills = data.get('skills', [])
-    if skills and (not isinstance(skills, list) or any(not isinstance(s, str) or not s.strip() for s in skills)):
+    if not isinstance(skills, list) or any(not isinstance(s, str) or not s.strip() for s in skills):
         return None, 'invalid_skills'
     persona = data.get('persona')
     if persona is not None and (not isinstance(persona, str) or not persona.strip()):
@@ -5552,11 +5553,29 @@ def _done_when_span(lines: list[str], masked: list[bool]) -> tuple[int, int] | N
 
 
 def _last_item_block_end(lines: list[str], start: int, end: int, last_item: int) -> int:
-    """The index one past the LAST numbered item's indented child lines."""
-    index = last_item
-    while index + 1 < end and lines[index + 1].strip() and lines[index + 1][:1] in (' ', '\t'):
-        index += 1
-    return index + 1
+    """The index one past the LAST numbered item's full block.
+
+    The block includes indented child content, including a child block that is
+    separated from the item by blank lines (a CommonMark list item may carry a
+    blank line before its nested content). It ends at the next non-indented line
+    or at the section end.
+    """
+    index = last_item + 1
+    while index < end:
+        line = lines[index]
+        if not line.strip():
+            probe = index + 1
+            while probe < end and not lines[probe].strip():
+                probe += 1
+            if probe < end and lines[probe][:1] in (' ', '\t'):
+                index = probe
+                continue
+            break
+        if line[:1] in (' ', '\t'):
+            index += 1
+            continue
+        break
+    return index
 
 
 def _apply_edits(
@@ -5612,6 +5631,16 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
     payload, reason = _load_deliverable_payload(Path(args.file))
     if payload is None:
         return _error(args.slug, 'invalid_deliverable_file', f'the staged deliverable file is not usable: {reason}')
+    repo_root = Path(cwd_checkout_root())
+    unresolvable = [
+        entry['path'] for entry in payload['surface'] if not resolves_as_surface_entry(entry['path'], repo_root)
+    ]
+    if unresolvable:
+        return _error(
+            args.slug,
+            'invalid_deliverable_file',
+            'the surface path(s) the spec reader cannot resolve: ' + _OVERLAP_JOIN.join(unresolvable),
+        )
     spec, spec_error = _resolve_corpus_spec(args.slug, args.plan)
     if spec is None:
         # Distinguish an archived spec from an absent one: the archive is where a
@@ -5639,6 +5668,45 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
             args.slug, 'row_not_staged', f'plan {plan_id!r} is {status}; only a staged spec may be appended to'
         )
 
+    with held_guard(root / QUEUE_GUARD_FILE):
+        return _append_deliverable_locked(args, plan_id, spec, payload, repo_root, root)
+
+
+def _append_deliverable_locked(
+    args: argparse.Namespace,
+    plan_id: str,
+    spec: Path,
+    payload: dict[str, Any],
+    repo_root: Path,
+    root: Path,
+) -> dict[str, Any]:
+    """Apply the append while holding the queue guard.
+
+    The read-through-publish span runs under the SAME ``queue.lock``
+    ``queue --transition`` and a sibling append take, and the row's status is
+    re-read INSIDE the guard — so a transition or a second append that raced the
+    handler's first read is either serialized before this span or makes it
+    refuse, never silently overwritten.
+    """
+    current_row, _ = read_row_file(row_path(root, plan_id))
+    current_status = str(current_row.get('status', '')) if current_row is not None else ''
+    if current_status != 'staged':
+        if current_status in IN_FLIGHT_PLAN_STATUSES:
+            return _error(
+                args.slug,
+                'row_in_flight',
+                f'plan {plan_id!r} is {current_status}; only a staged spec may be appended to',
+            )
+        if current_status in TERMINAL_PLAN_STATUSES:
+            return _error(
+                args.slug,
+                'row_terminal',
+                f'plan {plan_id!r} is {current_status}; only a staged spec may be appended to',
+            )
+        return _error(
+            args.slug, 'row_not_staged', f'plan {plan_id!r} is {current_status}; only a staged spec may be appended to'
+        )
+
     text, read_error = _read_spec(spec)
     if text is None:
         return _error(args.slug, 'surface_unreadable', f'the spec could not be read: {read_error}')
@@ -5655,12 +5723,25 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
     if surface_start < 0:
         return _error(args.slug, 'surface_absent', 'the spec carries no ## Expected Surface section')
     try:
-        claim = classify_spec(spec, Path(cwd_checkout_root()))
+        claim = classify_spec(spec, repo_root)
     except UnclassifiableSpecError:
         return _error(args.slug, 'surface_unreadable', 'the ## Expected Surface section could not be read')
     known = {entry.path for entry in (*claim.claimed, *claim.excluded)} | set(claim.unresolved)
     added = [entry for entry in payload['surface'] if entry['path'] not in known]
     duplicate = [entry['path'] for entry in payload['surface'] if entry['path'] in known]
+    append_declared = {entry.path for entry in (*claim.claimed, *claim.excluded) if entry.intent == INTENT_APPEND}
+    upgraded: list[str] = []
+    upgrade_replacements: list[tuple[int, str]] = []
+    for entry in payload['surface']:
+        if entry['intent'] != INTENT_REWRITE or entry['path'] not in append_declared:
+            continue
+        for index, line in enumerate(lines):
+            if masked[index]:
+                continue
+            if f'`{entry["path"]}`' in line and APPEND_MARKER in line:
+                upgrade_replacements.append((index, line.replace(APPEND_MARKER, '').rstrip()))
+                upgraded.append(entry['path'])
+                break
 
     new_number = facts.deliverable_count + 1
     item_lines = [f'{new_number}. {payload["title"]}']
@@ -5671,6 +5752,8 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
 
     deliverable_start, deliverable_end = _section_span(lines, DELIVERABLES_HEADING_RE, masked)
     item_indices = numbered_item_indices(lines, deliverable_start, deliverable_end, masked)
+    if item_indices is None:
+        return _error(args.slug, 'deliverables_unreadable', 'the numbered list restarts at a lower indent')
     if item_indices:
         insert_at = _last_item_block_end(lines, deliverable_start, deliverable_end, item_indices[-1])
     else:
@@ -5692,7 +5775,7 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         item_block.append('')
 
     edits: list[tuple[int, list[str]]] = [(insert_at, item_block)]
-    replacements: list[tuple[int, str]] = []
+    replacements: list[tuple[int, str]] = list(upgrade_replacements)
 
     if added:
         bullet_lines = [
@@ -5719,7 +5802,7 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         done_start, done_end = done_span
         anchor = None
         for index in range(done_end - 1, done_start - 1, -1):
-            if lines[index].strip():
+            if lines[index].strip() and not masked[index]:
                 anchor = index
                 break
         if anchor is not None:
@@ -5738,6 +5821,8 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
     updated = read_spec_facts(spec)
     shared_count: Any = 'unknown'
     prompt_required: Any = 'unknown'
+    comparison_determinate: Any = 'unknown'
+    comparison_reason: str = ''
     shared_files: list[str] = []
     try:
         cross_check = cmd_corpus_cross_check(argparse.Namespace(slug=args.slug))
@@ -5750,6 +5835,8 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         if comparison is not None:
             shared_count = comparison.get('max_shared_file_count', 0)
             prompt_required = comparison.get('overlap_prompt_required', False)
+            comparison_determinate = comparison.get('comparison_determinate', True)
+            comparison_reason = str(comparison.get('reason', ''))
             shared_files = [
                 row.get('overlapping_files', '')
                 for row in cross_check.get('gate_overlap_matches', [])
@@ -5769,8 +5856,12 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         'entries_added': [entry['path'] for entry in added],
         'entries_already_declared_count': len(duplicate),
         'entries_already_declared': duplicate,
+        'entries_upgraded_count': len(upgraded),
+        'entries_upgraded': upgraded,
         'max_shared_file_count': shared_count,
         'overlap_prompt_required': prompt_required,
+        'comparison_determinate': comparison_determinate,
+        'comparison_reason': comparison_reason,
         'shared_files': shared_files,
     }
 
@@ -7185,11 +7276,7 @@ def _intent_for_path(path: str, intents: dict[str, str]) -> str:
     direct = intents.get(path)
     if direct is not None:
         return direct
-    matches = [
-        (len(declared), declared, intent)
-        for declared, intent in intents.items()
-        if _contains(declared, path) or _contains(path, declared)
-    ]
+    matches = [(len(declared), declared, intent) for declared, intent in intents.items() if _contains(declared, path)]
     if not matches:
         return INTENT_REWRITE
     matches.sort(reverse=True)
@@ -8104,7 +8191,7 @@ def _read_emit_records(slug: str) -> tuple[list[str] | None, str, str]:
         message = match.group(4).strip()
         if not message.startswith(EMIT_RECORD_PREFIX):
             continue
-        plan_ids.extend(re.findall(PLAN_ID_PREFIXED_SEGMENT, message[len(EMIT_RECORD_PREFIX) :]))
+        plan_ids.extend(re.findall(PLAN_ID_SEGMENT, message[len(EMIT_RECORD_PREFIX) :]))
     return plan_ids, EMIT_LOG_PRESENT, ''
 
 
@@ -8167,6 +8254,10 @@ def cmd_emit_state(args: argparse.Namespace) -> dict[str, Any]:
         'emit_log_state': log_state,
         'emit_record_plan_count': len(set(emit_ids or [])),
         'unreadable_row_count': len(unreadable_ids),
+        'capacity_determinate': not unreadable_ids,
+        'capacity_reason': (
+            '' if not unreadable_ids else 'one or more queue rows could not be read; the in-flight count may be short'
+        ),
         'outstanding_emit': outstanding,
         'outstanding_emit_plans': outstanding_plans,
         'outstanding_emit_reason': reason,

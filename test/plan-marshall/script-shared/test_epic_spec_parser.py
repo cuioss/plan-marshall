@@ -1044,6 +1044,8 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
         ('- Depends on:', (), spec_parser.DEPENDENCY_UNREADABLE),
         ('- Depends on: version two please', (), spec_parser.DEPENDENCY_UNREADABLE),
         ('- Depends on: none, PLAN-195', (), spec_parser.DEPENDENCY_UNREADABLE),
+        ('- Depends on: PLAN-195, migration-v2', (), spec_parser.DEPENDENCY_UNREADABLE),
+        ('- Depends on: ABC-12', ('ABC-12',), spec_parser.DEPENDENCY_PARSED),
         ('- Overlaps with: PLAN-195', (), spec_parser.DEPENDENCY_ABSENT),
     ],
     ids=[
@@ -1061,6 +1063,8 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
         'empty-value',
         'no-parseable-id',
         'none-beside-id',
+        'partial-parse',
+        'bare-id',
         'no-depends-bullet',
     ],
 )
@@ -1148,7 +1152,10 @@ def test_append_marker_marks_every_entry_of_its_bullet(repo: Path, plans: Path) 
         ),
     )
 
-    assert {entry.intent for entry in claim.claimed} == {spec_parser.INTENT_APPEND}
+    assert {(entry.path, entry.intent) for entry in claim.claimed} == {
+        ('marketplace/bundles/demo/SKILL.md', spec_parser.INTENT_APPEND),
+        ('marketplace/bundles/demo/README.md', spec_parser.INTENT_APPEND),
+    }
 
 
 def test_append_marker_is_case_insensitive(repo: Path, plans: Path) -> None:
@@ -1160,6 +1167,27 @@ def test_append_marker_is_case_insensitive(repo: Path, plans: Path) -> None:
     )
 
     assert claim.claimed[0].intent == spec_parser.INTENT_APPEND
+
+
+def test_append_marker_in_commentary_does_not_flip_a_rewrite(repo: Path, plans: Path) -> None:
+    claim = claim_for(
+        plans,
+        repo,
+        'PLAN-100.md',
+        _machine_spec(
+            '- Depends on: none',
+            '1. first',
+            '- OBSERVED: `marketplace/bundles/demo/SKILL.md` — remove the old [append] marker',
+        ),
+    )
+
+    assert claim.claimed[0].intent == spec_parser.INTENT_REWRITE
+
+
+def test_a_deliverable_list_that_restarts_at_a_lower_indent_is_unreadable(repo: Path, plans: Path) -> None:
+    claim = claim_for(plans, repo, 'PLAN-100.md', _machine_spec('- Depends on: none', '  1. first\n2. second'))
+
+    assert claim.deliverable_status == spec_parser.DELIVERABLE_UNREADABLE
 
 
 def test_intent_weights_cover_the_four_pairings() -> None:

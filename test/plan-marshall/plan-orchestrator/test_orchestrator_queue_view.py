@@ -449,3 +449,23 @@ class TestEmitState:
 
         assert result['outstanding_emit'] == 'true'
         assert result['outstanding_emit_plans'] == ['PLAN-01']
+
+    def test_a_bare_queue_id_in_an_emit_record_is_recognised(self, plan_context):
+        # The queue grammar accepts ABC-12; the emit record must read it the same
+        # way or a staged bare-id plan would be reported as no emit.
+        root = _seed(plan_context, [_row('ABC-12')])
+        _decision_log(root, ['[2020-01-01T00:00:00Z] [INFO] [abc123] emit-record: ABC-12'])
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['outstanding_emit'] == 'true'
+        assert result['outstanding_emit_plans'] == ['ABC-12']
+
+    def test_an_unreadable_row_marks_capacity_indeterminate(self, plan_context):
+        root = _seed(plan_context, [_row('PLAN-01', status='running')])
+        (root / 'queue' / 'PLAN-05.json').write_text('{not json', encoding='utf-8')
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['capacity_determinate'] is False
+        assert result['capacity_reason']

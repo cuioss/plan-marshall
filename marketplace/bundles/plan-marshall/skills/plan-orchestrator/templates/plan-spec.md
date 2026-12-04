@@ -157,8 +157,10 @@ that bullet resolves to intent `append`, and an unmarked bullet is intent `rewri
 The overlap count weighs the four intent pairings differently: rewrite/rewrite,
 rewrite/append and append/rewrite count one file each, while append/append counts half
 a file — a reduced weight, not a non-conflicting one, because adjacent appends to one
-file still conflict in git and the resolution is to keep both hunks. An unmarked entry
-therefore counts exactly as it did before the marker existed. `corpus surfaces`
+file still conflict in git and the resolution is to keep both hunks. `overlap_count` is
+the RAW shared-file count; `overlap_weight` is the weighted figure the prompt threshold
+(`2` or more) is applied to. An unmarked entry therefore counts exactly as it did
+before the marker existed. `corpus surfaces`
 publishes the intent on every `claimed[]` / `excluded[]` entry and `corpus cross-check`
 publishes each side's intent on every overlap row.
 

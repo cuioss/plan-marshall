@@ -268,7 +268,72 @@ def test_a_backtick_in_a_surface_path_is_refused(plan_context, tmp_path):
     assert spec.read_bytes() == _SPEC_BODY.encode()
 
 
-def test_append_to_an_empty_deliverables_section_numbers_item_one(plan_context, tmp_path):
+def test_a_path_the_reader_cannot_resolve_is_refused(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+
+    result = cmd_append(
+        _args(tmp_path, **{'file': str(_payload(tmp_path, surface=['marketplace/bundles/demo/user guide.md']))})
+    )
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_deliverable_file'
+    assert spec.read_bytes() == _SPEC_BODY.encode()
+
+
+def test_an_append_claim_the_new_item_rewrites_is_upgraded(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _SPEC_BODY.replace(f'- OBSERVED: `{EXISTING_PATH}`', f'- OBSERVED: `{EXISTING_PATH}` [append]')
+    spec = _write_spec(plan_context, body=body)
+
+    result = cmd_append(
+        _args(tmp_path, **{'file': str(_payload(tmp_path, surface=[{'path': EXISTING_PATH, 'intent': 'rewrite'}]))})
+    )
+
+    assert result['entries_upgraded'] == [EXISTING_PATH]
+    surface = spec.read_text(encoding='utf-8').split('## Expected Surface', 1)[1].split('##', 1)[0]
+    assert f'`{EXISTING_PATH}` [append]' not in surface
+
+
+def test_insert_after_a_child_block_separated_by_a_blank(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    body = (
+        '# PLAN-01: Fixture\n\n'
+        '## Deliverables\n\n'
+        '1. existing\n\n'
+        '   - Skills: none\n\n'
+        '## Expected Surface\n\n'
+        f'- OBSERVED: `{EXISTING_PATH}`\n'
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert text.index('2. a new deliverable') > text.index('- Skills: none')
+
+
+def test_a_fenced_done_when_block_is_never_edited(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    body = (
+        '# PLAN-01: Fixture\n\n'
+        '## Deliverables\n\n'
+        '1. existing\n\n'
+        '## Expected Surface\n\n'
+        f'- OBSERVED: `{EXISTING_PATH}`\n\n'
+        '## Done when\n\n'
+        '```text\n'
+        'example output\n'
+        '```\n'
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert 'example output' in text
+    assert text.count('```') == 2
+    assert '```\n;' not in text
     _seed(plan_context, [_row('PLAN-01')])
     body = f'# PLAN-01: Fixture\n\n## Deliverables\n\n## Expected Surface\n\n- OBSERVED: `{EXISTING_PATH}`\n'
     spec = _write_spec(plan_context, body=body)
@@ -461,23 +526,23 @@ def test_a_malformed_staged_file_is_refused(plan_context, tmp_path):
     assert spec.read_bytes() == _SPEC_BODY.encode()
 
 
-@pytest.mark.parametrize(
-    'reason',
-    ['missing_title', 'missing_surface', 'missing_done_when', 'invalid_intent', 'invalid_title', 'invalid_done_when'],
-)
-def test_each_malformed_payload_shape_is_named(plan_context, tmp_path, reason):
+_MALFORMED_PAYLOADS: dict[str, dict[str, Any]] = {
+    'missing_title': {'title': '', 'surface': [ADDED_PATH], 'done_when': 'x'},
+    'missing_surface': {'title': 't', 'surface': [], 'done_when': 'x'},
+    'missing_done_when': {'title': 't', 'surface': [ADDED_PATH], 'done_when': ''},
+    'invalid_intent': {'title': 't', 'surface': [{'path': ADDED_PATH, 'intent': 'sideways'}], 'done_when': 'x'},
+    'invalid_title': {'title': 'x\n## Expected Surface', 'surface': [ADDED_PATH], 'done_when': 'x'},
+    'invalid_done_when': {'title': 't', 'surface': [ADDED_PATH], 'done_when': 'x\ny'},
+    'invalid_skills': {'title': 't', 'surface': [ADDED_PATH], 'done_when': 'x', 'skills': None},
+}
+
+
+@pytest.mark.parametrize(('reason', 'payload'), sorted(_MALFORMED_PAYLOADS.items()))
+def test_each_malformed_payload_shape_is_named(plan_context, tmp_path, reason, payload):
     _seed(plan_context, [_row('PLAN-01')])
     _write_spec(plan_context)
-    payloads = {
-        'missing_title': {'title': '', 'surface': [ADDED_PATH], 'done_when': 'x'},
-        'missing_surface': {'title': 't', 'surface': [], 'done_when': 'x'},
-        'missing_done_when': {'title': 't', 'surface': [ADDED_PATH], 'done_when': ''},
-        'invalid_intent': {'title': 't', 'surface': [{'path': ADDED_PATH, 'intent': 'sideways'}], 'done_when': 'x'},
-        'invalid_title': {'title': 'x\n## Expected Surface', 'surface': [ADDED_PATH], 'done_when': 'x'},
-        'invalid_done_when': {'title': 't', 'surface': [ADDED_PATH], 'done_when': 'x\ny'},
-    }
     path = tmp_path / 'payload.json'
-    path.write_text(json.dumps(payloads[reason]), encoding='utf-8')
+    path.write_text(json.dumps(payload), encoding='utf-8')
 
     result = cmd_append(_variant(_APPEND_ARGS, file=str(path)))
 
