@@ -9033,7 +9033,7 @@ def render_queue_view(
         '',
         '## START HERE',
         '',
-        _build_summary(view, archived=archived),
+        _build_summary(view, archived=archived, plan_profile=_plan_profile_state(view)),
         '',
         '## Ordered Queue',
         '',

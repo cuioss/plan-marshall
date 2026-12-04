@@ -10,6 +10,10 @@ A plan-profile is **not** a work-activity profile. The `implementation`, `module
 skill that executes a task; a plan-profile decides how much work becomes a plan and where the rest
 goes. The two share a word and nothing else.
 
+## Exit-code convention for every script call
+
+The exit-code contract for every `python3 .plan/execute-script.py` call in this document — of EVERY notation, not only `manage-*` — is stated once in [`tools-script-executor/standards/exit-code-convention.md`](../../../tools-script-executor/standards/exit-code-convention.md); it is not restated here.
+
 ## Where the pointer lives
 
 The epic records its profile in the `plan_profile` metadata entry of its header `status.json`,
