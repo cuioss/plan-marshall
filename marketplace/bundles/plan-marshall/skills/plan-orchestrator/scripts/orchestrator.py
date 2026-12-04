@@ -5446,6 +5446,11 @@ _APPEND_DONE_WHEN_HEADING_RE = re.compile(r'^ {0,3}#{1,6}[ \t]+.*done[\s-]+when'
 #: lines carry, matching the template.
 _DELIVERABLE_CHILD = '   '
 
+#: Every CommonMark bullet marker, for the cosmetic "is the previous line a
+#: list item" check the appended surface bullets use. The reader honours all
+#: three, so the check must too.
+_ANY_BULLET_RE = re.compile(r'^[ \t]*[-+*][ \t]+')
+
 
 def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, str]:
     """Read and validate the staged deliverable file, returning ``(payload, reason)``.
@@ -5666,7 +5671,6 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
 
     deliverable_start, deliverable_end = _section_span(lines, DELIVERABLES_HEADING_RE, masked)
     item_indices = numbered_item_indices(lines, deliverable_start, deliverable_end, masked)
-    empty_section = not item_indices
     if item_indices:
         insert_at = _last_item_block_end(lines, deliverable_start, deliverable_end, item_indices[-1])
     else:
@@ -5678,7 +5682,14 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
     # A blank line separates the new item from whatever follows it when that
     # following line is not already blank.
     trailing_blank = not (insert_at < len(lines) and lines[insert_at].strip())
-    item_block = item_lines if trailing_blank else [*item_lines, '']
+    done_span = _done_when_span(lines, masked)
+    item_block = list(item_lines)
+    if done_span is None:
+        # No Done-when block exists: the new item carries one, separated from the
+        # item by a blank and from whatever follows by a blank.
+        item_block += ['', f'Done when: {payload["done_when"]}']
+    if not trailing_blank:
+        item_block.append('')
 
     edits: list[tuple[int, list[str]]] = [(insert_at, item_block)]
     replacements: list[tuple[int, str]] = []
@@ -5692,19 +5703,18 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         while surface_insert > surface_start and not lines[surface_insert - 1].strip():
             surface_insert -= 1
         # A blank line before the bullets keeps them a list when the section's
-        # last content line was prose (not an existing bullet); a trailing blank
-        # keeps the next heading separated when the section had no trailing
-        # blank of its own.
+        # last content line was prose (not an existing bullet of any marker); a
+        # trailing blank keeps the next heading separated when the section had no
+        # trailing blank of its own.
         previous_is_prose = (
             surface_insert > surface_start
             and lines[surface_insert - 1].strip()
-            and not _BULLET_RE.match(lines[surface_insert - 1])
+            and not _ANY_BULLET_RE.match(lines[surface_insert - 1])
         )
         prefix = [''] if previous_is_prose else []
         suffix = [''] if surface_insert == surface_end else []
         edits.append((surface_insert, [*prefix, *bullet_lines, *suffix]))
 
-    done_span = _done_when_span(lines, masked)
     if done_span is not None:
         done_start, done_end = done_span
         anchor = None
@@ -5720,16 +5730,6 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
             replacements.append((anchor, f'{current}{separator}{payload["done_when"]}'))
         else:
             edits.append((done_start, [f'Done when: {payload["done_when"]}', '']))
-    else:
-        # No Done-when block: create one after the new item for an EMPTY
-        # section (so item 1 comes first), else at the end of the section.
-        if empty_section:
-            done_insert = insert_at
-        else:
-            done_insert = deliverable_end
-            while done_insert > deliverable_start and not lines[done_insert - 1].strip():
-                done_insert -= 1
-        edits.append((done_insert, [f'Done when: {payload["done_when"]}', '']))
 
     new_lines = _apply_edits(lines, edits, replacements)
     new_text = '\n'.join(new_lines) + ('\n' if text.endswith('\n') else '')

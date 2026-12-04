@@ -8260,6 +8260,21 @@ class TestCorpusDependencies:
         assert row['dependencies'][0]['state'] == _orch.DEPENDENCY_STATE_UNREADABLE
         assert row['admission'] == _orch.DEPENDENCY_INDETERMINATE
 
+    def test_an_unreadable_archived_row_is_indeterminate(self, plan_context):
+        # The archive's unreadable rows are unioned into the same id set: a
+        # corrupt archived row is not proof the dependency is absent.
+        _write_status(plan_context, [_row('PLAN-01')])
+        archive = _epic_dir(plan_context) / 'queue' / 'archive'
+        archive.mkdir(parents=True, exist_ok=True)
+        (archive / 'PLAN-09.json').write_text('{not json', encoding='utf-8')
+        _write_spec_body(plan_context, 'PLAN-01-own.md', _dependency_spec('PLAN-09'))
+
+        result = _orch.cmd_corpus_dependencies(_DEPENDENCIES_ARGS)
+
+        row = _dependency_row(result, 'PLAN-01-own.md')
+        assert row['dependencies'][0]['state'] == _orch.DEPENDENCY_STATE_UNREADABLE
+        assert row['admission'] == _orch.DEPENDENCY_INDETERMINATE
+
 
 class TestStepFourConsumesTheDependencyGate:
     def test_step_four_names_the_dependency_test(self):

@@ -284,6 +284,35 @@ def test_append_to_an_empty_deliverables_section_numbers_item_one(plan_context, 
     assert '\n\n\n' not in text
 
 
+def test_append_to_an_empty_deliverables_section_at_eof(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    body = f'# PLAN-01: Fixture\n\n## Expected Surface\n\n- OBSERVED: `{EXISTING_PATH}`\n\n## Deliverables\n'
+    spec = _write_spec(plan_context, body=body)
+
+    result = cmd_append(_args(tmp_path))
+
+    assert result['deliverable_count'] == 1
+    text = spec.read_text(encoding='utf-8')
+    assert text.index('1. a new deliverable') < text.index('Done when:')
+    assert '\n\n\n' not in text
+
+
+def test_a_new_done_when_is_separated_from_the_item_by_a_blank(plan_context, tmp_path):
+    # Non-empty section, no existing Done-when: the created Done-when must not be
+    # a lazy continuation of the item's last child line.
+    _seed(plan_context, [_row('PLAN-01')])
+    body = (
+        f'# PLAN-01: Fixture\n\n## Deliverables\n\n1. first\n\n## Expected Surface\n\n- OBSERVED: `{EXISTING_PATH}`\n'
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert '\n\nDone when: the appended clause' in text
+    assert '\n\n\n' not in text
+
+
 def test_append_does_not_change_the_spec_mode(plan_context, tmp_path):
     # The atomic writer must preserve the target's permission bits; a mkstemp
     # rename would silently drop them to 0600.
