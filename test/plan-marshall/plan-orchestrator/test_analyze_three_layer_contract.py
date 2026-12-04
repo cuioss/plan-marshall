@@ -51,6 +51,9 @@ _PLAN_ORCHESTRATOR = _PLAN_MARSHALL / 'plan-orchestrator'
 _ANALYZE_MD = _PLAN_ORCHESTRATOR / 'workflow' / 'analyze.md'
 _LANDING_TEMPLATE = _PLAN_ORCHESTRATOR / 'templates' / 'landing-analysis.md'
 _THREE_LAYER_DOC = _PLAN_ORCHESTRATOR / 'standards' / 'three-layer-analysis.md'
+#: The profile that reproduces today's routing behaviour — the document the routing
+#: rule now routes THROUGH, so the policy is asserted where it lives.
+_DEFAULT_PROFILE = _PLAN_ORCHESTRATOR / 'standards' / 'plan-profiles' / 'default.md'
 
 #: Markers the helpers below anchor on. Literal rather than regex because each one
 #: is a contract phrase the documents are expected to carry verbatim.
@@ -451,20 +454,31 @@ class TestThreeLayerAlwaysDispatched:
 class TestThreeLayerRouting:
     def test_a_layer_three_defect_goes_to_the_operator_at_once(self):
         routing = _routing_block(_read(_ANALYZE_MD))
+        profile = _read(_DEFAULT_PROFILE)
 
-        assert 'reported to the operator' in routing and 'at once' in routing, (
-            'the routing rule does not report a layer-3 defect to the operator at once'
+        # The routing rule routes through the epic's plan-profile and restates none
+        # of its policy: `default` is the profile that reproduces today's behaviour,
+        # so the rules are asserted on the document that now owns them.
+        assert 'standards/plan-profiles/' in routing, (
+            'the routing rule does not name the plan-profile document it routes through'
         )
-        assert 'never fixed inline' in routing, 'the routing rule does not forbid fixing a layer-3 defect inline'
-        assert "only on the operator's word" in routing, (
-            'the routing rule does not reserve the staged fix-plan decision to the operator'
+        assert 'plan_profile' in routing and 'profile get' in routing, (
+            "the routing rule does not resolve the epic's `plan_profile` pointer"
+        )
+        assert 'reported to the operator' in profile and 'at once' in profile, (
+            'the default profile does not report a layer-3 defect to the operator at once'
+        )
+        assert 'never fixed inline' in profile, 'the default profile does not forbid fixing a layer-3 defect inline'
+        assert "only on the operator's word" in profile, (
+            'the default profile does not reserve the staged fix-plan decision to the operator'
         )
 
     def test_a_layer_one_or_two_finding_names_the_spec_to_correct(self):
         routing = _routing_block(_read(_ANALYZE_MD))
+        profile = _read(_DEFAULT_PROFILE)
 
-        assert 'name the spec' in routing, (
-            'the routing rule does not require a layer-1/2 finding to name the spec to correct'
+        assert 'names the spec' in profile, (
+            'the default profile does not require a layer-1/2 finding to name the spec to correct'
         )
         assert 'same-act rule' in routing, (
             'the routing rule does not point a corpus-naming finding at the same-act fold rule'

@@ -105,6 +105,13 @@ per-concern layout; no code path here opens a queue row or the anchor itself.
   registry pin against the executor version through the shared
   ``plugin_registry`` reader. An unreadable observation resolves
   to ``indeterminate`` and never to ``not_ready``.
+- ``profile {list,get,set}`` — the epic's plan-profile surface: list the
+  profile documents ``standards/plan-profiles/`` holds, read one epic's
+  ``plan_profile`` pointer together with the document it names (a pointer naming
+  no document is reported as unevaluated, with ADR-019's stated fallback to
+  ``default``), and set the pointer validated against the documents present. An
+  unknown name is refused and writes nothing. The verb carries no profile's
+  RULES — a consumer reads the document the pointer names.
 - ``inbox {write,amend,supersede,close-stream,validate,list,read,archive,
   migrate-archive,detect,landing-check}`` — the epic's plan-writable channel and
   its orchestrator-side drain: append one ``inbox/{sender_id}-{NNN}.md`` message
@@ -240,6 +247,7 @@ from _orchestrator_ledger import (
     read_row_file,
     read_rows,
     row_path,
+    set_metadata_field,
     view_path,
     write_layout,
 )
@@ -289,6 +297,31 @@ ORCHESTRATOR_STORE = 'orchestrator'
 # Epic subdirectories per the layout contract in
 # persona-plan-orchestrator/standards/orchestration-model.md.
 EPIC_SUBDIRS = ('workstreams', 'plans', 'landings', 'logs', INBOX_SUBDIR)
+
+# --- plan-profile -----------------------------------------------------------
+#
+# The epic's chosen strategy for creating plans, distributing deliverables and
+# handling leftovers. The pointer is an epic-metadata entry beside
+# ``parallelization_scope``; the profiles themselves are documents under the
+# skill's ``standards/plan-profiles/`` and this module only resolves, lists and
+# validates the pointer. It carries no rule of a profile: a consumer reads the
+# document the pointer names.
+
+#: The epic-metadata key holding the plan-profile name.
+PLAN_PROFILE_METADATA_FIELD = 'plan_profile'
+
+#: The profile an epic carries when it records none, and the one ADR-019 falls
+#: back to — with the fallback stated — when a pointer names no document.
+DEFAULT_PLAN_PROFILE = 'default'
+
+#: Documents in ``standards/plan-profiles/`` that describe the set rather than
+#: BEING a profile: never offered as a selectable name.
+PLAN_PROFILE_NON_PROFILE_DOCS = frozenset({'readme', 'readme.md', 'index', 'index.md'})
+
+#: The name grammar a selectable plan-profile obeys. A pointer is validated
+#: against it before it is resolved or rendered, so a metadata value carrying
+#: newlines or Markdown is reported as invalid rather than reaching a rendering.
+PLAN_PROFILE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]*$')
 
 FILE_STATUS = 'status.json'
 
@@ -1392,6 +1425,262 @@ def _header_refusal(slug: str, probe: dict[str, str]) -> dict[str, Any] | None:
     return None
 
 
+# --- plan-profile resolution -------------------------------------------------
+
+
+def _plan_profiles_dir() -> Path:
+    """The plan-profile document directory, resolved from this script's skill root.
+
+    ``.../skills/plan-orchestrator/scripts/orchestrator.py`` sits beside the
+    ``standards/plan-profiles/`` directory it publishes, in the source checkout
+    and in a flat harness install alike, so the resolution is relative to the
+    script and not to the process cwd or the epic tree.
+    """
+    return Path(__file__).resolve().parent.parent / 'standards' / 'plan-profiles'
+
+
+def _available_plan_profiles() -> tuple[list[dict[str, str]], str]:
+    """Every selectable plan-profile document, beside the directory's read state.
+
+    ``state`` is one of ``present``, ``absent`` and ``unreadable``, so a zero
+    profile count says which zero it is: an absent directory is an install
+    without the document set, while an unreadable one is a failed read that must
+    never be published as "no profiles". The skeleton document (``README.md``)
+    describes the set rather than being a profile, so it is not a name a caller
+    can select.
+
+    A SYMLINK is never selectable: ``is_file()`` follows one, so a link planted in
+    this directory could offer a file outside it as a profile. Each remaining
+    entry carries its own ``document_state``, because a listable directory says
+    nothing about a document's readability — a document that cannot be read is
+    reported as ``unreadable`` and is never offered as a strategy a consumer can
+    apply.
+    """
+    directory = _plan_profiles_dir()
+    try:
+        entries = sorted(directory.iterdir())
+    except FileNotFoundError:
+        return [], 'absent'
+    except OSError:
+        return [], 'unreadable'
+    profiles: list[dict[str, str]] = []
+    for entry in entries:
+        if (
+            not entry.is_file()
+            or entry.is_symlink()
+            or entry.suffix != '.md'
+            or entry.name.casefold() in PLAN_PROFILE_NON_PROFILE_DOCS
+        ):
+            continue
+        try:
+            with open(entry, encoding='utf-8') as handle:
+                handle.read(1)
+            document_state = 'present'
+        except (OSError, UnicodeDecodeError):
+            document_state = 'unreadable'
+        profiles.append({'name': entry.stem, 'path': str(entry), 'document_state': document_state})
+    return profiles, 'present'
+
+
+def _readable_profile_document(name: str, profiles: list[dict[str, str]]) -> tuple[str, str]:
+    """Resolve one valid profile name to ``(document_state, path)``.
+
+    A matching entry the listing already found unreadable is ``unreadable``, never
+    ``present``: a consumer sent to a document it cannot read never sees the
+    fallback this state exists to trigger.
+    """
+    document = next((row for row in profiles if row['name'] == name), None)
+    if document is None:
+        return 'missing', ''
+    if document['document_state'] != 'present':
+        return 'unreadable', ''
+    return 'present', document['path']
+
+
+def _plan_profile_state(status_doc: dict[str, Any]) -> dict[str, Any]:
+    """Resolve one epic's plan-profile pointer to the document it names.
+
+    The pointer is the ``plan_profile`` metadata entry. Three states are kept
+    apart, because they owe different reports:
+
+    - ``absent`` — no entry, or an empty string: the epic carries the default.
+    - ``invalid`` — a non-string value, or text outside
+      :data:`PLAN_PROFILE_NAME_RE`. The value is NOT carried into ``name`` and is
+      never rendered, so a metadata write cannot inject instructions into a
+      summary.
+    - ``valid`` — a name-shaped pointer, resolved against the documents present.
+
+    A pointer that names a document this install does not hold, or holds but
+    cannot read, is ``unevaluated``: ``effective_profile`` is the default and
+    ``falls_back_to_default`` is true — ADR-019's fallback, carried as a fact so
+    no consumer substitutes it silently. ``document_state`` is ``present``,
+    ``missing`` or ``unreadable``, and ``profiles_dir_state`` says whether the
+    directory was listed at all: an unlistable directory never reports
+    ``missing``, because absence was not observed.
+    """
+    metadata = status_doc.get('metadata')
+    raw = metadata.get(PLAN_PROFILE_METADATA_FIELD) if isinstance(metadata, dict) else None
+    if isinstance(raw, str) and raw.strip():
+        candidate = raw.strip()
+        pointer_state = 'valid' if PLAN_PROFILE_NAME_RE.match(candidate) else 'invalid'
+        pointer = candidate if pointer_state == 'valid' else ''
+    elif raw is None or (isinstance(raw, str) and not raw.strip()):
+        candidate = ''
+        pointer_state = 'absent'
+        pointer = ''
+    else:
+        candidate = ''
+        pointer_state = 'invalid'
+        pointer = ''
+    profiles, directory_state = _available_plan_profiles()
+    name = pointer or DEFAULT_PLAN_PROFILE
+    source = 'metadata' if pointer_state != 'absent' else 'default'
+    if pointer_state == 'invalid':
+        document_state, document_path = 'missing', ''
+    elif directory_state == 'present':
+        document_state, document_path = _readable_profile_document(name, profiles)
+    elif directory_state == 'unreadable':
+        document_state, document_path = 'unreadable', ''
+    else:
+        # An absent document directory holds no document at all, so the pointer
+        # names nothing — which is a MISSING document, not an unread one.
+        document_state, document_path = 'missing', ''
+    effective = name if document_state == 'present' else DEFAULT_PLAN_PROFILE
+    return {
+        'field': PLAN_PROFILE_METADATA_FIELD,
+        'profile': pointer,
+        'source': source,
+        'pointer_state': pointer_state,
+        'name': name,
+        'effective_profile': effective,
+        'document_state': document_state,
+        'document_present': document_state == 'present',
+        'document_path': document_path,
+        'falls_back_to_default': document_state != 'present',
+        'profiles_dir': str(_plan_profiles_dir()),
+        'profiles_dir_state': directory_state,
+        'profiles_available': sorted(row['name'] for row in profiles),
+    }
+
+
+def cmd_profile_list(args: argparse.Namespace) -> dict[str, Any]:
+    """List the plan-profile documents this install holds. A READ: writes nothing."""
+    profiles, state = _available_plan_profiles()
+    if state == 'unreadable':
+        return {
+            'status': 'error',
+            'operation': 'profile-list',
+            'store': ORCHESTRATOR_STORE,
+            'error': 'plan_profiles_unreadable',
+            'message': f'the plan-profile directory {_plan_profiles_dir()} could not be listed',
+            'profiles_dir': str(_plan_profiles_dir()),
+            'profiles_dir_state': state,
+        }
+    return {
+        'status': 'success',
+        'operation': 'profile-list',
+        'store': ORCHESTRATOR_STORE,
+        'profiles_dir': str(_plan_profiles_dir()),
+        'profiles_dir_state': state,
+        'default_profile': DEFAULT_PLAN_PROFILE,
+        'profiles_count': len(profiles),
+        'profiles': profiles,
+    }
+
+
+def cmd_profile_get(args: argparse.Namespace) -> dict[str, Any]:
+    """Report one epic's plan-profile and the document its pointer names. A READ."""
+    invalid = _validate_slug(args.slug)
+    if invalid:
+        return _error(args.slug, 'invalid_slug', invalid)
+    ledger = _read_ledger(args.slug, allow_archived=True)
+    refusal = _ledger_refusal(args.slug, ledger)
+    if refusal is not None:
+        return refusal
+    return {
+        'status': 'success',
+        'operation': 'profile-get',
+        'slug': args.slug,
+        'store': ORCHESTRATOR_STORE,
+        **_plan_profile_state(ledger.document),
+    }
+
+
+def cmd_profile_set(args: argparse.Namespace) -> dict[str, Any]:
+    """Set one epic's plan-profile, validated against the documents present.
+
+    The name is validated BEFORE the epic is touched, so an unknown name writes
+    nothing whatever the ledger looks like. An unlistable document directory is a
+    failed read rather than an empty set, so it refuses the write too: a name
+    cannot be validated against a set nobody read.
+    """
+    invalid = _validate_slug(args.slug)
+    if invalid:
+        return _error(args.slug, 'invalid_slug', invalid)
+    name = (args.profile or '').strip()
+    if not name or not PLAN_PROFILE_NAME_RE.match(name):
+        return _error(
+            args.slug,
+            'invalid_plan_profile',
+            '--profile names no name-shaped plan-profile; nothing was written',
+            available=sorted(row['name'] for row in _available_plan_profiles()[0]),
+        )
+    profiles, directory_state = _available_plan_profiles()
+    if directory_state == 'unreadable':
+        return _error(
+            args.slug,
+            'plan_profiles_unreadable',
+            f'the plan-profile directory {_plan_profiles_dir()} could not be listed, so '
+            f"'{name}' cannot be validated against it; nothing was written",
+            profiles_dir=str(_plan_profiles_dir()),
+        )
+    available = sorted(row['name'] for row in profiles)
+    document_state, document_path = _readable_profile_document(name, profiles)
+    if document_state == 'missing':
+        return _error(
+            args.slug,
+            'unknown_plan_profile',
+            f"no plan-profile document named '{name}' is present; nothing was written",
+            available=available,
+        )
+    if document_state == 'unreadable':
+        return _error(
+            args.slug,
+            'plan_profile_document_unreadable',
+            f"the plan-profile document named '{name}' could not be read, so it cannot be "
+            'validated as a strategy; nothing was written',
+            available=available,
+        )
+    probe = _probe_status_document(args.slug)
+    refusal = _header_refusal(args.slug, probe)
+    if refusal is not None:
+        return refusal
+    _header_state, header, _detail = read_header(_epic_root(args.slug))
+    existing_metadata = header.get('metadata')
+    if existing_metadata is not None and not isinstance(existing_metadata, dict):
+        return _error(
+            args.slug,
+            'metadata_not_an_object',
+            'status.json carries a metadata entry that is not a JSON object; writing the '
+            'profile would replace it, so nothing was written',
+        )
+    outcome = set_metadata_field(_epic_root(args.slug), PLAN_PROFILE_METADATA_FIELD, name)
+    if outcome.get('legacy'):
+        return _error(args.slug, **legacy_layout_error(args.slug))
+    result: dict[str, Any] = {
+        'status': 'success',
+        'operation': 'profile-set',
+        'slug': args.slug,
+        'store': ORCHESTRATOR_STORE,
+        'field': PLAN_PROFILE_METADATA_FIELD,
+        'profile': name,
+        'document_path': document_path,
+    }
+    if outcome.get('previous') is not None:
+        result['previous_value'] = outcome['previous']
+    return result
+
+
 def _set_row_field(row: dict[str, Any], field: str, value: str) -> dict[str, Any]:
     """Set one field of a plan row, returning the previous and new values."""
     previous = row.get(field, '')
@@ -1943,6 +2232,25 @@ def _format_plan_line(plan: dict[str, Any]) -> str:
     return ' — '.join(parts)
 
 
+def _format_plan_profile_line(plan_profile: dict[str, Any]) -> str:
+    """Render the epic's plan-profile line for the START-HERE block.
+
+    Only a grammar-valid name is ever interpolated; a malformed pointer never
+    reaches this rendering, because ``_plan_profile_state`` refuses to carry it
+    as ``name``. A pointer naming no readable document is presented with the
+    fallback it actually gets (ADR-019): the line names the profile the epic
+    records, says its document is missing or unreadable, and states the effective
+    profile, so a silent substitution can never be read from the rendering.
+    """
+    name = plan_profile.get('name', '')
+    if plan_profile.get('document_state') == 'present':
+        return f'**Plan profile**: {name}'
+    return (
+        f'**Plan profile**: {name} (document {plan_profile.get("document_state", "unknown")} '
+        f'— unevaluated, effective profile {plan_profile.get("effective_profile", DEFAULT_PLAN_PROFILE)})'
+    )
+
+
 def _format_inbox_line(counts: InboxCounts) -> str:
     """Render the derived inbox line for the START-HERE block.
 
@@ -2032,6 +2340,7 @@ def _build_summary(
     counts: InboxCounts | None = None,
     started: list[dict[str, str]] | None = None,
     archived: dict[str, Any] | None = None,
+    plan_profile: dict[str, Any] | None = None,
 ) -> str:
     """Build the START-HERE markdown block, derived purely from the ledger view.
 
@@ -2066,6 +2375,8 @@ def _build_summary(
         f'**Resume anchor**: {status_doc.get("resume_anchor") or "(not set)"}',
         f'**Phase**: {status_doc.get("phase", "")}',
     ]
+    if plan_profile is not None:
+        lines.append(_format_plan_profile_line(plan_profile))
     if counts is not None:
         lines.append(_format_inbox_line(counts))
     if archived is not None:
@@ -2491,7 +2802,8 @@ def cmd_resume_summary(args: argparse.Namespace) -> dict[str, Any]:
     surfaces = _resolve_row_surfaces(status_doc, root)
     started = _started_not_transitioned(_ordered_plans(status_doc))
     archived = _archived_counts(root)
-    summary = _build_summary(status_doc, counts, started=started, archived=archived)
+    plan_profile = _plan_profile_state(status_doc)
+    summary = _build_summary(status_doc, counts, started=started, archived=archived, plan_profile=plan_profile)
     ordered_queue = _build_ordered_queue(status_doc, surfaces)
     view_current = _committed_view_matches(
         root, render_queue_view(status_doc, surfaces, slug=args.slug, archived=archived)
@@ -2538,6 +2850,13 @@ def cmd_resume_summary(args: argparse.Namespace) -> dict[str, Any]:
         'unreadable_row_count': len(unreadable),
         'unreadable_rows': unreadable,
         'view_current': view_current,
+        'plan_profile': plan_profile['effective_profile'],
+        'plan_profile_named': plan_profile['name'],
+        'plan_profile_pointer_state': plan_profile['pointer_state'],
+        'plan_profile_source': plan_profile['source'],
+        'plan_profile_document_state': plan_profile['document_state'],
+        'plan_profile_document_path': plan_profile['document_path'],
+        'plan_profile_falls_back_to_default': plan_profile['falls_back_to_default'],
         **size_flag,
         'summary': summary,
         'ordered_queue': ordered_queue,
@@ -10922,6 +11241,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     _add_cleanup_group(subparsers)
     _add_inbox_group(subparsers)
     _add_land_group(subparsers)
+    _add_profile_group(subparsers)
 
     return parser
 
@@ -11483,6 +11803,48 @@ def _add_inbox_group(subparsers: Any) -> None:
         help='Footprint base anchor ref (defaults to the remote-tracking origin/main).',
     )
     landing_check.set_defaults(handler=cmd_inbox_landing_check)
+
+
+def _add_profile_group(subparsers: Any) -> None:
+    """The plan-profile surface: list the documents, read one epic's, set it."""
+    profile = subparsers.add_parser(
+        'profile',
+        help=(
+            "List the available plan-profile documents, read one epic's chosen "
+            'profile, or set it validated against the documents present.'
+        ),
+        allow_abbrev=False,
+    )
+    actions = profile.add_subparsers(dest='profile_action', required=True)
+
+    list_profiles = actions.add_parser(
+        'list',
+        help='List the plan-profile documents this install holds.',
+        allow_abbrev=False,
+    )
+    list_profiles.set_defaults(handler=cmd_profile_list)
+
+    get_profile = actions.add_parser(
+        'get',
+        help="Read one epic's plan_profile pointer and the document it names.",
+        allow_abbrev=False,
+    )
+    _add_slug_arg(get_profile)
+    get_profile.set_defaults(handler=cmd_profile_get)
+
+    set_profile = actions.add_parser(
+        'set',
+        help="Set one epic's plan_profile, validated against the documents present.",
+        allow_abbrev=False,
+    )
+    _add_slug_arg(set_profile)
+    set_profile.add_argument(
+        '--profile',
+        required=True,
+        metavar='NAME',
+        help='Plan-profile name; must be one of the names `profile list` reports.',
+    )
+    set_profile.set_defaults(handler=cmd_profile_set)
 
 
 @safe_main

@@ -508,7 +508,11 @@ Two consequences follow, and both are properties of the design rather than warni
 
 ## Scope-Bloat Split Guard
 
-A staged plan spec that grows to roughly **six or more deliverables** is presumptively too large and MUST be evaluated for a split before its command is emitted. The guard is a presumption, not an absolute cap: a tightly-coupled six-deliverable plan whose parts cannot ship independently may proceed with the rationale recorded as a decision. The default action is to split along deliverable-group boundaries into sequential (or surface-disjoint parallel) plans, keeping each emitted plan small enough to land and analyze as one unit.
+**The limit on plan size is the number of code reviews and lane runs a plan costs, not its deliverable count.** Every plan is reviewed by the review bots and executed by one lane run, so a plan that bundles many small deliverables buys fewer reviews and fewer lane runs for the same work — which is why consolidation is a legitimate strategy — while a plan too large to land and analyse as one unit costs more, in review latency and in a landing nobody can read, than it saves.
+
+The **scope-bloat guard is advisory**: a staged plan spec that grows to roughly six deliverables is flagged as presumptively too large and evaluated for a split before its command is emitted, and proceeding unsplit requires the rationale recorded as a decision. It is a presumption, never an absolute cap, and no verb refuses a spec for its deliverable count alone.
+
+**Which staging strategy a spec gets is the epic's plan-profile's decision.** The profile — `default`, `consolidating`, or whatever the epic's `plan_profile` metadata entry names — is a document under [`plan-orchestrator/standards/plan-profiles/`](../../plan-orchestrator/standards/plan-profiles/), and its **Creating plans** section owns what becomes a plan, whether residue is appended to an open staged spec, and what the cap is. This section states the limit every profile shares and restates no profile's strategy.
 
 ## Untrusted-Ingestion Boundary
 

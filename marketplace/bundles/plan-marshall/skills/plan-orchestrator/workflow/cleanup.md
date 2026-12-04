@@ -150,10 +150,12 @@ Read its report and name the move in `applied[]` with source and destination. A 
 
 ### Step 7 (A5): Distribution — component-first, task-second
 
-Regroup the corpus — the specs at `{epic_dir}/plans/…` — by **component first and task second**, and record each move in `applied[]` with its source and its destination. Two guards apply to every merge:
+Regroup the corpus — the specs at `{epic_dir}/plans/…` — by **component first and task second**, and record each move in `applied[]` with its source and its destination. **Whether two staged plans are folded at all, and what the fold must keep, is the epic's plan-profile's decision**: `orchestrator profile get --slug {slug}` resolves the epic's `plan_profile` pointer to the document at [`standards/plan-profiles/`](../standards/plan-profiles/), whose **Distributing deliverables** section owns when this step proposes a fold, what the merged spec keeps, and how the originals are retired. Apply that section and record the moves it calls for; this doc states none of its rules. A fold is proposed, never applied silently: the operator's word is what applies it.
+
+Two guards apply to every merge:
 
 - **A weak merge is labelled weak in its own header** and is licensed to split back at outline. A merge the orchestrator is not confident in is recorded as such rather than presented as settled.
-- **A merged spec re-counts its deliverables.** Overlapping deliverables collapse rather than concatenate, so the merged spec's count is re-derived rather than summed — and the [Scope-Bloat Split Guard](../../persona-plan-orchestrator/standards/orchestration-model.md#scope-bloat-split-guard) is evaluated against the re-derived count.
+- **A merged spec re-counts its deliverables.** Overlapping deliverables collapse rather than concatenate, so the merged spec's count is re-derived rather than summed — and the size rule the epic's plan-profile states is evaluated against the re-derived count, through the profile's **Creating plans** section rather than through any number restated here.
 
 A5 is inline-only in full: it is the judgement-heaviest class and the only one that is hard to reverse.
 

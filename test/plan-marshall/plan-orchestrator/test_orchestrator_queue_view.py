@@ -320,7 +320,9 @@ class TestResumeSummaryIsReadOnly:
 
     def test_the_summary_and_queue_blocks_match_the_rendered_view(self, plan_context):
         # One renderer: the blocks resume-summary returns are the blocks the
-        # committed view carries (the view omits only the live inbox line).
+        # committed view carries. Two lines are live reads and not part of the
+        # ledger-only render: the derived inbox counts, and the plan-profile line,
+        # whose document state depends on the local install.
         root = _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02', status='running')])
         cmd_regenerate_view(_REGENERATE_ARGS)
 
@@ -329,8 +331,9 @@ class TestResumeSummaryIsReadOnly:
         view = _view(root).read_text(encoding='utf-8')
         assert result['ordered_queue'] in view
         for line in result['summary'].split('\n'):
-            if not line.startswith('**Inbox (derived)**'):
-                assert line in view
+            if line.startswith(('**Inbox (derived)**', '**Plan profile**')):
+                continue
+            assert line in view
 
 
 # =============================================================================
