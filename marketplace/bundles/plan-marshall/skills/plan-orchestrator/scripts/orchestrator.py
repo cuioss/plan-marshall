@@ -244,6 +244,7 @@ from _orchestrator_ledger import (
     write_layout,
 )
 from epic_spec_parser import (
+    APPEND_MARKER,
     DELIVERABLE_ABSENT,
     DELIVERABLE_EMPTY,
     DELIVERABLE_PARSED,
@@ -5473,7 +5474,7 @@ def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, s
     if not isinstance(raw_surface, list) or not raw_surface:
         return None, 'missing_surface'
     entries: list[dict[str, str]] = []
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
     for item in raw_surface:
         if isinstance(item, str):
             path, intent = item.strip(), INTENT_REWRITE
@@ -5481,13 +5482,18 @@ def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, s
             path, intent = item['path'].strip(), str(item.get('intent', INTENT_REWRITE))
         else:
             return None, 'invalid_surface_entry'
-        if not path or any(char in path for char in '\n\r'):
+        if not path or any(char in path for char in '\n\r`') or APPEND_MARKER.casefold() in path.casefold():
             return None, 'invalid_surface_entry'
         if intent not in (INTENT_REWRITE, INTENT_APPEND):
             return None, 'invalid_intent'
         if path in seen:
+            # The more cautious intent wins, matching the reader's own
+            # path-conflict rule (rewrite over append).
+            existing = entries[seen[path]]
+            if existing['intent'] == INTENT_APPEND and intent == INTENT_REWRITE:
+                existing['intent'] = INTENT_REWRITE
             continue
-        seen.add(path)
+        seen[path] = len(entries)
         entries.append({'path': path, 'intent': intent})
     done_when = data.get('done_when')
     if not isinstance(done_when, str) or not done_when.strip():
@@ -5576,12 +5582,13 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
     unreadable ledger (``file_not_found`` / ``legacy_layout`` /
     ``ledger_unreadable``), a malformed staged file (``invalid_deliverable_file``),
     an archived spec (``spec_archived``), an absent or ambiguous spec
-    (``spec_not_found`` / ``ambiguous_spec``), a spec with no queue row
-    (``row_absent``), a ``launched``/``running`` row (``row_in_flight``), a
-    terminal row (``row_terminal``), any other non-``staged`` row
-    (``row_not_staged``), an absent or unreadable Deliverables section
-    (``deliverables_absent`` / ``deliverables_unreadable``), and an absent or
-    unreadable Expected Surface section (``surface_absent`` /
+    (``spec_not_found`` / ``ambiguous_spec``), a malformed ``--plan`` or a spec
+    escaping the corpus (``invalid_plan`` / ``spec_escapes_corpus``), a spec with
+    no queue row (``row_absent``), a ``launched``/``running`` row
+    (``row_in_flight``), a terminal row (``row_terminal``), any other
+    non-``staged`` row (``row_not_staged``), an absent or unreadable Deliverables
+    section (``deliverables_absent`` / ``deliverables_unreadable``), and an
+    absent or unreadable Expected Surface section (``surface_absent`` /
     ``surface_unreadable``).
 
     Reports the new ``deliverable_count``, the surface entries ADDED (paths not
@@ -5659,11 +5666,12 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
 
     deliverable_start, deliverable_end = _section_span(lines, DELIVERABLES_HEADING_RE, masked)
     item_indices = numbered_item_indices(lines, deliverable_start, deliverable_end, masked)
+    empty_section = not item_indices
     if item_indices:
         insert_at = _last_item_block_end(lines, deliverable_start, deliverable_end, item_indices[-1])
     else:
-        # An EMPTY section has no item to anchor after; item 1 goes at the first
-        # body line, so the section can legitimately receive its first entry.
+        # An EMPTY section has no item to anchor after; the first item goes at
+        # the first non-blank body position, and its Done-when follows it.
         insert_at = deliverable_start
         while insert_at < deliverable_end and not lines[insert_at].strip():
             insert_at += 1
@@ -5684,9 +5692,15 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         while surface_insert > surface_start and not lines[surface_insert - 1].strip():
             surface_insert -= 1
         # A blank line before the bullets keeps them a list when the section's
-        # last content line was prose; a trailing blank keeps the next heading
-        # separated when the section had no trailing blank of its own.
-        prefix = [''] if surface_insert > surface_start and lines[surface_insert - 1].strip() else []
+        # last content line was prose (not an existing bullet); a trailing blank
+        # keeps the next heading separated when the section had no trailing
+        # blank of its own.
+        previous_is_prose = (
+            surface_insert > surface_start
+            and lines[surface_insert - 1].strip()
+            and not _BULLET_RE.match(lines[surface_insert - 1])
+        )
+        prefix = [''] if previous_is_prose else []
         suffix = [''] if surface_insert == surface_end else []
         edits.append((surface_insert, [*prefix, *bullet_lines, *suffix]))
 
@@ -5707,11 +5721,14 @@ def cmd_corpus_append_deliverable(args: argparse.Namespace) -> dict[str, Any]:
         else:
             edits.append((done_start, [f'Done when: {payload["done_when"]}', '']))
     else:
-        # No Done-when block: create one at the end of the Deliverables section,
-        # which is where the corpus writes it.
-        done_insert = deliverable_end
-        while done_insert > deliverable_start and not lines[done_insert - 1].strip():
-            done_insert -= 1
+        # No Done-when block: create one after the new item for an EMPTY
+        # section (so item 1 comes first), else at the end of the section.
+        if empty_section:
+            done_insert = insert_at
+        else:
+            done_insert = deliverable_end
+            while done_insert > deliverable_start and not lines[done_insert - 1].strip():
+                done_insert -= 1
         edits.append((done_insert, [f'Done when: {payload["done_when"]}', '']))
 
     new_lines = _apply_edits(lines, edits, replacements)
@@ -6966,7 +6983,7 @@ def _source_spec_surface(pointers: set[str], repo_root: Path) -> dict[str, str] 
     record = _spec_record(slug, path, repo_root)
     if record is None or record['derivation_status'] != SURFACE_DECLARATIVE:
         return None
-    return {path: record['intents'].get(path, INTENT_REWRITE) for path in record['paths']}
+    return {path: record['intents'].get(path, INTENT_REWRITE) for path in sorted(record['paths'])}
 
 
 def _live_footprint(plan_dir: Path) -> set[str] | None:
@@ -7159,14 +7176,24 @@ def _intent_for_path(path: str, intents: dict[str, str]) -> str:
     names the contained file. The container's intent is the one that governs the
     file, so a containment match is resolved through :func:`_contains` rather
     than defaulting to ``rewrite`` and over-weighting the pair.
+
+    Resolution is MOST-SPECIFIC-FIRST and deterministic: an exact declaration
+    wins outright, and among containment matches the LONGEST declared key wins
+    (a ``test/fixtures/**`` claim over a ``test/**`` one), with the key itself as
+    the final tie-break so the answer never depends on dict order.
     """
     direct = intents.get(path)
     if direct is not None:
         return direct
-    for declared, intent in intents.items():
-        if _contains(declared, path) or _contains(path, declared):
-            return intent
-    return INTENT_REWRITE
+    matches = [
+        (len(declared), declared, intent)
+        for declared, intent in intents.items()
+        if _contains(declared, path) or _contains(path, declared)
+    ]
+    if not matches:
+        return INTENT_REWRITE
+    matches.sort(reverse=True)
+    return matches[0][2]
 
 
 def _collision_rows(
@@ -8114,14 +8141,17 @@ def cmd_emit_state(args: argparse.Namespace) -> dict[str, Any]:
         outstanding_plans: list[str] = []
     else:
         outstanding_plans = sorted({plan_id for plan_id in emit_ids if statuses.get(plan_id) == 'staged'})
-        # An emitted plan whose row file could not be read is not proof of "no
-        # emit": the row's status is unknown, so the verdict is unknown too.
+        # A provable outstanding emit wins: the staged row is a fact whatever
+        # else could not be read. Only when no emit is provable does an
+        # unreadable row make the verdict unknown — never `false`.
         unresolved = {plan_id for plan_id in emit_ids if plan_id in unreadable_ids}
-        if unresolved:
+        if outstanding_plans:
+            outstanding = EMIT_STATE_TRUE
+        elif unresolved:
             outstanding = EMIT_STATE_UNKNOWN
             reason = 'an emitted plan row could not be read: ' + _OVERLAP_JOIN.join(sorted(unresolved))
         else:
-            outstanding = EMIT_STATE_TRUE if outstanding_plans else EMIT_STATE_FALSE
+            outstanding = EMIT_STATE_FALSE
     return {
         'status': 'success',
         'operation': 'emit-state',

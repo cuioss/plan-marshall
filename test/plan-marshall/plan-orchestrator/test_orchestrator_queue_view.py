@@ -436,3 +436,16 @@ class TestEmitState:
 
         assert result['unreadable_row_count'] == 1
         assert result['outstanding_emit'] == 'unknown'
+
+    def test_a_provable_emit_outranks_an_unreadable_row(self, plan_context):
+        # One emitted plan is still staged (provably outstanding); a DIFFERENT
+        # emitted plan's row is unreadable. The provable fact wins over the
+        # unknown one, so the round does not ask an unnecessary question.
+        root = _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02')])
+        _decision_log(root, ['[2020-01-01T00:00:00Z] [INFO] [abc123] emit-record: PLAN-01 PLAN-05'])
+        (root / 'queue' / 'PLAN-05.json').write_text('{not json', encoding='utf-8')
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['outstanding_emit'] == 'true'
+        assert result['outstanding_emit_plans'] == ['PLAN-01']

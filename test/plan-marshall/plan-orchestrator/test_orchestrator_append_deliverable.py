@@ -242,6 +242,32 @@ def test_append_round_trips_an_append_intent(plan_context, tmp_path):
     assert f'`{ADDED_PATH}` [append]' in surface
 
 
+def test_a_duplicate_payload_path_keeps_the_more_cautious_intent(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+    surface = [
+        {'path': ADDED_PATH, 'intent': 'append'},
+        {'path': ADDED_PATH, 'intent': 'rewrite'},
+    ]
+
+    cmd_append(_args(tmp_path, **{'file': str(_payload(tmp_path, surface=surface))}))
+
+    text = spec.read_text(encoding='utf-8')
+    assert text.count(f'`{ADDED_PATH}`') == 1
+    assert f'`{ADDED_PATH}` [append]' not in text
+
+
+def test_a_backtick_in_a_surface_path_is_refused(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+
+    result = cmd_append(_args(tmp_path, **{'file': str(_payload(tmp_path, surface=['marketplace/bundles/demo/`x`']))}))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_deliverable_file'
+    assert spec.read_bytes() == _SPEC_BODY.encode()
+
+
 def test_append_to_an_empty_deliverables_section_numbers_item_one(plan_context, tmp_path):
     _seed(plan_context, [_row('PLAN-01')])
     body = f'# PLAN-01: Fixture\n\n## Deliverables\n\n## Expected Surface\n\n- OBSERVED: `{EXISTING_PATH}`\n'
@@ -253,6 +279,9 @@ def test_append_to_an_empty_deliverables_section_numbers_item_one(plan_context, 
     text = spec.read_text(encoding='utf-8')
     assert '1. a new deliverable' in text
     assert 'Done when: the appended clause holds at the merge head' in text
+    # The item comes first, its Done-when after it, and no double blank line.
+    assert text.index('1. a new deliverable') < text.index('Done when:')
+    assert '\n\n\n' not in text
 
 
 def test_append_does_not_change_the_spec_mode(plan_context, tmp_path):

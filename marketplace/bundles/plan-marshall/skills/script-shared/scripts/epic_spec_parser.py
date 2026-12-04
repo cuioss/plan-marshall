@@ -975,10 +975,14 @@ def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str,
     saw_none = False
     saw_content = False
     for value in values:
-        text = value.strip()
+        # Emphasis around the whole VALUE (``**Depends on: none**``) is
+        # decoration, exactly as it is around the label; strip it before the
+        # segments are read so a valid declaration is never refused over it.
+        text = value.strip().strip('*_').strip()
         if not text:
             return (), DEPENDENCY_UNREADABLE
-        segments = [part.strip() for part in re.split(r'[,;]', text) if part.strip()]
+        segments = [part.strip().strip('*_').strip() for part in re.split(r'[,;]', text) if part.strip()]
+        segments = [part for part in segments if part]
         none_segments = [part for part in segments if part.casefold().rstrip('.') == 'none']
         if none_segments:
             saw_none = True
