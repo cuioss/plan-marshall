@@ -583,7 +583,14 @@ class TestDetachedBaseTreeExecutor:
             recorded_env = dict(child_env) if isinstance(child_env, dict) else {}
             calls.append({'argv': list(argv), 'cwd': kwargs.get('cwd'), 'env': recorded_env})
             if next(decisions):
-                override = recorded_env.get('PLAN_TRACKED_CONFIG_DIR') or recorded_env.get('PLAN_BASE_DIR')
+                override = next(
+                    (
+                        recorded_env[name]
+                        for name in prepare_execute.TRACKED_CONFIG_ENV_OVERRIDES
+                        if name in recorded_env
+                    ),
+                    None,
+                )
                 base = Path(override) if override else Path(str(kwargs['cwd'])) / '.plan'
                 wt_exec = base / 'execute-script.py'
                 wt_exec.parent.mkdir(parents=True, exist_ok=True)
@@ -664,6 +671,97 @@ class TestDetachedBaseTreeExecutor:
         assert 'resolved a marketplace tree through the cwd walk-up' in verdict['executor_reason']
         assert len(calls) == 2
         assert not (worktree / '.plan' / 'execute-script.py').exists(), 'the unverified landing was left in place'
+
+    def test_the_template_marker_does_not_look_like_a_marketplace_landing(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A VALID cache executor carries the template's own bare marker literal.
+
+        The generated executor resolves notation through a ``'/marketplace/bundles/'``
+        string-prefix swap, so a whole-file substring test would reject every valid
+        cache generation. Only a path VALUE with a leading component says the script
+        map was discovered in a marketplace tree.
+        """
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        self._wire_generator(
+            env,
+            monkeypatch,
+            lands=[False, True],
+            content=(
+                '#!/usr/bin/env python3\n'
+                "marker = '/marketplace/bundles/'\n"
+                "if '/marketplace/bundles/' in path:\n"
+                '    pass\n'
+            ),
+        )
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'present', verdict
+        assert verdict['executor_source'] == 'plugin_cache_generation', verdict
+
+    def test_a_failed_attempt_restores_the_slot_it_overwrote(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A generator that writes the executor and then exits non-zero must not win.
+
+        The generator writes the file before it updates its state file, so a late
+        failure leaves a partial artifact behind. The slot keeps the bytes it held
+        before the attempt, and the verdict is ``present`` / ``executor_produced:
+        false`` — usable, but not claimed as produced.
+        """
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        slot = worktree / '.plan' / 'execute-script.py'
+        original = '#!/usr/bin/env python3\n# ORIGINAL executor\n'
+        slot.write_text(original)
+        monkeypatch.setattr(prepare_execute, '_generate_worktree_executor', _REAL_GENERATE_WORKTREE_EXECUTOR)
+        monkeypatch.setattr(prepare_execute, '_GENERATE_EXECUTOR_PATH', env['main'] / 'fake_gen.py')
+        (env['main'] / 'fake_gen.py').write_text('# stub generator\n')
+
+        class _Result:
+            returncode = 1
+            stdout = ''
+            stderr = 'state write failed\n'
+
+        def write_then_fail(_argv: list[str], **kwargs: object) -> object:
+            target = Path(str(kwargs['cwd'])) / '.plan' / 'execute-script.py'
+            target.write_text('#!/usr/bin/env python3\n# PARTIAL\n')
+            return _Result()
+
+        monkeypatch.setattr(prepare_execute.subprocess, 'run', write_then_fail)
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'present', verdict
+        assert verdict['executor_produced'] is False
+        assert 'executor_source' not in verdict
+        assert slot.read_text() == original, 'a failed attempt overwrote the slot'
+
+    def test_a_rejected_walk_up_landing_restores_the_existing_executor(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Rejecting a walk-up landing must not destroy a working reused executor."""
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        slot = worktree / '.plan' / 'execute-script.py'
+        original = '#!/usr/bin/env python3\n# ORIGINAL executor\n'
+        slot.write_text(original)
+        self._wire_generator(
+            env,
+            monkeypatch,
+            lands=[False, True],
+            content='#!/usr/bin/env python3\n# /repo/marketplace/bundles/plan-marshall/scripts/x.py\n',
+        )
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'present', verdict
+        assert verdict['executor_produced'] is False
+        assert 'executor_source' not in verdict
+        assert 'resolved a marketplace tree through the cwd walk-up' in verdict['executor_detail']
+        assert slot.read_text() == original, 'the rejected landing replaced the working executor'
 
     def test_a_stalled_generator_is_a_failed_attempt_not_a_hang(
         self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch

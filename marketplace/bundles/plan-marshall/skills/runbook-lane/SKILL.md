@@ -488,7 +488,10 @@ so git alone shows which deliverables are committed.
   discarded and reported as a failed attempt, so `plugin_cache_generation` is never applied to
   walk-up output. A creation or reuse answer whose
   `executor_in_worktree` is `absent` after BOTH attempts is not evidence and is still a blocker: remove
-  the tree and report it, and the payload names a reason for each attempt. The copy-from-main fallback
+  the tree and report it, and the payload names a reason for each attempt. A slot that IS present must
+  also be one this call produced: an answer whose `executor_produced` is `false` over a `present` slot
+  is present-but-unverified — a leftover that no attempt reproduced — and is not evidence either;
+  regenerate the tree or remove it and report the blocker. The copy-from-main fallback
   is disabled for a detached tree, because a copied executor carries main's paths and would make a base
   run cite main's code, so the base tree's own test bootstrap short-circuits instead of resolving its
   walk into another checkout. A tree without an executor cannot be trusted to contain its own

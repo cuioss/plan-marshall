@@ -50,6 +50,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -66,7 +67,7 @@ from file_ops import (
     get_worktree_root,
 )
 from marketplace_bundles import resolve_sibling_skill_path
-from marketplace_paths import MARKETPLACE_BUNDLES_PATH, PLAN_DIR_NAME
+from marketplace_paths import PLAN_DIR_NAME
 from target_context import MARKETPLACE_ROOT_ENV
 from triage_helpers import (
     ErrorCode,
@@ -529,12 +530,16 @@ def _executor_generation_attempt(
 
     The attempt is BOUNDED (``_GENERATOR_TIMEOUT_SECONDS``): a generator stalled
     while scanning an unavailable cache would otherwise make a non-fatal
-    production step hang the caller that asked for it.
+    production step hang the caller that asked for it. A FAILED attempt puts the
+    slot back to its pre-attempt bytes: the generator writes the executor before
+    it updates its state file, so a late failure can leave a partial artifact
+    behind, and a reused tree's working executor must survive a failed retry.
 
     Returns ``(landed, detail)``: ``landed`` is True only when THIS call left a
     NEW, non-empty, non-symlink executor on disk — never from the exit code
     alone, because the generator can exit 0 having written nothing.
     """
+    snapshot = _slot_snapshot(wt_executor)
     before_mtime = _mtime_ns(wt_executor)
     # The generator resolves its output from the ENVIRONMENT first, then the cwd
     # walk. The cwd pin below already points at the worktree, but an inherited
@@ -557,12 +562,19 @@ def _executor_generation_attempt(
             timeout=_GENERATOR_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
+        _restore_executor_slot(wt_executor, snapshot)
         return False, f'generation timed out after {_GENERATOR_TIMEOUT_SECONDS}s'
     except OSError as exc:
+        _restore_executor_slot(wt_executor, snapshot)
         return False, f'generation failed to launch: {exc}'
     if result.returncode != 0:
         lines = (result.stderr or result.stdout or '').strip().splitlines()
         tail = lines[-1] if lines else f'exit {result.returncode}'
+        # A failed run can still have written the executor: the generator writes
+        # the file BEFORE it updates its state file, so a late failure leaves a
+        # partial artifact behind. Put the slot back as it was — a leftover from a
+        # failed attempt is not evidence, and a pre-existing executor must survive.
+        _restore_executor_slot(wt_executor, snapshot)
         return False, f'generation exited {result.returncode}: {tail}'
     if _executor_landed(wt_executor) and _mtime_ns(wt_executor) != before_mtime:
         # FIX 1: only report success after the file is confirmed on disk AND
@@ -574,32 +586,65 @@ def _executor_generation_attempt(
     return False, f'generation exited 0 but wrote nothing new at {wt_executor}'
 
 
+#: An EMBEDDED absolute path that lies inside a marketplace tree: a POSIX path
+#: with at least one component before ``marketplace/bundles``. The executor
+#: TEMPLATE itself carries the bare marker ``'/marketplace/bundles/'`` (its own
+#: string-prefix swap), so a whole-file substring test would reject every valid
+#: cache-generated executor; only a path VALUE with a leading component says the
+#: script map was discovered in a marketplace tree.
+_EMBEDDED_MARKETPLACE_TREE = re.compile(r"(?:/[^/\s'\"]+)+/marketplace/bundles/")
+
+
 def _names_only_cache_bundles(wt_executor: Path) -> bool:
-    """Return True when the generated executor names no ``marketplace/bundles`` tree.
+    """Return True when the generated executor embeds no marketplace-tree path.
 
     A cache-installed bundle lives outside any marketplace tree, so an executor
-    generated from one embeds no ``/marketplace/bundles/`` path. The generator's
-    unanchored scope is ``cache-first``, which falls back to a cwd walk-up when no
-    cache root exists — a base tree nested inside a checkout that vendors bundles
-    can therefore land an executor that names THAT tree. The artifact is read, not
-    the exit code or the argv, because only the artifact says what it embeds.
+    generated from one embeds no path VALUE that traverses ``marketplace/bundles``.
+    The generator's unanchored scope is ``cache-first``, which falls back to a cwd
+    walk-up when no cache root exists — a base tree nested inside a checkout that
+    vendors bundles can therefore land an executor that names THAT tree. The
+    artifact is read, not the exit code or the argv, because only the artifact
+    says what it embeds; the template's own marker literal is excluded by
+    :data:`_EMBEDDED_MARKETPLACE_TREE` requiring a leading path component.
     """
     try:
         text = wt_executor.read_text(encoding='utf-8')
     except OSError:
         return False
-    return f'/{MARKETPLACE_BUNDLES_PATH}/' not in text
+    return _EMBEDDED_MARKETPLACE_TREE.search(text) is None
 
 
-def _discard_executor(wt_executor: Path) -> None:
-    """Remove a just-generated executor that is not usable as base evidence.
+def _slot_snapshot(wt_executor: Path) -> bytes | None:
+    """Return the slot's current bytes, or ``None`` when it holds no usable file.
 
-    Best-effort: the slot is gitignored derived state, so a failure to remove it
-    leaves no tracked residue, and the caller still derives its verdict from the
-    file on disk (``executor_produced`` is False either way).
+    Taken before every generation attempt so a failed or rejected attempt can put
+    the slot back exactly as it was: a generator writes the executor before it
+    updates its state file, so a failed attempt can leave a partial artifact, and
+    a REUSED base tree may already own a working executor that a rejected attempt
+    must not destroy.
     """
     try:
-        wt_executor.unlink(missing_ok=True)
+        if wt_executor.is_file() and not wt_executor.is_symlink():
+            return wt_executor.read_bytes()
+    except OSError:
+        pass
+    return None
+
+
+def _restore_executor_slot(wt_executor: Path, snapshot: bytes | None) -> None:
+    """Put the slot back to ``snapshot`` (absent when ``None``), best-effort.
+
+    Writes only when the bytes actually differ, so a no-op failure path does not
+    touch the file's mtime and confuse the freshness read that follows.
+    """
+    try:
+        if _slot_snapshot(wt_executor) == snapshot:
+            return
+        if snapshot is None:
+            wt_executor.unlink(missing_ok=True)
+        else:
+            wt_executor.parent.mkdir(parents=True, exist_ok=True)
+            wt_executor.write_bytes(snapshot)
     except OSError:
         pass
 
@@ -625,10 +670,10 @@ def _generate_worktree_executor(
          function forces ``allow_copy`` off for it (see below), because a copied
          executor would make a base run cite main's code; this is the source that
          keeps a consumer repository's base run possible without that hazard.
-         Only a landing that names NO marketplace tree counts — the unanchored
-         scope falls back to a cwd walk-up when no cache root exists, so a
-         walk-up landing is discarded and reported as a failed attempt rather
-         than labelled cache provenance.
+         Only a landing that embeds no marketplace-tree path counts — the
+         unanchored scope falls back to a cwd walk-up when no cache root exists,
+         so a walk-up landing is rolled back to the slot's pre-attempt bytes and
+         reported as a failed attempt rather than labelled cache provenance.
       3. **Copy-from-main fallback** (FIX 2) — when generation is unavailable
          (missing generator), failed to launch, exited non-zero, or exited 0 but
          left no file, copy main's executor verbatim via
@@ -677,6 +722,7 @@ def _generate_worktree_executor(
         if landed:
             return True, f'worktree executor generated at {wt_executor}', EXECUTOR_SOURCE_MARKETPLACE
         if detached:
+            cache_snapshot = _slot_snapshot(wt_executor)
             cache_landed, cache_detail = _executor_generation_attempt(
                 worktree_path, wt_executor, marketplace_anchored=False
             )
@@ -691,9 +737,11 @@ def _generate_worktree_executor(
                 # generator's cwd walk-up when no cache root exists (a base tree
                 # nested inside a checkout that vendors bundles). That executor
                 # names the ancestor's paths, so calling it cache provenance would
-                # turn an unrelated tree's code into base evidence. Remove it and
+                # turn an unrelated tree's code into base evidence. Put back what
+                # the slot held before the attempt — a rejected landing must not
+                # DESTROY a working executor the reused tree already had — and
                 # report the attempt as failed instead of mislabelling it.
-                _discard_executor(wt_executor)
+                _restore_executor_slot(wt_executor, cache_snapshot)
                 cache_detail = (
                     'generation resolved a marketplace tree through the cwd walk-up, not the installed plugin cache'
                 )
