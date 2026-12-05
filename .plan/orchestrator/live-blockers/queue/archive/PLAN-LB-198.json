@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-198",
+  "slug": "next-gates-fail-closed",
+  "workstream": "WS-03",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "rb-lb-198-next-gates-fail-closed",
+  "pr": "2105",
+  "landing": "landings/PLAN-LB-198.md",
+  "seq": 198
+}
