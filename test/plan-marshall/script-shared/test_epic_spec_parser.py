@@ -1046,6 +1046,7 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
         ('- Depends on: none, PLAN-195', (), spec_parser.DEPENDENCY_UNREADABLE),
         ('- Depends on: PLAN-195, migration-v2', (), spec_parser.DEPENDENCY_UNREADABLE),
         ('- Depends on: ABC-12', ('ABC-12',), spec_parser.DEPENDENCY_PARSED),
+        ('- **           Depends on:** PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
         ('- Overlaps with: PLAN-195', (), spec_parser.DEPENDENCY_ABSENT),
     ],
     ids=[
@@ -1065,6 +1066,7 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
         'none-beside-id',
         'partial-parse',
         'bare-id',
+        'emphasis-long-prefix',
         'no-depends-bullet',
     ],
 )
@@ -1127,6 +1129,21 @@ def test_no_depends_on_text_anywhere_still_reads_absent(plans: Path) -> None:
     facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
 
     assert facts.dependency_status == spec_parser.DEPENDENCY_ABSENT
+
+
+def test_prose_starting_with_depends_on_is_not_a_declaration(plans: Path) -> None:
+    # A sentence beginning "Depends on" with no separator and no plan id is
+    # prose; it must not turn an otherwise valid `none` spec indeterminate.
+    body = (
+        '# PLAN-100\n\n'
+        '## Overview\n\n'
+        'Depends on the existing public API; no other plan must land first.\n\n'
+        '## Dependencies and Sequencing\n\n'
+        '- Depends on: none\n'
+    )
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_NONE
 
 
 def test_a_canonical_bullet_beside_a_stray_declaration_is_unreadable(plans: Path) -> None:

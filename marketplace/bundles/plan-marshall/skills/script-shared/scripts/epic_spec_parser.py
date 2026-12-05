@@ -197,7 +197,7 @@ _DEPENDS_ON_RE = re.compile(r'^[*_ \t]*depends on[*_ \t]*(?::|—|–|-(?=\s))[*
 #: characters admits the emphasis and notice markers a corpus bullet carries
 #: (``**Depends on:**``, ``⛔ **Depends on ...**``) so a decorated declaration is
 #: still RECOGNISED as an attempt rather than silently skipped.
-_DEPENDS_ON_ATTEMPT_RE = re.compile(r'^[^0-9A-Za-z]{0,12}depends on\b', re.IGNORECASE)
+_DEPENDS_ON_ATTEMPT_RE = re.compile(r'^[^0-9A-Za-z]*depends on\b', re.IGNORECASE)
 
 #: The explicit REJECTION of a letter-suffixed plan id, appended to both halves
 #: below so the refusal is stated once and inherited by every composer.
@@ -970,6 +970,22 @@ def _strip_list_marker(line: str) -> str:
     return _ORDERED_ITEM_RE.sub('', line, count=1)
 
 
+def _is_dependency_declaration(text: str) -> bool:
+    """Whether ``text`` carries a ``Depends on`` declaration, not mere prose.
+
+    A canonical bullet is authoritative: its leading ``Depends on`` is an attempt
+    whatever follows. Outside that section a line is a declaration only when it
+    names a separator (``Depends on:``, ``Depends on —``) or a plan id
+    (``Depends on PLAN-195``); ``Depends on the public API`` is prose and must not
+    turn an otherwise valid spec indeterminate.
+    """
+    if not _DEPENDS_ON_ATTEMPT_RE.match(text):
+        return False
+    if _DEPENDS_ON_RE.match(text):
+        return True
+    return re.search(PLAN_ID_SEGMENT, text) is not None
+
+
 def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: int, end: int) -> bool:
     """Report a ``Depends on`` declaration the canonical section read did not see.
 
@@ -985,9 +1001,9 @@ def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: i
         if masked[index] or start <= index < end:
             continue
         if _BULLET_RE.match(line) or _ORDERED_ITEM_RE.match(line):
-            if _DEPENDS_ON_ATTEMPT_RE.match(_strip_list_marker(line)):
+            if _is_dependency_declaration(_strip_list_marker(line)):
                 return True
-        elif _DEPENDS_ON_ATTEMPT_RE.match(line.strip()):
+        elif _is_dependency_declaration(line.strip()):
             return True
     if start < 0:
         return False
@@ -1000,12 +1016,12 @@ def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: i
             continue
         if _ORDERED_ITEM_RE.match(line):
             # The unordered bullet scan never reads an ordered item.
-            if _DEPENDS_ON_ATTEMPT_RE.match(_strip_list_marker(line)):
+            if _is_dependency_declaration(_strip_list_marker(line)):
                 return True
             continue
         # A paragraph or a soft-wrapped continuation the bullet scan absorbs into
         # a neighbour or ignores: a declaration attempt here is unresolved.
-        if _DEPENDS_ON_ATTEMPT_RE.match(line.strip()):
+        if _is_dependency_declaration(line.strip()):
             return True
     return False
 
