@@ -67,6 +67,7 @@ from file_ops import (
 )
 from marketplace_bundles import resolve_sibling_skill_path
 from marketplace_paths import PLAN_DIR_NAME
+from target_context import MARKETPLACE_ROOT_ENV
 from triage_helpers import (
     ErrorCode,
     create_workflow_cli,
@@ -407,7 +408,7 @@ def _already_moved_in_response(worktree_path: Path, plan_id: str, *, main_copy_a
             'persist_detail': persist_detail,
             'worktree_setup': worktree_setup,
         }
-    generated, executor_detail = _generate_worktree_executor(worktree_path, plan_id)
+    generated, executor_detail, _executor_source = _generate_worktree_executor(worktree_path, plan_id)
     worktree_setup = _run_worktree_setup(worktree_path)
     healed_suffix = ' (main copy absent)' if main_copy_absent else ''
     return {
@@ -490,25 +491,109 @@ def _mtime_ns(path: Path) -> int | None:
         return None
 
 
-def _generate_worktree_executor(worktree_path: Path, plan_id: str, *, allow_copy: bool = True) -> tuple[bool, str]:
+#: ``executor_source`` vocabulary reported beside ``executor_in_worktree``. The
+#: source names the mechanism that produced the slot — a fact a base-sha run
+#: needs, because an executor generated from the INSTALLED plugin cache is
+#: evidence (it names the bundles every consumer executor names) while one copied
+#: from main is not (it carries main's paths into a base-run claim).
+EXECUTOR_SOURCE_MARKETPLACE = 'marketplace_generation'
+EXECUTOR_SOURCE_PLUGIN_CACHE = 'plugin_cache_generation'
+EXECUTOR_SOURCE_COPY = 'copy_from_main'
+
+
+def _executor_generation_attempt(
+    worktree_path: Path, wt_executor: Path, *, marketplace_anchored: bool
+) -> tuple[bool, str]:
+    """Run ONE ``generate`` attempt with the working directory pinned to the worktree.
+
+    ``marketplace_anchored`` pins bundle DISCOVERY at the worktree through
+    ``--marketplace-root`` — the historical mechanism. Without it the flag is
+    omitted, so the generator's ``cache-first`` scope resolves the INSTALLED
+    plugin cache: the source a detached base tree needs when the project vendors
+    no ``marketplace/bundles`` (and generation therefore writes nothing).
+
+    ``PM_MARKETPLACE_ROOT`` is removed from the child environment for the
+    cache-resolved attempt. It is an anchor of the same kind as the flag, and an
+    inherited value would resolve a marketplace OUTSIDE the base tree (main's
+    checkout) into the base run's executor — the provenance hazard the
+    copy-from-main ban exists to prevent.
+
+    The output path resolves from the cwd walk, so the explicit ``cwd`` pin is
+    what lands the file in ``worktree_path`` rather than in the caller's tree.
+
+    Returns ``(landed, detail)``: ``landed`` is True only when THIS call left a
+    NEW, non-empty, non-symlink executor on disk — never from the exit code
+    alone, because the generator can exit 0 having written nothing.
+    """
+    before_mtime = _mtime_ns(wt_executor)
+    # The generator resolves its output from the ENVIRONMENT first, then the cwd
+    # walk. The cwd pin below already points at the worktree, but an inherited
+    # base-dir override outranks it — so the child gets an environment without
+    # them, exactly as the test bootstrap does (one list, from the resolver).
+    child_env = {key: value for key, value in os.environ.items() if key not in TRACKED_CONFIG_ENV_OVERRIDES}
+    argv = [sys.executable, str(_GENERATE_EXECUTOR_PATH), 'generate']
+    if marketplace_anchored:
+        argv += ['--marketplace-root', str(worktree_path)]
+    else:
+        child_env.pop(MARKETPLACE_ROOT_ENV, None)
+    try:
+        result = subprocess.run(
+            argv,
+            cwd=str(worktree_path),
+            env=child_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        return False, f'generation failed to launch: {exc}'
+    if result.returncode != 0:
+        lines = (result.stderr or result.stdout or '').strip().splitlines()
+        tail = lines[-1] if lines else f'exit {result.returncode}'
+        return False, f'generation exited {result.returncode}: {tail}'
+    if _executor_landed(wt_executor) and _mtime_ns(wt_executor) != before_mtime:
+        # FIX 1: only report success after the file is confirmed on disk AND
+        # newer than it was before this call — a file that was already there
+        # proves nothing about what this call wrote.
+        return True, f'worktree executor generated at {wt_executor}'
+    # returncode 0 but no NEW file landed (the plugin-cache "exited 0, wrote
+    # nothing" condition) — do NOT report a generation that did not land.
+    return False, f'generation exited 0 but wrote nothing new at {wt_executor}'
+
+
+def _generate_worktree_executor(
+    worktree_path: Path, plan_id: str, *, allow_copy: bool = True, detached: bool = False
+) -> tuple[bool, str, str | None]:
     """Produce ``worktree_path/.plan/execute-script.py`` and confirm it on disk.
 
-    Two production mechanisms, tried in order, with the verdict ALWAYS derived
-    from on-disk reality (never generation intent):
+    Production mechanisms, tried in order, with the verdict ALWAYS derived from
+    on-disk reality (never generation intent):
 
-      1. **Generation** — invoke ``generate_executor.py generate
-         --marketplace-root {worktree_path}`` as a subprocess. Then assert
-         (FIX 1) the target executor exists AND is non-empty via
+      1. **Marketplace-anchored generation** — invoke ``generate_executor.py
+         generate --marketplace-root {worktree_path}`` as a subprocess. Then
+         assert (FIX 1) the target executor exists AND is non-empty via
          :func:`_executor_landed`. A ``returncode == 0`` that wrote nothing (the
          plugin-cache install where the worktree has no vendored
          ``marketplace/bundles``) does NOT count as success and falls through.
-      2. **Copy-from-main fallback** (FIX 2) — when generation is unavailable
+      2. **Plugin-cache generation (detached trees only)** — run the generator
+         once more WITHOUT ``--marketplace-root`` and with the cwd still pinned to
+         the worktree, so bundle discovery resolves the INSTALLED plugin cache.
+         A detached base tree needs a runnable executor of its own, and the copy
+         fallback is forbidden for it (§ :func:`produce_worktree_executor`); this
+         is the source that keeps a consumer repository's base run possible
+         without making it cite main's code.
+      3. **Copy-from-main fallback** (FIX 2) — when generation is unavailable
          (missing generator), failed to launch, exited non-zero, or exited 0 but
          left no file, copy main's executor verbatim via
          :func:`_copy_main_executor`. The copy is byte-equivalent to a correct
          generation (solution_outline.md §Overview) and only changes the
          PRODUCTION MECHANISM when marketplace anchoring is structurally
          unavailable.
+
+    A NON-detached caller keeps the historical order exactly: marketplace-anchored
+    generation, then the copy fallback. The plugin-cache second attempt is scoped
+    to ``detached`` because it exists for base-sha evidence, and a worktree
+    consumer must not silently change which installation its executor names.
 
     NON-FATAL and idempotent: every failure mode is reported in the return value
     and NEVER raised, so the already-completed plan-dir move is preserved — the
@@ -522,75 +607,49 @@ def _generate_worktree_executor(worktree_path: Path, plan_id: str, *, allow_copy
     would clobber main's executor — the exact regression this fix prevents.
     ``--marketplace-root`` only pins bundle DISCOVERY, not the output location.
 
-    Returns ``(produced, detail)``: ``produced`` is True only after the worktree
-    executor is confirmed present and non-empty on disk (by either mechanism);
-    ``detail`` names which mechanism produced it (or why neither could).
+    Returns ``(produced, detail, source)``: ``produced`` is True only after the
+    worktree executor is confirmed present and non-empty on disk; ``detail`` names
+    which mechanism produced it (or why every attempt failed); ``source`` is one
+    of the :data:`EXECUTOR_SOURCE_*` values when this call produced the slot, and
+    ``None`` when it did not.
     """
     wt_executor = _worktree_executor_path(worktree_path)
 
+    launch_detail: str
     if not _GENERATE_EXECUTOR_PATH.exists():
-        # Generation is unavailable — go straight to the copy-from-main fallback.
-        if not allow_copy:
-            return False, f'generator not found at {_GENERATE_EXECUTOR_PATH}; copy-from-main is disabled here'
-        copied, copy_detail = _copy_main_executor(worktree_path, plan_id)
-        if copied:
-            return True, copy_detail
-        return False, f'generator not found at {_GENERATE_EXECUTOR_PATH}; {copy_detail}'
-
-    launch_detail: str | None = None
-    # The slot's state BEFORE the subprocess runs. On a refresh an older executor
-    # is already on disk, so "a file exists afterwards" cannot answer whether THIS
-    # call produced one — the generator's plugin-cache failure mode exits 0 having
-    # written nothing, and the pre-existing file would satisfy the landed test.
-    before_mtime = _mtime_ns(wt_executor)
-    # The generator resolves its output from the ENVIRONMENT first, then the cwd
-    # walk. The cwd pin below already points at the worktree, but an inherited
-    # base-dir override outranks it — so the child gets an environment without
-    # them, exactly as the test bootstrap does (one list, from the resolver).
-    child_env = {key: value for key, value in os.environ.items() if key not in TRACKED_CONFIG_ENV_OVERRIDES}
-    try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(_GENERATE_EXECUTOR_PATH),
-                'generate',
-                '--marketplace-root',
-                str(worktree_path),
-            ],
-            cwd=str(worktree_path),
-            env=child_env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError as exc:
-        launch_detail = f'generation failed to launch: {exc}'
+        launch_detail = f'generator not found at {_GENERATE_EXECUTOR_PATH}'
     else:
-        if result.returncode != 0:
-            lines = (result.stderr or result.stdout or '').strip().splitlines()
-            tail = lines[-1] if lines else f'exit {result.returncode}'
-            launch_detail = f'generation exited {result.returncode}: {tail}'
-        elif _executor_landed(wt_executor) and _mtime_ns(wt_executor) != before_mtime:
-            # FIX 1: only report success after the file is confirmed on disk AND
-            # newer than it was before this call — a file that was already there
-            # proves nothing about what this call wrote.
-            return True, f'worktree executor generated at {wt_executor}'
-        else:
-            # returncode 0 but no NEW file landed (the plugin-cache "exited 0,
-            # wrote nothing" condition) — do NOT report a generation that did not
-            # land, and do not let an older executor stand in for one.
-            launch_detail = f'generation exited 0 but wrote nothing new at {wt_executor}'
+        landed, launch_detail = _executor_generation_attempt(worktree_path, wt_executor, marketplace_anchored=True)
+        if landed:
+            return True, f'worktree executor generated at {wt_executor}', EXECUTOR_SOURCE_MARKETPLACE
+        if detached:
+            cache_landed, cache_detail = _executor_generation_attempt(
+                worktree_path, wt_executor, marketplace_anchored=False
+            )
+            if cache_landed:
+                return (
+                    True,
+                    f'worktree executor generated from the installed plugin cache at {wt_executor}',
+                    EXECUTOR_SOURCE_PLUGIN_CACHE,
+                )
+            # Both attempts failed: the reason must name EACH attempt, so an
+            # operator can tell an empty marketplace tree from an empty cache.
+            launch_detail = f'marketplace-anchored generation: {launch_detail}; plugin-cache generation: {cache_detail}'
 
-    # FIX 2: generation did not produce a usable executor — copy from main.
+    # FIX 2: no generation produced a usable executor — copy from main, unless the
+    # caller forbids it (a detached base tree, or a refresh that must not restore
+    # main's older surface).
     if not allow_copy:
-        return False, f'{launch_detail}; copy-from-main is disabled for this caller'
+        return False, f'{launch_detail}; copy-from-main is disabled for this caller', None
     copied, copy_detail = _copy_main_executor(worktree_path, plan_id)
     if copied:
-        return True, copy_detail
-    return False, f'{launch_detail}; {copy_detail}'
+        return True, copy_detail, EXECUTOR_SOURCE_COPY
+    return False, f'{launch_detail}; {copy_detail}', None
 
 
-def produce_worktree_executor(worktree_path: Path, plan_id: str, *, allow_copy: bool = True) -> dict[str, Any]:
+def produce_worktree_executor(
+    worktree_path: Path, plan_id: str, *, allow_copy: bool = True, detached: bool = False
+) -> dict[str, Any]:
     """Produce ``{worktree}/.plan/execute-script.py`` and report the ON-DISK verdict.
 
     The public half of the seam :func:`_generate_worktree_executor` implements,
@@ -622,8 +681,20 @@ def produce_worktree_executor(worktree_path: Path, plan_id: str, *, allow_copy: 
     is derived from the file on disk, never from generation intent: ``present``
     only once :func:`executor_landed` confirms a non-empty, non-symlink file.
     ``executor_reason`` rides only on ``absent``, naming which mechanism was
-    tried and why neither produced a file — a ``present`` row carrying a reason
+    tried and why none produced a file — a ``present`` row carrying a reason
     would read like a qualified success.
+
+    ``executor_source`` rides beside ``executor_in_worktree`` when THIS call
+    produced the slot, naming the mechanism (:data:`EXECUTOR_SOURCE_MARKETPLACE`,
+    :data:`EXECUTOR_SOURCE_PLUGIN_CACHE` or :data:`EXECUTOR_SOURCE_COPY`). A base
+    run reads it to tell an executor generated from the installed plugin cache —
+    evidence, because it names the bundles every consumer executor names — from
+    one copied out of main.
+
+    ``detached`` selects the base-sha evidence tree's production order: when
+    marketplace-anchored generation lands nothing, one more generation runs
+    against the installed plugin cache with the cwd still pinned to the base tree.
+    A non-detached caller keeps the historical order and never takes that attempt.
 
     ``executor_produced`` answers a DIFFERENT question from ``present``: whether
     THIS call produced the slot (either mechanism) or left an older one in
@@ -643,13 +714,17 @@ def produce_worktree_executor(worktree_path: Path, plan_id: str, *, allow_copy: 
             'executor_reason': 'worktree_plan_local_absent',
         }
 
-    produced, detail = _generate_worktree_executor(worktree_path, plan_id, allow_copy=allow_copy)
+    produced, detail, source = _generate_worktree_executor(
+        worktree_path, plan_id, allow_copy=allow_copy, detached=detached
+    )
     present = executor_landed(worktree_executor_path(worktree_path))
     verdict: dict[str, Any] = {
         'executor_in_worktree': 'present' if present else 'absent',
         'executor_produced': produced,
         'executor_detail': detail,
     }
+    if source is not None:
+        verdict['executor_source'] = source
     if not present:
         verdict['executor_reason'] = detail
     return verdict
@@ -1001,7 +1076,7 @@ def run_prepare_execute(args: Namespace) -> dict[str, Any]:
     # The executor is per-tree DERIVED state — main's copy is never moved, so
     # the worktree needs its own. Generation is non-fatal: a failure is reported
     # in the payload but never rolls back the completed plan-dir move.
-    generated, executor_detail = _generate_worktree_executor(worktree_path, plan_id)
+    generated, executor_detail, _executor_source = _generate_worktree_executor(worktree_path, plan_id)
 
     # --- Step 4: project-declared derived-state setup ----------------------
     # Runs once the executor is in place. Non-fatal like the executor step: a

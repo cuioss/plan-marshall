@@ -107,11 +107,13 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(prepare_execute, 'get_plan_dir', lambda pid: main / '.plan' / 'local' / 'plans' / pid)
     monkeypatch.setattr(prepare_execute, 'get_worktree_root', lambda: worktrees_root)
 
-    def fake_generate(worktree_path: Path, plan_id: str) -> tuple[bool, str]:
+    def fake_generate(
+        worktree_path: Path, plan_id: str, *, allow_copy: bool = True, detached: bool = False
+    ) -> tuple[bool, str, str | None]:
         wt_exec = worktree_path / '.plan' / 'execute-script.py'
         wt_exec.parent.mkdir(parents=True, exist_ok=True)
         wt_exec.write_text('#!/usr/bin/env python3\n# worktree-bound\n')
-        return True, f'worktree executor generated at {wt_exec}'
+        return True, f'worktree executor generated at {wt_exec}', 'marketplace_generation'
 
     monkeypatch.setattr(prepare_execute, '_generate_worktree_executor', fake_generate)
 

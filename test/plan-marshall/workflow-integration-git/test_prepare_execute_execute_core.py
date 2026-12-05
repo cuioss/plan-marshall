@@ -99,11 +99,13 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     # executor file directly, so the test asserts prepare_execute's contract
     # (main executor untouched, worktree executor produced) without invoking the
     # real subprocess or coupling to PLAN_BASE_DIR resolution.
-    def fake_generate(worktree_path: Path, plan_id: str) -> tuple[bool, str]:
+    def fake_generate(
+        worktree_path: Path, plan_id: str, *, allow_copy: bool = True, detached: bool = False
+    ) -> tuple[bool, str, str | None]:
         wt_exec = worktree_path / '.plan' / 'execute-script.py'
         wt_exec.parent.mkdir(parents=True, exist_ok=True)
         wt_exec.write_text('#!/usr/bin/env python3\n# worktree-bound\n')
-        return True, f'worktree executor generated at {wt_exec}'
+        return True, f'worktree executor generated at {wt_exec}', 'marketplace_generation'
 
     monkeypatch.setattr(prepare_execute, '_generate_worktree_executor', fake_generate)
 
@@ -315,7 +317,7 @@ class TestGenerateWorktreeExecutorSuccessAndFailurePaths:
 
         monkeypatch.setattr(prepare_execute.subprocess, 'run', gen_that_writes)
 
-        produced, detail = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
+        produced, detail, _source = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
         assert produced is True, detail
         assert 'generated at' in detail
         assert 'copied from main' not in detail
@@ -338,7 +340,7 @@ class TestGenerateWorktreeExecutorSuccessAndFailurePaths:
 
         monkeypatch.setattr(prepare_execute.subprocess, 'run', launch_failure)
 
-        produced, detail = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
+        produced, detail, _source = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
         assert produced is True, detail
         assert 'copied from main' in detail
         assert (worktree_path / '.plan' / 'execute-script.py').is_file()
@@ -371,7 +373,7 @@ class TestGenerateWorktreeExecutorSuccessAndFailurePaths:
             lambda pid: empty_main / '.plan' / 'local' / 'plans' / pid,
         )
 
-        produced, detail = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
+        produced, detail, _source = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
         assert produced is False
         # Both halves of the combined detail are present. The first half is
         # "wrote nothing new", not "no file landed": since the freshness rule
@@ -400,7 +402,7 @@ class TestGenerateWorktreeExecutorSuccessAndFailurePaths:
             lambda pid: empty_main / '.plan' / 'local' / 'plans' / pid,
         )
 
-        produced, detail = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
+        produced, detail, _source = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
         assert produced is False
         assert 'generator not found' in detail
         assert 'no main executor available' in detail
@@ -438,7 +440,7 @@ class TestGenerateWorktreeExecutorPostAssertion:
             lambda pid: empty_main / '.plan' / 'local' / 'plans' / pid,
         )
 
-        produced, detail = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
+        produced, detail, _source = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
 
         assert produced is False, detail
         # The worktree executor genuinely does not exist on disk.
@@ -474,7 +476,7 @@ class TestGenerateWorktreeExecutorPostAssertion:
             lambda pid: empty_main / '.plan' / 'local' / 'plans' / pid,
         )
 
-        produced, detail = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
+        produced, detail, _source = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
 
         assert produced is False, detail
 
@@ -495,7 +497,7 @@ class TestGenerateWorktreeExecutorPostAssertion:
         # Generation unavailable: point _GENERATE_EXECUTOR_PATH at an absent file.
         monkeypatch.setattr(prepare_execute, '_GENERATE_EXECUTOR_PATH', env['main'] / 'nonexistent_gen.py')
 
-        produced, detail = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
+        produced, detail, _source = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
 
         assert produced is True, detail
         assert 'copied from main' in detail
@@ -523,11 +525,155 @@ class TestGenerateWorktreeExecutorPostAssertion:
 
         monkeypatch.setattr(prepare_execute.subprocess, 'run', lambda *a, **k: _Result())
 
-        produced, detail = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
+        produced, detail, _source = _REAL_GENERATE_WORKTREE_EXECUTOR(worktree_path, env['plan_id'])
 
         assert produced is True, detail
         assert 'copied from main' in detail
         assert (worktree_path / '.plan' / 'execute-script.py').is_file()
+
+
+# =============================================================================
+# Detached base-sha tree: the plugin-cache generation source
+# =============================================================================
+#
+# A consumer repository vendors no ``marketplace/bundles``, so the
+# marketplace-anchored generation lands nothing in a detached base tree — and the
+# copy-from-main fallback is forbidden there (it would make a base run cite main's
+# code). The seam generates ONCE MORE against the installed plugin cache with the
+# cwd still pinned to the base tree, and names that source in the payload.
+
+
+class TestDetachedBaseTreeExecutor:
+    """The base-sha evidence tree's second generation source."""
+
+    def _wire_generator(self, env: dict, monkeypatch: pytest.MonkeyPatch, *, lands: list[bool]) -> list[dict]:
+        """Stub the generator so attempt N lands a file when ``lands[N]`` is true.
+
+        Records every call's argv, cwd and child environment — the three facts the
+        plugin-cache attempt is defined by — so a test can assert them without a
+        real (minutes-long) generation.
+        """
+        calls: list[dict] = []
+        decisions = iter(lands)
+        # The fixture stubs the seam away; these tests exercise the REAL
+        # two-attempt production path, so it is restored before wiring the
+        # generator itself.
+        monkeypatch.setattr(prepare_execute, '_generate_worktree_executor', _REAL_GENERATE_WORKTREE_EXECUTOR)
+        monkeypatch.setattr(prepare_execute, '_GENERATE_EXECUTOR_PATH', env['main'] / 'fake_gen.py')
+        (env['main'] / 'fake_gen.py').write_text('# stub generator\n')
+
+        class _Result:
+            returncode = 0
+            stdout = ''
+            stderr = ''
+
+        def run(argv: list[str], **kwargs: object) -> object:
+            calls.append({'argv': list(argv), 'cwd': kwargs.get('cwd'), 'env': dict(kwargs.get('env', {}))})
+            if next(decisions):
+                wt_exec = Path(str(kwargs['cwd'])) / '.plan' / 'execute-script.py'
+                wt_exec.parent.mkdir(parents=True, exist_ok=True)
+                wt_exec.write_text('#!/usr/bin/env python3\n# plugin cache generation\n')
+            return _Result()
+
+        monkeypatch.setattr(prepare_execute.subprocess, 'run', run)
+        return calls
+
+    @staticmethod
+    def _worktree_with_boundary(env: dict) -> Path:
+        worktree = env['worktree_path']
+        (worktree / '.plan' / 'local').mkdir(parents=True, exist_ok=True)
+        return worktree
+
+    def test_empty_marketplace_generation_reports_the_plugin_cache_source(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Attempt 1 lands nothing; attempt 2 resolves the plugin cache and lands.
+
+        The verdict is ``present`` with ``executor_source:
+        plugin_cache_generation``, and the second attempt is the cache-resolved
+        one: no ``--marketplace-root``, cwd pinned to the base tree, and no
+        inherited ``PM_MARKETPLACE_ROOT`` anchor that could resolve main's tree.
+        """
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        monkeypatch.setenv('PM_MARKETPLACE_ROOT', str(env['main']))
+        calls = self._wire_generator(env, monkeypatch, lands=[False, True])
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'present', verdict
+        assert verdict['executor_source'] == 'plugin_cache_generation', verdict
+        assert 'executor_reason' not in verdict, 'a present executor carries no absence reason'
+        assert len(calls) == 2, f'expected marketplace then cache attempts, got {calls}'
+        assert '--marketplace-root' in calls[0]['argv']
+        assert '--marketplace-root' not in calls[1]['argv'], 'the cache attempt must not anchor the marketplace'
+        assert calls[1]['cwd'] == str(worktree), 'the cache attempt is not pinned to the base tree'
+        assert 'PM_MARKETPLACE_ROOT' not in calls[1]['env'], (
+            'an inherited marketplace anchor leaked into the cache attempt'
+        )
+
+    def test_both_generations_empty_report_absent_with_a_reason_for_each(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Neither generation lands: ``absent`` names both attempts, and no copy.
+
+        Main's executor IS available in this fixture, so a copy would succeed —
+        the assertion that the slot stays empty is what proves a detached tree
+        never takes the copy-from-main path.
+        """
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        assert env['executor'].is_file(), 'the fixture must offer a copyable main executor'
+        calls = self._wire_generator(env, monkeypatch, lands=[False, False])
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'absent', verdict
+        assert verdict['executor_produced'] is False
+        assert 'executor_source' not in verdict, 'an absent slot names no production source'
+        reason = verdict['executor_reason']
+        assert 'marketplace-anchored generation' in reason, reason
+        assert 'plugin-cache generation' in reason, reason
+        assert 'wrote nothing new' in reason
+        assert 'copy-from-main is disabled' in reason
+        assert len(calls) == 2, 'a third (copy) mechanism is not a call to the generator'
+        assert not (worktree / '.plan' / 'execute-script.py').exists(), "a detached tree inherited main's executor"
+
+    def test_detached_marketplace_generation_names_its_own_source(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A checkout that vendors the bundles keeps the historical source."""
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        calls = self._wire_generator(env, monkeypatch, lands=[True])
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'present'
+        assert verdict['executor_source'] == 'marketplace_generation'
+        assert len(calls) == 1, 'a landing marketplace generation must not run a second attempt'
+
+    def test_non_detached_keeps_the_copy_fallback_and_skips_the_cache_attempt(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Today's order is unchanged for a plan worktree: generate, then copy.
+
+        The cache-resolved second attempt exists only for the base-sha evidence
+        tree; a plan worktree must keep naming the same installation it always
+        did.
+        """
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        env['executor'].write_text('#!/usr/bin/env python3\n# MAIN executor\n')
+        calls = self._wire_generator(env, monkeypatch, lands=[False])
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=True, detached=False)
+
+        assert verdict['executor_in_worktree'] == 'present', verdict
+        assert verdict['executor_source'] == 'copy_from_main'
+        assert len(calls) == 1, 'a non-detached caller ran the plugin-cache attempt'
+        slot = worktree / '.plan' / 'execute-script.py'
+        assert slot.read_text() == env['executor'].read_text(), 'the copy did not land byte-equivalently'
 
 
 # =============================================================================
