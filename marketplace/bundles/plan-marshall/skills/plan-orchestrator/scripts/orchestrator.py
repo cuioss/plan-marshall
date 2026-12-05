@@ -8490,14 +8490,20 @@ def _read_emit_records(slug: str) -> tuple[list[str] | None, str, str]:
     the log was read (including a read that found no emit record), ``absent``
     when the log file does not exist, and ``unreadable`` when it exists but
     cannot be read — the last also returns ``None`` for the ids so a caller never
-    reads a failed read as "no emit".
+    reads a failed read as "no emit". An absent log carries a reason naming the
+    path: it holds no record, so a caller must decide over the queue rather than
+    read the empty id list as "no emit".
     """
     try:
         log_path = plan_logging.get_log_path(slug, 'decision', store=ORCHESTRATOR_STORE)
     except OrchestratorStoreUnavailable as error:
         return None, EMIT_LOG_UNREADABLE, f'the decision-log path is unavailable: {error}'
     if not log_path.exists():
-        return [], EMIT_LOG_ABSENT, ''
+        return (
+            [],
+            EMIT_LOG_ABSENT,
+            f'the decision log is absent ({log_path}); a staged row may hold an emit it never recorded',
+        )
     try:
         content = log_path.read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError) as error:
@@ -8524,7 +8530,10 @@ def cmd_emit_state(args: argparse.Namespace) -> dict[str, Any]:
     plan whose row is still ``staged`` is an emit the operator has not yet
     confirmed, so the count of free slots may be short. An unreadable decision
     log reports ``outstanding_emit: unknown`` (never ``false``), so ``next``
-    asks the operator rather than reading a failed read as no emit.
+    asks the operator rather than reading a failed read as no emit. An absent
+    decision log is the same hedge while a ``staged`` (or unreadable) row exists
+    — an emit it never recorded cannot be ruled out — and only a queue with no
+    staged row lets it report ``false``.
 
     Read-only. Refuses an unsafe slug and an unreadable ledger like every other
     queue reader.
@@ -8541,6 +8550,7 @@ def cmd_emit_state(args: argparse.Namespace) -> dict[str, Any]:
     unreadable_ids = _unreadable_row_ids(ledger.unreadable_rows)
     launched = sorted(plan_id for plan_id, status in statuses.items() if status == 'launched')
     running = sorted(plan_id for plan_id, status in statuses.items() if status == RUNNING_STATUS)
+    staged = sorted(plan_id for plan_id, status in statuses.items() if status == 'staged')
     emit_ids, log_state, reason = _read_emit_records(args.slug)
     if emit_ids is None:
         outstanding = EMIT_STATE_UNKNOWN
@@ -8556,8 +8566,14 @@ def cmd_emit_state(args: argparse.Namespace) -> dict[str, Any]:
         elif unresolved:
             outstanding = EMIT_STATE_UNKNOWN
             reason = 'an emitted plan row could not be read: ' + _OVERLAP_JOIN.join(sorted(unresolved))
+        elif log_state == EMIT_LOG_ABSENT and (staged or unreadable_ids):
+            # The log holds no record because it was never read, so it cannot
+            # contradict a staged row: that row may be an emit the operator has
+            # not confirmed. Fail closed to unknown rather than clear (ADR-019).
+            outstanding = EMIT_STATE_UNKNOWN
         else:
             outstanding = EMIT_STATE_FALSE
+            reason = ''
     return {
         'status': 'success',
         'operation': 'emit-state',

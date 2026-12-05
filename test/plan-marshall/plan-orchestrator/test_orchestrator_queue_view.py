@@ -375,8 +375,23 @@ class TestEmitState:
 
         assert (result['launched_count'], result['running_count'], result['in_flight_count']) == (1, 1, 2)
 
-    def test_no_decision_log_reads_as_no_outstanding_emit(self, plan_context):
-        _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02')])
+    def test_an_absent_decision_log_with_a_staged_row_reports_unknown(self, plan_context):
+        # A fresh clone or a recreated ledger worktree has no decision log, so an
+        # emit round it never recorded is not provably absent: a staged row could
+        # hold an unconfirmed emit. Fail closed to unknown (ADR-019).
+        _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02', status='running')])
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['emit_log_state'] == 'absent'
+        assert result['outstanding_emit'] == 'unknown'
+        assert result['outstanding_emit_reason']
+        assert 'absent' in result['outstanding_emit_reason'].lower()
+
+    def test_an_absent_decision_log_with_no_staged_row_reports_false(self, plan_context):
+        # With no staged row there is nothing that could be outstanding, so the
+        # absent log is not a hedge: false is a measured answer over the queue.
+        _seed(plan_context, [_row('PLAN-01', status='launched'), _row('PLAN-02', status='shipped')])
 
         result = _orch.cmd_emit_state(_EMIT_ARGS)
 
