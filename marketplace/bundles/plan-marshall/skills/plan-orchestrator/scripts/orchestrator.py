@@ -5828,8 +5828,15 @@ def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, s
     skills = data.get('skills', [])
     if not isinstance(skills, list) or any(not isinstance(s, str) or not s.strip() for s in skills):
         return None, 'invalid_skills'
+    # A line separator in a skills entry is the same injection surface ``title``
+    # and ``done_when`` are guarded against: the entry is interpolated into an
+    # item line, so a newline would open a second list block or a new heading.
+    if any(skill.splitlines() != [skill] for skill in skills):
+        return None, 'invalid_skills'
     persona = data.get('persona')
     if persona is not None and (not isinstance(persona, str) or not persona.strip()):
+        return None, 'invalid_persona'
+    if isinstance(persona, str) and persona.splitlines() != [persona]:
         return None, 'invalid_persona'
     return (
         {
