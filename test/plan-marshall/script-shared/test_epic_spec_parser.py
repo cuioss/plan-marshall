@@ -1093,8 +1093,24 @@ def test_missing_dependencies_section_is_absent(repo: Path, plans: Path) -> None
         '# PLAN-100\n\n## Dependencies and Sequencing\n\n### Notes\n\n- Depends on: PLAN-195\n',
         '# PLAN-100\n\n## Dependencies and Sequencing\n\n**Depends on:** PLAN-195\n',
         '# PLAN-100\n\n**Depends on:** PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies\n\n1. Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n1. Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n- Note: see below\n  Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n- ⛔ **Depends on PLAN-195**\n',
+        '# PLAN-100\n\n- parent item\n    Depends on: PLAN-195\n',
     ],
-    ids=['other-heading', 'sequencing-heading', 'subheading', 'bold-paragraph', 'bold-paragraph-no-section'],
+    ids=[
+        'other-heading',
+        'sequencing-heading',
+        'subheading',
+        'bold-paragraph',
+        'bold-paragraph-no-section',
+        'ordered-other-heading',
+        'ordered-canonical',
+        'continuation-without-blank',
+        'notice-marker',
+        'indented-continuation',
+    ],
 )
 def test_a_declaration_the_canonical_read_did_not_see_is_never_absent(plans: Path, body: str) -> None:
     # A declaration the reader did not resolve must be read into plan ids or

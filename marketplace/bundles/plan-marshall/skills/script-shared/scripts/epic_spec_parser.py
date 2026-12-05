@@ -193,8 +193,11 @@ _DEPENDS_ON_RE = re.compile(r'^[*_ \t]*depends on[*_ \t]*(?::|—|–|-(?=\s))[*
 
 #: A bullet that ATTEMPTS a ``Depends on:`` declaration whatever its separator.
 #: A bullet matching this but not :data:`_DEPENDS_ON_RE` is an unparseable
-#: declaration, never an absent one (ADR-019).
-_DEPENDS_ON_ATTEMPT_RE = re.compile(r'^[*_ \t]*depends on\b', re.IGNORECASE)
+#: declaration, never an absent one (ADR-019). The leading run of non-alphanumeric
+#: characters admits the emphasis and notice markers a corpus bullet carries
+#: (``**Depends on:**``, ``⛔ **Depends on ...**``) so a decorated declaration is
+#: still RECOGNISED as an attempt rather than silently skipped.
+_DEPENDS_ON_ATTEMPT_RE = re.compile(r'^[^0-9A-Za-z]{0,12}depends on\b', re.IGNORECASE)
 
 #: The explicit REJECTION of a letter-suffixed plan id, appended to both halves
 #: below so the refusal is stated once and inherited by every composer.
@@ -953,45 +956,57 @@ def read_spec_facts(spec_path: Path) -> SpecFacts:
     return _facts_from_lines(lines, masked)
 
 
-#: The leading-column bound a paragraph may carry and still open a block
-#: (CommonMark's 0-3 columns before the content).
-_PARAGRAPH_INDENT_LIMIT = 3
+#: An ordered-list item marker at any indent. The dependency reader's bullet
+#: scan is unordered only, so an ordered declaration must be detected separately
+#: to fail closed rather than read as absent.
+_ORDERED_ITEM_RE = re.compile(r'^[ \t]*\d+[.)][ \t]+')
+
+
+def _strip_list_marker(line: str) -> str:
+    """Strip an unordered or ordered list marker, or return the line unchanged."""
+    stripped = _BULLET_RE.sub('', line, count=1)
+    if stripped != line:
+        return stripped
+    return _ORDERED_ITEM_RE.sub('', line, count=1)
 
 
 def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: int, end: int) -> bool:
     """Report a ``Depends on`` declaration the canonical section read did not see.
 
-    The reader consumes one ``## Dependencies and Sequencing`` section's bullets.
-    A declaration written under another heading, below a ``###`` subheading of
-    that section, or as a paragraph is not one the reader resolved — so it must
+    The reader consumes one ``## Dependencies and Sequencing`` section's unordered
+    bullets. A declaration written under another heading, below a ``###``
+    subheading of that section, as an ordered-list item, as a soft-wrapped
+    continuation, or as a paragraph is not one the reader resolved — so it must
     not be read as ``absent`` (ADR-019). This predicate names any such
     declaration, whether it sits outside the canonical span or inside it as a
-    standalone paragraph the bullet scan cannot reach.
+    shape the unordered bullet scan cannot reach.
     """
     for index, line in enumerate(lines):
         if masked[index] or start <= index < end:
             continue
-        if _BULLET_RE.match(line):
-            if _DEPENDS_ON_ATTEMPT_RE.match(_BULLET_RE.sub('', line)):
+        if _BULLET_RE.match(line) or _ORDERED_ITEM_RE.match(line):
+            if _DEPENDS_ON_ATTEMPT_RE.match(_strip_list_marker(line)):
                 return True
-        elif _leading_columns(line) <= _PARAGRAPH_INDENT_LIMIT and _DEPENDS_ON_ATTEMPT_RE.match(line.strip()):
+        elif _DEPENDS_ON_ATTEMPT_RE.match(line.strip()):
             return True
     if start < 0:
         return False
-    previous_blank = True
     for index in range(start, end):
         if masked[index]:
             continue
         line = lines[index]
         if _BULLET_RE.match(line):
-            previous_blank = False
+            # Consumed by ``_iter_bullets``; its own declaration is read there.
             continue
-        if not line.strip():
-            previous_blank = True
+        if _ORDERED_ITEM_RE.match(line):
+            # The unordered bullet scan never reads an ordered item.
+            if _DEPENDS_ON_ATTEMPT_RE.match(_strip_list_marker(line)):
+                return True
             continue
-        if previous_blank and _DEPENDS_ON_ATTEMPT_RE.match(line.strip()):
+        # A paragraph or a soft-wrapped continuation the bullet scan absorbs into
+        # a neighbour or ignores: a declaration attempt here is unresolved.
+        if _DEPENDS_ON_ATTEMPT_RE.match(line.strip()):
             return True
-        previous_blank = False
     return False
 
 

@@ -385,8 +385,9 @@ class TestEmitState:
 
         assert result['emit_log_state'] == 'absent'
         assert result['outstanding_emit'] == 'unknown'
-        assert result['outstanding_emit_reason']
-        assert 'absent' in result['outstanding_emit_reason'].lower()
+        reason = result['outstanding_emit_reason'].lower()
+        assert 'decision log' in reason
+        assert 'absent' in reason
 
     def test_an_absent_decision_log_with_no_staged_row_reports_false(self, plan_context):
         # With no staged row there is nothing that could be outstanding, so the
