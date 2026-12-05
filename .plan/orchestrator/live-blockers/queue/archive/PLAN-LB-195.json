@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-195",
+  "slug": "plan-profile",
+  "workstream": "WS-03",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "rb-lb-195-plan-profile",
+  "pr": "2100",
+  "landing": "landings/PLAN-LB-195.md",
+  "seq": 195
+}
