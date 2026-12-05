@@ -1494,3 +1494,61 @@ def test_verify_links_reports_an_empty_unexamined_list_for_adoc_only(tmp_path):
     result = cmd_verify_links(_ns(_VERIFY_LINKS_NS, file=None, directory=str(docs), recursive=True, report=None))
 
     assert result['data'].get('unexamined_files', []) == []
+
+
+def test_verify_links_a_directory_named_like_an_image_is_unreadable(tmp_path):
+    """An image target that exists but cannot be read is ``unreadable``, not valid."""
+    (tmp_path / 'bad.svg').mkdir()
+
+    result = _verify_body(tmp_path, 'image::bad.svg[Bad]\n')
+
+    data = result['data']
+    assert result['status'] == 'failure'
+    assert data['broken_links'] == 0, 'a present but unreadable image is not a missing one'
+    assert data['unreadable_issues'] == 1
+    assert 'could not be read' in data['issues'][0]['description']
+
+
+def test_verify_links_reports_nested_markdown_below_the_directory(tmp_path):
+    """A recursive scan names Markdown files in subdirectories, not only at the root."""
+    docs = tmp_path / 'docs'
+    nested = docs / 'guide'
+    nested.mkdir(parents=True)
+    (docs / 'one.adoc').write_text('= One\n', encoding='utf-8')
+    (nested / 'deep.md').write_text('# Deep\n', encoding='utf-8')
+
+    result = cmd_verify_links(_ns(_VERIFY_LINKS_NS, file=None, directory=str(docs), recursive=True, report=None))
+
+    rows = {row['class']: row for row in result['data']['unexamined_files']}
+    assert rows['markdown']['count'] == 1
+    assert Path(rows['markdown']['first']).name == 'deep.md'
+
+
+def test_verify_links_a_markdown_only_directory_reports_the_skipped_population(tmp_path):
+    """An all-Markdown directory refuses with no_files but still names what it skipped."""
+    docs = tmp_path / 'docs'
+    docs.mkdir()
+    (docs / 'notes.md').write_text('# Notes\n', encoding='utf-8')
+
+    result = cmd_verify_links(_ns(_VERIFY_LINKS_NS, file=None, directory=str(docs), recursive=True, report=None))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'no_files'
+    rows = {row['class']: row for row in result['unexamined_files']}
+    assert rows['markdown']['count'] == 1
+
+
+def test_stats_counts_block_images_with_the_shared_image_grammar(tmp_path):
+    """Only a well-formed block image counts; an inline form and prose do not."""
+    content = (
+        '= Doc\n\n'
+        'image::block.svg[Block]\n\n'
+        'An inline image:inline.svg[Inline].\n\n'
+        'A malformed image:: token and an escaped \\image::escaped.svg[x].\n'
+    )
+    adoc = tmp_path / 'stats.adoc'
+    adoc.write_text(content, encoding='utf-8')
+
+    stats = analyze_file_stats(adoc)
+
+    assert stats['images'] == 1, 'the shared grammar counts block image macros only'

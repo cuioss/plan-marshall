@@ -122,7 +122,7 @@ def _overlaps(covered: list[tuple[int, int]], span: tuple[int, int]) -> bool:
 def _references_in(text: str) -> list[tuple[int, int, str]]:
     """Every reference form in ``text`` as ``(start, end, source)``, overlaps dropped.
 
-    The three patterns are matched independently, so one form nested in another
+    The patterns are matched independently, so one form nested in another
     (a `<<anchor>>` inside a `link:` label) yields one entry, not two: the widest
     match at the earliest offset wins.
     """
@@ -139,13 +139,14 @@ def _references_in(text: str) -> list[tuple[int, int, str]]:
 
 
 def _spanning_macro(line: str, start: int, end: int) -> tuple[int, int, str] | None:
-    """The `link:`/`xref:` macro whose target spans the mask at ``[start, end)``.
+    """The `link:`, `xref:` or `image:` macro whose target spans the mask at ``[start, end)``.
 
     A target wrapped in a passthrough (``link:++url++[x]``) or carrying an inline
     passthrough (``link:https://x/?q=+foo+[y]``) has its macro prefix before the
     mask and its label after it. Masking only the target leaves a blank where
     ``_LINK_MACRO_RE`` requires a non-blank target, so without this probe the
-    macro matches nowhere and the link appears in no count at all.
+    macro matches nowhere and the link appears in no count at all. The image
+    grammar has the same shape (``image::++a.svg++[Alt]``).
     """
     prefix_match = _SPANNING_MACRO_PREFIX_RE.search(line[:start])
     if prefix_match is None:
@@ -592,6 +593,21 @@ def _target_exists(target_path: str) -> tuple[bool, str | None]:
     return True, None
 
 
+def _image_unreadable_reason(target_path: str) -> str | None:
+    """Why an existing image target cannot be read, or ``None`` when it can.
+
+    An image target is opened, not merely stat-ed: a directory named like an image
+    or a file without read permission is present but unreadable, so it must be
+    reported as such rather than counted as a verified reference.
+    """
+    try:
+        with open(target_path, 'rb') as handle:
+            handle.read(1)
+    except OSError as exc:
+        return f'{type(exc).__name__}: {exc}'
+    return None
+
+
 def verify_links(files: list[str]) -> tuple[list[Link], list[Issue]]:
     """Verify all links in all files.
 
@@ -724,6 +740,8 @@ def verify_links(files: list[str]) -> tuple[list[Link], list[Issue]]:
                             description=f"Image target '{target_path}' not found",
                         )
                     )
+                elif (read_reason := _image_unreadable_reason(target_path)) is not None:
+                    issues.append(_unreadable_issue(filepath, link, target_path, read_reason))
             elif link.link_type == 'link':
                 link_class = _link_macro_class(link.target)
                 if link_class == 'internal-anchor':
@@ -871,6 +889,7 @@ def cmd_verify_links(args) -> dict:
             'status': 'error',
             'error': 'no_files',
             'message': f'No AsciiDoc files found in {target_path}',
+            'unexamined_files': unexamined,
         }
 
     all_links, issues = verify_links(files)

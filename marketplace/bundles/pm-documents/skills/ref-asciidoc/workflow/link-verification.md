@@ -67,7 +67,7 @@ Execute the verify-links subcommand to identify potential broken links:
 python3 .plan/execute-script.py pm-documents:ref-asciidoc:asciidoc verify-links --file path/to/file.adoc --report target/links.md
 ```
 
-**Output:** JSON report with broken link candidates, the unchecked classes it did not verify, and — in directory mode — `unexamined_files`: the Markdown files below the directory and the `.adoc` files dropped by the `target` path-component rule, each with its class, count and first path.
+**Output:** JSON report with broken link candidates, the unchecked classes it did not verify, and — in directory mode — `unexamined_files`: the Markdown files in the scanned scope and the `.adoc` files dropped by the `target` path-component rule, each with its class, count and first path. The population follows the discovery scope, so `--recursive` includes subdirectories.
 
 ### Step 2: Classify Broken Link Candidates
 
