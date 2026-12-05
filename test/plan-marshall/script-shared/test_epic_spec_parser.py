@@ -1049,6 +1049,7 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
         ('- **           Depends on:** PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
         ('- [x] Depends on: PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
         ('- ⛔ **Depends on: none**', (), spec_parser.DEPENDENCY_NONE),
+        ('- <strong>Depends on:</strong> PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
         ('- Overlaps with: PLAN-195', (), spec_parser.DEPENDENCY_ABSENT),
     ],
     ids=[
@@ -1071,6 +1072,7 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
         'emphasis-long-prefix',
         'task-checked',
         'notice-decorated-none',
+        'html-wrapped',
         'no-depends-bullet',
     ],
 )
@@ -1107,6 +1109,7 @@ def test_missing_dependencies_section_is_absent(repo: Path, plans: Path) -> None
         '# PLAN-100\n\n## Dependencies\n\nDepends on\n',
         '# PLAN-100\n\n## Dependencies\n\n- ⛔ **Depends on: none**\n',
         '# PLAN-100\n\n## Dependencies\n\nDepends on `PLAN-195` before implementation.\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n- Prerequisite: Depends on: PLAN-195\n',
     ],
     ids=[
         'other-heading',
@@ -1122,6 +1125,7 @@ def test_missing_dependencies_section_is_absent(repo: Path, plans: Path) -> None
         'incomplete-bare',
         'notice-decorated-other-heading',
         'backticked-value',
+        'embedded-canonical',
     ],
 )
 def test_a_declaration_the_canonical_read_did_not_see_is_never_absent(plans: Path, body: str) -> None:

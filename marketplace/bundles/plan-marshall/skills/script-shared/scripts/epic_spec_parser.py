@@ -975,6 +975,19 @@ _INLINE_CODE_RE = re.compile(r'(`+).*?\1')
 #: spans so a quoted example is not read as a declaration.
 _DEPENDS_ON_LABEL_RE = re.compile(r'depends on\b', re.IGNORECASE)
 
+#: The ``Depends on`` label followed by a separator, wherever it appears in a
+#: line — the embedded form (``Prerequisite: Depends on: PLAN-195``) included.
+_DEPENDS_ON_SEPARATOR_RE = re.compile(r'depends on[*_ \t]*(?::|—|–|-(?=\s))', re.IGNORECASE)
+
+#: An inline HTML tag, stripped before a label is read so a declaration wrapped
+#: in markup (``<strong>Depends on:</strong>``) is still recognised.
+_INLINE_HTML_RE = re.compile(r'</?[A-Za-z][^>]*>')
+
+
+def _strip_inline_html(text: str) -> str:
+    """Strip inline HTML tags, or return ``text`` unchanged."""
+    return _INLINE_HTML_RE.sub('', text)
+
 
 def _strip_task_marker(text: str) -> str:
     """Strip a leading task-list marker, or return ``text`` unchanged."""
@@ -1001,20 +1014,19 @@ def _is_dependency_declaration(text: str) -> bool:
     while a real declaration whose *value* is formatted
     (``Depends on \\`PLAN-195\\` before implementation``) still is one.
     """
-    label = _DEPENDS_ON_LABEL_RE.search(text)
+    probe = _strip_inline_html(text)
+    label = _DEPENDS_ON_LABEL_RE.search(probe)
     if label is None:
         return False
-    for span in _INLINE_CODE_RE.finditer(text):
+    for span in _INLINE_CODE_RE.finditer(probe):
         if span.start() <= label.start() < span.end():
             return False
-    match = _DEPENDS_ON_ATTEMPT_RE.match(text)
+    if _DEPENDS_ON_SEPARATOR_RE.search(probe) or re.search(PLAN_ID_PREFIXED_SEGMENT, probe):
+        return True
+    match = _DEPENDS_ON_ATTEMPT_RE.match(probe)
     if match is None:
         return False
-    if _DEPENDS_ON_RE.match(text):
-        return True
-    if re.search(PLAN_ID_PREFIXED_SEGMENT, text):
-        return True
-    tail = text[match.end() :].strip().strip('*_`').strip()
+    tail = probe[match.end() :].strip().strip('*_`').strip()
     return not tail
 
 
@@ -1070,8 +1082,19 @@ def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str,
     the reader found is never reported as ``none`` or ``absent``.
     """
     start, end = _section_span(lines, DEPENDENCIES_HEADING_RE, masked)
-    bullets = [_strip_task_marker(bullet) for bullet in _iter_bullets(lines, masked, start, end)] if start >= 0 else []
-    attempts = [bullet for bullet in bullets if _DEPENDS_ON_ATTEMPT_RE.match(bullet)]
+    bullets = (
+        [_strip_inline_html(_strip_task_marker(bullet)) for bullet in _iter_bullets(lines, masked, start, end)]
+        if start >= 0
+        else []
+    )
+    attempts: list[str] = []
+    for bullet in bullets:
+        if _DEPENDS_ON_ATTEMPT_RE.match(bullet):
+            attempts.append(bullet)
+        elif _DEPENDS_ON_LABEL_RE.search(bullet):
+            # A declaration embedded after other text in the canonical bullet is
+            # one the leading-label reader cannot resolve.
+            return (), DEPENDENCY_UNREADABLE
     if _stray_dependency_declaration(lines, masked, start, end):
         return (), DEPENDENCY_UNREADABLE
     if not attempts:
