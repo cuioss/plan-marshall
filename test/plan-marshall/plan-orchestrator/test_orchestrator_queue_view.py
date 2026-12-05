@@ -399,6 +399,18 @@ class TestEmitState:
         assert result['outstanding_emit'] == 'false'
         assert result['outstanding_emit_plans'] == []
 
+    def test_a_present_decision_log_with_no_emit_record_still_reports_false(self, plan_context):
+        # The absent-log hedge must not leak into a log that was read: a present
+        # log with no machine emit record keeps today's answer.
+        root = _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02')])
+        _decision_log(root, ['[2020-01-01T00:00:00Z] [INFO] [abc123] some unrelated ledger note'])
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['emit_log_state'] == 'present'
+        assert result['outstanding_emit'] == 'false'
+        assert result['outstanding_emit_plans'] == []
+
     def test_an_emit_record_for_a_still_staged_row_is_outstanding(self, plan_context):
         root = _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02')])
         _decision_log(root, ['[2020-01-01T00:00:00Z] [INFO] [abc123] emit-record: PLAN-01'])

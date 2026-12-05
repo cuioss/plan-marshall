@@ -554,6 +554,36 @@ def test_a_newline_in_a_skills_entry_is_refused_and_leaves_the_spec_identical(pl
     assert spec.read_bytes() == before
 
 
+def test_a_u2028_separator_in_persona_is_refused_and_leaves_the_spec_identical(plan_context, tmp_path):
+    # ``str.splitlines`` breaks on U+2028 too, so a separator that is not CR/LF
+    # must be refused by the same guard rather than slip into the item line.
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+    before = spec.read_bytes()
+    payload = _payload(tmp_path, persona='implementer\u2028## Dependencies and Sequencing')
+
+    result = cmd_append(_variant(_APPEND_ARGS, file=str(payload)))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_deliverable_file'
+    assert 'invalid_persona' in result['message']
+    assert spec.read_bytes() == before
+
+
+def test_a_u2028_separator_in_a_skills_entry_is_refused_and_leaves_the_spec_identical(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+    before = spec.read_bytes()
+    payload = _payload(tmp_path, skills=['plan-marshall:ref-code-quality\u2028## Dependencies and Sequencing'])
+
+    result = cmd_append(_variant(_APPEND_ARGS, file=str(payload)))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_deliverable_file'
+    assert 'invalid_skills' in result['message']
+    assert spec.read_bytes() == before
+
+
 def test_an_accepted_persona_and_skills_stay_on_the_item_lines(plan_context, tmp_path):
     # The guard is what makes this true: with no line separator in either value
     # the interpolation cannot open a second list block or a new heading.

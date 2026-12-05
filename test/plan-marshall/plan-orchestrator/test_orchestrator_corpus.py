@@ -8223,6 +8223,24 @@ class TestCorpusDependencies:
 
         assert _dependency_row(result, 'PLAN-01-own.md')['admission'] == _orch.DEPENDENCY_ADMITTED
 
+    def test_a_declaration_under_another_heading_is_not_admitted(self, plan_context):
+        # A `Depends on` line under `## Dependencies` must never read as absent:
+        # it would admit a spec whose dependency (PLAN-LB-001) has not shipped.
+        _write_status(plan_context, [_row('PLAN-01')])
+        body = (
+            '# PLAN-01: Fixture\n\n'
+            '## Deliverables\n\n1. first\n\n'
+            '## Expected Surface\n\n- OBSERVED: `marketplace/bundles/demo/SKILL.md`\n\n'
+            '## Dependencies\n\n- Depends on: PLAN-LB-001\n'
+        )
+        _write_spec_body(plan_context, 'PLAN-01-own.md', body)
+
+        result = _orch.cmd_corpus_dependencies(_DEPENDENCIES_ARGS)
+
+        row = _dependency_row(result, 'PLAN-01-own.md')
+        assert row['dependency_status'] in ('parsed', 'unreadable')
+        assert row['admission'] == _orch.DEPENDENCY_INDETERMINATE
+
     def test_the_payload_names_its_populations(self, plan_context):
         _write_status(plan_context, [_row('PLAN-01')])
         _write_spec_body(plan_context, 'PLAN-01-own.md', _dependency_spec('none'))
