@@ -952,20 +952,64 @@ def read_spec_facts(spec_path: Path) -> SpecFacts:
     return _facts_from_lines(lines, masked)
 
 
+#: The leading-column bound a paragraph may carry and still open a block
+#: (CommonMark's 0-3 columns before the content).
+_PARAGRAPH_INDENT_LIMIT = 3
+
+
+def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: int, end: int) -> bool:
+    """Report a ``Depends on`` declaration the canonical section read did not see.
+
+    The reader consumes one ``## Dependencies and Sequencing`` section's bullets.
+    A declaration written under another heading, below a ``###`` subheading of
+    that section, or as a paragraph is not one the reader resolved — so it must
+    not be read as ``absent`` (ADR-019). This predicate names any such
+    declaration, whether it sits outside the canonical span or inside it as a
+    standalone paragraph the bullet scan cannot reach.
+    """
+    for index, line in enumerate(lines):
+        if masked[index] or start <= index < end:
+            continue
+        if _BULLET_RE.match(line):
+            if _DEPENDS_ON_ATTEMPT_RE.match(_BULLET_RE.sub('', line)):
+                return True
+        elif _leading_columns(line) <= _PARAGRAPH_INDENT_LIMIT and _DEPENDS_ON_ATTEMPT_RE.match(line.strip()):
+            return True
+    if start < 0:
+        return False
+    previous_blank = True
+    for index in range(start, end):
+        if masked[index]:
+            continue
+        line = lines[index]
+        if _BULLET_RE.match(line):
+            previous_blank = False
+            continue
+        if not line.strip():
+            previous_blank = True
+            continue
+        if previous_blank and _DEPENDS_ON_ATTEMPT_RE.match(line.strip()):
+            return True
+        previous_blank = False
+    return False
+
+
 def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str, ...], str]:
     """Resolve the ``- Depends on:`` declaration into plan ids and a status.
 
-    ``absent`` when the section or the bullet does not exist. ``none`` when every
+    ``absent`` only when no declaration exists anywhere. ``none`` when every
     declaration says exactly ``none``. ``parsed`` when at least one plan id was
     extracted. ``unreadable`` whenever anything named cannot be turned into a
-    plan id, when a declaration is empty, or when ``none`` and ids disagree —
-    a declaration that exists but cannot be read is never reported as ``none``.
+    plan id, when a declaration is empty, or when ``none`` and ids disagree — and
+    whenever a declaration sits somewhere the canonical bullet scan did not
+    resolve (another heading, a ``###`` subheading, a paragraph): a declaration
+    the reader found is never reported as ``none`` or ``absent``.
     """
     start, end = _section_span(lines, DEPENDENCIES_HEADING_RE, masked)
-    if start < 0:
-        return (), DEPENDENCY_ABSENT
-    bullets = _iter_bullets(lines, masked, start, end)
+    bullets = _iter_bullets(lines, masked, start, end) if start >= 0 else []
     attempts = [bullet for bullet in bullets if _DEPENDS_ON_ATTEMPT_RE.match(bullet)]
+    if _stray_dependency_declaration(lines, masked, start, end):
+        return (), DEPENDENCY_UNREADABLE
     if not attempts:
         return (), DEPENDENCY_ABSENT
     values: list[str] = []

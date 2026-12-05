@@ -1086,6 +1086,48 @@ def test_missing_dependencies_section_is_absent(repo: Path, plans: Path) -> None
 
 
 @pytest.mark.parametrize(
+    'body',
+    [
+        '# PLAN-100\n\n## Deliverables\n\n1. first\n\n## Dependencies\n\n- Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Deliverables\n\n1. first\n\n## Sequencing\n\n- Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n### Notes\n\n- Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n**Depends on:** PLAN-195\n',
+        '# PLAN-100\n\n**Depends on:** PLAN-195\n',
+    ],
+    ids=['other-heading', 'sequencing-heading', 'subheading', 'bold-paragraph', 'bold-paragraph-no-section'],
+)
+def test_a_declaration_the_canonical_read_did_not_see_is_never_absent(plans: Path, body: str) -> None:
+    # A declaration the reader did not resolve must be read into plan ids or
+    # reported unreadable — never absent, which would admit a spec whose
+    # dependency has not shipped (ADR-019).
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status in (spec_parser.DEPENDENCY_PARSED, spec_parser.DEPENDENCY_UNREADABLE)
+    assert facts.dependency_status != spec_parser.DEPENDENCY_ABSENT
+
+
+def test_no_depends_on_text_anywhere_still_reads_absent(plans: Path) -> None:
+    body = '# PLAN-100\n\n## Dependencies\n\nNothing is declared here.\n'
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_ABSENT
+
+
+def test_a_canonical_bullet_beside_a_stray_declaration_is_unreadable(plans: Path) -> None:
+    # Two declarations the reader cannot reconcile: the canonical one says none,
+    # the stray one names a plan. Fail closed rather than honour one of them.
+    body = (
+        '# PLAN-100\n\n'
+        '## Deliverables\n\n1. first\n\n'
+        '## Dependencies and Sequencing\n\n- Depends on: none\n\n'
+        '## Sequencing\n\n- Depends on: PLAN-195\n'
+    )
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_UNREADABLE
+
+
+@pytest.mark.parametrize(
     ('deliverables', 'count', 'status'),
     [
         ('1. first\n2. second', 2, spec_parser.DELIVERABLE_PARSED),
