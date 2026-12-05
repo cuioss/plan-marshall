@@ -258,14 +258,16 @@ def _stub_generation(monkeypatch: pytest.MonkeyPatch, body: str | None) -> list[
     """
     calls: list[str] = []
 
-    def fake_generate(worktree_path: Path, plan_id: str, *, allow_copy: bool = True) -> tuple[bool, str]:
+    def fake_generate(
+        worktree_path: Path, plan_id: str, *, allow_copy: bool = True, detached: bool = False
+    ) -> tuple[bool, str, str | None]:
         calls.append(plan_id)
         if body is None:
-            return False, 'generation exited 1: no marketplace tree in this fixture'
+            return False, 'generation exited 1: no marketplace tree in this fixture', None
         target = _worktree_executor(worktree_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(body, encoding='utf-8')
-        return True, f'worktree executor generated at {target}'
+        return True, f'worktree executor generated at {target}', 'marketplace_generation'
 
     monkeypatch.setattr(_live_prepare_execute(), '_generate_worktree_executor', fake_generate)
     return calls
