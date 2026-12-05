@@ -965,10 +965,11 @@ _ORDERED_ITEM_RE = re.compile(r'^[ \t]*\d+[.)][ \t]+')
 #: its content; the dependency reader strips it so a checked item is still read.
 _TASK_MARKER_RE = re.compile(r'^\[[ xX]\][ \t]+')
 
-#: A CommonMark inline code span. A ``Depends on`` quoted inside backticks is an
-#: example of the syntax, not a declaration, so the stray scan drops the spans
-#: before it looks for a label.
-_INLINE_CODE_RE = re.compile(r'`[^`]*`')
+#: A CommonMark inline code span, delimited by a run of one or more backticks.
+#: A ``Depends on`` quoted inside backticks is an example of the syntax, not a
+#: declaration, so the stray scan drops the spans before it looks for a label.
+#: The delimiter run is captured so a double-backtick span is removed whole.
+_INLINE_CODE_RE = re.compile(r'(`+).*?\1')
 
 
 def _strip_task_marker(text: str) -> str:

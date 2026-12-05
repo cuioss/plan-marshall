@@ -1144,9 +1144,10 @@ def test_no_depends_on_text_anywhere_still_reads_absent(plans: Path) -> None:
     [
         'Depends on the existing public API; no other plan must land first.',
         '`Depends on: PLAN-195` describes the field syntax.',
+        '``Depends on: PLAN-195`` describes the field syntax.',
         'Depends on the UTF-8 decoder.',
     ],
-    ids=['prose-words', 'inline-code-example', 'external-reference'],
+    ids=['prose-words', 'inline-code-example', 'double-backtick-example', 'external-reference'],
 )
 def test_prose_starting_with_depends_on_is_not_a_declaration(plans: Path, overview: str) -> None:
     # A sentence beginning "Depends on" that names no separator and no
