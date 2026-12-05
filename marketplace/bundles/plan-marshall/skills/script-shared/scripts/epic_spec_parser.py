@@ -966,10 +966,14 @@ _ORDERED_ITEM_RE = re.compile(r'^[ \t]*\d+[.)][ \t]+')
 _TASK_MARKER_RE = re.compile(r'^\[[ xX]\][ \t]+')
 
 #: A CommonMark inline code span, delimited by a run of one or more backticks.
-#: A ``Depends on`` quoted inside backticks is an example of the syntax, not a
-#: declaration, so the stray scan drops the spans before it looks for a label.
-#: The delimiter run is captured so a double-backtick span is removed whole.
+#: The delimiter run is captured so a span with two or more backticks is removed
+#: whole. Used to tell a quoted *example* of the label (`` `Depends on: …` ``)
+#: from a real declaration whose *value* happens to be formatted.
 _INLINE_CODE_RE = re.compile(r'(`+).*?\1')
+
+#: The bare ``Depends on`` label, used to locate the label inside inline-code
+#: spans so a quoted example is not read as a declaration.
+_DEPENDS_ON_LABEL_RE = re.compile(r'depends on\b', re.IGNORECASE)
 
 
 def _strip_task_marker(text: str) -> str:
@@ -992,20 +996,25 @@ def _is_dependency_declaration(text: str) -> bool:
     whatever follows. Outside that section a line is a declaration when it names
     a separator (``Depends on:``, ``Depends on —``), a ``PLAN-``-prefixed id
     (``Depends on PLAN-195``), or is an incomplete label with nothing after it
-    (``Depends on`` / ``**Depends on**``). Ordinary prose — ``Depends on the
-    public API``, a quoted ``\\`Depends on: PLAN-195\\``` example, or an external
-    reference such as ``UTF-8`` — is not a declaration and must not turn an
-    otherwise valid spec indeterminate.
+    (``Depends on`` / ``**Depends on**``). A label quoted inside inline code —
+    ``\\`Depends on: PLAN-195\\``` — is an example and is not a declaration,
+    while a real declaration whose *value* is formatted
+    (``Depends on \\`PLAN-195\\` before implementation``) still is one.
     """
-    probe = _INLINE_CODE_RE.sub('', text)
-    match = _DEPENDS_ON_ATTEMPT_RE.match(probe)
+    label = _DEPENDS_ON_LABEL_RE.search(text)
+    if label is None:
+        return False
+    for span in _INLINE_CODE_RE.finditer(text):
+        if span.start() <= label.start() < span.end():
+            return False
+    match = _DEPENDS_ON_ATTEMPT_RE.match(text)
     if match is None:
         return False
-    if _DEPENDS_ON_RE.match(probe):
+    if _DEPENDS_ON_RE.match(text):
         return True
-    if re.search(PLAN_ID_PREFIXED_SEGMENT, probe):
+    if re.search(PLAN_ID_PREFIXED_SEGMENT, text):
         return True
-    tail = probe[match.end() :].strip().strip('*_').strip()
+    tail = text[match.end() :].strip().strip('*_`').strip()
     return not tail
 
 

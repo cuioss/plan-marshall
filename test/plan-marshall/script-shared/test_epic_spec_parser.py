@@ -1106,6 +1106,7 @@ def test_missing_dependencies_section_is_absent(repo: Path, plans: Path) -> None
         '# PLAN-100\n\n- parent item\n    Depends on: PLAN-195\n',
         '# PLAN-100\n\n## Dependencies\n\nDepends on\n',
         '# PLAN-100\n\n## Dependencies\n\n- ⛔ **Depends on: none**\n',
+        '# PLAN-100\n\n## Dependencies\n\nDepends on `PLAN-195` before implementation.\n',
     ],
     ids=[
         'other-heading',
@@ -1120,6 +1121,7 @@ def test_missing_dependencies_section_is_absent(repo: Path, plans: Path) -> None
         'indented-continuation',
         'incomplete-bare',
         'notice-decorated-other-heading',
+        'backticked-value',
     ],
 )
 def test_a_declaration_the_canonical_read_did_not_see_is_never_absent(plans: Path, body: str) -> None:
