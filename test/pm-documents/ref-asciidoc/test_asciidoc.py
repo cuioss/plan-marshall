@@ -1329,3 +1329,168 @@ def test_verify_links_a_mismatched_length_close_leaves_the_block_open_and_named(
 
     assert result['data']['total_links'] == 0, 'a mismatched-length delimiter is content, not a close'
     assert any('never closed' in issue['description'] for issue in result['data']['issues'])
+
+
+# =============================================================================
+# PLAN-LB-197 — image targets are checked, and skipped populations are named
+# =============================================================================
+
+
+def _verify_body(tmp_path: Path, body: str, *, header: str = '= Page\n\n') -> dict:
+    """Run ``verify-links`` file mode over a page carrying ``body``."""
+    adoc = tmp_path / 'page.adoc'
+    adoc.write_text(header + body, encoding='utf-8')
+    return cmd_verify_links(_ns(_VERIFY_LINKS_NS, file=str(adoc), directory=None, recursive=False, report=None))
+
+
+def test_verify_links_a_missing_image_target_is_broken(tmp_path):
+    """A block image whose file is absent is one ``broken`` issue with file, line and target."""
+    result = _verify_body(tmp_path, 'image::absent.svg[Diagram]\n')
+
+    data = result['data']
+    assert data['broken_links'] == 1
+    issue = data['issues'][0]
+    assert issue['type'] == 'broken'
+    assert issue['file'].endswith('page.adoc')
+    assert issue['line'] == 3
+    assert 'absent.svg' in issue['description'], 'the issue must carry the target it could not find'
+    assert issue['link'] == 'image::absent.svg[Diagram]'
+
+
+def test_verify_links_a_present_image_target_is_counted_and_clean(tmp_path):
+    """A live image whose file exists is a verified reference, not an issue."""
+    (tmp_path / 'present.svg').write_text('<svg/>', encoding='utf-8')
+
+    result = _verify_body(tmp_path, 'image::present.svg[Diagram]\n')
+
+    data = result['data']
+    assert data['issues'] == []
+    assert data['total_links'] == 1, 'a live image is a reference'
+    assert data['broken_links'] == 0
+    assert result['metrics']['valid_links'] == 1, 'an opened image is a verified link'
+
+
+def test_verify_links_an_external_image_target_is_classed_not_broken(tmp_path):
+    """A URL image target is never fetched, so it is named unchecked rather than broken."""
+    result = _verify_body(tmp_path, 'image::https://example.com/a.png[Remote]\n')
+
+    data = result['data']
+    assert data['broken_links'] == 0
+    assert data['total_links'] == 1
+    assert {row['class']: row['count'] for row in data['unchecked_link_classes']} == {'external-url': 1}
+
+
+def test_verify_links_an_attribute_bearing_image_target_is_classed_not_broken(tmp_path):
+    """A target carrying an AsciiDoc attribute is not substituted, so it stays unchecked."""
+    result = _verify_body(tmp_path, 'image::{assetsdir}/logo.png[Logo]\n')
+
+    data = result['data']
+    assert data['broken_links'] == 0
+    assert {row['class']: row['count'] for row in data['unchecked_link_classes']} == {'attribute-reference': 1}
+
+
+def test_verify_links_an_absolute_image_target_is_classed_not_broken(tmp_path):
+    """A leading ``/`` addresses the host root, so the checker does not open it."""
+    result = _verify_body(tmp_path, 'image::/var/assets/logo.png[Logo]\n')
+
+    data = result['data']
+    assert data['broken_links'] == 0
+    assert {row['class']: row['count'] for row in data['unchecked_link_classes']} == {'absolute-path': 1}
+
+
+def test_verify_links_an_inline_image_target_is_checked(tmp_path):
+    """The inline ``image:target[attrs]`` form is a live reference too."""
+    (tmp_path / 'icon.svg').write_text('<svg/>', encoding='utf-8')
+
+    result = _verify_body(tmp_path, 'An inline mark:image:icon.svg[Icon] in prose.\n')
+
+    data = result['data']
+    assert data['total_links'] == 1
+    assert data['broken_links'] == 0
+    assert result['metrics']['valid_links'] == 1
+
+
+def test_verify_links_a_masked_image_example_is_counted_under_its_mask(tmp_path):
+    """An image inside a code span is an example, counted under the mask that hid it."""
+    result = _verify_body(tmp_path, 'An example: `image::missing.svg[Diagram]`.\n')
+
+    data = result['data']
+    assert data['total_links'] == 0, 'a masked example is not a live image'
+    assert data['broken_links'] == 0
+    assert {row['class']: row['count'] for row in data['unchecked_link_classes']} == {'code-span': 1}
+
+
+def test_verify_links_ignores_images_in_a_delimited_block(tmp_path):
+    """A listing-block sample is not rendered, so it is not checked."""
+    result = _verify_body(tmp_path, '----\nimage::missing.svg[Diagram]\n----\n')
+
+    data = result['data']
+    assert data['total_links'] == 0
+    assert data['broken_links'] == 0
+
+
+def test_verify_links_ignores_images_in_a_comment(tmp_path):
+    """A commented-out image is not rendered, so it is not checked."""
+    result = _verify_body(tmp_path, '// image::missing.svg[Diagram]\n')
+
+    data = result['data']
+    assert data['total_links'] == 0
+    assert data['broken_links'] == 0
+
+
+def test_verify_links_a_relative_image_resolves_against_imagesdir(tmp_path):
+    """``:imagesdir:`` rebases a relative image target, as Asciidoctor does."""
+    images = tmp_path / 'images'
+    images.mkdir()
+    (images / 'logo.png').write_text('png', encoding='utf-8')
+
+    result = _verify_body(tmp_path, 'image::logo.png[Logo]\n', header='= Page\n:imagesdir: images\n\n')
+
+    data = result['data']
+    assert data['total_links'] == 1
+    assert data['broken_links'] == 0, 'the target exists under :imagesdir:, so it is not broken'
+
+
+def test_verify_links_reports_markdown_files_beside_adoc(tmp_path):
+    """Directory mode names the Markdown files it never parsed, with a count and first path."""
+    docs = tmp_path / 'docs'
+    docs.mkdir()
+    (docs / 'one.adoc').write_text('= One\n', encoding='utf-8')
+    (docs / 'a.md').write_text('# A\n', encoding='utf-8')
+    (docs / 'b.md').write_text('# B\n', encoding='utf-8')
+
+    result = cmd_verify_links(_ns(_VERIFY_LINKS_NS, file=None, directory=str(docs), recursive=True, report=None))
+
+    data = result['data']
+    assert data['files_processed'] == 1
+    rows = {row['class']: row for row in data['unexamined_files']}
+    assert rows['markdown']['count'] == 2
+    assert Path(rows['markdown']['first']).name == 'a.md'
+
+
+def test_verify_links_reports_adoc_files_dropped_by_the_target_rule(tmp_path):
+    """A generated ``.adoc`` under a ``target`` component is named, not silently dropped."""
+    docs = tmp_path / 'docs'
+    generated = docs / 'module' / 'target'
+    generated.mkdir(parents=True)
+    (docs / 'keep.adoc').write_text('= Keep\n', encoding='utf-8')
+    (generated / 'generated.adoc').write_text('= Generated\n', encoding='utf-8')
+
+    result = cmd_verify_links(_ns(_VERIFY_LINKS_NS, file=None, directory=str(docs), recursive=True, report=None))
+
+    data = result['data']
+    assert data['files_processed'] == 1
+    rows = {row['class']: row for row in data['unexamined_files']}
+    assert rows['target-path']['count'] == 1
+    assert Path(rows['target-path']['first']).name == 'generated.adoc'
+
+
+def test_verify_links_reports_an_empty_unexamined_list_for_adoc_only(tmp_path):
+    """A directory with nothing skipped reports an empty unexamined list."""
+    docs = tmp_path / 'docs'
+    docs.mkdir()
+    (docs / 'one.adoc').write_text('= One\n', encoding='utf-8')
+
+    result = cmd_verify_links(_ns(_VERIFY_LINKS_NS, file=None, directory=str(docs), recursive=True, report=None))
+
+    assert result['data'].get('unexamined_files', []) == []
