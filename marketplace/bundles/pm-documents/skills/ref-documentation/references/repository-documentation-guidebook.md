@@ -192,8 +192,8 @@ Many repositories enforce documentation-to-code parity via unit/architecture con
      python3 .plan/execute-script.py pm-documents:ref-asciidoc:asciidoc verify-links --directory doc --recursive --report target/asciidoc-link-verifier/links.md
      ```
      *(Repeat `--path` / `--file` / `--directory` for root `README.adoc` and each `{module}/README.adoc` or `{module}/doc/` directory present in the repository.)*
-   * Complete Steps 5–6 of the `verify-links` workflow in [`pm-documents:ref-asciidoc`](../../ref-asciidoc/SKILL.md): inspect `unchecked_link_classes` and `unreadable` entries, and manually verify reported `broken_links` via `Read` to separate real broken links from false positives.
-   * For Markdown surfaces (`README.md`, `{module}/README.md`, `marketplace/bundles/**/*.md`, `.github/**/*.md`) — which `ref-asciidoc` does not parse — verify Markdown formatting and resolve relative `[text](target)` links across discovered `.md` files.
+   * Complete Steps 5–6 of the `verify-links` workflow in [`pm-documents:ref-asciidoc`](../../ref-asciidoc/SKILL.md): inspect `unchecked_link_classes`, `unexamined_files` and `unreadable` entries, and manually verify reported `broken_links` (including a live image target whose file is absent) via `Read` to separate real broken links from false positives.
+   * For Markdown surfaces (`README.md`, `{module}/README.md`, `marketplace/bundles/**/*.md`, `.github/**/*.md`) — which `ref-asciidoc` does not parse — verify Markdown formatting and resolve relative `[text](target)` links across discovered `.md` files. Directory-mode `verify-links` names these files in `unexamined_files` beside `files_processed`, so a clean AsciiDoc result never implies they were checked.
    * Record any pre-existing validation errors in untouched files as baseline findings so each wave knows which existing issues belong to its target group.
 2. **Audit the corpus in four logical groups** (using parallel research passes for large repositories, ensuring every discovered documentation directory is assigned to a group):
    * **Group 1 — Root, Requirements & Top-Level Reference Docs**: `README.*`, `doc/README.adoc`, `doc/Requirements.adoc` (`doc/requirements/`, `doc/specifications/`), `doc/configuration*`, `doc/security-threat-model.adoc`, `doc/technical_aspects.adoc`, `doc/concepts/*`, conformance status docs, `doc/LogMessages.adoc`, and any legacy `doc/quality-report/` snapshots.
@@ -230,8 +230,9 @@ Every documentation wave must pass all four checks before committing:
      python3 .plan/execute-script.py pm-documents:ref-asciidoc:asciidoc verify-links --directory doc --recursive --report target/asciidoc-link-verifier/links.md
      ```
    * Complete Steps 5–6 of the `verify-links` workflow in [`pm-documents:ref-asciidoc`](../../ref-asciidoc/SKILL.md):
-     * Manually verify every reported `broken_links` item via `Read`/path resolution to confirm whether it is a genuine broken link (must be fixed) or a tool false positive (must be documented/dispositioned).
-     * Inspect and disposition every entry in `unchecked_link_classes` (external URLs, absolute paths, attribute-bearing `link:` targets, fragments on non-AsciiDoc targets, and `code-span` / listing-block macros with `[subs="+macros"]`) and resolve any `unreadable` targets.
+     * Manually verify every reported `broken_links` item via `Read`/path resolution to confirm whether it is a genuine broken link (must be fixed) or a tool false positive (must be documented/dispositioned); a live image target is verified the same way.
+     * Inspect and disposition every entry in `unchecked_link_classes` (external URLs, absolute paths, attribute-bearing `link:` or image targets, fragments on non-AsciiDoc targets, and `code-span` / listing-block macros with `[subs="+macros"]`) and resolve any `unreadable` targets.
+     * Report every entry in `unexamined_files` — Markdown files below the directory and `.adoc` files dropped by the `target` path-component rule — with its class, count and first path; do not present a clean AsciiDoc result as full documentation coverage.
    * Verify relative links in any modified Markdown files (`README.md`, `{module}/README.md`, `marketplace/bundles/**/*.md`).
    * *Watch for literal `<<...>>` in prose*: Link verifiers parse `<<anchor>>` even inside single backticks; refer to anchor names in prose without raw `<<...>>` brackets unless creating an actual internal link.
 3. **SVG Visual Verification**:

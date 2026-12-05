@@ -6,6 +6,8 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
+from _image_macros import IMAGE_MACRO_RE
+
 
 def format_size(size: int) -> str:
     """Format file size in human-readable format."""
@@ -50,7 +52,7 @@ def analyze_file_stats(file_path: Path) -> dict:
     stats['max_depth'] = max_depth
 
     stats['xrefs'] = len(re.findall(r'xref:', content))
-    stats['images'] = len(re.findall(r'image::', content))
+    stats['images'] = sum(1 for match in IMAGE_MACRO_RE.finditer(content) if match.group('separator') == '::')
     stats['code_blocks'] = len(re.findall(r'^\[source', content, re.MULTILINE))
     stats['tables'] = len(re.findall(r'^\|===', content, re.MULTILINE))
     stats['lists'] = len(re.findall(r'^[ \t]*(\*|[0-9]+\.|[^:\r\n]+::(?=\s|$))', content, re.MULTILINE))
