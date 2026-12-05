@@ -596,11 +596,14 @@ def _target_exists(target_path: str) -> tuple[bool, str | None]:
 def _image_unreadable_reason(target_path: str) -> str | None:
     """Why an existing image target cannot be read, or ``None`` when it can.
 
-    An image target is opened, not merely stat-ed: a directory named like an image
-    or a file without read permission is present but unreadable, so it must be
-    reported as such rather than counted as a verified reference.
+    An image target is opened, not merely stat-ed: a directory or other non-regular
+    file named like an image, or a file without read permission, is present but
+    unreadable, so it must be reported as such rather than counted as a verified
+    reference. The regular-file check runs first so a FIFO cannot block the read.
     """
     try:
+        if not Path(target_path).is_file():
+            return 'the target is not a regular file'
         with open(target_path, 'rb') as handle:
             handle.read(1)
     except OSError as exc:
@@ -807,7 +810,7 @@ def _anchors_at(
 
 
 def _unreadable_issue(filepath: str, link: Link, target_path: str, reason: str | None) -> Issue:
-    """The issue for a link whose `.adoc` target could not be read for anchors."""
+    """The issue for a reference whose target could not be read."""
     return Issue(
         file=filepath,
         line_num=link.line_num,
