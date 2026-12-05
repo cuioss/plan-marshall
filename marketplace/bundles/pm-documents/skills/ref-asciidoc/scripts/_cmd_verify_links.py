@@ -3,10 +3,12 @@
 """Verify-links subcommand for checking AsciiDoc links."""
 
 import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from stat import S_ISREG
 from urllib.parse import unquote
 
 from _image_macros import IMAGE_MACRO_RE
@@ -112,6 +114,10 @@ _SPANNING_MACRO_PREFIX_RE = re.compile(r'(?<!\\)\b(?:link|xref|image):[^\s\[]*$'
 #: A document-level ``:imagesdir:`` attribute. Asciidoctor prepends it to every
 #: relative image target, so the checker applies the same rebase before opening one.
 _IMAGESDIR_RE = re.compile(r'^:imagesdir:\s*(.*?)\s*$')
+
+#: The two spellings that unset ``:imagesdir:`` (``:imagesdir!:`` and ``:!imagesdir:``).
+#: A later relative image target is then resolved from the document again.
+_IMAGESDIR_UNSET_RE = re.compile(r'^:(?:imagesdir!|!imagesdir):\s*$')
 
 
 def _overlaps(covered: list[tuple[int, int]], span: tuple[int, int]) -> bool:
@@ -345,6 +351,9 @@ def _extract_from_file(filepath: str) -> tuple[list[Link], list[Link], int | Non
         # A document-level ``:imagesdir:`` rebases every relative image target
         # below it, exactly as Asciidoctor does. It is read only outside a
         # literal block or comment, so an example does not change the setting.
+        if _IMAGESDIR_UNSET_RE.match(line):
+            imagesdir = ''
+            continue
         imagesdir_match = _IMAGESDIR_RE.match(line)
         if imagesdir_match is not None:
             imagesdir = imagesdir_match.group(1).strip()
@@ -499,6 +508,18 @@ def _split_relative_target(target: str) -> tuple[str, str]:
     return unquote(target_file.split('?', 1)[0]), unquote(fragment)
 
 
+def _image_target_file(target: str) -> str:
+    """The local filesystem path of an image target, without a URI query or fragment.
+
+    Asciidoctor tolerates ``chart.svg#overview`` and ``chart.svg?rev=2``. The target
+    is cut at the earlier ``#`` or ``?`` only when a non-empty path precedes it, so
+    a filename that merely contains one of those characters is still resolved whole.
+    """
+    cuts = [index for index in (target.find('#'), target.find('?')) if index > 0]
+    path = target[: min(cuts)] if cuts else target
+    return unquote(path)
+
+
 def _unchecked_class(link: Link) -> str | None:
     """The unchecked class a reference belongs to, or ``None`` when the checker opened it."""
     if link.link_type == 'masked':
@@ -596,18 +617,25 @@ def _target_exists(target_path: str) -> tuple[bool, str | None]:
 def _image_unreadable_reason(target_path: str) -> str | None:
     """Why an existing image target cannot be read, or ``None`` when it can.
 
-    An image target is opened, not merely stat-ed: a directory or other non-regular
-    file named like an image, or a file without read permission, is present but
-    unreadable, so it must be reported as such rather than counted as a verified
-    reference. The regular-file check runs first so a FIFO cannot block the read.
+    An image target is opened, not merely stat-ed: a directory, FIFO or other
+    non-regular file named like an image, or a file without read permission, is
+    present but unreadable, so it must be reported as such rather than counted as a
+    verified reference. The descriptor is opened non-blocking and checked with
+    ``fstat`` before the read, so a FIFO swapped in after discovery cannot hang the
+    run.
     """
     try:
-        if not Path(target_path).is_file():
-            return 'the target is not a regular file'
-        with open(target_path, 'rb') as handle:
-            handle.read(1)
+        descriptor = os.open(target_path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as exc:
         return f'{type(exc).__name__}: {exc}'
+    try:
+        if not S_ISREG(os.fstat(descriptor).st_mode):
+            return 'the target is not a regular file'
+        os.read(descriptor, 1)
+    except OSError as exc:
+        return f'{type(exc).__name__}: {exc}'
+    finally:
+        os.close(descriptor)
     return None
 
 
@@ -725,7 +753,7 @@ def verify_links(files: list[str]) -> tuple[list[Link], list[Issue]]:
                     # A URL, attribute-bearing or absolute image target is never
                     # opened; it is named through summarise_unchecked_link_classes().
                     continue
-                target_path, reason = _resolve_target(filepath, unquote(link.target))
+                target_path, reason = _resolve_target(filepath, _image_target_file(link.target))
                 exists = False
                 if target_path is not None:
                     exists, reason = _target_exists(target_path)
@@ -879,9 +907,16 @@ def cmd_verify_links(args) -> dict:
         files = [str(path)]
     else:
         adoc_paths = sorted(path.rglob('*.adoc') if recursive else path.glob('*.adoc'))
-        files = [str(f) for f in adoc_paths if not (recursive and 'target' in f.parts)]
+        files = []
+        dropped_by_target = []
+        for adoc_path in adoc_paths:
+            # Only a `target` component INSIDE the scanned directory is a build-output
+            # exclusion; an ancestor of the selected directory is not part of the scope.
+            if recursive and 'target' in adoc_path.relative_to(path).parts:
+                dropped_by_target.append(str(adoc_path))
+            else:
+                files.append(str(adoc_path))
         markdown_paths = [str(f) for f in sorted(path.rglob('*.md') if recursive else path.glob('*.md'))]
-        dropped_by_target = [str(f) for f in adoc_paths if recursive and 'target' in f.parts]
         unexamined = _unexamined_rows(
             ('markdown', markdown_paths),
             ('target-path', dropped_by_target),

@@ -1465,7 +1465,7 @@ def test_verify_links_reports_markdown_files_beside_adoc(tmp_path):
     assert data['files_processed'] == 1
     rows = {row['class']: row for row in data['unexamined_files']}
     assert rows['markdown']['count'] == 2
-    assert Path(rows['markdown']['first']).name == 'a.md'
+    assert rows['markdown']['first'] == str(docs / 'a.md')
 
 
 def test_verify_links_reports_adoc_files_dropped_by_the_target_rule(tmp_path):
@@ -1482,7 +1482,7 @@ def test_verify_links_reports_adoc_files_dropped_by_the_target_rule(tmp_path):
     assert data['files_processed'] == 1
     rows = {row['class']: row for row in data['unexamined_files']}
     assert rows['target-path']['count'] == 1
-    assert Path(rows['target-path']['first']).name == 'generated.adoc'
+    assert rows['target-path']['first'] == str(generated / 'generated.adoc')
 
 
 def test_verify_links_reports_an_empty_unexamined_list_for_adoc_only(tmp_path):
@@ -1521,7 +1521,7 @@ def test_verify_links_reports_nested_markdown_below_the_directory(tmp_path):
 
     rows = {row['class']: row for row in result['data']['unexamined_files']}
     assert rows['markdown']['count'] == 1
-    assert Path(rows['markdown']['first']).name == 'deep.md'
+    assert rows['markdown']['first'] == str(nested / 'deep.md')
 
 
 def test_verify_links_a_markdown_only_directory_reports_the_skipped_population(tmp_path):
@@ -1552,3 +1552,76 @@ def test_stats_counts_block_images_with_the_shared_image_grammar(tmp_path):
     stats = analyze_file_stats(adoc)
 
     assert stats['images'] == 1, 'the shared grammar counts block image macros only'
+
+
+def test_verify_links_an_image_target_with_a_fragment_resolves_the_file(tmp_path):
+    """A ``chart.svg#overview`` target resolves its file, not a filename carrying the fragment."""
+    (tmp_path / 'chart.svg').write_text('<svg/>', encoding='utf-8')
+
+    result = _verify_body(tmp_path, 'image::chart.svg#overview[Chart]\n')
+
+    data = result['data']
+    assert data['total_links'] == 1
+    assert data['broken_links'] == 0
+    assert result['metrics']['valid_links'] == 1
+
+
+def test_verify_links_a_missing_image_under_imagesdir_is_broken(tmp_path):
+    """A missing image is checked under ``:imagesdir:``, proving the rebase is applied."""
+    images = tmp_path / 'images'
+    images.mkdir()
+    (images / 'present.png').write_text('png', encoding='utf-8')
+
+    result = _verify_body(
+        tmp_path,
+        'image::present.png[A]\n\nimage::missing.png[B]\n',
+        header='= Page\n:imagesdir: images\n\n',
+    )
+
+    data = result['data']
+    assert data['total_links'] == 2, 'both images are live references'
+    assert data['broken_links'] == 1
+    assert 'missing.png' in data['issues'][0]['description']
+
+
+def test_verify_links_an_unset_imagesdir_restores_the_document_relative_base(tmp_path):
+    """``:imagesdir!:`` clears the rebase, so a later image resolves beside the document."""
+    images = tmp_path / 'images'
+    images.mkdir()
+    (tmp_path / 'logo.png').write_text('png', encoding='utf-8')
+
+    result = _verify_body(
+        tmp_path,
+        'image::logo.png[Logo]\n',
+        header='= Page\n:imagesdir: images\n:imagesdir!:\n\n',
+    )
+
+    data = result['data']
+    assert data['total_links'] == 1
+    assert data['broken_links'] == 0, 'the unset form restores the document-relative base'
+
+
+def test_verify_links_keeps_adoc_below_a_target_ancestor_of_the_scan(tmp_path):
+    """A ``target`` ancestor of the selected directory is not inside the scanned scope."""
+    docs = tmp_path / 'target' / 'wrapper' / 'docs'
+    docs.mkdir(parents=True)
+    (docs / 'one.adoc').write_text('= One\n', encoding='utf-8')
+
+    result = cmd_verify_links(_ns(_VERIFY_LINKS_NS, file=None, directory=str(docs), recursive=True, report=None))
+
+    data = result['data']
+    assert data['files_processed'] == 1, 'only a target component inside the scan drops a file'
+    assert data['unexamined_files'] == []
+
+
+def test_verify_links_a_fifo_named_like_an_image_is_unreadable(tmp_path):
+    """A non-regular target is unreadable without blocking the run."""
+    os.mkfifo(tmp_path / 'pipe.svg')
+
+    result = _verify_body(tmp_path, 'image::pipe.svg[Pipe]\n')
+
+    data = result['data']
+    assert result['status'] == 'failure'
+    assert data['broken_links'] == 0
+    assert data['unreadable_issues'] == 1
+    assert 'could not be read' in data['issues'][0]['description']
