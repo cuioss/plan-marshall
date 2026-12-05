@@ -1336,7 +1336,7 @@ def test_verify_links_a_mismatched_length_close_leaves_the_block_open_and_named(
 # =============================================================================
 
 
-def _verify_body(tmp_path: Path, body: str, *, header: str = '= Page\n\n') -> dict:
+def _verify_body(tmp_path: Path, body: str, *, header: str = '= Page\n\n'):
     """Run ``verify-links`` file mode over a page carrying ``body``."""
     adoc = tmp_path / 'page.adoc'
     adoc.write_text(header + body, encoding='utf-8')
