@@ -586,16 +586,18 @@ def test_a_u2028_separator_in_a_skills_entry_is_refused_and_leaves_the_spec_iden
 
 def test_an_accepted_persona_and_skills_stay_on_the_item_lines(plan_context, tmp_path):
     # The guard is what makes this true: with no line separator in either value
-    # the interpolation cannot open a second list block or a new heading.
+    # the interpolation cannot open a second list block or a new heading. The
+    # values differ from the pre-existing item so the assertion cannot pass on
+    # the spec's own lines.
     _seed(plan_context, [_row('PLAN-01')])
     spec = _write_spec(plan_context)
+    payload = _payload(tmp_path, skills=['plan-marshall:ref-toon-format'], persona='reviewer')
 
-    result = cmd_append(_variant(_APPEND_ARGS, file=str(_payload(tmp_path))))
+    result = cmd_append(_variant(_APPEND_ARGS, file=str(payload)))
 
     assert result['status'] == 'success'
     text = spec.read_text(encoding='utf-8')
-    assert '   - Skills: plan-marshall:ref-code-quality\n' in text
-    assert '   - Persona: implementer\n' in text
+    assert '2. a new deliverable\n   - Skills: plan-marshall:ref-toon-format\n   - Persona: reviewer\n' in text
     assert text.count('## Dependencies and Sequencing') == 1
 
 

@@ -8509,7 +8509,7 @@ def _read_emit_records(slug: str) -> tuple[list[str] | None, str, str]:
         return (
             [],
             EMIT_LOG_ABSENT,
-            f'the decision log is absent ({log_path}); a staged row may hold an emit it never recorded',
+            f'the decision log is absent ({log_path}); a staged or unreadable row may hold an emit it never recorded',
         )
     try:
         content = log_path.read_text(encoding='utf-8')

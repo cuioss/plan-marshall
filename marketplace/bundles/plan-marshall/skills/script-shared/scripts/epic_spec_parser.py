@@ -99,10 +99,11 @@ Three further facts are derived here, so no consumer re-parses the prose:
   :attr:`SpecClaim.deliverable_status` — the number of numbered items of
   ``## Deliverables``, with the status of that derivation.
 
-Both statuses FAIL CLOSED: a declaration that exists but cannot be read is
-``unreadable``, never ``none`` / ``0`` (ADR-019). ``absent`` means the section
-or bullet does not exist, which is a fact about the spec rather than a failed
-read.
+Both statuses FAIL CLOSED: a declaration that exists but cannot be read, or one
+the canonical section read did not resolve (another heading, a subsection, a
+paragraph), is ``unreadable``, never ``absent`` / ``none`` / ``0`` (ADR-019).
+``absent`` means no declaration exists anywhere in the spec, which is a fact
+about the spec rather than a failed read.
 """
 
 import re
