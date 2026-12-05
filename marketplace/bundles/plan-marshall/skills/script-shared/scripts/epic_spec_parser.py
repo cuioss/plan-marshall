@@ -965,6 +965,11 @@ _ORDERED_ITEM_RE = re.compile(r'^[ \t]*\d+[.)][ \t]+')
 #: its content; the dependency reader strips it so a checked item is still read.
 _TASK_MARKER_RE = re.compile(r'^\[[ xX]\][ \t]+')
 
+#: A CommonMark inline code span. A ``Depends on`` quoted inside backticks is an
+#: example of the syntax, not a declaration, so the stray scan drops the spans
+#: before it looks for a label.
+_INLINE_CODE_RE = re.compile(r'`[^`]*`')
+
 
 def _strip_task_marker(text: str) -> str:
     """Strip a leading task-list marker, or return ``text`` unchanged."""
@@ -984,19 +989,22 @@ def _is_dependency_declaration(text: str) -> bool:
 
     A canonical bullet is authoritative: its leading ``Depends on`` is an attempt
     whatever follows. Outside that section a line is a declaration when it names
-    a separator (``Depends on:``, ``Depends on —``), a plan id
+    a separator (``Depends on:``, ``Depends on —``), a ``PLAN-``-prefixed id
     (``Depends on PLAN-195``), or is an incomplete label with nothing after it
-    (``Depends on`` / ``**Depends on**``). ``Depends on the public API`` is prose
-    and must not turn an otherwise valid spec indeterminate.
+    (``Depends on`` / ``**Depends on**``). Ordinary prose — ``Depends on the
+    public API``, a quoted ``\\`Depends on: PLAN-195\\``` example, or an external
+    reference such as ``UTF-8`` — is not a declaration and must not turn an
+    otherwise valid spec indeterminate.
     """
-    match = _DEPENDS_ON_ATTEMPT_RE.match(text)
+    probe = _INLINE_CODE_RE.sub('', text)
+    match = _DEPENDS_ON_ATTEMPT_RE.match(probe)
     if match is None:
         return False
-    if _DEPENDS_ON_RE.match(text):
+    if _DEPENDS_ON_RE.match(probe):
         return True
-    if re.search(PLAN_ID_SEGMENT, text):
+    if re.search(PLAN_ID_PREFIXED_SEGMENT, probe):
         return True
-    tail = text[match.end() :].strip().strip('*_').strip()
+    tail = probe[match.end() :].strip().strip('*_').strip()
     return not tail
 
 

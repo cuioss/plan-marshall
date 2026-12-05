@@ -1139,16 +1139,21 @@ def test_no_depends_on_text_anywhere_still_reads_absent(plans: Path) -> None:
     assert facts.dependency_status == spec_parser.DEPENDENCY_ABSENT
 
 
-def test_prose_starting_with_depends_on_is_not_a_declaration(plans: Path) -> None:
-    # A sentence beginning "Depends on" with no separator and no plan id is
-    # prose; it must not turn an otherwise valid `none` spec indeterminate.
-    body = (
-        '# PLAN-100\n\n'
-        '## Overview\n\n'
-        'Depends on the existing public API; no other plan must land first.\n\n'
-        '## Dependencies and Sequencing\n\n'
-        '- Depends on: none\n'
-    )
+@pytest.mark.parametrize(
+    'overview',
+    [
+        'Depends on the existing public API; no other plan must land first.',
+        '`Depends on: PLAN-195` describes the field syntax.',
+        'Depends on the UTF-8 decoder.',
+    ],
+    ids=['prose-words', 'inline-code-example', 'external-reference'],
+)
+def test_prose_starting_with_depends_on_is_not_a_declaration(plans: Path, overview: str) -> None:
+    # A sentence beginning "Depends on" that names no separator and no
+    # PLAN-prefixed id is prose; it must not turn an otherwise valid `none` spec
+    # indeterminate. Inline-code examples and bare external references (UTF-8)
+    # are the two shapes prose takes.
+    body = f'# PLAN-100\n\n## Overview\n\n{overview}\n\n## Dependencies and Sequencing\n\n- Depends on: none\n'
     facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
 
     assert facts.dependency_status == spec_parser.DEPENDENCY_NONE
