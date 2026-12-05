@@ -526,6 +526,81 @@ def test_a_malformed_staged_file_is_refused(plan_context, tmp_path):
     assert spec.read_bytes() == _SPEC_BODY.encode()
 
 
+def test_a_newline_in_persona_is_refused_and_leaves_the_spec_identical(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+    before = spec.read_bytes()
+    payload = _payload(tmp_path, persona='implementer\n## Dependencies and Sequencing')
+
+    result = cmd_append(_variant(_APPEND_ARGS, file=str(payload)))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_deliverable_file'
+    assert 'invalid_persona' in result['message']
+    assert spec.read_bytes() == before
+
+
+def test_a_newline_in_a_skills_entry_is_refused_and_leaves_the_spec_identical(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+    before = spec.read_bytes()
+    payload = _payload(tmp_path, skills=['plan-marshall:ref-code-quality\n## Dependencies and Sequencing'])
+
+    result = cmd_append(_variant(_APPEND_ARGS, file=str(payload)))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_deliverable_file'
+    assert 'invalid_skills' in result['message']
+    assert spec.read_bytes() == before
+
+
+def test_a_u2028_separator_in_persona_is_refused_and_leaves_the_spec_identical(plan_context, tmp_path):
+    # ``str.splitlines`` breaks on U+2028 too, so a separator that is not CR/LF
+    # must be refused by the same guard rather than slip into the item line.
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+    before = spec.read_bytes()
+    payload = _payload(tmp_path, persona='implementer\u2028## Dependencies and Sequencing')
+
+    result = cmd_append(_variant(_APPEND_ARGS, file=str(payload)))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_deliverable_file'
+    assert 'invalid_persona' in result['message']
+    assert spec.read_bytes() == before
+
+
+def test_a_u2028_separator_in_a_skills_entry_is_refused_and_leaves_the_spec_identical(plan_context, tmp_path):
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+    before = spec.read_bytes()
+    payload = _payload(tmp_path, skills=['plan-marshall:ref-code-quality\u2028## Dependencies and Sequencing'])
+
+    result = cmd_append(_variant(_APPEND_ARGS, file=str(payload)))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'invalid_deliverable_file'
+    assert 'invalid_skills' in result['message']
+    assert spec.read_bytes() == before
+
+
+def test_an_accepted_persona_and_skills_stay_on_the_item_lines(plan_context, tmp_path):
+    # The guard is what makes this true: with no line separator in either value
+    # the interpolation cannot open a second list block or a new heading. The
+    # values differ from the pre-existing item so the assertion cannot pass on
+    # the spec's own lines.
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context)
+    payload = _payload(tmp_path, skills=['plan-marshall:ref-toon-format'], persona='reviewer')
+
+    result = cmd_append(_variant(_APPEND_ARGS, file=str(payload)))
+
+    assert result['status'] == 'success'
+    text = spec.read_text(encoding='utf-8')
+    assert '2. a new deliverable\n   - Skills: plan-marshall:ref-toon-format\n   - Persona: reviewer\n' in text
+    assert text.count('## Dependencies and Sequencing') == 1
+
+
 _MALFORMED_PAYLOADS: dict[str, dict[str, Any]] = {
     'missing_title': {'title': '', 'surface': [ADDED_PATH], 'done_when': 'x'},
     'missing_surface': {'title': 't', 'surface': [], 'done_when': 'x'},

@@ -375,12 +375,40 @@ class TestEmitState:
 
         assert (result['launched_count'], result['running_count'], result['in_flight_count']) == (1, 1, 2)
 
-    def test_no_decision_log_reads_as_no_outstanding_emit(self, plan_context):
-        _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02')])
+    def test_an_absent_decision_log_with_a_staged_row_reports_unknown(self, plan_context):
+        # A fresh clone or a recreated ledger worktree has no decision log, so an
+        # emit round it never recorded is not provably absent: a staged row could
+        # hold an unconfirmed emit. Fail closed to unknown (ADR-019).
+        _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02', status='running')])
 
         result = _orch.cmd_emit_state(_EMIT_ARGS)
 
         assert result['emit_log_state'] == 'absent'
+        assert result['outstanding_emit'] == 'unknown'
+        reason = result['outstanding_emit_reason'].lower()
+        assert 'decision log' in reason
+        assert 'absent' in reason
+
+    def test_an_absent_decision_log_with_no_staged_row_reports_false(self, plan_context):
+        # With no staged row there is nothing that could be outstanding, so the
+        # absent log is not a hedge: false is a measured answer over the queue.
+        _seed(plan_context, [_row('PLAN-01', status='launched'), _row('PLAN-02', status='shipped')])
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['emit_log_state'] == 'absent'
+        assert result['outstanding_emit'] == 'false'
+        assert result['outstanding_emit_plans'] == []
+
+    def test_a_present_decision_log_with_no_emit_record_still_reports_false(self, plan_context):
+        # The absent-log hedge must not leak into a log that was read: a present
+        # log with no machine emit record keeps today's answer.
+        root = _seed(plan_context, [_row('PLAN-01'), _row('PLAN-02')])
+        _decision_log(root, ['[2020-01-01T00:00:00Z] [INFO] [abc123] some unrelated ledger note'])
+
+        result = _orch.cmd_emit_state(_EMIT_ARGS)
+
+        assert result['emit_log_state'] == 'present'
         assert result['outstanding_emit'] == 'false'
         assert result['outstanding_emit_plans'] == []
 

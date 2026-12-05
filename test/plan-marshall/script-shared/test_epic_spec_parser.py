@@ -1046,6 +1046,10 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
         ('- Depends on: none, PLAN-195', (), spec_parser.DEPENDENCY_UNREADABLE),
         ('- Depends on: PLAN-195, migration-v2', (), spec_parser.DEPENDENCY_UNREADABLE),
         ('- Depends on: ABC-12', ('ABC-12',), spec_parser.DEPENDENCY_PARSED),
+        ('- **           Depends on:** PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- [x] Depends on: PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- ⛔ **Depends on: none**', (), spec_parser.DEPENDENCY_NONE),
+        ('- <strong>Depends on:</strong> PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
         ('- Overlaps with: PLAN-195', (), spec_parser.DEPENDENCY_ABSENT),
     ],
     ids=[
@@ -1065,6 +1069,10 @@ def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `
         'none-beside-id',
         'partial-parse',
         'bare-id',
+        'emphasis-long-prefix',
+        'task-checked',
+        'notice-decorated-none',
+        'html-wrapped',
         'no-depends-bullet',
     ],
 )
@@ -1083,6 +1091,93 @@ def test_missing_dependencies_section_is_absent(repo: Path, plans: Path) -> None
 
     assert claim.dependency_status == spec_parser.DEPENDENCY_ABSENT
     assert claim.dependencies == ()
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        '# PLAN-100\n\n## Deliverables\n\n1. first\n\n## Dependencies\n\n- Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Deliverables\n\n1. first\n\n## Sequencing\n\n- Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n### Notes\n\n- Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n**Depends on:** PLAN-195\n',
+        '# PLAN-100\n\n**Depends on:** PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies\n\n1. Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n1. Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n- Note: see below\n  Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n- ⛔ **Depends on PLAN-195**\n',
+        '# PLAN-100\n\n- parent item\n    Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies\n\nDepends on\n',
+        '# PLAN-100\n\n## Dependencies\n\n- ⛔ **Depends on: none**\n',
+        '# PLAN-100\n\n## Dependencies\n\nDepends on `PLAN-195` before implementation.\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n- Prerequisite: Depends on: PLAN-195\n',
+    ],
+    ids=[
+        'other-heading',
+        'sequencing-heading',
+        'subheading',
+        'bold-paragraph',
+        'bold-paragraph-no-section',
+        'ordered-other-heading',
+        'ordered-canonical',
+        'continuation-without-blank',
+        'notice-marker',
+        'indented-continuation',
+        'incomplete-bare',
+        'notice-decorated-other-heading',
+        'backticked-value',
+        'embedded-canonical',
+    ],
+)
+def test_a_declaration_the_canonical_read_did_not_see_is_never_absent(plans: Path, body: str) -> None:
+    # A declaration the reader did not resolve must be read into plan ids or
+    # reported unreadable — never absent, which would admit a spec whose
+    # dependency has not shipped (ADR-019).
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status in (spec_parser.DEPENDENCY_PARSED, spec_parser.DEPENDENCY_UNREADABLE)
+    assert facts.dependency_status != spec_parser.DEPENDENCY_ABSENT
+
+
+def test_no_depends_on_text_anywhere_still_reads_absent(plans: Path) -> None:
+    body = '# PLAN-100\n\n## Dependencies\n\nNothing is declared here.\n'
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_ABSENT
+
+
+@pytest.mark.parametrize(
+    'overview',
+    [
+        'Depends on the existing public API; no other plan must land first.',
+        '`Depends on: PLAN-195` describes the field syntax.',
+        '``Depends on: PLAN-195`` describes the field syntax.',
+        'Depends on the UTF-8 decoder.',
+    ],
+    ids=['prose-words', 'inline-code-example', 'double-backtick-example', 'external-reference'],
+)
+def test_prose_starting_with_depends_on_is_not_a_declaration(plans: Path, overview: str) -> None:
+    # A sentence beginning "Depends on" that names no separator and no
+    # PLAN-prefixed id is prose; it must not turn an otherwise valid `none` spec
+    # indeterminate. Inline-code examples and bare external references (UTF-8)
+    # are the two shapes prose takes.
+    body = f'# PLAN-100\n\n## Overview\n\n{overview}\n\n## Dependencies and Sequencing\n\n- Depends on: none\n'
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_NONE
+
+
+def test_a_canonical_bullet_beside_a_stray_declaration_is_unreadable(plans: Path) -> None:
+    # Two declarations the reader cannot reconcile: the canonical one says none,
+    # the stray one names a plan. Fail closed rather than honour one of them.
+    body = (
+        '# PLAN-100\n\n'
+        '## Deliverables\n\n1. first\n\n'
+        '## Dependencies and Sequencing\n\n- Depends on: none\n\n'
+        '## Sequencing\n\n- Depends on: PLAN-195\n'
+    )
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_UNREADABLE
 
 
 @pytest.mark.parametrize(
