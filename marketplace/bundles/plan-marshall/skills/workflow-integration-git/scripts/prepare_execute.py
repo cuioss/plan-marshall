@@ -644,9 +644,13 @@ def _generate_worktree_executor(
             launch_detail = f'marketplace-anchored generation: {launch_detail}; plugin-cache generation: {cache_detail}'
 
     # FIX 2: no generation produced a usable executor — copy from main, unless the
-    # caller forbids it (a detached base tree, or a refresh that must not restore
-    # main's older surface).
+    # copy is forbidden. Two causes, named separately so an operator reads the
+    # real one: the DETACHED fence this function enforces (a base run must not
+    # cite main's code), or a caller that forbids the copy itself (a refresh must
+    # not restore main's older surface).
     if not allow_copy:
+        if detached:
+            return False, f'{launch_detail}; copy-from-main is disabled for a detached base tree', None
         return False, f'{launch_detail}; copy-from-main is disabled for this caller', None
     copied, copy_detail = _copy_main_executor(worktree_path, plan_id)
     if copied:
