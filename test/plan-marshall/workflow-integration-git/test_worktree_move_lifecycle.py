@@ -133,11 +133,13 @@ def real_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     # no marketplace tree for. Simulate a clean generation by writing the worktree
     # executor file, so the move-in contract (main executor NOT moved, worktree
     # executor produced) is asserted without the real subprocess.
-    def fake_generate(worktree_path: Path, plan_id: str, *, allow_copy: bool = True) -> tuple[bool, str]:
+    def fake_generate(
+        worktree_path: Path, plan_id: str, *, allow_copy: bool = True, detached: bool = False
+    ) -> tuple[bool, str, str | None]:
         wt_exec = worktree_path / '.plan' / 'execute-script.py'
         wt_exec.parent.mkdir(parents=True, exist_ok=True)
         wt_exec.write_text('#!/usr/bin/env python3\n# worktree-bound\n')
-        return True, f'worktree executor generated at {wt_exec}'
+        return True, f'worktree executor generated at {wt_exec}', 'marketplace_generation'
 
     monkeypatch.setattr(prepare_execute, '_generate_worktree_executor', fake_generate)
 
