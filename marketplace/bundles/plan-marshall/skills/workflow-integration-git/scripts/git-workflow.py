@@ -2818,10 +2818,11 @@ def cmd_worktree_create(args):
                     'detached': True,
                 }
             # Provenance: regenerate through the seam with the copy fallback
-            # DISABLED, so the executor's embedded paths are this tree's. An
-            # inherited main executor would make a base run cite main's code.
-            # ``detached`` lets a consumer repository's base tree take the
-            # plugin-cache generation after marketplace anchoring lands nothing.
+            # DISABLED, so the executor's embedded paths never name main's
+            # checkout (this tree's own bundles, or the installed plugin cache,
+            # depending on which generation lands). ``detached`` lets a consumer
+            # repository's base tree take the plugin-cache generation after
+            # marketplace anchoring lands nothing.
             executor_verdict = _produce_worktree_executor(target, args.plan_id, allow_copy=False, detached=True)
         elif executor_landed(worktree_executor_path(target)):
             executor_verdict: dict[str, Any] = {'executor_in_worktree': 'present'}

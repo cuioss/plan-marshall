@@ -479,11 +479,11 @@ so git alone shows which deliverables are committed.
   clean `status --porcelain`, and remove it first when either differs — the answer carries
   `detached: true`, `base_ref` and the tree's actual `head_sha`, refuses a tree that is on a branch
   (`worktree_target_conflict`), and re-produces the executor from that tree, never from main's copy.
-  The payload names which source produced it as `executor_source`: `marketplace_generation` (a checkout
-  that vendors `marketplace/bundles`) or `plugin_cache_generation` (the second attempt, run against the
-  INSTALLED plugin cache when marketplace-anchored generation lands nothing — the source a consumer
-  repository with no vendored bundles gets). Both are evidence: each embeds the installed bundles every
-  consumer executor names, never main's paths. A creation or reuse answer whose
+  The payload names which source produced it as `executor_source` when the call produced the slot:
+  `marketplace_generation` (bundle discovery anchored at the tree — a checkout that vendors
+  `marketplace/bundles`) or `plugin_cache_generation` (the second attempt, run against the INSTALLED
+  plugin cache when marketplace-anchored generation lands nothing — the source a consumer repository
+  with no vendored bundles gets). Both are evidence: neither embeds main's paths. A creation or reuse answer whose
   `executor_in_worktree` is `absent` after BOTH attempts is not evidence and is still a blocker: remove
   the tree and report it, and the payload names a reason for each attempt. The copy-from-main fallback
   is disabled for a detached tree, because a copied executor carries main's paths and would make a base

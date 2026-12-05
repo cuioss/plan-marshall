@@ -646,6 +646,29 @@ class TestDetachedBaseTreeExecutor:
         assert len(calls) == 2, 'a third (copy) mechanism is not a call to the generator'
         assert not (worktree / '.plan' / 'execute-script.py').exists(), "a detached tree inherited main's executor"
 
+    def test_detached_forces_the_copy_fallback_off_whatever_allow_copy_says(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``detached`` IS the no-copy promise; a supplied ``allow_copy`` cannot override it.
+
+        Main's executor IS available here and would copy successfully, which is
+        what makes the assertion meaningful: the fence is the flag, not the
+        caller argument that happened to accompany it, so a future caller that
+        reads ``detached`` alone cannot turn a base run into a claim about
+        main's code.
+        """
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        env['executor'].write_text('#!/usr/bin/env python3\n# MAIN executor\n')
+        self._wire_generator(env, monkeypatch, lands=[False, False])
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=True, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'absent', verdict
+        assert verdict['executor_produced'] is False
+        assert 'copy-from-main is disabled' in verdict['executor_reason']
+        assert not (worktree / '.plan' / 'execute-script.py').exists(), "a detached tree inherited main's executor"
+
     def test_detached_marketplace_generation_names_its_own_source(
         self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
     ) -> None:

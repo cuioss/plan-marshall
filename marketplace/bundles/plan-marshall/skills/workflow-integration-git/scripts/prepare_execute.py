@@ -578,10 +578,10 @@ def _generate_worktree_executor(
       2. **Plugin-cache generation (detached trees only)** — run the generator
          once more WITHOUT ``--marketplace-root`` and with the cwd still pinned to
          the worktree, so bundle discovery resolves the INSTALLED plugin cache.
-         A detached base tree needs a runnable executor of its own, and the copy
-         fallback is forbidden for it (§ :func:`produce_worktree_executor`); this
-         is the source that keeps a consumer repository's base run possible
-         without making it cite main's code.
+         A detached base tree needs a runnable executor of its own, and this
+         function forces ``allow_copy`` off for it (see below), because a copied
+         executor would make a base run cite main's code; this is the source that
+         keeps a consumer repository's base run possible without that hazard.
       3. **Copy-from-main fallback** (FIX 2) — when generation is unavailable
          (missing generator), failed to launch, exited non-zero, or exited 0 but
          left no file, copy main's executor verbatim via
@@ -614,6 +614,13 @@ def _generate_worktree_executor(
     ``None`` when it did not.
     """
     wt_executor = _worktree_executor_path(worktree_path)
+    if detached:
+        # The flag IS the no-copy promise: a detached base tree's slot must never
+        # hold main's executor, because a base run that cites main's paths is not
+        # evidence. Enforcing it here (not only at the verb that passes the flag)
+        # keeps a future caller from turning the base run into that claim by
+        # leaving ``allow_copy`` at its default.
+        allow_copy = False
 
     launch_detail: str
     if not _GENERATE_EXECUTOR_PATH.exists():
@@ -661,8 +668,8 @@ def produce_worktree_executor(
     ``_executor_slot`` states for where the slot lives and what counts as
     landed.
 
-    **The slot is only writable inside a real worktree.** Both mechanisms below
-    derive their target from ``worktree_path``, and the copy fallback creates
+    **The slot is only writable inside a real worktree.** Every mechanism below
+    derives its target from ``worktree_path``, and the copy fallback creates
     missing parents — so a stale recorded path (the directory already removed)
     would be re-created as an empty "worktree" that a later ``worktree-create``
     then refuses. A ``.plan/local`` that is a SYMLINK is refused for the same
@@ -687,17 +694,20 @@ def produce_worktree_executor(
     ``executor_source`` rides beside ``executor_in_worktree`` when THIS call
     produced the slot, naming the mechanism (:data:`EXECUTOR_SOURCE_MARKETPLACE`,
     :data:`EXECUTOR_SOURCE_PLUGIN_CACHE` or :data:`EXECUTOR_SOURCE_COPY`). A base
-    run reads it to tell an executor generated from the installed plugin cache —
-    evidence, because it names the bundles every consumer executor names — from
-    one copied out of main.
+    run reads it to tell an executor generated against the installed plugin cache
+    or the tree's own vendored bundles — neither cites main's code — from one
+    copied out of main. A slot that was already present and not reproduced
+    carries no source: the fact would claim a mechanism this call did not run.
 
     ``detached`` selects the base-sha evidence tree's production order: when
     marketplace-anchored generation lands nothing, one more generation runs
-    against the installed plugin cache with the cwd still pinned to the base tree.
-    A non-detached caller keeps the historical order and never takes that attempt.
+    against the installed plugin cache with the cwd still pinned to the base tree,
+    and the copy fallback is forced off for the call — a base run must never cite
+    main's code, so ``detached`` outranks a supplied ``allow_copy``. A
+    non-detached caller keeps the historical order and never takes that attempt.
 
     ``executor_produced`` answers a DIFFERENT question from ``present``: whether
-    THIS call produced the slot (either mechanism) or left an older one in
+    THIS call produced the slot (by any of the mechanisms) or left an older one in
     place. They diverge exactly when a regeneration fails over a usable existing
     executor — present and usable, but stale — and a caller that needs to know
     whether a refresh achieved anything reads this field, not the presence one.
