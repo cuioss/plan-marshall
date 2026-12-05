@@ -568,7 +568,14 @@ class TestDetachedBaseTreeExecutor:
             stderr = ''
 
         def run(argv: list[str], **kwargs: object) -> object:
-            calls.append({'argv': list(argv), 'cwd': kwargs.get('cwd'), 'env': dict(kwargs.get('env', {}))})
+            child_env = kwargs.get('env')
+            calls.append(
+                {
+                    'argv': list(argv),
+                    'cwd': kwargs.get('cwd'),
+                    'env': dict(child_env) if isinstance(child_env, dict) else {},
+                }
+            )
             if next(decisions):
                 wt_exec = Path(str(kwargs['cwd'])) / '.plan' / 'execute-script.py'
                 wt_exec.parent.mkdir(parents=True, exist_ok=True)
@@ -580,7 +587,7 @@ class TestDetachedBaseTreeExecutor:
 
     @staticmethod
     def _worktree_with_boundary(env: dict) -> Path:
-        worktree = env['worktree_path']
+        worktree = Path(str(env['worktree_path']))
         (worktree / '.plan' / 'local').mkdir(parents=True, exist_ok=True)
         return worktree
 
