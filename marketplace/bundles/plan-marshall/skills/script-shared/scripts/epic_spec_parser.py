@@ -189,7 +189,7 @@ _NUMBERED_ITEM_RE = re.compile(r'^ {0,3}\d+[.)][ \t]+')
 #: ``**Depends on:**`` and the em-dash/dash forms the corpus writes — so a
 #: declaration an author punctuated differently is READ rather than mistaken for
 #: an absent one.
-_DEPENDS_ON_RE = re.compile(r'^[*_ \t]*depends on[*_ \t]*(?::|—|–|-(?=\s))[*_ \t]*(?P<value>.*)$', re.IGNORECASE)
+_DEPENDS_ON_RE = re.compile(r'^[^0-9A-Za-z]*depends on[*_ \t]*(?::|—|–|-(?=\s))[*_ \t]*(?P<value>.*)$', re.IGNORECASE)
 
 #: A bullet that ATTEMPTS a ``Depends on:`` declaration whatever its separator.
 #: A bullet matching this but not :data:`_DEPENDS_ON_RE` is an unparseable
@@ -961,29 +961,43 @@ def read_spec_facts(spec_path: Path) -> SpecFacts:
 #: to fail closed rather than read as absent.
 _ORDERED_ITEM_RE = re.compile(r'^[ \t]*\d+[.)][ \t]+')
 
+#: A CommonMark task-list marker (``[ ]`` / ``[x]``) a bullet may carry before
+#: its content; the dependency reader strips it so a checked item is still read.
+_TASK_MARKER_RE = re.compile(r'^\[[ xX]\][ \t]+')
+
+
+def _strip_task_marker(text: str) -> str:
+    """Strip a leading task-list marker, or return ``text`` unchanged."""
+    return _TASK_MARKER_RE.sub('', text, count=1)
+
 
 def _strip_list_marker(line: str) -> str:
-    """Strip an unordered or ordered list marker, or return the line unchanged."""
+    """Strip an unordered or ordered list marker (and any task marker)."""
     stripped = _BULLET_RE.sub('', line, count=1)
     if stripped != line:
-        return stripped
-    return _ORDERED_ITEM_RE.sub('', line, count=1)
+        return _strip_task_marker(stripped)
+    return _strip_task_marker(_ORDERED_ITEM_RE.sub('', line, count=1))
 
 
 def _is_dependency_declaration(text: str) -> bool:
     """Whether ``text`` carries a ``Depends on`` declaration, not mere prose.
 
     A canonical bullet is authoritative: its leading ``Depends on`` is an attempt
-    whatever follows. Outside that section a line is a declaration only when it
-    names a separator (``Depends on:``, ``Depends on —``) or a plan id
-    (``Depends on PLAN-195``); ``Depends on the public API`` is prose and must not
-    turn an otherwise valid spec indeterminate.
+    whatever follows. Outside that section a line is a declaration when it names
+    a separator (``Depends on:``, ``Depends on —``), a plan id
+    (``Depends on PLAN-195``), or is an incomplete label with nothing after it
+    (``Depends on`` / ``**Depends on**``). ``Depends on the public API`` is prose
+    and must not turn an otherwise valid spec indeterminate.
     """
-    if not _DEPENDS_ON_ATTEMPT_RE.match(text):
+    match = _DEPENDS_ON_ATTEMPT_RE.match(text)
+    if match is None:
         return False
     if _DEPENDS_ON_RE.match(text):
         return True
-    return re.search(PLAN_ID_SEGMENT, text) is not None
+    if re.search(PLAN_ID_SEGMENT, text):
+        return True
+    tail = text[match.end() :].strip().strip('*_').strip()
+    return not tail
 
 
 def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: int, end: int) -> bool:
@@ -1038,7 +1052,7 @@ def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str,
     the reader found is never reported as ``none`` or ``absent``.
     """
     start, end = _section_span(lines, DEPENDENCIES_HEADING_RE, masked)
-    bullets = _iter_bullets(lines, masked, start, end) if start >= 0 else []
+    bullets = [_strip_task_marker(bullet) for bullet in _iter_bullets(lines, masked, start, end)] if start >= 0 else []
     attempts = [bullet for bullet in bullets if _DEPENDS_ON_ATTEMPT_RE.match(bullet)]
     if _stray_dependency_declaration(lines, masked, start, end):
         return (), DEPENDENCY_UNREADABLE
