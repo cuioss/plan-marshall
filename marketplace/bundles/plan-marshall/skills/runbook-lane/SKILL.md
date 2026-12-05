@@ -382,7 +382,8 @@ value.
   you build on it, and the result goes in your report.
 - **A hint, not a fence:** its *Expected Surface*.
 - **Ignore:** its *Hand-Off Command*.
-- **Obey:** its *Write-Boundary*.
+- **Obey:** its *Write-Boundary*, and its *Standing Constraints* — a commit-order constraint among
+  them, which §1's Commit-order rule reads before the first commit.
 - **Translate** plan-marshall vocabulary in the spec:
   - "verify-at-outline" / "at outline" → confirm it before implementing that deliverable.
   - "outline deliverable" → one deliverable of this run.
@@ -411,6 +412,7 @@ item below and before starting the next. One line per entry, newest last:
 setup: worktree {worktree}, branch {branch}, pushed
 build-server: {ready|disabled|down}{ (reason)}; builds: {mechanism: count, …}; fallbacks: {one entry per build that fell back or retried — {step}: {degraded|launch-fault-retry}, {reason or none}; `none` when every build was submitted and no retry was needed}
 re-read: lane text loaded at {timestamp} ({session start|compaction|restart|idle gap})
+commit-order: {required|none} — {the spec's Standing Constraints clause, or `no commit-order constraint in the spec`}
 D{n} hypothesis: {claim} — confirmed|refuted, {file:line}
 D{n} test: {test name} — order {test-first|mutation-after|none}; failing run {commit} {output identifier}; passed at {sha}
 D{n} done: commit {sha}
@@ -457,6 +459,17 @@ so git alone shows which deliverables are committed.
     not count toward `deliverables_done`: it is graded exactly as a not-met Done-when, because a
     Done-when the run cannot show is a Done-when it did not meet as written.
   - Never cite a test, file or log you have not just read or run.
+- **Commit order.** Before the first deliverable's first commit, read the spec's *Standing Constraints*
+  for a commit-order constraint — "commit each red test before its fix", or the same meaning in other
+  words — and write `commit-order: required` or `commit-order: none` to the progress file, naming the
+  clause it was read from (or stating that the spec carries none). Under `required`, a deliverable's
+  red test and its fix are separate commits, test first: a deliverable whose FIRST commit carries any
+  file outside the project's test tree is reported `order: none` with that fact as the reason, however
+  its test was run. A deliverable the lane cannot split into a red-test commit and a fix commit — the
+  test cannot fail before it, or the change edits only the test tree — says `test-first not possible
+  here` in the progress file BEFORE its first commit, never in the landing after the fact. Under
+  `none` this rule adds no commit-splitting demand and the order a Done-when reports is whatever its
+  evidence supports.
 - **Base-sha evidence (needs no clone).** A Done-when that says "fails at `{sha}`" is proved on a
   detached base worktree, never by copying the repository:
   `python3 .plan/execute-script.py plan-marshall:workflow-integration-git:git-workflow worktree-create --detach --plan-id {plan} --base {base_sha}`
@@ -466,14 +479,18 @@ so git alone shows which deliverables are committed.
   clean `status --porcelain`, and remove it first when either differs — the answer carries
   `detached: true`, `base_ref` and the tree's actual `head_sha`, refuses a tree that is on a branch
   (`worktree_target_conflict`), and re-produces the executor from that tree, never from main's copy.
-  A creation or reuse answer whose `executor_in_worktree` is `absent` is not evidence: remove the tree
-  and report the blocker. A tree without an executor cannot be trusted to contain its own bootstrap —
-  the bootstrap at that sha may still read a base-directory override from the environment — so never
-  run the base tests on that assumption. That tree carries its own
-  `.plan/local` boundary and the executor the same seam produces — best effort, and the payload reports
-  `executor_in_worktree`; the copy-from-main fallback is disabled for it, because a copied executor
-  carries main's paths and would make a base run cite main's code — so the base tree's own test
-  bootstrap short-circuits instead of resolving its walk into another checkout. The build seam runs
+  The payload names which source produced it as `executor_source`: `marketplace_generation` (a checkout
+  that vendors `marketplace/bundles`) or `plugin_cache_generation` (the second attempt, run against the
+  INSTALLED plugin cache when marketplace-anchored generation lands nothing — the source a consumer
+  repository with no vendored bundles gets). Both are evidence: each embeds the installed bundles every
+  consumer executor names, never main's paths. A creation or reuse answer whose
+  `executor_in_worktree` is `absent` after BOTH attempts is not evidence and is still a blocker: remove
+  the tree and report it, and the payload names a reason for each attempt. The copy-from-main fallback
+  is disabled for a detached tree, because a copied executor carries main's paths and would make a base
+  run cite main's code, so the base tree's own test bootstrap short-circuits instead of resolving its
+  walk into another checkout. A tree without an executor cannot be trusted to contain its own
+  bootstrap — the bootstrap at that sha may still read a base-directory override from the environment —
+  so never run the base tests on that assumption. The build seam runs
   against the returned path like any other checkout:
   `{build.module-tests} --project-dir` with that `worktree_path`, or the gate canonical, with the
   shell in the main checkout. The tree at the base commit does NOT contain the test the Done-when
@@ -847,9 +864,12 @@ whether to continue at the limit. Record every finding and its disposition.
    slot at once overwrite each other's body, so the slot is per caller and per run.
    - `python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr prepare-body --plan-id NO_PLAN --slot {body_slot}`
      returns a path.
-   - Write the body there: Summary; Changes, grouped per deliverable; Test evidence. The evidence
-     carries, per Done-when, the `order` and verdict §1 defines, the test name, and the failing
-     run's commit and output identifier only where the order is not `none`. No footer.
+   - Write the body there: Summary; Changes, grouped per deliverable; a **Test evidence** section.
+     Test evidence carries ONE LINE per Done-when — its `order` (`test-first`, `mutation-after` or
+     `none`) and verdict as §1 defines them, the test name, and, only where the order is not `none`,
+     the failing run's commit and output identifier. The PR body is where that order SURVIVES A SQUASH
+     MERGE: the progress file and the landing do not travel to the base branch, so a plan whose
+     per-deliverable evidence lived only there is unreadable afterwards. No footer.
    - Then: `python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr create --plan-id NO_PLAN --slot {body_slot} --head {branch} --base {base_branch} --title "{conventional title}"`
    - Every later body call of this run names the same slot: `pr prepare-comment … --slot {body_slot}`
      and its consuming `pr reply` / `pr thread-reply` / `pr edit` `--slot {body_slot}`.
@@ -1263,7 +1283,9 @@ step.sonar-roundtrip.open_issue_rules={rules left open|none|unknown|n/a}
      mutating or reverting the committed fix, and `none` means no failing output was captured. A
      `not met as written` Done-when leaves its deliverable not fully met. A claim carrying no
      artifact is reported **`not evidenced`** — section 1's Evidence rule — and it counts as not
-     met, so it does not raise `deliverables_done` either. Also report the sha of
+     met, so it does not raise `deliverables_done` either. Every one of these lines names the PR
+     body's **Test evidence** section as the place a later reader checks the order once the branch is
+     gone (section 6 step 1). Also report the sha of
      every per-head test run (`module-tests`, and `test-compile` where the project publishes one)
      against a pushed head.
   2. **Personas and skills** — per step, which persona was applied (section 1's table, or the
