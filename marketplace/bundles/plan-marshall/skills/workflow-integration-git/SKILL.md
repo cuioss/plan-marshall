@@ -590,7 +590,9 @@ With `--detach` the payload carries `detached: true` and `base_ref` in place of 
 
 `executor_in_worktree` is `present` only when the slot holds a non-empty, non-symlink file. When it is `absent`, `executor_reason` names which mechanism was tried and why none produced one. When this call produced the slot, `executor_source` rides beside the verdict and names the mechanism: `marketplace_generation`, `plugin_cache_generation` or `copy_from_main`.
 
-A `--detach` tree forbids the copy, and when marketplace-anchored generation lands nothing it generates once more against the INSTALLED plugin cache with the cwd still pinned to the tree, so a consumer repository with no vendored `marketplace/bundles` still gets a runnable executor. `executor_source: plugin_cache_generation` is that attempt's signature; `absent` after both attempts names a reason for each.
+A `--detach` tree forbids the copy, and when marketplace-anchored generation lands nothing it generates once more against the INSTALLED plugin cache with the cwd still pinned to the tree, so a consumer repository with no vendored `marketplace/bundles` still gets a runnable executor. `executor_source: plugin_cache_generation` is that attempt's signature, and it is applied only to a landing whose executor names no marketplace tree — a walk-up landing is discarded and reported as a failed attempt. `absent` after both attempts names a reason for each.
+
+`executor_produced` always rides a `--detach` payload: `false` over a `present` slot means the tree's pre-existing executor was not reproduced by this call, so it is usable but unverified.
 
 ### worktree-executor-refresh
 

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from argparse import Namespace
 from pathlib import Path
 
@@ -546,12 +547,22 @@ class TestGenerateWorktreeExecutorPostAssertion:
 class TestDetachedBaseTreeExecutor:
     """The base-sha evidence tree's second generation source."""
 
-    def _wire_generator(self, env: dict, monkeypatch: pytest.MonkeyPatch, *, lands: list[bool]) -> list[dict]:
-        """Stub the generator so attempt N lands a file when ``lands[N]`` is true.
+    def _wire_generator(
+        self,
+        env: dict,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        lands: list[bool],
+        content: str = '#!/usr/bin/env python3\n# plugin cache generation\n',
+    ) -> list[dict]:
+        """Stub the generator so attempt N lands ``content`` when ``lands[N]`` is true.
 
         Records every call's argv, cwd and child environment — the three facts the
         plugin-cache attempt is defined by — so a test can assert them without a
-        real (minutes-long) generation.
+        real (minutes-long) generation. The fake resolves its OUTPUT PATH the way
+        the real generator does: an inherited tracked-config override wins over
+        the cwd walk. That is what makes the environment-strip assertion real — a
+        leaked override writes outside the worktree and the attempt does not land.
         """
         calls: list[dict] = []
         decisions = iter(lands)
@@ -569,17 +580,14 @@ class TestDetachedBaseTreeExecutor:
 
         def run(argv: list[str], **kwargs: object) -> object:
             child_env = kwargs.get('env')
-            calls.append(
-                {
-                    'argv': list(argv),
-                    'cwd': kwargs.get('cwd'),
-                    'env': dict(child_env) if isinstance(child_env, dict) else {},
-                }
-            )
+            recorded_env = dict(child_env) if isinstance(child_env, dict) else {}
+            calls.append({'argv': list(argv), 'cwd': kwargs.get('cwd'), 'env': recorded_env})
             if next(decisions):
-                wt_exec = Path(str(kwargs['cwd'])) / '.plan' / 'execute-script.py'
+                override = recorded_env.get('PLAN_TRACKED_CONFIG_DIR') or recorded_env.get('PLAN_BASE_DIR')
+                base = Path(override) if override else Path(str(kwargs['cwd'])) / '.plan'
+                wt_exec = base / 'execute-script.py'
                 wt_exec.parent.mkdir(parents=True, exist_ok=True)
-                wt_exec.write_text('#!/usr/bin/env python3\n# plugin cache generation\n')
+                wt_exec.write_text(content)
             return _Result()
 
         monkeypatch.setattr(prepare_execute.subprocess, 'run', run)
@@ -603,6 +611,11 @@ class TestDetachedBaseTreeExecutor:
         """
         env = isolated_env
         worktree = self._worktree_with_boundary(env)
+        # Two inherited anchors the child must not see: a marketplace root would
+        # outrank the cache, and a tracked-config override would move the OUTPUT
+        # outside the base tree (the fake resolves its path like the real one).
+        decoy_tracked = env['main'] / 'decoy-tracked'
+        monkeypatch.setenv('PLAN_BASE_DIR', str(decoy_tracked))
         monkeypatch.setenv('PM_MARKETPLACE_ROOT', str(env['main']))
         calls = self._wire_generator(env, monkeypatch, lands=[False, True])
 
@@ -618,6 +631,59 @@ class TestDetachedBaseTreeExecutor:
         assert 'PM_MARKETPLACE_ROOT' not in calls[1]['env'], (
             'an inherited marketplace anchor leaked into the cache attempt'
         )
+        for call in calls:
+            assert 'PLAN_BASE_DIR' not in call['env'], 'a tracked-config override leaked into a generation attempt'
+        assert not (decoy_tracked / 'execute-script.py').exists(), 'the generation wrote through the override'
+        assert (worktree / '.plan' / 'execute-script.py').is_file(), 'the generation did not write into the base tree'
+
+    def test_cache_attempt_discards_a_walk_up_marketplace_landing(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cache attempt that resolved a MARKETPLACE tree is refused, not relabelled.
+
+        The unanchored scope falls back to the cwd walk-up when no cache root
+        exists, so a base tree nested inside a checkout that vendors bundles can
+        land an executor naming THAT tree. Reporting it as
+        ``plugin_cache_generation`` would turn an unrelated tree's code into base
+        evidence, so the landing is discarded and the verdict stays ``absent``.
+        """
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        calls = self._wire_generator(
+            env,
+            monkeypatch,
+            lands=[False, True],
+            content='#!/usr/bin/env python3\n# /somewhere/marketplace/bundles/plan-marshall/scripts/x.py\n',
+        )
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'absent', verdict
+        assert verdict['executor_produced'] is False
+        assert 'executor_source' not in verdict
+        assert 'resolved a marketplace tree through the cwd walk-up' in verdict['executor_reason']
+        assert len(calls) == 2
+        assert not (worktree / '.plan' / 'execute-script.py').exists(), 'the unverified landing was left in place'
+
+    def test_a_stalled_generator_is_a_failed_attempt_not_a_hang(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A generator that exceeds the attempt bound is reported, not waited on forever."""
+        env = isolated_env
+        worktree = self._worktree_with_boundary(env)
+        monkeypatch.setattr(prepare_execute, '_generate_worktree_executor', _REAL_GENERATE_WORKTREE_EXECUTOR)
+        monkeypatch.setattr(prepare_execute, '_GENERATE_EXECUTOR_PATH', env['main'] / 'fake_gen.py')
+        (env['main'] / 'fake_gen.py').write_text('# stub generator\n')
+
+        def stall(*_args: object, **_kwargs: object) -> object:
+            raise subprocess.TimeoutExpired(cmd='generate', timeout=prepare_execute._GENERATOR_TIMEOUT_SECONDS)
+
+        monkeypatch.setattr(prepare_execute.subprocess, 'run', stall)
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'absent', verdict
+        assert 'timed out after' in verdict['executor_reason']
 
     def test_both_generations_empty_report_absent_with_a_reason_for_each(
         self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch

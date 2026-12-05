@@ -483,7 +483,10 @@ so git alone shows which deliverables are committed.
   `marketplace_generation` (bundle discovery anchored at the tree — a checkout that vendors
   `marketplace/bundles`) or `plugin_cache_generation` (the second attempt, run against the INSTALLED
   plugin cache when marketplace-anchored generation lands nothing — the source a consumer repository
-  with no vendored bundles gets). Both are evidence: neither embeds main's paths. A creation or reuse answer whose
+  with no vendored bundles gets). Both are evidence: neither embeds main's paths. A second attempt
+  that lands an executor naming a MARKETPLACE tree (the generator's cwd walk-up, no cache root) is
+  discarded and reported as a failed attempt, so `plugin_cache_generation` is never applied to
+  walk-up output. A creation or reuse answer whose
   `executor_in_worktree` is `absent` after BOTH attempts is not evidence and is still a blocker: remove
   the tree and report it, and the payload names a reason for each attempt. The copy-from-main fallback
   is disabled for a detached tree, because a copied executor carries main's paths and would make a base

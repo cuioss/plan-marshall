@@ -3459,6 +3459,7 @@ def test_the_base_sha_recipe_names_the_plugin_cache_source_and_keeps_absent_a_bl
         'after BOTH attempts',
         'still a blocker',
         'is disabled for a detached tree',
+        'discarded and reported as a failed attempt',
     ):
         assert phrase in rules, f'the base-sha recipe does not state {phrase!r}'
 

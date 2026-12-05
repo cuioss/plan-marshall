@@ -66,7 +66,7 @@ from file_ops import (
     get_worktree_root,
 )
 from marketplace_bundles import resolve_sibling_skill_path
-from marketplace_paths import PLAN_DIR_NAME
+from marketplace_paths import MARKETPLACE_BUNDLES_PATH, PLAN_DIR_NAME
 from target_context import MARKETPLACE_ROOT_ENV
 from triage_helpers import (
     ErrorCode,
@@ -239,6 +239,12 @@ def _restore_slot(src: Path, dst: Path) -> None:
 _GENERATE_EXECUTOR_PATH = resolve_sibling_skill_path(
     Path(__file__), 'plan-marshall', 'skills/tools-script-executor/scripts/generate_executor.py'
 )
+
+#: Upper bound for ONE generator invocation. The generator scans an install
+#: (inventory plus coverage), so the bound is generous; it exists so a stalled
+#: cache lookup is reported as a failed attempt instead of hanging the caller
+#: that asked for a non-fatal production step.
+_GENERATOR_TIMEOUT_SECONDS = 900
 
 
 #: Re-exported under this module's historical private names so the many call
@@ -521,6 +527,10 @@ def _executor_generation_attempt(
     The output path resolves from the cwd walk, so the explicit ``cwd`` pin is
     what lands the file in ``worktree_path`` rather than in the caller's tree.
 
+    The attempt is BOUNDED (``_GENERATOR_TIMEOUT_SECONDS``): a generator stalled
+    while scanning an unavailable cache would otherwise make a non-fatal
+    production step hang the caller that asked for it.
+
     Returns ``(landed, detail)``: ``landed`` is True only when THIS call left a
     NEW, non-empty, non-symlink executor on disk — never from the exit code
     alone, because the generator can exit 0 having written nothing.
@@ -544,7 +554,10 @@ def _executor_generation_attempt(
             capture_output=True,
             text=True,
             check=False,
+            timeout=_GENERATOR_TIMEOUT_SECONDS,
         )
+    except subprocess.TimeoutExpired:
+        return False, f'generation timed out after {_GENERATOR_TIMEOUT_SECONDS}s'
     except OSError as exc:
         return False, f'generation failed to launch: {exc}'
     if result.returncode != 0:
@@ -559,6 +572,36 @@ def _executor_generation_attempt(
     # returncode 0 but no NEW file landed (the plugin-cache "exited 0, wrote
     # nothing" condition) — do NOT report a generation that did not land.
     return False, f'generation exited 0 but wrote nothing new at {wt_executor}'
+
+
+def _names_only_cache_bundles(wt_executor: Path) -> bool:
+    """Return True when the generated executor names no ``marketplace/bundles`` tree.
+
+    A cache-installed bundle lives outside any marketplace tree, so an executor
+    generated from one embeds no ``/marketplace/bundles/`` path. The generator's
+    unanchored scope is ``cache-first``, which falls back to a cwd walk-up when no
+    cache root exists — a base tree nested inside a checkout that vendors bundles
+    can therefore land an executor that names THAT tree. The artifact is read, not
+    the exit code or the argv, because only the artifact says what it embeds.
+    """
+    try:
+        text = wt_executor.read_text(encoding='utf-8')
+    except OSError:
+        return False
+    return f'/{MARKETPLACE_BUNDLES_PATH}/' not in text
+
+
+def _discard_executor(wt_executor: Path) -> None:
+    """Remove a just-generated executor that is not usable as base evidence.
+
+    Best-effort: the slot is gitignored derived state, so a failure to remove it
+    leaves no tracked residue, and the caller still derives its verdict from the
+    file on disk (``executor_produced`` is False either way).
+    """
+    try:
+        wt_executor.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _generate_worktree_executor(
@@ -582,6 +625,10 @@ def _generate_worktree_executor(
          function forces ``allow_copy`` off for it (see below), because a copied
          executor would make a base run cite main's code; this is the source that
          keeps a consumer repository's base run possible without that hazard.
+         Only a landing that names NO marketplace tree counts — the unanchored
+         scope falls back to a cwd walk-up when no cache root exists, so a
+         walk-up landing is discarded and reported as a failed attempt rather
+         than labelled cache provenance.
       3. **Copy-from-main fallback** (FIX 2) — when generation is unavailable
          (missing generator), failed to launch, exited non-zero, or exited 0 but
          left no file, copy main's executor verbatim via
@@ -633,14 +680,25 @@ def _generate_worktree_executor(
             cache_landed, cache_detail = _executor_generation_attempt(
                 worktree_path, wt_executor, marketplace_anchored=False
             )
-            if cache_landed:
+            if cache_landed and _names_only_cache_bundles(wt_executor):
                 return (
                     True,
                     f'worktree executor generated from the installed plugin cache at {wt_executor}',
                     EXECUTOR_SOURCE_PLUGIN_CACHE,
                 )
+            if cache_landed:
+                # The unanchored attempt can resolve a MARKETPLACE tree through the
+                # generator's cwd walk-up when no cache root exists (a base tree
+                # nested inside a checkout that vendors bundles). That executor
+                # names the ancestor's paths, so calling it cache provenance would
+                # turn an unrelated tree's code into base evidence. Remove it and
+                # report the attempt as failed instead of mislabelling it.
+                _discard_executor(wt_executor)
+                cache_detail = (
+                    'generation resolved a marketplace tree through the cwd walk-up, not the installed plugin cache'
+                )
             # Both attempts failed: the reason must name EACH attempt, so an
-            # operator can tell an empty marketplace tree from an empty cache.
+            # operator can tell an empty marketplace tree from a non-cache one.
             launch_detail = f'marketplace-anchored generation: {launch_detail}; plugin-cache generation: {cache_detail}'
 
     # FIX 2: no generation produced a usable executor — copy from main, unless the

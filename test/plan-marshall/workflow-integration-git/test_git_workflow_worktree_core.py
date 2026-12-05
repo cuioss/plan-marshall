@@ -769,6 +769,7 @@ class TestWorktreeCreateDetached:
         assert executor_calls[0]['detached'] is True, 'the base tree was not asked for the plugin-cache attempt'
         assert result['executor_in_worktree'] == 'present', 'the executor verdict is not reported'
         assert result['executor_source'] == 'plugin_cache_generation', 'the production source is not reported'
+        assert result['executor_produced'] is True, 'the production signal is not reported'
 
     def test_detach_is_on_the_parser_surface(self) -> None:
         result = run_script(SCRIPT_PATH, 'worktree-create', '--help')
@@ -865,6 +866,7 @@ class TestWorktreeCreateDetached:
         assert executor_calls[0]['allow_copy'] is False, "a reused base tree may inherit main's executor"
         assert executor_calls[0]['detached'] is True, 'the reused base tree was not asked for the plugin-cache attempt'
         assert result['executor_source'] == 'plugin_cache_generation', 'the reuse answer does not name the source'
+        assert result['executor_produced'] is True, 'the reuse answer carries no production signal'
 
     def test_create_without_a_branch_and_without_detach_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

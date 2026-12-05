@@ -2836,7 +2836,7 @@ def cmd_worktree_create(args):
             'worktree_path': str(target),
             **{
                 key: executor_verdict[key]
-                for key in ('executor_in_worktree', 'executor_source', 'executor_reason')
+                for key in ('executor_in_worktree', 'executor_produced', 'executor_source', 'executor_reason')
                 if key in executor_verdict
             },
         }
@@ -2910,6 +2910,11 @@ def cmd_worktree_create(args):
         }
         if 'executor_source' in executor_verdict:
             payload_detached['executor_source'] = executor_verdict['executor_source']
+        if 'executor_produced' in executor_verdict:
+            # The failure signal for a REUSED base tree: a pre-existing slot that
+            # neither attempt reproduced is present but unverified, and the lane
+            # must be able to tell that from a freshly produced one.
+            payload_detached['executor_produced'] = executor_verdict['executor_produced']
         if 'executor_reason' in executor_verdict:
             payload_detached['executor_reason'] = executor_verdict['executor_reason']
         if bootstrap_status == 'warning':
