@@ -173,6 +173,7 @@ The full return TOON contract — including `security_class_omitted[]` — is au
 |----------|---------|
 | [Task Creation Flow](references/task-creation-flow.md) | Visual overview of the 1:N task creation flow and output structure |
 | [Breaking-Refactor Task Split](standards/breaking-refactor-task-split.md) | Task-split contract for `tech_debt` / `feature_breaking` deliverables that intentionally invalidate existing test contracts (allocates `implementation` + `module_testing` task pair with `depends_on` linkage); paired with the phase-5-execute planned-failure exception |
+| [Large-File Task Split](standards/large-file-task-split.md) | Single source of the large-file line threshold, the measurement method, and the region-declaration shape for splitting a task whose write target is a very large file into method / region batches |
 | [Dispatch Granularity](../extension-api/standards/dispatch-granularity.md) | The 10K rule, script-over-dispatch, bundle-over-iterate, per-iteration only when models differ or parallel — explains why Steps 5+6 bundle into one `phase-4-plan` dispatch and why Step 8's mechanical Q-Gate checks live in `manage-tasks:qgate-mechanical-checks` rather than a dispatch |
 
 ## Workflow
@@ -403,6 +404,8 @@ transaction with all-or-nothing semantics. See
 `marketplace/bundles/plan-marshall/skills/manage-tasks/standards/task-contract.md`
 § "Atomic Batch Insertion (`batch-add`)" for the JSON array schema and
 failure modes.
+
+**Large-file task split**: When a task's write target exceeds the large-file line threshold, do NOT persist it as one whole-file edit — split it into method / region batches, one task per batch, each declaring its disjoint region and carrying `depends_on` where order matters. The threshold, the measurement method, the region-declaration shape and the completeness rule are owned by [standards/large-file-task-split.md](standards/large-file-task-split.md); this step applies them and does not restate the number.
 
 The three-step path-allocate flow (`prepare-add` → Write → `commit-add`)
 is available for ad-hoc single-task additions (Q-Gate auto-loop, fix tasks
