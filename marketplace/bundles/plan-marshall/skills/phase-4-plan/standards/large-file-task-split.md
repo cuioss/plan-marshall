@@ -12,8 +12,8 @@ When a task's write target is a large file, the planner MUST NOT persist the tas
 
 1. **Disjoint regions.** Every batch declares the region it owns, and no two batches of the same file declare overlapping regions. The union of the batches' regions MUST cover every region the unsplit task would have edited — a batch set that misses a region is an incomplete split, not a smaller task.
 2. **One task per batch.** Each batch is persisted as its own task with the profile and skill set the unsplit task would have carried, and with its `steps[]` naming the same write target and the intent the unsplit task declared.
-3. **Same-file batches are ordered.** Batches of one file mutate a single shared file, and a batch that lands shifts the line ranges after it, so each batch after the first declares `depends_on` on the batch before it. A batch that must additionally wait on work in another file (a caller updated by a separate task) declares `depends_on` on that task too. Only batches of different files carry no same-file edge and may be scheduled and executed in parallel.
-4. **Each batch closes something.** A batch boundary is valid only when the file is green on its own after that batch: every batch's verification is scoped to the file's own build (compile, test, lint, or the documentation check the project runs), so a completed batch leaves a green, committable state and an envelope always closes at least one task. A change that cannot pass verification on its own — a rename and its in-file call sites, a definition and the sections that immediately use it — belongs to ONE batch; splitting it would produce a batch that cannot be green.
+3. **Same-file batches are ordered.** Batches of one file mutate a single shared file, and a batch that lands shifts the line ranges after it, so each batch after the first declares `depends_on` on the batch before it. Only batches of different files carry no such edge and may be scheduled and executed in parallel. A batch may also wait on a change in another file when each side builds on its own; a change whose correctness spans files (a rename and its callers in other files) is not a dependency between batches — it is ONE batch naming every file it must change together.
+4. **Each batch closes something.** A batch boundary is valid only when the repository is green on its own after that batch: every batch's verification is scoped to the build of the files it names (compile, test, lint, or the documentation check the project runs), so a completed batch leaves a green, committable state and an envelope always closes at least one task. A change that cannot pass verification on its own — a rename and its call sites, a definition and the sections that immediately use it — belongs to ONE batch, across files when the change spans files; splitting it would produce a commit that does not build.
 5. **The split is recorded, not inferred.** The region partition lives in each batch's task `description` (see the declaration shape below), never only in the planner's reasoning, so an executor or reviewer can check coverage against the union without re-measuring the file.
 
 A task whose unsplit edit would touch exactly one method or region still declares that region: its batch set has one member and it remains a single task, but the declared region makes the size visible. The split changes task granularity only; it adds no runtime check to the phase-5 task runner.
@@ -34,13 +34,13 @@ If a later observation refutes the value — a split file still exhausting an en
 
 ## How the planner measures the file
 
-At task-creation time, before composing the task record, the planner counts the write target's current lines. The architecture inventory is path-only and carries no line counts ([`../../manage-architecture/standards/architecture-persistence.md`](../../manage-architecture/standards/architecture-persistence.md)), so the count comes from the file itself. The `Read` tool reports a file's total line count when an offset past its end is requested, so a count costs one tool call and no line content:
+At task-creation time, before composing the task record, the planner counts the write target's current lines. The architecture inventory is path-only and carries no line counts ([`../../manage-architecture/standards/architecture-persistence.md`](../../manage-architecture/standards/architecture-persistence.md)), so the count comes from the file itself:
 
-```text
-Read: {target_path}, offset: 100000
+```bash
+wc -l {target_path}
 ```
 
-Where a count-only shell call is acceptable in the reading agent's tool policy, `wc -l {target_path}` returns the same number without reading content. The measured count is compared with the threshold above; a `write-new` target with no file on disk is measured against its planned content, and its planned regions are declared as described in the next section.
+`wc -l` is a count-only call: it loads no line of the file into context, and it is not one of the content-reading commands the project's shell rule names. Where a count-only shell call is unavailable in the reading agent's tool policy, the `Read` tool's header states the file's total line count on any read of that file, so a read the planner performs anyway supplies the same number. The measured count is compared with the threshold above; a `write-new` target with no file on disk is measured against its planned content, and its planned regions are declared as described in the next section.
 
 ## Region declaration shape
 
