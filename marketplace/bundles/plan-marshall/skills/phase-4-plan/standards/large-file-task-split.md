@@ -6,14 +6,14 @@ This standard is the **single source of truth for the threshold**: the other doc
 
 ## The rule
 
-Phase-4-plan applies the split at task-creation time, for every task that **writes** a target file larger than the threshold. A *write target* is a file a task step names with a non-`read` intent (`write-new`, `write-replace` or `delete`); a file the task only reads is a reference, not a target, and is not split by this rule.
+Phase-4-plan applies the split at task-creation time, for every task that **writes** a target file larger than the threshold. A *write target* is a file a task step names with a content-writing intent (`write-new` or `write-replace`); a file the task only reads is a reference, and a `delete` target is removed whole so it cannot be region-batched — neither is split by this rule.
 
 When a task's write target is a large file, the planner MUST NOT persist the task as one whole-file edit. It MUST partition the task's edits into **batches by method** (source code) or **by region** (documentation, configuration and any file without method structure), and create each batch as a task of its own:
 
 1. **Disjoint regions.** Every batch declares the region it owns, and no two batches of the same file declare overlapping regions. The union of the batches' regions MUST cover every region the unsplit task would have edited — a batch set that misses a region is an incomplete split, not a smaller task.
 2. **One task per batch.** Each batch is persisted as its own task with the profile and skill set the unsplit task would have carried, and with its `steps[]` naming the same write target and the intent the unsplit task declared.
-3. **Order where order matters.** A batch that must land after another (a rename applied before its call-site rewrite, a section that depends on a definition introduced in the preceding batch) declares `depends_on` on that batch. Batches whose regions are independent declare no `depends_on` edge and may be scheduled and executed in parallel.
-4. **Each batch closes something.** Every batch's verification is scoped to the file's own build (compile, test, lint, or the documentation check the project runs), so a completed batch leaves a green, committable state and an envelope always closes at least one task.
+3. **Same-file batches are ordered.** Batches of one file mutate a single shared file, and a batch that lands shifts the line ranges after it, so each batch after the first declares `depends_on` on the batch before it. A batch that must additionally wait on work in another file (a caller updated by a separate task) declares `depends_on` on that task too. Only batches of different files carry no same-file edge and may be scheduled and executed in parallel.
+4. **Each batch closes something.** A batch boundary is valid only when the file is green on its own after that batch: every batch's verification is scoped to the file's own build (compile, test, lint, or the documentation check the project runs), so a completed batch leaves a green, committable state and an envelope always closes at least one task. A change that cannot pass verification on its own — a rename and its in-file call sites, a definition and the sections that immediately use it — belongs to ONE batch; splitting it would produce a batch that cannot be green.
 5. **The split is recorded, not inferred.** The region partition lives in each batch's task `description` (see the declaration shape below), never only in the planner's reasoning, so an executor or reviewer can check coverage against the union without re-measuring the file.
 
 A task whose unsplit edit would touch exactly one method or region still declares that region: its batch set has one member and it remains a single task, but the declared region makes the size visible. The split changes task granularity only; it adds no runtime check to the phase-5 task runner.
@@ -26,21 +26,21 @@ A task whose unsplit edit would touch exactly one method or region still declare
 
 ## Threshold
 
-A write target is **large** when its current content exceeds **2,000 lines** at planning time. This is the single statement of the number.
+A write target is **large** when its current content exceeds **2,000 lines** at planning time. This section is the single source of the number: no other document repeats it.
 
-The value is calibrated on two facts. First, the observed failure: a task over a file of about 10,000 lines exhausted two envelopes and closed no task, so the threshold must sit well below the failure size. Second, the repository's own largest files: its biggest script is roughly 5,400 lines (`marketplace/bundles/plan-marshall/skills/runbook-lane/scripts/runbook_lane.py`), the next roughly 3,900 (`marketplace/bundles/plan-marshall/skills/workflow-integration-github/scripts/_github_pr.py`), and its largest skill document roughly 2,600 (`marketplace/bundles/plan-marshall/skills/phase-6-finalize/SKILL.md`), with other large scripts near 2,500 (`marketplace/bundles/plan-marshall/skills/workflow-integration-github/scripts/github_ops.py`). A 2,000-line threshold sits below that top cluster and far below the failure size, so it flags the files whose whole-file edit genuinely cannot fit one envelope while leaving ordinary component files on the normal flow.
+The value is calibrated on two facts. First, the observed failure: a task over a file of about 10,000 lines exhausted two envelopes and closed no task, so the threshold must sit well below the failure size. Second, the repository's own largest files: its biggest script is roughly 11,900 lines (`marketplace/bundles/plan-marshall/skills/plan-orchestrator/scripts/orchestrator.py`) — itself close to the observed failure size — followed by roughly 5,400 (`marketplace/bundles/plan-marshall/skills/runbook-lane/scripts/runbook_lane.py`), 5,000 (`marketplace/bundles/plan-marshall/skills/manage-metrics/scripts/manage-metrics.py`), 4,600 (`marketplace/bundles/plan-marshall/skills/workflow-integration-git/scripts/git-workflow.py`) and 4,400 (`marketplace/bundles/plan-marshall/skills/manage-execution-manifest/scripts/manage-execution-manifest.py`), with its largest skill document roughly 2,600 (`marketplace/bundles/plan-marshall/skills/phase-6-finalize/SKILL.md`). A 2,000-line threshold sits below that top cluster and far below the largest script, so it flags the files whose whole-file edit genuinely cannot fit one envelope while leaving ordinary component files on the normal flow.
 
 If a later observation refutes the value — a split file still exhausting an envelope, or the threshold flagging ordinary work — the number is re-settled here, in this section only, and every cross-reference picks up the new value without an edit.
 
 ## How the planner measures the file
 
-At task-creation time, before composing the task record, the planner counts the write target's current lines. The architecture inventory is path-only and carries no line counts ([`../../manage-architecture/standards/architecture-persistence.md`](../../manage-architecture/standards/architecture-persistence.md)), so the count comes from the file itself:
+At task-creation time, before composing the task record, the planner counts the write target's current lines. The architecture inventory is path-only and carries no line counts ([`../../manage-architecture/standards/architecture-persistence.md`](../../manage-architecture/standards/architecture-persistence.md)), so the count comes from the file itself. The `Read` tool reports a file's total line count when an offset past its end is requested, so a count costs one tool call and no line content:
 
-```bash
-wc -l {target_path}
+```text
+Read: {target_path}, offset: 100000
 ```
 
-`wc -l` reads a count and no line content, so measuring a large file costs no context. Where `wc` is unavailable, the `Read` tool's reported final line number is the fallback. The measured count is compared with the threshold above; a `write-new` target with no file on disk is measured against its planned content, and its planned regions are declared as described in the next section.
+Where a count-only shell call is acceptable in the reading agent's tool policy, `wc -l {target_path}` returns the same number without reading content. The measured count is compared with the threshold above; a `write-new` target with no file on disk is measured against its planned content, and its planned regions are declared as described in the next section.
 
 ## Region declaration shape
 
@@ -51,8 +51,8 @@ region: {path} lines {start}-{end} — {members}; batch {k}/{n}
 ```
 
 - `{path}` is the write target, exactly as it appears in the batch's `steps[]`.
-- `lines {start}-{end}` is the batch's inclusive line range in the file as measured at planning time. For a `write-new` target, it is the planned range in the file being written.
-- `{members}` names what the range owns: the method signatures for source code (`applyDiscount(), refundOrder()`), or the section headings for documentation and configuration (`"## Threshold", "## Region declaration shape"`).
+- `lines {start}-{end}` is the batch's inclusive line range in the file as measured at planning time; it is coverage metadata, because an ordered batch edits the file and shifts the ranges after it. For a `write-new` target, it is the planned range in the file being written.
+- `{members}` names what the range owns — and is the execution anchor, because it survives the edits that move the line numbers: the method signatures for source code (`applyDiscount(), refundOrder()`), or the section headings for documentation and configuration (`"## Threshold", "## Region declaration shape"`).
 - `batch {k}/{n}` states the batch's position and the total batch count for that file, so completeness and disjointness are checkable from the descriptions alone.
 
 Example for a source file split into three ordered batches:
@@ -63,7 +63,7 @@ region: src/main/java/com/example/Engine.java lines 261-410 — recalculateTotal
 region: src/main/java/com/example/Engine.java lines 411-540 — renderSummary(), exportReport(); batch 3/3
 ```
 
-Batches 2 and 3 declare `depends_on: [TASK-{batch_1_number}]` when the later methods reuse a helper the preceding batch introduces; otherwise they carry no edge and may run in parallel. Example for a documentation file split into two independent batches:
+Batches 2 and 3 declare `depends_on` on the batch before them (same-file order); where the later methods also reuse a helper the preceding batch introduces, that order is mandatory rather than incidental. Example for a documentation file split into two batches:
 
 ```text
 region: standards/recovery.md lines 1-120 — "Symptom: ...", "Solution: ..."; batch 1/2
@@ -74,5 +74,5 @@ region: standards/recovery.md lines 121-260 — "When this works", "Why prefer t
 
 - [`../SKILL.md`](../SKILL.md) Step 6 — the task-creation step that applies this rule and links this document.
 - [`cost-sizing.md`](cost-sizing.md) § "Consultation contract" — the cost rubric treats a large-file task by this split rule first; the mechanical size score is not the only signal for such a task.
-- [`../../phase-5-execute/standards/recovery.md`](../../phase-5-execute/standards/recovery.md) § "Symptom: a task over a large file exhausts its envelope" — the execute-phase recovery that classifies the failure as `partial_envelope` and applies the batch remedy.
+- [`../../phase-5-execute/standards/recovery.md`](../../phase-5-execute/standards/recovery.md) § "Symptom: a task over a large file exhausts its envelope (`partial_envelope`)" — the execute-phase recovery that classifies the failure as `partial_envelope` and applies the batch remedy.
 - [`breaking-refactor-task-split.md`](breaking-refactor-task-split.md) — the sibling split standard for breaking refactors; it partitions a deliverable by implementation / test-contract role, a different axis from this file-size partition, and the two compose (a batch of a breaking refactor still follows that standard's task pair).

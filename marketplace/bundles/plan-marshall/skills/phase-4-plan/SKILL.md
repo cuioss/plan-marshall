@@ -398,7 +398,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 
 ### Step 6: Create Tasks
 
-For each deliverable, compose one task record per profile, then persist all
+For each deliverable, compose one task record per profile — and, where a write target is a large file, one task record per region batch instead of one whole-file task (the large-file split paragraph below) — then persist all
 records in a single atomic call via `manage-tasks batch-add` — one atomic
 transaction with all-or-nothing semantics. See
 `marketplace/bundles/plan-marshall/skills/manage-tasks/standards/task-contract.md`
@@ -629,7 +629,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks update \
   --cost-size {cost_size} --predicted-cost-tokens {predicted_cost_tokens}
 ```
 
-See [`manage-tasks` SKILL.md § "Canonical invocations" → `update`](../manage-tasks/SKILL.md) for the cost-field write-back contract and validation rules. The deriver is the deterministic default; the planner **consults** the legible rubric `phase-4-plan/standards/cost-sizing.md` (D1) — the single source of truth for the signals, weights, score thresholds, size→token table, and worked examples — to apply judgment (treat a task as one size larger) when a task's true token cost diverges from the mechanical step-count proxy (e.g. few steps but unusually large target files). Do NOT inline-copy the rubric's weight/threshold/token table here. The stamped `predicted_cost_tokens` is consumed by the bin-packer (Step 7a) and the stamped `cost_size`/`predicted_cost_tokens`/`envelope_id` are surfaced via `manage-tasks next` and read by the phase-5-execute envelope-group executor. See [`phase-4-plan/standards/cost-sizing.md`](standards/cost-sizing.md) for the rubric (signals, weights, thresholds, size→token table, and the deriver cross-reference) — it is the legible owner of the `derive-cost-size` model.
+See [`manage-tasks` SKILL.md § "Canonical invocations" → `update`](../manage-tasks/SKILL.md) for the cost-field write-back contract and validation rules. The deriver is the deterministic default; the planner **consults** the legible rubric `phase-4-plan/standards/cost-sizing.md` (D1) — the single source of truth for the signals, weights, score thresholds, size→token table, and worked examples — to apply judgment (treat a task as one size larger) when a task's true token cost diverges from the mechanical step-count proxy (e.g. few steps whose output is broader than the step count suggests). A task over a large file is split first per [`phase-4-plan/standards/large-file-task-split.md`](standards/large-file-task-split.md); the rubric then sizes each batch. Do NOT inline-copy the rubric's weight/threshold/token table here. The stamped `predicted_cost_tokens` is consumed by the bin-packer (Step 7a) and the stamped `cost_size`/`predicted_cost_tokens`/`envelope_id` are surfaced via `manage-tasks next` and read by the phase-5-execute envelope-group executor. See [`phase-4-plan/standards/cost-sizing.md`](standards/cost-sizing.md) for the rubric (signals, weights, thresholds, size→token table, and the deriver cross-reference) — it is the legible owner of the `derive-cost-size` model.
 
 ### Step 7: Determine Execution Order
 
