@@ -153,7 +153,7 @@ today; they are whitelisted beside the rest of the wait vocabulary so a future
 result that carries them is not silently stripped."""
 
 # Structured fields handled specially
-STRUCTURED_FIELDS = {'errors', 'warnings', 'tests'}
+STRUCTURED_FIELDS = {'errors', 'warnings', 'tests', 'findings_bound'}
 """Fields containing structured data (lists/dicts) formatted specially in TOON."""
 
 
@@ -267,6 +267,13 @@ def format_toon(result: dict) -> str:
         if tests.get('population') is not None:
             tests_section['population'] = tests['population']
         ordered['tests'] = tests_section
+
+    # Findings-bound section — the bound the auto-store applied to a failing
+    # run's parsed issues, as one nested block. It carries what the bound DID
+    # (collapsed issues) and what it withheld (suppressed issues), so a reader
+    # never has to infer either from a count.
+    if 'findings_bound' in result and result['findings_bound']:
+        ordered['findings_bound'] = dict(result['findings_bound'])
 
     return serialize_toon(dict(ordered))
 

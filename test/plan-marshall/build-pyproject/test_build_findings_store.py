@@ -84,7 +84,7 @@ class TestStoreBuildFindings:
             ),
         ]
 
-        count_seen, count_stored, failures = _store_build_findings(
+        count_seen, count_stored, failures, _bound = _store_build_findings(
             plan_id=plan_context.plan_id,
             tool_name='python',
             issues=issues,
@@ -116,7 +116,7 @@ class TestStoreBuildFindings:
     def test_store_zero_issues(self, plan_context):
         from _build_shared import _store_build_findings
 
-        count_seen, count_stored, failures = _store_build_findings(
+        count_seen, count_stored, failures, _bound = _store_build_findings(
             plan_id=plan_context.plan_id,
             tool_name='maven',
             issues=[],
@@ -211,7 +211,12 @@ class TestCmdRunCommonPlanIdGuard:
             patch('_build_shared._store_build_findings') as mock_store,
             patch('_build_shared._record_producer_mismatch') as mock_qgate,
         ):
-            mock_store.return_value = (1, 1, [])
+            mock_store.return_value = (
+                1,
+                1,
+                [],
+                {'cap': 50, 'distinct_groups': 1, 'grouped_issues': 0, 'suppressed_issues': 0, 'summary_hash_id': None},
+            )
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = cmd_run_common(
@@ -1258,7 +1263,7 @@ class TestShortCircuitGuardVerdict:
         first = _store_build_findings(
             plan_id=plan_id, tool_name='python', issues=[Issue(**self._ISSUE)], command_str='verify'
         )
-        assert first == (1, 1, [])
+        assert first[:3] == (1, 1, [])
 
         detected = query_findings(plan_id, finding_type='build-error', resolution='pending')
         assert detected['filtered_count'] == 1
@@ -1274,7 +1279,7 @@ class TestShortCircuitGuardVerdict:
         repeated = _store_build_findings(
             plan_id=plan_id, tool_name='python', issues=[Issue(**self._ISSUE)], command_str='verify'
         )
-        assert repeated == (1, 1, [])
+        assert repeated[:3] == (1, 1, [])
 
         assert _short_circuit_verdict(plan_id, {7}) == 'all-owned-by-TASK-7', (
             'a repeated owned failure must take the all-owned branch (no second fix task); '
@@ -1313,6 +1318,6 @@ class TestShortCircuitGuardVerdict:
         result = _store_build_findings(
             plan_id=plan_id, tool_name='python', issues=[known, new_issue], command_str='verify'
         )
-        assert result == (2, 2, [])
+        assert result[:3] == (2, 2, [])
 
         assert _short_circuit_verdict(plan_id, {7}) == 'new-findings'
