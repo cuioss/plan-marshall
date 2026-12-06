@@ -2233,7 +2233,9 @@ def _resolve_worktree_path_for_plan(plan_id: str) -> tuple[Path | None, dict | N
         }
 
 
-def _produce_worktree_executor(worktree_path: Path, plan_id: str, *, allow_copy: bool = True) -> dict[str, Any]:
+def _produce_worktree_executor(
+    worktree_path: Path, plan_id: str, *, allow_copy: bool = True, detached: bool = False
+) -> dict[str, Any]:
     """Produce the worktree executor through ``prepare_execute``'s shared seam.
 
     Imported at call time rather than at module scope. ``prepare_execute`` can be
@@ -2248,13 +2250,19 @@ def _produce_worktree_executor(worktree_path: Path, plan_id: str, *, allow_copy:
     executor, a refresh may not (it would restore the very staleness it is asked
     to remove).
 
+    ``detached`` is forwarded too: the base-sha evidence tree may generate once
+    more against the installed plugin cache after marketplace-anchored generation
+    lands nothing, so a consumer repository's base run gets a runnable executor
+    without inheriting main's paths. Every other caller keeps the historical
+    order.
+
     Returns ``{executor_in_worktree, executor_produced, executor_detail,
-    executor_reason?}`` exactly as the seam reports it; the caller decides which
-    fields belong in its own payload.
+    executor_source?, executor_reason?}`` exactly as the seam reports it; the
+    caller decides which fields belong in its own payload.
     """
     from prepare_execute import produce_worktree_executor
 
-    return produce_worktree_executor(worktree_path, plan_id, allow_copy=allow_copy)
+    return produce_worktree_executor(worktree_path, plan_id, allow_copy=allow_copy, detached=detached)
 
 
 def cmd_worktree_executor_refresh(args):
@@ -2682,8 +2690,13 @@ def cmd_worktree_create(args):
     is not the plan's worktree, so recording ``worktree_path`` for it would point
     every later verb at the probe. It still gets the real ``.plan/local``
     boundary and the executor seam, because both are what keep the base tree's
-    own test bootstrap from resolving its writes into another checkout. The
-    payload reports ``detached: true`` and names the ref it was created from; a
+    own test bootstrap from resolving its writes into another checkout. When
+    marketplace-anchored generation lands nothing, the seam generates once more
+    against the INSTALLED plugin cache (cwd still pinned to the base tree), so a
+    consumer repository with no vendored ``marketplace/bundles`` still gets a
+    runnable executor; the payload names which source produced it as
+    ``executor_source``. The payload reports ``detached: true`` and names the ref
+    it was created from; a
     ``--branch`` given beside ``--detach`` is refused, and a missing ``--branch``
     without it is refused before any git call.
     """
@@ -2805,9 +2818,12 @@ def cmd_worktree_create(args):
                     'detached': True,
                 }
             # Provenance: regenerate through the seam with the copy fallback
-            # DISABLED, so the executor's embedded paths are this tree's. An
-            # inherited main executor would make a base run cite main's code.
-            executor_verdict = _produce_worktree_executor(target, args.plan_id, allow_copy=False)
+            # DISABLED, so the executor's embedded paths never name main's
+            # checkout (this tree's own bundles, or the installed plugin cache,
+            # depending on which generation lands). ``detached`` lets a consumer
+            # repository's base tree take the plugin-cache generation after
+            # marketplace anchoring lands nothing.
+            executor_verdict = _produce_worktree_executor(target, args.plan_id, allow_copy=False, detached=True)
         elif executor_landed(worktree_executor_path(target)):
             executor_verdict: dict[str, Any] = {'executor_in_worktree': 'present'}
         else:
@@ -2820,7 +2836,7 @@ def cmd_worktree_create(args):
             'worktree_path': str(target),
             **{
                 key: executor_verdict[key]
-                for key in ('executor_in_worktree', 'executor_reason')
+                for key in ('executor_in_worktree', 'executor_produced', 'executor_source', 'executor_reason')
                 if key in executor_verdict
             },
         }
@@ -2877,7 +2893,7 @@ def cmd_worktree_create(args):
     # it exists. Same seam as the phase-5 move-in (which keeps producing its own
     # copy exactly as before), same on-disk verdict, non-fatal by contract.
     # A detached base tree forbids the copy: see the resume branch above.
-    executor_verdict = _produce_worktree_executor(target, args.plan_id, allow_copy=not detach)
+    executor_verdict = _produce_worktree_executor(target, args.plan_id, allow_copy=not detach, detached=detach)
 
     if detach:
         # A base-sha evidence tree is NOT the plan's worktree: it has no branch
@@ -2892,6 +2908,13 @@ def cmd_worktree_create(args):
             'bootstrap': bootstrap_status,
             'executor_in_worktree': executor_verdict['executor_in_worktree'],
         }
+        if 'executor_source' in executor_verdict:
+            payload_detached['executor_source'] = executor_verdict['executor_source']
+        if 'executor_produced' in executor_verdict:
+            # The failure signal for a REUSED base tree: a pre-existing slot that
+            # neither attempt reproduced is present but unverified, and the lane
+            # must be able to tell that from a freshly produced one.
+            payload_detached['executor_produced'] = executor_verdict['executor_produced']
         if 'executor_reason' in executor_verdict:
             payload_detached['executor_reason'] = executor_verdict['executor_reason']
         if bootstrap_status == 'warning':
@@ -2933,6 +2956,8 @@ def cmd_worktree_create(args):
         'bootstrap': bootstrap_status,
         'executor_in_worktree': executor_verdict['executor_in_worktree'],
     }
+    if 'executor_source' in executor_verdict:
+        payload['executor_source'] = executor_verdict['executor_source']
     if 'executor_reason' in executor_verdict:
         payload['executor_reason'] = executor_verdict['executor_reason']
     if bootstrap_status == 'warning':

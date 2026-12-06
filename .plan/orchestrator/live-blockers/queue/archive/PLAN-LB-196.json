@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-196",
+  "slug": "orchestrator-mechanical-gates",
+  "workstream": "WS-03",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "rb-lb-196-orchestrator-mechanical-gates",
+  "pr": "2098",
+  "landing": "landings/PLAN-LB-196.md",
+  "seq": 196
+}

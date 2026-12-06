@@ -3404,3 +3404,68 @@ def test_the_lane_text_passes_the_carried_forward_marking_to_the_gate_and_the_fa
     # `carried_forward_unmarked` guard reads it.
     assert '--count-status-reason' in gate_line, gate_line
     assert '--count-status-reason' in facts_line, facts_line
+
+
+# =============================================================================
+# Evidence order: into the PR body, and the spec's commit-order constraint
+# =============================================================================
+#
+# The progress file and the landing do not travel to the base branch, so a
+# per-deliverable `order` that lived only there is unreadable after a squash
+# merge. The lane therefore writes it into the PR body. A spec that demands a
+# commit-order constraint ("commit each red test before its fix") must be read at
+# the start of the run, because a lane that commits test and fix together can no
+# longer claim `test-first` for the deliverable.
+
+
+def test_the_pr_body_carries_one_line_per_done_when_with_its_order() -> None:
+    section = _section('## 6. Pull request and reviews')
+
+    for phrase in (
+        'Test evidence',
+        'ONE LINE per Done-when',
+        '`order`',
+        'output identifier',
+    ):
+        assert phrase in section, f'the PR-body rule does not require {phrase!r}, so the order dies with the branch'
+    assert 'squash merge' in section.lower(), 'the PR-body rule does not say the order must survive a squash merge'
+
+
+def test_the_lane_records_the_spec_commit_order_constraint_in_the_progress_file() -> None:
+    progress = _raw_section('## 0a. Progress file and resume (do this first, every session)')
+    template = next((block for block in _fenced_blocks(progress) if 'setup: worktree' in block), '')
+
+    assert template, 'the progress template is missing'
+    assert 'commit-order: {required|none}' in template, 'the progress template carries no commit-order slot'
+
+    rules = _section('## 1. Rules (every one binds; breaking one fails the run)')
+    for phrase in (
+        'Standing Constraints',
+        'Commit order',
+        '`order: none`',
+        'test-first not possible here',
+        'BEFORE its first commit',
+    ):
+        assert phrase in rules, f'the commit-order rule does not state {phrase!r}'
+
+
+def test_the_base_sha_recipe_names_the_plugin_cache_source_and_keeps_absent_a_blocker() -> None:
+    rules = _section('## 1. Rules (every one binds; breaking one fails the run)')
+
+    for phrase in (
+        'executor_source',
+        'marketplace_generation',
+        'plugin_cache_generation',
+        'after BOTH attempts',
+        'still a blocker',
+        'is disabled for a detached tree',
+        'discarded and reported as a failed attempt',
+    ):
+        assert phrase in rules, f'the base-sha recipe does not state {phrase!r}'
+
+
+def test_the_landing_points_a_later_reader_at_the_pr_body_evidence_section() -> None:
+    landing = _section('## 8. Landing message (the last step, after the merge)')
+
+    assert 'Test evidence' in landing, 'the landing report does not name the PR body evidence section'
+    assert 'PR body' in landing, 'the landing report does not say the PR body is where the order survives'

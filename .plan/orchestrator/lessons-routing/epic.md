@@ -717,6 +717,75 @@ Not re-verified: `-074`, `-075`, `-076` rest on the sender's chat and status evi
 
 **Late arrivals.** 26 further messages from `pm-mcp-core-m2-m4-v2` (`-081` to `-106`, plans plan-v2-190 and plan-v2-199, written 2026-11-28T13:01Z) landed in the shared worktree while the drain ran, and were graded in the same run: covered 7, medium 11, low 7, and one (`-103`, the account-scoped CodeRabbit quota with three close-and-reopen cycles) added to the still-queued `live-blockers` message `lessons-routing-103` with `inbox amend` (revision 1) rather than refiled. Nothing else was filed. Checked at `bb32dd156`: the comma grammar for `-Dtest` is already at `build-maven/SKILL.md:82`, `get-deliverable ... --number` appears in no document (so the `lessons-routing-100` drift is not reproduced by `-095`), and `cmd_trigger_bot` has no top-level exception handler. The whole run consumed 50 messages: 6 filings, 1 amend, 43 archived without filing. Not landed by this run.
 
+### 2026-12-06 — eighteenth `ingest` run (`gather`, cross-repo: macOS sibling checkouts)
+
+Run as the epic-local `gather` command (RULING 2026-11-02) on the macOS machine, parent `/Users/oliver/git`. The ledger worktree was fetched and replayed onto `origin/main` first (it was 109 commits behind; 0 ahead), per Multi-Machine Operation rule 3; `live-blockers` was open (`phase: orchestrating`) with an empty live inbox and an empty queue before routing.
+
+**Probe.** All 40 sibling directories under `/Users/oliver/git` were probed with `git status --porcelain --ignored --untracked-files=all -- .plan/local/lessons-learned`, after `pm-mcp-core` had answered with a known non-empty store. Sibling worktrees (`*/.plan/local/worktrees/**/.plan/local/lessons-learned`) and the three plain directories (`doc`, `other-llm-projects`, `other-test-projects`, `worktrees`) were globbed for stores and returned none. This repository's own corpus is `ingest` scope and was not touched.
+
+| Store | Active lessons | In scope | Project-only |
+|---|---:|---:|---:|
+| `Audit-Notary` (new store) | 81 | 73 | 8 |
+| `pm-mcp-core` | 49 | 0 | 49 |
+| `pm-mcp-clients` | 7 | 6 | 1 |
+| `plan-marshall-mcp` | 6 | 0 | 6 |
+| `nifi-extensions` | 6 | 0 | 6 |
+| `cui-open-rewrite` | 2 | 0 | 2 |
+| `TokenSheriff` | 1 | 0 | 1 |
+| `cui-jsf-test-basic` | 1 | 0 | 1 |
+| `API-Sheriff` | 0 (tombstones only) | 0 | 0 |
+
+Zero stores, all recorded zeros after the known-non-empty baseline: `coderabbit`, `cui-core-ui-model`, `cui-http`, `cui-java-module-template`, `cui-jsf-components`, `cui-portal-core-check`, `cui-portal-core`, `cui-reference-documentation`, `cui-test-generator`, `cui-test-keycloak-integration`, `cui-test-mockwebserver-junit5`, `cui-test-value-objects`, `cuioss-organization`, `cuioss-review-bot`, `cuioss.github.io`, `git-document-repository`, `plan-marshall-business`, `plan-marshall-documentation`, `plan-marshall-telemetry-question-loop-follow-up`, `plan-marshall-telemetry`, `playwright-test-artifacts`, `pm-mcp-parent`. Repositories with no `.plan/local` directory: `cui-java-tools`, `cui-llm-rules`, `cui-portal-ui`, `cui-test-juli-logger`, `cuioss-parent-pom`. Non-repositories: `doc`, `other-llm-projects`, `other-test-projects`, `worktrees`.
+
+**Totals:** 153 active lessons scanned; **79 in scope**, **74 project-only** left in their source stores.
+
+Grading was drafted by four read-only leaves (three on `Audit-Notary` by date batch, one on `pm-mcp-clients`) and adjudicated here; the five filed items' evidence was re-read at `f2c327622`, the rest rests on the leaves' reading of the lesson text. Dedup is against `lessons-archive/INDEX.md`; the `live-blockers` inbox was empty, so nothing was amended.
+
+#### Filed to `live-blockers` (5 filings)
+
+| Filing | Grade | Source | Subject |
+|---|---|---|---|
+| `lessons-routing-107` | high | `Audit-Notary 2026-12-01-17-007` | Build-error ingest stores one finding per log line, no noise table or grouping (2,434 findings, 508 hand-resolved); `_build_shared.py:1081-1093` |
+| `lessons-routing-108` | high | `Audit-Notary 2026-12-03-07-008` | Execution-profile lane cutoff drops a Done-when-required step; `manage-execution-manifest.py:2908-2930` consults no success criterion |
+| `lessons-routing-109` | high | `Audit-Notary 2026-12-04-13-002` | No rule binds a phase-5 leaf to an operator-approved outline decision; the leaf reverted UA-002 |
+| `lessons-routing-110` | high | `pm-mcp-clients 2026-11-22-16-005` | A task over a >10k-line file exhausts envelopes twice; `phase-4-plan` has no method-batch split |
+| `lessons-routing-111` | medium, domain | `Audit-Notary 2026-12-04-07-008` | `pm-dev-frontend:jest-testing` lacks the `toHaveLength` / Sonar S5906 rule |
+
+Filed bodies are in `lessons-archive/filed-live-blockers/sweep-2026-12-06/{Audit-Notary,pm-mcp-clients}/`, and the five source lessons were removed from their stores after those copies existed.
+
+#### Archived as covered/low (33)
+
+Recurrences of a subject already archived or filed, or a measurement/cost subject the focus rule keeps out. Audit-Notary: `2026-11-30-19-003`, `-19-004`, `-19-005`, `-19-006`, `-19-007`, `-19-009`; `2026-12-01-17-006`, `-17-008`; `2026-12-02-16-003`, `-16-004`, `-16-005`, `-16-006`; `2026-12-03-07-001`, `-07-004`, `-07-012` (header-less), `-07-013`, `-15-001`, `-15-004`, `-15-005`, `-15-007`, `-15-008`, `-17-003`, `-17-004`; `2026-12-04-07-002`, `-07-009` (header-less), `2026-12-05-11-002`, `-11-004`, `-11-005`, `-11-007`, `2026-12-05-22-001`, `-22-002`, `-22-005`. pm-mcp-clients: `2026-11-22-16-003`.
+
+#### Archived as medium (41)
+
+Audit-Notary: `2026-11-30-19-001`, `-19-002`, `-19-008`, `-19-010`; `2026-12-01-17-001`..`-17-005`; `2026-12-02-16-001`; `2026-12-03-07-002`, `-07-005`..`-07-007`, `-07-009`, `-07-011`, `-15-006`, `-17-001`, `-17-002`, `-17-005`; `2026-12-04-07-001`, `-07-003`..`-07-007`, `-07-010`; `2026-12-05-11-001`, `-11-003`, `-11-006`; `2026-12-05-22-003`, `-22-004`, `-22-006`..`-22-010`. pm-mcp-clients: `2026-11-21-19-001`, `2026-11-22-16-001`, `-16-002`, `-16-004`.
+
+#### Project-only, left in source (74)
+
+`Audit-Notary` 8 (`2026-12-02-16-002`, `2026-12-03-07-003`, `-07-010`, `-15-002`, `-15-003`, `2026-12-04-13-001`, `2026-12-05-22-011`, `-22-012`); `pm-mcp-clients` 1 (`2026-11-12-23-001`); `pm-mcp-core` 49, `plan-marshall-mcp` 6, `nifi-extensions` 6, `cui-open-rewrite` 2, `TokenSheriff` 1, `cui-jsf-test-basic` 1 (the last six re-verified unchanged against the 2026-11-15 macOS run).
+
+#### Relocation completed (operator-run script)
+
+The harness guard refuses shell `mv`/`cp` (R2) and a remote executor (R5), so the relocation ran as an operator-invoked script, `.plan/temp/relocate-gather-2026-12-06.py`, after a dry run that reported all 74 as `would_move`. `--apply` moved all 74 with `mv -n` semantics: 37 `medium` + 32 `low` in `Audit-Notary`, 4 `medium` + 1 `low` in `pm-mcp-clients`; `moved: 74` and every other outcome `0`. Verified on disk: the four archive directories hold the 74 files, `Audit-Notary` keeps its 8 project-only lessons, and `pm-mcp-clients` keeps its 1. The five filed sources remain removed, with tombstones as noted above. Report: `.plan/temp/relocate-gather-2026-12-06-report.json`.
+
+Not landed by this run.
+
+### 2026-12-06 — inbox drain (113 messages, the `drain` action)
+
+Machine: macOS (`/Users/oliver/git`). The ledger worktree was level with `origin/main` (`73d8e814`) first. Input: 113 live, valid, unconsumed messages, none a landing — `libraries-initial-implementation` 100 (`-080`..`-179`), `client-framework-aspects` 4 (`-013`..`-016`), `pm-mcp-core-m2-m4` 5 (`-408`..`-412`), `api-sheriff-security-hardening-tier-2` 4 (`-001`..`-004`). Three read-only leaves drafted the grading; the orchestrator adjudicated every row, re-reading each filing candidate against HEAD and against the `live-blockers` shipped/landing record. Per-message record: `lessons-archive/INDEX.md` § Sweep 2026-12-06 (second run).
+
+| Disposition | Messages | Where |
+|---|---|---|
+| high, filed to `live-blockers` | 1 in `lessons-routing-112` (`libraries-initial-implementation-155`: an operator-accepted `unrequested_change` re-blocks every new head; the `weakened_test` accepted-set model was never extended) | `live-blockers/inbox/` |
+| domain content, filed | 1 in `lessons-routing-113` (`libraries-initial-implementation-088`: `pm-dev-java:java-core` lacks the signed-byte `& 0xFF` rule, Sonar S3034) | same |
+| medium, archived | 26 | `inbox/archive/{sender}/` |
+| low, archived | 10 | same |
+| stale, archived | 3 (`libraries-initial-implementation-093`/`-111` refuted by `create-pr.md:68-71`; `-141` by #2012) | same |
+| already-covered, archived | 72 | same |
+
+Adjudications: `libraries-initial-implementation-136` kept **medium** (the orchestrator caught the unapproved suppression, and Sonar is not enabled); `-172` and the API-Sheriff null-root item archived **covered** because `PLAN-LB-100` and `PLAN-LB-146/149/158` shipped those fixes; `-093` archived **stale** because `create-pr.md` already treats a closed/merged PR from `pr view` as a stale association and records the create call's own number. No operator ruling was needed. Ground truth re-read at `73d8e814`; the remaining grades rest on the message text and the INDEX. All 113 were archived through `inbox archive` after their filing or disposition; inbox after the run: 0 live, 0 invalid. Not landed by this run.
+
 ## START HERE
 
 ### Annotations

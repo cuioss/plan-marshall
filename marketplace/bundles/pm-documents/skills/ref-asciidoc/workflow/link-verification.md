@@ -46,6 +46,17 @@ Format: `link:https://example.com[Text]` or `https://example.com`
 - May become broken over time
 - Require network access to verify
 
+### Image References
+
+Format: `image::path/to/image.svg[Alt]` (block) or `image:icon.svg[Icon]` (inline)
+
+**Characteristics:**
+
+- A relative target resolves from the containing file's directory, rebased by a document-level `:imagesdir:` attribute exactly as Asciidoctor does
+- The checker opens a relative local target: it is `broken` when the file is absent and `unreadable` when it cannot be resolved or read
+- An external URL, an attribute-bearing target and an absolute path are named under `unchecked_link_classes` and never opened
+- A live image counts in `total_links`, and in `valid_links` only when it was opened
+
 ## Verification Workflow
 
 ### Step 1: Run Automated Detection
@@ -56,7 +67,7 @@ Execute the verify-links subcommand to identify potential broken links:
 python3 .plan/execute-script.py pm-documents:ref-asciidoc:asciidoc verify-links --file path/to/file.adoc --report target/links.md
 ```
 
-**Output:** JSON report with broken link candidates
+**Output:** JSON report with broken link candidates, the unchecked classes it did not verify, and — in directory mode — `unexamined_files`: the Markdown files in the scanned scope and the `.adoc` files dropped by the `target` path-component rule, each with its class, count and first path. The population follows the discovery scope, so `--recursive` includes subdirectories.
 
 ### Step 2: Classify Broken Link Candidates
 

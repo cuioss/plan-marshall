@@ -50,6 +50,60 @@ and its disjointness gate need the surface whole, while the epic-surface
 partition demotes leads on its OWN side. Moving a lead out of ``claimed`` here
 would shrink the disjointness gate's input and make a colliding plan read as
 disjoint, so this module states the shape and demotes nothing.
+
+Entry INTENT
+------------
+
+Independently of the shape, each resolved entry carries an ``intent``: whether
+the declaring plan REWRITES the path or only APPENDS to it. The intent is
+``rewrite`` unless the bullet carries the append marker (``[append]``), and,
+like the shape, it is ADDITIVE — it changes no accumulator.
+
+The four pairings and their settled overlap weight, in the words of the
+contract this reader publishes to the orchestrator's overlap count:
+
+- **rewrite/rewrite** — both plans rewrite the file. Weight ``1.0`` per shared
+  file: either side may replace the other's content, so the collision is a
+  semantic merge decision. This is the unmarked case and therefore exactly what
+  the count did before the intent existed.
+- **rewrite/append** and **append/rewrite** — weight ``1.0`` per shared file.
+  NOT reduced, because the rewriting side can clobber the appending side's
+  content; the danger runs one way but it is the higher-risk direction.
+- **append/append** — weight ``0.5`` per shared file: a REDUCED weight, not a
+  non-conflicting one. Two appends to one file are not guaranteed to merge
+  cleanly: adjacent appends at the same end of a file (the common end-of-file
+  habit) produce a real git conflict, and a section-targeted append can still
+  land beside its neighbour. What makes it cheaper is that the resolution is
+  mechanical — keep both hunks, because neither side removes the other's
+  content — whereas a rewrite/rewrite conflict is a decision about which content
+  survives. The reduction is bounded rather than zero for exactly that reason:
+  it lowers the summed weight so that append-only sharing rarely reaches the
+  prompt threshold on its own, while still counting an append as a file the plan
+  touches.
+
+An entry with no marker is ``rewrite``, so a corpus that never uses the marker
+computes the same ``overlap_count`` and the same ``overlap_prompt_required`` as
+it did before the intent existed. The weights above are published as
+:data:`INTENT_WEIGHTS` and consumed by the orchestrator's ``corpus cross-check``;
+this module states them once and the consumer does not restate them.
+
+Machine reads
+-------------
+
+Three further facts are derived here, so no consumer re-parses the prose:
+
+- :attr:`SpecClaim.dependencies` and :attr:`SpecClaim.dependency_status` — the
+  plan ids of the ``- Depends on:`` bullet under
+  ``## Dependencies and Sequencing``, with the status of that derivation.
+- :attr:`SpecClaim.deliverable_count` and
+  :attr:`SpecClaim.deliverable_status` — the number of numbered items of
+  ``## Deliverables``, with the status of that derivation.
+
+Both statuses FAIL CLOSED: a declaration that exists but cannot be read, or one
+the canonical section read did not resolve (another heading, a subsection, a
+paragraph), is ``unreadable``, never ``absent`` / ``none`` / ``0`` (ADR-019).
+``absent`` means no declaration exists anywhere in the spec, which is a fact
+about the spec rather than a failed read.
 """
 
 import re
@@ -78,6 +132,72 @@ KIND_FILE = 'file'
 #: claim.
 SHAPE_CLAIM = 'claim'
 SHAPE_LEAD = 'lead'
+
+#: The two intents a resolved entry takes. ``rewrite`` is the unmarked default,
+#: so the intent never changes the count for a corpus that does not use the
+#: marker; ``append`` is declared by the bullet's append marker.
+INTENT_REWRITE = 'rewrite'
+INTENT_APPEND = 'append'
+INTENT_STATES = (INTENT_REWRITE, INTENT_APPEND)
+
+#: The append marker a bullet carries to declare that the declaring plan only
+#: APPENDS to the paths in that bullet. Bullet-scoped: every entry the bullet
+#: yields inherits it. Written in square brackets — a token the surface grammar
+#: already reserves, since ``[`` and ``]`` are non-path characters and can never
+#: appear in a backticked path — so it cannot be mistaken for prose punctuation.
+#: Anchored at the END of the logical bullet: the mark declares the bullet's
+#: intent, so a commentary mention ("remove the old [append] marker") must not
+#: flip a rewrite to append.
+APPEND_MARKER = '[append]'
+APPEND_MARKER_RE = re.compile(re.escape(APPEND_MARKER) + r'[ \t]*$', re.IGNORECASE)
+
+#: The settled overlap weight of each (spec intent, candidate intent) pairing,
+#: keyed in both orders. Published here so the orchestrator's overlap count
+#: consumes one table rather than restating the contract. See the module
+#: docstring's "Entry INTENT" section for why append/append is a REDUCED weight
+#: rather than a non-conflicting one.
+INTENT_WEIGHTS = {
+    (INTENT_REWRITE, INTENT_REWRITE): 1.0,
+    (INTENT_REWRITE, INTENT_APPEND): 1.0,
+    (INTENT_APPEND, INTENT_REWRITE): 1.0,
+    (INTENT_APPEND, INTENT_APPEND): 0.5,
+}
+
+#: The derivation statuses of the three machine reads below.
+DEPENDENCY_PARSED = 'parsed'
+DEPENDENCY_NONE = 'none'
+DEPENDENCY_ABSENT = 'absent'
+DEPENDENCY_UNREADABLE = 'unreadable'
+DEPENDENCY_STATES = (DEPENDENCY_PARSED, DEPENDENCY_NONE, DEPENDENCY_ABSENT, DEPENDENCY_UNREADABLE)
+
+DELIVERABLE_PARSED = 'parsed'
+DELIVERABLE_EMPTY = 'empty'
+DELIVERABLE_ABSENT = 'absent'
+DELIVERABLE_UNREADABLE = 'unreadable'
+DELIVERABLE_STATES = (DELIVERABLE_PARSED, DELIVERABLE_EMPTY, DELIVERABLE_ABSENT, DELIVERABLE_UNREADABLE)
+
+#: The two section headings the machine reads address.
+DEPENDENCIES_HEADING_RE = re.compile(r'^ {0,3}##[ \t]+Dependencies and Sequencing(?:[ \t]+#+)?[ \t]*$', re.IGNORECASE)
+DELIVERABLES_HEADING_RE = re.compile(r'^ {0,3}##[ \t]+Deliverables(?:[ \t]+#+)?[ \t]*$', re.IGNORECASE)
+
+#: A top-level numbered deliverable item. The bound is 0-3 columns per the
+#: CommonMark block-construct rule the other scanners honour.
+_NUMBERED_ITEM_RE = re.compile(r'^ {0,3}\d+[.)][ \t]+')
+
+#: The ``- Depends on:`` label, after a bullet marker has been stripped. The
+#: separator is tolerant — the template's ``:``, plus the emphasis-wrapped
+#: ``**Depends on:**`` and the em-dash/dash forms the corpus writes — so a
+#: declaration an author punctuated differently is READ rather than mistaken for
+#: an absent one.
+_DEPENDS_ON_RE = re.compile(r'^[^0-9A-Za-z]*depends on[*_ \t]*(?::|—|–|-(?=\s))[*_ \t]*(?P<value>.*)$', re.IGNORECASE)
+
+#: A bullet that ATTEMPTS a ``Depends on:`` declaration whatever its separator.
+#: A bullet matching this but not :data:`_DEPENDS_ON_RE` is an unparseable
+#: declaration, never an absent one (ADR-019). The leading run of non-alphanumeric
+#: characters admits the emphasis and notice markers a corpus bullet carries
+#: (``**Depends on:**``, ``⛔ **Depends on ...**``) so a decorated declaration is
+#: still RECOGNISED as an attempt rather than silently skipped.
+_DEPENDS_ON_ATTEMPT_RE = re.compile(r'^[^0-9A-Za-z]*depends on\b', re.IGNORECASE)
 
 #: The explicit REJECTION of a letter-suffixed plan id, appended to both halves
 #: below so the refusal is stated once and inherited by every composer.
@@ -359,6 +479,7 @@ class PathEntry:
     path: str
     kind: str
     shape: str = SHAPE_CLAIM
+    intent: str = INTENT_REWRITE
 
 
 @dataclass(frozen=True)
@@ -372,6 +493,10 @@ class SpecClaim:
     claimed: tuple[PathEntry, ...]
     excluded: tuple[PathEntry, ...]
     unresolved: tuple[str, ...]
+    dependencies: tuple[str, ...] = ()
+    dependency_status: str = DEPENDENCY_ABSENT
+    deliverable_count: int = 0
+    deliverable_status: str = DELIVERABLE_ABSENT
 
 
 def _fenced_mask(lines: list[str]) -> list[bool]:
@@ -730,6 +855,7 @@ def _collect_bullet(
     negative = bool(_NEGATIVE_CLAIM_RE.match(body))
     segments = _bullet_segments(body)
     shape = _entry_shape(label, body, segments[0], plan_id)
+    intent = INTENT_APPEND if APPEND_MARKER_RE.search(body) else INTENT_REWRITE
 
     spans: list[tuple[str, bool]] = []
     for segment in segments:
@@ -768,7 +894,7 @@ def _collect_bullet(
                 unresolved.append(span)
                 continue
             path = base + relative
-        entry = PathEntry(path=path, kind=_entry_kind(path), shape=shape)
+        entry = PathEntry(path=path, kind=_entry_kind(path), shape=shape, intent=intent)
         is_exclusion = force_excluded or negative or after_excluding
         (excluded if is_exclusion else claimed).append(entry)
 
@@ -780,6 +906,316 @@ def _evidence_line(body: str, position: int) -> str:
     if line_end < 0:
         line_end = len(body)
     return body[line_start:line_end].strip()
+
+
+@dataclass(frozen=True)
+class SpecFacts:
+    """The three machine reads, independent of the surface classification.
+
+    Kept separate from :class:`SpecClaim` because these facts exist for a spec
+    that carries no ``## Expected Surface`` section at all — the case in which
+    :func:`classify_spec` refuses — and a consumer that needs the deliverable
+    count or the dependency declaration must still be able to read them.
+    """
+
+    dependencies: tuple[str, ...] = ()
+    dependency_status: str = DEPENDENCY_ABSENT
+    deliverable_count: int = 0
+    deliverable_status: str = DELIVERABLE_ABSENT
+
+
+def _facts_from_lines(lines: list[str], masked: list[bool]) -> SpecFacts:
+    dependencies, dependency_status = _read_dependencies(lines, masked)
+    deliverable_count, deliverable_status = _read_deliverable_count(lines, masked)
+    return SpecFacts(
+        dependencies=dependencies,
+        dependency_status=dependency_status,
+        deliverable_count=deliverable_count,
+        deliverable_status=deliverable_status,
+    )
+
+
+def read_spec_facts(spec_path: Path) -> SpecFacts:
+    """Read a spec's dependency declaration and deliverable count without classifying its surface.
+
+    An unreadable file reports BOTH derivations ``unreadable``, never ``absent``
+    and never zero: a failed read is not an answered absence (ADR-019).
+    """
+    try:
+        text = spec_path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError):
+        return SpecFacts(
+            dependencies=(),
+            dependency_status=DEPENDENCY_UNREADABLE,
+            deliverable_count=0,
+            deliverable_status=DELIVERABLE_UNREADABLE,
+        )
+    lines = text.splitlines()
+    fenced = _fenced_mask(lines)
+    masked = _mask_union(fenced, _indented_code_mask(lines, fenced))
+    return _facts_from_lines(lines, masked)
+
+
+#: An ordered-list item marker at any indent. The dependency reader's bullet
+#: scan is unordered only, so an ordered declaration must be detected separately
+#: to fail closed rather than read as absent.
+_ORDERED_ITEM_RE = re.compile(r'^[ \t]*\d+[.)][ \t]+')
+
+#: A CommonMark task-list marker (``[ ]`` / ``[x]``) a bullet may carry before
+#: its content; the dependency reader strips it so a checked item is still read.
+_TASK_MARKER_RE = re.compile(r'^\[[ xX]\][ \t]+')
+
+#: A CommonMark inline code span, delimited by a run of one or more backticks.
+#: The delimiter run is captured so a span with two or more backticks is removed
+#: whole. Used to tell a quoted *example* of the label (`` `Depends on: …` ``)
+#: from a real declaration whose *value* happens to be formatted.
+_INLINE_CODE_RE = re.compile(r'(`+).*?\1')
+
+#: The bare ``Depends on`` label, used to locate the label inside inline-code
+#: spans so a quoted example is not read as a declaration.
+_DEPENDS_ON_LABEL_RE = re.compile(r'depends on\b', re.IGNORECASE)
+
+#: The ``Depends on`` label followed by a separator, wherever it appears in a
+#: line — the embedded form (``Prerequisite: Depends on: PLAN-195``) included.
+_DEPENDS_ON_SEPARATOR_RE = re.compile(r'depends on[*_ \t]*(?::|—|–|-(?=\s))', re.IGNORECASE)
+
+#: An inline HTML tag, stripped before a label is read so a declaration wrapped
+#: in markup (``<strong>Depends on:</strong>``) is still recognised.
+_INLINE_HTML_RE = re.compile(r'</?[A-Za-z][^>]*>')
+
+
+def _strip_inline_html(text: str) -> str:
+    """Strip inline HTML tags, or return ``text`` unchanged."""
+    return _INLINE_HTML_RE.sub('', text)
+
+
+def _strip_task_marker(text: str) -> str:
+    """Strip a leading task-list marker, or return ``text`` unchanged."""
+    return _TASK_MARKER_RE.sub('', text, count=1)
+
+
+def _strip_list_marker(line: str) -> str:
+    """Strip an unordered or ordered list marker (and any task marker)."""
+    stripped = _BULLET_RE.sub('', line, count=1)
+    if stripped != line:
+        return _strip_task_marker(stripped)
+    return _strip_task_marker(_ORDERED_ITEM_RE.sub('', line, count=1))
+
+
+def _is_dependency_declaration(text: str) -> bool:
+    """Whether ``text`` carries a ``Depends on`` declaration, not mere prose.
+
+    A canonical bullet is authoritative: its leading ``Depends on`` is an attempt
+    whatever follows. Outside that section a line is a declaration when it names
+    a separator (``Depends on:``, ``Depends on —``), a ``PLAN-``-prefixed id
+    (``Depends on PLAN-195``), or is an incomplete label with nothing after it
+    (``Depends on`` / ``**Depends on**``). A label quoted inside inline code —
+    ``\\`Depends on: PLAN-195\\``` — is an example and is not a declaration,
+    while a real declaration whose *value* is formatted
+    (``Depends on \\`PLAN-195\\` before implementation``) still is one.
+    """
+    probe = _strip_inline_html(text)
+    label = _DEPENDS_ON_LABEL_RE.search(probe)
+    if label is None:
+        return False
+    for span in _INLINE_CODE_RE.finditer(probe):
+        if span.start() <= label.start() < span.end():
+            return False
+    if _DEPENDS_ON_SEPARATOR_RE.search(probe) or re.search(PLAN_ID_PREFIXED_SEGMENT, probe):
+        return True
+    match = _DEPENDS_ON_ATTEMPT_RE.match(probe)
+    if match is None:
+        return False
+    tail = probe[match.end() :].strip().strip('*_`').strip()
+    return not tail
+
+
+def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: int, end: int) -> bool:
+    """Report a ``Depends on`` declaration the canonical section read did not see.
+
+    The reader consumes one ``## Dependencies and Sequencing`` section's unordered
+    bullets. A declaration written under another heading, below a ``###``
+    subheading of that section, as an ordered-list item, as a soft-wrapped
+    continuation, or as a paragraph is not one the reader resolved — so it must
+    not be read as ``absent`` (ADR-019). This predicate names any such
+    declaration, whether it sits outside the canonical span or inside it as a
+    shape the unordered bullet scan cannot reach.
+    """
+    for index, line in enumerate(lines):
+        if masked[index] or start <= index < end:
+            continue
+        if _BULLET_RE.match(line) or _ORDERED_ITEM_RE.match(line):
+            if _is_dependency_declaration(_strip_list_marker(line)):
+                return True
+        elif _is_dependency_declaration(line.strip()):
+            return True
+    if start < 0:
+        return False
+    for index in range(start, end):
+        if masked[index]:
+            continue
+        line = lines[index]
+        if _BULLET_RE.match(line):
+            # Consumed by ``_iter_bullets``; its own declaration is read there.
+            continue
+        if _ORDERED_ITEM_RE.match(line):
+            # The unordered bullet scan never reads an ordered item.
+            if _is_dependency_declaration(_strip_list_marker(line)):
+                return True
+            continue
+        # A paragraph or a soft-wrapped continuation the bullet scan absorbs into
+        # a neighbour or ignores: a declaration attempt here is unresolved.
+        if _is_dependency_declaration(line.strip()):
+            return True
+    return False
+
+
+def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str, ...], str]:
+    """Resolve the ``- Depends on:`` declaration into plan ids and a status.
+
+    ``absent`` only when no declaration exists anywhere. ``none`` when every
+    declaration says exactly ``none``. ``parsed`` when at least one plan id was
+    extracted. ``unreadable`` whenever anything named cannot be turned into a
+    plan id, when a declaration is empty, or when ``none`` and ids disagree — and
+    whenever a declaration sits somewhere the canonical bullet scan did not
+    resolve (another heading, a ``###`` subheading, a paragraph): a declaration
+    the reader found is never reported as ``none`` or ``absent``.
+    """
+    start, end = _section_span(lines, DEPENDENCIES_HEADING_RE, masked)
+    bullets = (
+        [_strip_inline_html(_strip_task_marker(bullet)) for bullet in _iter_bullets(lines, masked, start, end)]
+        if start >= 0
+        else []
+    )
+    attempts: list[str] = []
+    for bullet in bullets:
+        if _DEPENDS_ON_ATTEMPT_RE.match(bullet):
+            attempts.append(bullet)
+        elif _DEPENDS_ON_LABEL_RE.search(bullet):
+            # A declaration embedded after other text in the canonical bullet is
+            # one the leading-label reader cannot resolve.
+            return (), DEPENDENCY_UNREADABLE
+    if _stray_dependency_declaration(lines, masked, start, end):
+        return (), DEPENDENCY_UNREADABLE
+    if not attempts:
+        return (), DEPENDENCY_ABSENT
+    values: list[str] = []
+    for bullet in attempts:
+        match = _DEPENDS_ON_RE.match(bullet)
+        if match is None:
+            return (), DEPENDENCY_UNREADABLE
+        values.append(match.group('value'))
+    ids: list[str] = []
+    saw_none = False
+    saw_content = False
+    for value in values:
+        # Emphasis around the whole VALUE (``**Depends on: none**``) is
+        # decoration, exactly as it is around the label; strip it before the
+        # segments are read so a valid declaration is never refused over it.
+        text = value.strip().strip('*_').strip()
+        if not text:
+            return (), DEPENDENCY_UNREADABLE
+        segments = [part.strip().strip('*_').strip() for part in re.split(r'[,;]', text) if part.strip()]
+        segments = [part for part in segments if part]
+        none_segments = [part for part in segments if part.casefold().rstrip('.') == 'none']
+        if none_segments:
+            saw_none = True
+            segments = [part for part in segments if part.casefold().rstrip('.') != 'none']
+            if not segments:
+                continue
+            text = ', '.join(segments)
+        saw_content = True
+        found = [match.group(0) for match in re.finditer(PLAN_ID_SEGMENT, text)]
+        if not found:
+            return (), DEPENDENCY_UNREADABLE
+        # Reject a declaration that only parses IN PART: every dependency token
+        # must be a plan id, so removing the ids must leave only separators.
+        remainder = text
+        for identifier in found:
+            remainder = remainder.replace(identifier, ' ', 1)
+        if re.sub(r'[,;\s]+', '', remainder):
+            return (), DEPENDENCY_UNREADABLE
+        ids.extend(found)
+    if saw_none and saw_content:
+        return (), DEPENDENCY_UNREADABLE
+    if saw_none:
+        return (), DEPENDENCY_NONE
+    # Preserve declaration order, drop repeats.
+    return tuple(dict.fromkeys(ids)), DEPENDENCY_PARSED
+
+
+def resolves_as_surface_entry(span: str, repo_root: Path) -> bool:
+    """Whether ``span`` is a path the surface reader will actually resolve.
+
+    The writer-side counterpart of :func:`_is_path_candidate`: a path the reader
+    cannot represent (a space, a backtick, a character in ``_NON_PATH_CHARS``, or
+    a path whose first segment is not a real top-level entry) would be written
+    into the section and then silently ignored by every consumer. The append verb
+    refuses it rather than reporting it as added.
+    """
+    return _is_path_candidate(span, repo_root) and (_is_rooted(span, repo_root) or (repo_root / span).exists())
+
+
+def content_mask(lines: list[str]) -> list[bool]:
+    """Mark every line that sits inside a fenced OR an indented code block.
+
+    The union of the two masks the surface and claim scans already honour, so a
+    writer that locates a section by line uses the same line set a reader does.
+    """
+    fenced = _fenced_mask(lines)
+    return _mask_union(fenced, _indented_code_mask(lines, fenced))
+
+
+def numbered_item_indices(lines: list[str], start: int, end: int, masked: list[bool]) -> list[int] | None:
+    """The indices of the TOP-LEVEL numbered items inside ``[start, end)``.
+
+    The FIRST numbered item's leading indentation defines the top level, and only
+    items at that indentation count. A nested numbered list (a deeper child) is
+    therefore not counted, which keeps the deliverable count — and the number a
+    new item receives — equal to what a reader sees.
+
+    Returns ``None`` for a layout the writer cannot extend safely: a numbered item
+    SHALLOWER than the first one (a list that restarts at a lower indent part-way
+    through). Refusing is the fail-closed answer — counting it either way would
+    under-count and let the writer emit a duplicate number.
+    """
+    items: list[tuple[int, int]] = []
+    for index in range(start, end):
+        if masked[index]:
+            continue
+        line = lines[index]
+        if _NUMBERED_ITEM_RE.match(line) is None:
+            continue
+        items.append((index, len(line) - len(line.lstrip(' '))))
+    if not items:
+        return []
+    top = items[0][1]
+    if any(indent < top for _, indent in items):
+        return None
+    return [index for index, indent in items if indent == top]
+
+
+def _read_deliverable_count(lines: list[str], masked: list[bool]) -> tuple[int, str]:
+    """Count the top-level numbered items of ``## Deliverables`` and state the derivation.
+
+    ``absent`` when the section does not exist; ``empty`` when it exists and
+    carries no content; ``parsed`` when numbered items were counted; and
+    ``unreadable`` when content is present that carries no numbered top-level
+    item — a section shaped as a table or as prose has no count a numbering verb
+    can safely extend.
+    """
+    start, end = _section_span(lines, DELIVERABLES_HEADING_RE, masked)
+    if start < 0:
+        return 0, DELIVERABLE_ABSENT
+    indices = numbered_item_indices(lines, start, end, masked)
+    if indices is None:
+        return 0, DELIVERABLE_UNREADABLE
+    if indices:
+        return len(indices), DELIVERABLE_PARSED
+    has_content = any(not masked[index] and lines[index].strip() for index in range(start, end))
+    if has_content:
+        return 0, DELIVERABLE_UNREADABLE
+    return 0, DELIVERABLE_EMPTY
 
 
 def plan_id_of(spec_name: str) -> str:
@@ -859,6 +1295,8 @@ def classify_spec(spec_path: Path, repo_root: Path) -> SpecClaim:
         spec_class = CLASS_PROSE
         evidence = 'Expected Surface present; no entry the parser resolves to a path'
 
+    facts = _facts_from_lines(lines, masked)
+
     return SpecClaim(
         plan_id=plan_id,
         spec=spec_path.name,
@@ -867,6 +1305,10 @@ def classify_spec(spec_path: Path, repo_root: Path) -> SpecClaim:
         claimed=tuple(claimed),
         excluded=tuple(excluded),
         unresolved=tuple(unresolved),
+        dependencies=facts.dependencies,
+        dependency_status=facts.dependency_status,
+        deliverable_count=facts.deliverable_count,
+        deliverable_status=facts.deliverable_status,
     )
 
 

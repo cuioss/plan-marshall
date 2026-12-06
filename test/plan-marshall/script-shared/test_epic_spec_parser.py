@@ -1010,3 +1010,307 @@ def test_classification_writes_nothing_to_the_corpus(repo: Path, plans: Path) ->
 
     after = {path.name: path.read_bytes() for path in sorted(plans.iterdir())}
     assert after == before
+
+
+# --- machine reads: dependencies, deliverable count, intent -------------------
+
+
+def _machine_spec(dependencies: str, deliverables: str, surface: str = '- Adds `test/alpha/`') -> str:
+    return (
+        '# PLAN-100\n\n'
+        '## Deliverables\n\n'
+        f'{deliverables}\n\n'
+        '## Expected Surface\n\n'
+        f'{surface}\n\n'
+        '## Dependencies and Sequencing\n\n'
+        f'{dependencies}\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ('line', 'ids', 'status'),
+    [
+        ('- Depends on: PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- Depends on: PLAN-195, PLAN-196', ('PLAN-195', 'PLAN-196'), spec_parser.DEPENDENCY_PARSED),
+        ('- **Depends on:** PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- Depends on — PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- Depends on - PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- Depends on/PLAN-195', (), spec_parser.DEPENDENCY_UNREADABLE),
+        ('- **Depends on:**', (), spec_parser.DEPENDENCY_UNREADABLE),
+        ('- **Depends on: none**', (), spec_parser.DEPENDENCY_NONE),
+        ('- **Depends on: PLAN-195**', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- Depends on: none', (), spec_parser.DEPENDENCY_NONE),
+        ('- Depends on: none.', (), spec_parser.DEPENDENCY_NONE),
+        ('- Depends on:', (), spec_parser.DEPENDENCY_UNREADABLE),
+        ('- Depends on: version two please', (), spec_parser.DEPENDENCY_UNREADABLE),
+        ('- Depends on: none, PLAN-195', (), spec_parser.DEPENDENCY_UNREADABLE),
+        ('- Depends on: PLAN-195, migration-v2', (), spec_parser.DEPENDENCY_UNREADABLE),
+        ('- Depends on: ABC-12', ('ABC-12',), spec_parser.DEPENDENCY_PARSED),
+        ('- **           Depends on:** PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- [x] Depends on: PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- ⛔ **Depends on: none**', (), spec_parser.DEPENDENCY_NONE),
+        ('- <strong>Depends on:</strong> PLAN-195', ('PLAN-195',), spec_parser.DEPENDENCY_PARSED),
+        ('- Overlaps with: PLAN-195', (), spec_parser.DEPENDENCY_ABSENT),
+    ],
+    ids=[
+        'one-id',
+        'two-ids',
+        'emphasis-wrapped',
+        'em-dash',
+        'dash',
+        'no-separator',
+        'emphasis-wrapped-empty',
+        'emphasis-wrapped-none',
+        'emphasis-wrapped-id',
+        'none',
+        'none-trailing-period',
+        'empty-value',
+        'no-parseable-id',
+        'none-beside-id',
+        'partial-parse',
+        'bare-id',
+        'emphasis-long-prefix',
+        'task-checked',
+        'notice-decorated-none',
+        'html-wrapped',
+        'no-depends-bullet',
+    ],
+)
+def test_dependency_bullet_resolves_with_a_status(
+    repo: Path, plans: Path, line: str, ids: tuple[str, ...], status: str
+) -> None:
+    claim = claim_for(plans, repo, 'PLAN-100.md', _machine_spec(line, '1. first'))
+
+    assert claim.dependencies == ids
+    assert claim.dependency_status == status
+
+
+def test_missing_dependencies_section_is_absent(repo: Path, plans: Path) -> None:
+    body = '# PLAN-100\n\n## Expected Surface\n\n- Adds `test/alpha/`\n'
+    claim = claim_for(plans, repo, 'PLAN-100.md', body)
+
+    assert claim.dependency_status == spec_parser.DEPENDENCY_ABSENT
+    assert claim.dependencies == ()
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        '# PLAN-100\n\n## Deliverables\n\n1. first\n\n## Dependencies\n\n- Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Deliverables\n\n1. first\n\n## Sequencing\n\n- Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n### Notes\n\n- Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n**Depends on:** PLAN-195\n',
+        '# PLAN-100\n\n**Depends on:** PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies\n\n1. Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n1. Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n- Note: see below\n  Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n- ⛔ **Depends on PLAN-195**\n',
+        '# PLAN-100\n\n- parent item\n    Depends on: PLAN-195\n',
+        '# PLAN-100\n\n## Dependencies\n\nDepends on\n',
+        '# PLAN-100\n\n## Dependencies\n\n- ⛔ **Depends on: none**\n',
+        '# PLAN-100\n\n## Dependencies\n\nDepends on `PLAN-195` before implementation.\n',
+        '# PLAN-100\n\n## Dependencies and Sequencing\n\n- Prerequisite: Depends on: PLAN-195\n',
+    ],
+    ids=[
+        'other-heading',
+        'sequencing-heading',
+        'subheading',
+        'bold-paragraph',
+        'bold-paragraph-no-section',
+        'ordered-other-heading',
+        'ordered-canonical',
+        'continuation-without-blank',
+        'notice-marker',
+        'indented-continuation',
+        'incomplete-bare',
+        'notice-decorated-other-heading',
+        'backticked-value',
+        'embedded-canonical',
+    ],
+)
+def test_a_declaration_the_canonical_read_did_not_see_is_never_absent(plans: Path, body: str) -> None:
+    # A declaration the reader did not resolve must be read into plan ids or
+    # reported unreadable — never absent, which would admit a spec whose
+    # dependency has not shipped (ADR-019).
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status in (spec_parser.DEPENDENCY_PARSED, spec_parser.DEPENDENCY_UNREADABLE)
+    assert facts.dependency_status != spec_parser.DEPENDENCY_ABSENT
+
+
+def test_no_depends_on_text_anywhere_still_reads_absent(plans: Path) -> None:
+    body = '# PLAN-100\n\n## Dependencies\n\nNothing is declared here.\n'
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_ABSENT
+
+
+@pytest.mark.parametrize(
+    'overview',
+    [
+        'Depends on the existing public API; no other plan must land first.',
+        '`Depends on: PLAN-195` describes the field syntax.',
+        '``Depends on: PLAN-195`` describes the field syntax.',
+        'Depends on the UTF-8 decoder.',
+    ],
+    ids=['prose-words', 'inline-code-example', 'double-backtick-example', 'external-reference'],
+)
+def test_prose_starting_with_depends_on_is_not_a_declaration(plans: Path, overview: str) -> None:
+    # A sentence beginning "Depends on" that names no separator and no
+    # PLAN-prefixed id is prose; it must not turn an otherwise valid `none` spec
+    # indeterminate. Inline-code examples and bare external references (UTF-8)
+    # are the two shapes prose takes.
+    body = f'# PLAN-100\n\n## Overview\n\n{overview}\n\n## Dependencies and Sequencing\n\n- Depends on: none\n'
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_NONE
+
+
+def test_a_canonical_bullet_beside_a_stray_declaration_is_unreadable(plans: Path) -> None:
+    # Two declarations the reader cannot reconcile: the canonical one says none,
+    # the stray one names a plan. Fail closed rather than honour one of them.
+    body = (
+        '# PLAN-100\n\n'
+        '## Deliverables\n\n1. first\n\n'
+        '## Dependencies and Sequencing\n\n- Depends on: none\n\n'
+        '## Sequencing\n\n- Depends on: PLAN-195\n'
+    )
+    facts = spec_parser.read_spec_facts(write_spec(plans, 'PLAN-100.md', body))
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_UNREADABLE
+
+
+@pytest.mark.parametrize(
+    ('deliverables', 'count', 'status'),
+    [
+        ('1. first\n2. second', 2, spec_parser.DELIVERABLE_PARSED),
+        ('1) first', 1, spec_parser.DELIVERABLE_PARSED),
+        ('', 0, spec_parser.DELIVERABLE_EMPTY),
+        ('A prose paragraph, not a numbered list.', 0, spec_parser.DELIVERABLE_UNREADABLE),
+        ('| a | b |\n|---|---|\n| 1 | 2 |', 0, spec_parser.DELIVERABLE_UNREADABLE),
+    ],
+    ids=['two-numbered', 'paren-marker', 'empty-section', 'prose', 'table'],
+)
+def test_deliverable_count_resolves_with_a_status(
+    repo: Path, plans: Path, deliverables: str, count: int, status: str
+) -> None:
+    claim = claim_for(plans, repo, 'PLAN-100.md', _machine_spec('- Depends on: none', deliverables))
+
+    assert claim.deliverable_count == count
+    assert claim.deliverable_status == status
+
+
+def test_missing_deliverables_section_is_absent(repo: Path, plans: Path) -> None:
+    body = '# PLAN-100\n\n## Expected Surface\n\n- Adds `test/alpha/`\n'
+    claim = claim_for(plans, repo, 'PLAN-100.md', body)
+
+    assert claim.deliverable_status == spec_parser.DELIVERABLE_ABSENT
+    assert claim.deliverable_count == 0
+
+
+def test_numbered_items_inside_a_fence_do_not_count(repo: Path, plans: Path) -> None:
+    deliverables = '1. real\n\n```text\n2. example only\n```\n'
+    claim = claim_for(plans, repo, 'PLAN-100.md', _machine_spec('- Depends on: none', deliverables))
+
+    assert claim.deliverable_count == 1
+    assert claim.deliverable_status == spec_parser.DELIVERABLE_PARSED
+
+
+def test_nested_numbered_items_do_not_count_as_deliverables(repo: Path, plans: Path) -> None:
+    deliverables = '1. first\n   1. nested child\n2. second\n'
+    claim = claim_for(plans, repo, 'PLAN-100.md', _machine_spec('- Depends on: none', deliverables))
+
+    assert claim.deliverable_count == 2
+    assert claim.deliverable_status == spec_parser.DELIVERABLE_PARSED
+
+
+def test_unmarked_surface_entry_is_rewrite(repo: Path, plans: Path) -> None:
+    claim = claim_for(
+        plans,
+        repo,
+        'PLAN-100.md',
+        _machine_spec('- Depends on: none', '1. first', '- OBSERVED: `marketplace/bundles/demo/SKILL.md`'),
+    )
+
+    assert claim.claimed[0].intent == spec_parser.INTENT_REWRITE
+
+
+def test_append_marker_marks_every_entry_of_its_bullet(repo: Path, plans: Path) -> None:
+    claim = claim_for(
+        plans,
+        repo,
+        'PLAN-100.md',
+        _machine_spec(
+            '- Depends on: none',
+            '1. first',
+            '- OBSERVED: `marketplace/bundles/demo/SKILL.md`, `marketplace/bundles/demo/README.md` [append]',
+        ),
+    )
+
+    assert {(entry.path, entry.intent) for entry in claim.claimed} == {
+        ('marketplace/bundles/demo/SKILL.md', spec_parser.INTENT_APPEND),
+        ('marketplace/bundles/demo/README.md', spec_parser.INTENT_APPEND),
+    }
+
+
+def test_append_marker_is_case_insensitive(repo: Path, plans: Path) -> None:
+    claim = claim_for(
+        plans,
+        repo,
+        'PLAN-100.md',
+        _machine_spec('- Depends on: none', '1. first', '- OBSERVED: `marketplace/bundles/demo/SKILL.md` [APPEND]'),
+    )
+
+    assert claim.claimed[0].intent == spec_parser.INTENT_APPEND
+
+
+def test_append_marker_in_commentary_does_not_flip_a_rewrite(repo: Path, plans: Path) -> None:
+    claim = claim_for(
+        plans,
+        repo,
+        'PLAN-100.md',
+        _machine_spec(
+            '- Depends on: none',
+            '1. first',
+            '- OBSERVED: `marketplace/bundles/demo/SKILL.md` — remove the old [append] marker',
+        ),
+    )
+
+    assert claim.claimed[0].intent == spec_parser.INTENT_REWRITE
+
+
+def test_a_deliverable_list_that_restarts_at_a_lower_indent_is_unreadable(repo: Path, plans: Path) -> None:
+    claim = claim_for(plans, repo, 'PLAN-100.md', _machine_spec('- Depends on: none', '  1. first\n2. second'))
+
+    assert claim.deliverable_status == spec_parser.DELIVERABLE_UNREADABLE
+
+
+def test_intent_weights_cover_the_four_pairings() -> None:
+    weights = spec_parser.INTENT_WEIGHTS
+    rewrite = spec_parser.INTENT_REWRITE
+    append = spec_parser.INTENT_APPEND
+
+    assert weights[(rewrite, rewrite)] == 1.0
+    assert weights[(rewrite, append)] == 1.0
+    assert weights[(append, rewrite)] == 1.0
+    assert weights[(append, append)] == 0.5
+
+
+def test_read_spec_facts_works_without_an_expected_surface(repo: Path, plans: Path) -> None:
+    path = write_spec(
+        plans,
+        'PLAN-100.md',
+        '# PLAN-100\n\n## Deliverables\n\n1. first\n\n## Dependencies and Sequencing\n\n- Depends on: PLAN-099\n',
+    )
+
+    facts = spec_parser.read_spec_facts(path)
+
+    assert facts.deliverable_count == 1
+    assert facts.dependencies == ('PLAN-099',)
+
+
+def test_read_spec_facts_reports_unreadable_for_a_missing_file(tmp_path: Path) -> None:
+    facts = spec_parser.read_spec_facts(tmp_path / 'missing.md')
+
+    assert facts.dependency_status == spec_parser.DEPENDENCY_UNREADABLE
+    assert facts.deliverable_status == spec_parser.DELIVERABLE_UNREADABLE

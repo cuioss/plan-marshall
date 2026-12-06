@@ -27,6 +27,11 @@
       "id": "WS-05",
       "slug": "review-gate",
       "title": "Automated Review Gate"
+    },
+    {
+      "id": "WS-06",
+      "slug": "documentation-checks",
+      "title": "Documentation Checks"
     }
   ],
   "metadata": {
