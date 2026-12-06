@@ -68,6 +68,25 @@ For each `- [ ]` item:
 3. **Execute** - Perform the action
 4. **Update** - Mark item `[x]` via manage-tasks script
 
+### Approved-Decision Binding
+
+An operator-approved outline decision is binding through execute. The binding rule, what a leaf does when it believes the decision is wrong, and where the approved decisions are read from are stated once in [`execute-task/SKILL.md`](../../execute-task/SKILL.md) § "Approved-Decision Binding Contract" — read it before executing a task, and do not restate it here.
+
+#### Reversal Check
+
+`phase-5-execute/scripts/reversal_check.py` reports a task diff that undoes an approved decision. It is a deterministic script: the same decisions and the same diff always yield the same verdict.
+
+```bash
+python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check check \
+  --decisions {approved_decisions_json} --diff {diff_file}
+```
+
+- `--decisions` is a JSON document `{"decisions": [...]}`. Each entry carries an `id`, a prose `statement`, and an optional `check` naming a form the script can read.
+- A `check` is `{"kind": ..., "path": ..., "value": ...}`. `kind` is `line_preserved` (a removal of a line containing `value` from `path` reverses the decision), `line_absent` (an addition of such a line reverses it), or `path_preserved` (deleting `path` reverses it). `value` applies to the two line kinds.
+- A decision with no `check` — prose only, or a form the script cannot read — is reported in `not_checkable` and is never counted as a pass.
+- `--diff` is a unified diff. Produce the task's with `git -C {worktree} diff --no-renames {base} {head}`.
+- The output names each reversal's decision reference and path, and makes the four edges visible: no approved decisions, a decision with no checkable form, a diff that touches a decided path without reversing it, and a diff that reverses one. The check reports and never reverts anything itself.
+
 ### Progress Update
 
 After each step completion:
