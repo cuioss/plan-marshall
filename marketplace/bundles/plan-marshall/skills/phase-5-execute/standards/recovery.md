@@ -57,6 +57,6 @@ The envelope running a task whose write target is a large file returns `blocked`
 
 1. Partition what remains by method (source code) or region (documentation, configuration) using the region-declaration shape owned by [`../../phase-4-plan/standards/large-file-task-split.md`](../../phase-4-plan/standards/large-file-task-split.md) § "Region declaration shape". That standard is also the single owner of the threshold that defines a large file — the number is not repeated here.
 2. Each batch closes and commits on its own — compile / test / lint / documentation check for the file it touches — so every envelope closes at least one task instead of returning a completed-delta of zero.
-3. Batch order follows the file's structure when a later region reuses what an earlier one introduces; independent regions may run in parallel.
+3. Batch order follows the file's structure when a later region reuses what a preceding one introduces; independent regions may run in parallel.
 
 The durable fix is at planning time: phase-4-plan's large-file split prevents this failure by partitioning the task when it is created. This recovery section applies the same partition when planning missed it. It is a reading of a status the dispatcher already returns, so it adds no runtime check to the task runner.
