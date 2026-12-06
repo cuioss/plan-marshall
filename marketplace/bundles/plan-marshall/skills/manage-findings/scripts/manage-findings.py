@@ -8,6 +8,7 @@ Usage:
     python3 manage-findings.py list --plan-id <plan_id> [--any-checkout] [options]
     python3 manage-findings.py get --plan-id <plan_id> --hash-id <hash_id> [--any-checkout]
     python3 manage-findings.py resolve --plan-id <plan_id> --hash-id <hash_id> --resolution <resolution> [options]
+    python3 manage-findings.py bulk-resolve --plan-id <plan_id> --producer <producer> --category <category> --resolution <resolution> [options]
     python3 manage-findings.py stamp-fix-commit --plan-id <plan_id> --commit-sha <sha> (--task-number <n> | --hash-id <hash_id>)
     python3 manage-findings.py stamp-pr --plan-id <plan_id> --hash-id <hash_id> --pr-number <n>
     python3 manage-findings.py promote --plan-id <plan_id> --hash-id <hash_id> --promoted-to <promoted_to>
@@ -63,6 +64,7 @@ from _findings_core import (
     add_assessment,
     add_finding,
     add_qgate_finding,
+    bulk_resolve_findings,
     clear_assessments,
     clear_qgate_findings,
     get_assessment,
@@ -226,6 +228,18 @@ def cmd_resolve(args: argparse.Namespace) -> dict:
         resolution=args.resolution,
         detail=args.detail,
         fix_task_number=getattr(args, 'task_number', None),
+    )
+
+
+def cmd_bulk_resolve(args: argparse.Namespace) -> dict:
+    """Handle: bulk-resolve"""
+    return bulk_resolve_findings(
+        plan_id=args.plan_id,
+        producer=getattr(args, 'producer', None),
+        category=getattr(args, 'category', None),
+        to_resolution=args.resolution,
+        detail=args.detail,
+        finding_type=getattr(args, 'type', None),
     )
 
 
@@ -473,6 +487,38 @@ def main() -> int:
     # fixed finding resolved without it is an inline fix, which has no task.
     add_task_number_arg(resolve_parser, required=False)
     resolve_parser.set_defaults(func=cmd_resolve)
+
+    # bulk-resolve — the producer-and-category bulk counterpart of ``resolve``.
+    # ``--producer`` selects the finding's ``module`` field and ``--category`` its
+    # ``rule`` field (for a build finding, the tool that filed it and the parser
+    # category it filed it under). Both are optional at parse time so an empty
+    # selector reaches the writer's own ``empty_selector`` refusal as a TOON error
+    # rather than an argparse usage line: the refusal is the verb's contract, not
+    # a usage detail.
+    bulk_parser = subparsers.add_parser(
+        'bulk-resolve',
+        help='Resolve every pending finding of one producer and one category in a single call',
+        allow_abbrev=False,
+    )
+    add_plan_id_arg(bulk_parser)
+    bulk_parser.add_argument(
+        '--producer',
+        dest='producer',
+        help="Producer that filed the finding (the finding's module field; e.g. the build tool name)",
+    )
+    bulk_parser.add_argument(
+        '--category',
+        dest='category',
+        help="Category the producer filed the finding under (the finding's rule field; e.g. the parser category)",
+    )
+    bulk_parser.add_argument(
+        '--type', choices=FINDING_TYPES, dest='type', help='Narrow the selection to one finding type'
+    )
+    bulk_parser.add_argument(
+        '--resolution', required=True, choices=RESOLUTIONS, dest='resolution', help='Resolution status to write'
+    )
+    bulk_parser.add_argument('--detail', help='Resolution detail recorded on each resolved finding')
+    bulk_parser.set_defaults(func=cmd_bulk_resolve)
 
     # stamp-fix-commit — record the commit a fix landed in on the fixed findings it
     # belongs to. Exactly one selector is required: a fix task selects every fixed
