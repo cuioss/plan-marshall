@@ -1555,3 +1555,23 @@ Audit-Notary: `2026-11-30-19-001`, `-19-002`, `-19-008`, `-19-010`; `2026-12-01-
 The five filed lessons were archived to `filed-live-blockers/sweep-2026-12-06/{repo}/` and removed with `manage-lessons remove` run in the remote repo (tombstones written — a deviation from the earlier runs' no-tombstone note). The 74 non-filed in-scope lessons were moved by the operator-run script `.plan/temp/relocate-gather-2026-12-06.py --apply` with `mv -n` semantics (37 medium + 32 low `Audit-Notary`, 4 medium + 1 low `pm-mcp-clients`); `moved: 74`, every other outcome 0, destinations verified and sources gone, with the project-only lessons left in place (`Audit-Notary` 8, `pm-mcp-clients` 1). Report: `.plan/temp/relocate-gather-2026-12-06-report.json`.
 
 Dispositions: filed 5, medium 41, covered/low 33, project-only 74; total 153.
+
+## Sweep 2026-12-06 (second run, `drain`) — inbox, 113 messages
+
+Machine: macOS (`/Users/oliver/git`). Worktree level with `origin/main` (`73d8e814`). Input: `libraries-initial-implementation` 100 (`-080`..`-179`), `client-framework-aspects` 4 (`-013`..`-016`), `pm-mcp-core-m2-m4` 5 (`-408`..`-412`), `api-sheriff-security-hardening-tier-2` 4 (`-001`..`-004`). Three read-only leaves drafted; the orchestrator adjudicated every row.
+
+### Filed (2)
+
+| Filing | Grade | Sources | Subject |
+|---|---|---|---|
+| `lessons-routing-112` | high | `libraries-initial-implementation-155` | An operator-accepted `unrequested_change` re-blocks each new head; extend the `weakened_test` accepted-set model to it |
+| `lessons-routing-113` | medium, domain | `libraries-initial-implementation-088` | `pm-dev-java:java-core` lacks the signed-byte `& 0xFF` rule (Sonar S3034) |
+
+### Archived (111)
+
+- **medium 26**: `libraries-initial-implementation-083`, `-084`, `-087`, `-089`, `-132`, `-133`, `-134`, `-136`, `-137`, `-139`, `-140`, `-144`, `-146`, `-152`, `-153`, `-154`, `-157`, `-158`, `-159`, `-160`, `-164`, `-165`, `-166`, `-175`, `-177`; `api-sheriff-security-hardening-tier-2-003`.
+- **low 10**: `libraries-initial-implementation-091`, `-094`, `-106`, `-135`, `-138`, `-162`, `-176`; `client-framework-aspects-013`, `-015`, `-016`.
+- **stale 3**: `libraries-initial-implementation-093`, `-111` (refuted: `create-pr.md:68-71` treats a closed/merged PR as a stale association and records Branch A's own number); `-141` (`--changed-paths-file` refuted by #2012).
+- **covered 72**: the remainder — 40 from `-080`..`-129`, 23 from `-130`..`-179`, and 9 in the mixed batch (`client-framework-aspects-014`; `pm-mcp-core-m2-m4-408`..`-412`; `api-sheriff-security-hardening-tier-2-001`, `-002`, `-004`). The API-Sheriff null-root item is covered by `PLAN-LB-146`/`-149`/`-158`; `-172` by `PLAN-LB-100`.
+
+Adjudications: `-136` medium (caught; Sonar not enabled); `-172` and the API-Sheriff null-root covered (shipped); `-093`/`-111` stale. Dispositions: filed 2, medium 26, low 10, stale 3, covered 72; total 113. Inbox after the run: 0 live, 0 invalid. Not landed.
