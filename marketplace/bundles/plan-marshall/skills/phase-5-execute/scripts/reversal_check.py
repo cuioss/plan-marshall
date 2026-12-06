@@ -107,46 +107,53 @@ class _DecisionsError(Exception):
 def _parse_diff(text: str) -> dict[str, _FileChange]:
     """Parse a unified diff into the changed lines of each path.
 
-    A path's block begins at a ``diff --git`` header. Its content lines are the
-    ``+`` and ``-`` lines that follow, and a ``+++ /dev/null`` header marks the
-    path deleted. Hunk headers, index lines and context lines are ignored: they
-    carry no reversal evidence.
+    A path's block begins at a ``diff --git`` header. Before its first ``@@``
+    hunk header, the block's ``---`` / ``+++`` lines name the old and new paths
+    and a ``+++ /dev/null`` marks the path deleted. Inside a hunk, a line is
+    content: its leading ``+`` or ``-`` is the change marker, and a removed line
+    whose text itself begins with ``-- `` renders as ``--- ...`` without being a
+    file header. The ``in_hunk`` flag keeps the two apart. Hunk headers, index
+    lines and context lines carry no reversal evidence and are ignored.
     """
     changes: dict[str, _FileChange] = {}
-    current_path: str | None = None
     current: _FileChange | None = None
+    in_hunk = False
 
     for raw in text.splitlines():
         if raw.startswith('diff --git '):
-            current_path = None
             current = None
+            in_hunk = False
             continue
-        if raw.startswith('deleted file mode'):
-            if current is not None:
-                current.deleted = True
-            continue
-        if raw.startswith('--- '):
-            old = raw[4:].strip()
-            if old != '/dev/null':
-                current_path = old[2:] if old.startswith('a/') else old
-                current = changes.setdefault(current_path, _FileChange())
-            continue
-        if raw.startswith('+++ '):
-            target = raw[4:].strip()
-            if target == '/dev/null':
-                # A deletion: the path was named by the preceding --- line.
+        if not in_hunk:
+            if raw.startswith('deleted file mode'):
                 if current is not None:
                     current.deleted = True
                 continue
-            current_path = target[2:] if target.startswith('b/') else target
-            current = changes.setdefault(current_path, _FileChange())
-            continue
-        if raw.startswith('@@') or current is None or current_path is None:
+            if raw.startswith('--- '):
+                old = raw[4:].strip()
+                if old != '/dev/null':
+                    path = old[2:] if old.startswith('a/') else old
+                    current = changes.setdefault(path, _FileChange())
+                continue
+            if raw.startswith('+++ '):
+                target = raw[4:].strip()
+                if target == '/dev/null':
+                    # A deletion: the path was named by the preceding --- line.
+                    if current is not None:
+                        current.deleted = True
+                else:
+                    path = target[2:] if target.startswith('b/') else target
+                    current = changes.setdefault(path, _FileChange())
+                continue
+            if raw.startswith('@@'):
+                in_hunk = True
             continue
         if raw.startswith('+'):
-            current.added.append(raw[1:])
+            if current is not None:
+                current.added.append(raw[1:])
         elif raw.startswith('-'):
-            current.removed.append(raw[1:])
+            if current is not None:
+                current.removed.append(raw[1:])
 
     return changes
 
