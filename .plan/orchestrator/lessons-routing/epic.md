@@ -771,6 +771,21 @@ The harness guard refuses shell `mv`/`cp` (R2) and a remote executor (R5), so th
 
 Not landed by this run.
 
+### 2026-12-06 — inbox drain (113 messages, the `drain` action)
+
+Machine: macOS (`/Users/oliver/git`). The ledger worktree was level with `origin/main` (`73d8e814`) first. Input: 113 live, valid, unconsumed messages, none a landing — `libraries-initial-implementation` 100 (`-080`..`-179`), `client-framework-aspects` 4 (`-013`..`-016`), `pm-mcp-core-m2-m4` 5 (`-408`..`-412`), `api-sheriff-security-hardening-tier-2` 4 (`-001`..`-004`). Three read-only leaves drafted the grading; the orchestrator adjudicated every row, re-reading each filing candidate against HEAD and against the `live-blockers` shipped/landing record. Per-message record: `lessons-archive/INDEX.md` § Sweep 2026-12-06 (second run).
+
+| Disposition | Messages | Where |
+|---|---|---|
+| high, filed to `live-blockers` | 1 in `lessons-routing-112` (`libraries-initial-implementation-155`: an operator-accepted `unrequested_change` re-blocks every new head; the `weakened_test` accepted-set model was never extended) | `live-blockers/inbox/` |
+| domain content, filed | 1 in `lessons-routing-113` (`libraries-initial-implementation-088`: `pm-dev-java:java-core` lacks the signed-byte `& 0xFF` rule, Sonar S3034) | same |
+| medium, archived | 26 | `inbox/archive/{sender}/` |
+| low, archived | 10 | same |
+| stale, archived | 3 (`libraries-initial-implementation-093`/`-111` refuted by `create-pr.md:68-71`; `-141` by #2012) | same |
+| already-covered, archived | 72 | same |
+
+Adjudications: `libraries-initial-implementation-136` kept **medium** (the orchestrator caught the unapproved suppression, and Sonar is not enabled); `-172` and the API-Sheriff null-root item archived **covered** because `PLAN-LB-100` and `PLAN-LB-146/149/158` shipped those fixes; `-093` archived **stale** because `create-pr.md` already treats a closed/merged PR from `pr view` as a stale association and records the create call's own number. No operator ruling was needed. Ground truth re-read at `73d8e814`; the remaining grades rest on the message text and the INDEX. All 113 were archived through `inbox archive` after their filing or disposition; inbox after the run: 0 live, 0 invalid. Not landed by this run.
+
 ## START HERE
 
 ### Annotations
