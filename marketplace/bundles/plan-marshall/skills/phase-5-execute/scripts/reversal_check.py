@@ -76,6 +76,7 @@ CHECKABLE_KINDS = (KIND_LINE_PRESERVED, KIND_LINE_ABSENT, KIND_PATH_PRESERVED)
 ERROR_DECISIONS_UNREADABLE = 'decisions_unreadable'
 ERROR_DECISIONS_INVALID = 'decisions_invalid'
 ERROR_DIFF_UNREADABLE = 'diff_unreadable'
+ERROR_DIFF_RENAME_SHAPE = 'diff_rename_shape'
 
 
 @dataclass
@@ -101,7 +102,16 @@ class _Finding:
 
 
 class _DecisionsError(Exception):
-    """The decisions document could not be read as a decision list."""
+    """A decisions-input problem, carrying the error code to report."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+class _DiffShapeError(Exception):
+    """The diff carries a shape this check cannot read (a rename block)."""
 
 
 def _parse_diff(text: str) -> dict[str, _FileChange]:
@@ -114,6 +124,11 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
     whose text itself begins with ``-- `` renders as ``--- ...`` without being a
     file header. The ``in_hunk`` flag keeps the two apart. Hunk headers, index
     lines and context lines carry no reversal evidence and are ignored.
+
+    Raises:
+        _DiffShapeError: when the block is a rename (``rename from`` /
+            ``rename to``). Such a diff carries no path header a decision can be
+            matched against, so the caller must re-produce it with ``--no-renames``.
     """
     changes: dict[str, _FileChange] = {}
     current: _FileChange | None = None
@@ -125,6 +140,10 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             in_hunk = False
             continue
         if not in_hunk:
+            if raw.startswith('rename from ') or raw.startswith('rename to '):
+                raise _DiffShapeError(
+                    'the diff carries a rename; produce it with --no-renames so the rename shows as a delete plus an add'
+                )
             if raw.startswith('deleted file mode'):
                 if current is not None:
                     current.deleted = True
@@ -170,22 +189,24 @@ def _load_decisions(path: Path) -> list[dict[str, Any]]:
     try:
         text = path.read_text(encoding='utf-8')
     except OSError as exc:
-        raise _DecisionsError(f'the decisions file could not be read: {exc}') from exc
+        raise _DecisionsError(ERROR_DECISIONS_UNREADABLE, f'the decisions file could not be read: {exc}') from exc
     try:
         data = json.loads(text)
     except ValueError as exc:
-        raise _DecisionsError(f'the decisions file is not valid JSON: {exc}') from exc
+        raise _DecisionsError(ERROR_DECISIONS_INVALID, f'the decisions file is not valid JSON: {exc}') from exc
     if not isinstance(data, dict):
-        raise _DecisionsError('the decisions document must be a JSON object carrying a "decisions" list')
+        raise _DecisionsError(
+            ERROR_DECISIONS_INVALID, 'the decisions document must be a JSON object carrying a "decisions" list'
+        )
     decisions = data.get('decisions')
     if not isinstance(decisions, list):
-        raise _DecisionsError('the decisions document carries no "decisions" list')
+        raise _DecisionsError(ERROR_DECISIONS_INVALID, 'the decisions document carries no "decisions" list')
     for index, decision in enumerate(decisions):
         if not isinstance(decision, dict):
-            raise _DecisionsError(f'decisions[{index}] is not an object')
+            raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] is not an object')
         decision_id = decision.get('id')
         if not isinstance(decision_id, str) or not decision_id.strip():
-            raise _DecisionsError(f'decisions[{index}] has no non-empty string "id"')
+            raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] has no non-empty string "id"')
     return decisions
 
 
@@ -252,14 +273,17 @@ def cmd_check(args: argparse.Namespace) -> int:
     try:
         decisions = _load_decisions(Path(args.decisions))
     except _DecisionsError as exc:
-        return _emit_error(ERROR_DECISIONS_UNREADABLE, str(exc))
+        return _emit_error(exc.code, exc.detail)
 
     try:
         diff_text = Path(args.diff).read_text(encoding='utf-8')
     except OSError as exc:
         return _emit_error(ERROR_DIFF_UNREADABLE, f'the diff file could not be read: {exc}')
 
-    changes = _parse_diff(diff_text)
+    try:
+        changes = _parse_diff(diff_text)
+    except _DiffShapeError as exc:
+        return _emit_error(ERROR_DIFF_RENAME_SHAPE, str(exc))
     findings, not_checkable, checkable_count = _evaluate(decisions, changes)
 
     print(

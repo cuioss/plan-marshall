@@ -59,10 +59,10 @@ An operator-approved outline decision is **binding through execute**. A leaf tha
 The approved decisions are read from:
 
 - the plan's solution outline, `.plan/local/plans/{plan_id}/solution_outline.md`, the document the operator approved at outline;
-- the operator decisions recorded beside it in the plan status — criterion rewrites, retirements and snapshot re-freezes, written through `manage-solution-outline` `criteria-authorize` / `criteria-refreeze-authorize`;
+- the operator decisions recorded in the plan's criteria snapshot, `.plan/local/plans/{plan_id}/work/criteria-snapshot.json` — criterion rewrites and retirements in its `authorized_changes` list, written through `manage-solution-outline` `criteria-authorize` / `criteria-refreeze-authorize` (the plan status holds only the snapshot digest);
 - the plan's decision log, `.plan/local/plans/{plan_id}/logs/decision.log`.
 
-A decision recorded in prose only is still binding: it binds exactly as a structured one does. The reversal check flags a diff that undoes an approved decision and reports a prose-only decision `not_checkable` rather than passing it; its inputs and output are stated in [`../phase-5-execute/standards/workflow.md`](../phase-5-execute/standards/workflow.md) § "Reversal Check".
+A decision recorded in prose only is still binding: it binds exactly as a structured one does. Before a task closes, the leaf runs the reversal check over the task's diff against the plan's approved decisions. A reported reversal means the diff undoes an approved decision, so the leaf leaves the task not-done and hands back; a decision the check reports `not_checkable` is confirmed by reading, never treated as a pass. The check's inputs and output are stated in [`../phase-5-execute/standards/workflow.md`](../phase-5-execute/standards/workflow.md) § "Reversal Check".
 
 ---
 

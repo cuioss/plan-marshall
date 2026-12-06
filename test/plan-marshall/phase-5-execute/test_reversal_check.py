@@ -275,7 +275,7 @@ def test_decisions_document_without_a_list_is_an_error(tmp_path, capsys):
 
     assert code == 1
     assert payload['status'] == 'error'
-    assert payload['error'] == rc.ERROR_DECISIONS_UNREADABLE
+    assert payload['error'] == rc.ERROR_DECISIONS_INVALID
 
 
 def test_decisions_entry_without_an_id_is_an_error(tmp_path, capsys):
@@ -284,7 +284,19 @@ def test_decisions_entry_without_an_id_is_an_error(tmp_path, capsys):
 
     assert code == 1
     assert payload['status'] == 'error'
-    assert payload['error'] == rc.ERROR_DECISIONS_UNREADABLE
+    assert payload['error'] == rc.ERROR_DECISIONS_INVALID
+
+
+def test_rename_shaped_diff_is_an_error(tmp_path, capsys):
+    """A rename block fails closed: the caller must re-produce the diff with --no-renames."""
+    rename_diff = (
+        'diff --git a/src/old.py b/src/new.py\nsimilarity index 100%\nrename from src/old.py\nrename to src/new.py\n'
+    )
+    code, payload = _run(tmp_path, _decisions(), rename_diff, capsys)
+
+    assert code == 1
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_RENAME_SHAPE
 
 
 def test_missing_diff_file_is_an_error(tmp_path, capsys):

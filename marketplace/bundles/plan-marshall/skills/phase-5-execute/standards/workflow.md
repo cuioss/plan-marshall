@@ -81,6 +81,8 @@ python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check che
   --decisions {approved_decisions_json} --diff {diff_file}
 ```
 
+**Producer and invocation.** Before closing a task, the leaf enumerates the plan's approved decisions that the task's surface could affect — from the solution outline, the criteria snapshot's `authorized_changes`, and the decision log — into the decisions document, giving each a readable `check` where the decision states a concrete invariant and leaving the rest prose. It writes that document and the task's diff under `.plan/temp/` and runs the check. A reported reversal leaves the task not-done and hands back; a `not_checkable` decision is confirmed by reading, never treated as a pass.
+
 - `--decisions` is a JSON document `{"decisions": [...]}`. Each entry carries an `id`, a prose `statement`, and an optional `check` naming a form the script can read.
 - A `check` is `{"kind": ..., "path": ..., "value": ...}`. `kind` is `line_preserved` (a removal of a line containing `value` from `path` reverses the decision), `line_absent` (an addition of such a line reverses it), or `path_preserved` (deleting `path` reverses it). `value` applies to the two line kinds.
 - A decision with no `check` — prose only, or a form the script cannot read — is reported in `not_checkable` and is never counted as a pass.
