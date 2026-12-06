@@ -4,8 +4,8 @@ sender_id=libraries-initial-implementation
 epic=lessons-routing
 kind=candidate-lesson
 created=2026-12-01T18:56:40Z
-revision=1
-amended=2026-12-04T10:26:36Z
+revision=2
+amended=2026-12-04T13:39:22Z
 
 # Candidate lesson (improvement): implementation tasks that also own documentation files trip the test/impl module-mapping validator on every plan
 
@@ -23,3 +23,7 @@ A deliverable in this kind of repository regularly changes the specification, th
 ## Recurrence (plan-30-docs-restructure-010, plan-30-docs-restructure-011, plan-30-docs-restructure-012, plan-30-docs-restructure-013, plan-30-docs-restructure-014, plan-30-docs-restructure-015)
 
 A documentation-move plan: the module_mapping validator raised one finding for each of six deliverables (up to 176 of 184 pairs mismatched) because tests read the moved documents by path and `doc/developer/test-impl-mapping.adoc` does not exist. All six were accepted as intentional. A missing mapping document should not read as a violation, and cross-module document-reading tests need an accepted pairing.
+
+## Correction (plan-30-docs-restructure-086, 2026-12-04)
+
+The tests that read documents by path, which made the validator fire on the documentation move, were removed by the repository owner (PR #105 of git-document-repository). The part of this recurrence that asks for an accepted pairing for cross-module document-reading tests is void; the rest (a missing mapping document should not read as a violation) stands.

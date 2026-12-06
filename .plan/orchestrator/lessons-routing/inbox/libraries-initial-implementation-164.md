@@ -4,8 +4,8 @@ sender_id=libraries-initial-implementation
 epic=lessons-routing
 kind=candidate-lesson
 created=2026-12-01T13:21:29Z
-revision=2
-amended=2026-12-04T10:26:37Z
+revision=3
+amended=2026-12-04T13:39:21Z
 
 Source: epic libraries-initial-implementation of cuioss/git-document-repository, plan plan-15-directory-catalogs-persons (PR #95, merged 2026-12-01 as 3c953fb), inbox message plan-15-directory-catalogs-persons-005.md, forwarded under the epic's standing routing rule.
 
@@ -28,3 +28,7 @@ The run used the code-review round grants up to the granted extension (four oper
 ## Recurrence (plan-30-docs-restructure-079)
 
 15 of 47 finalize Q-Gate findings targeted one hand-written reference check; code review fired 10 times (8 loop-backs, 3 operator-granted rounds), closed by override with 8 findings accepted, and finalize took 73% of 13.5M tokens (the plan's landing reports 144M as the total; the two figures are not reconciled). An open-ended parser check graded against a fail-open rubric makes review unbounded: the outline should declare the supported syntax subset as the contract, or the rubric should grade fail-open paths that no corpus document triggers below blocking.
+
+## Correction (plan-30-docs-restructure-086, 2026-12-04)
+
+The repository owner removed the checker this recurrence concerns, and every unit test that verified a document, as too unstable and costing more than they benefit; they must not be re-introduced. The proposal to declare a supported syntax subset as the checker's contract is void. What stands for plan-marshall: an outline or review rubric should not turn a documentation rule into a unit test; before a plan builds checking code it should compare it with the configured skills (here `pm-documents:ref-asciidoc` already verified the links) and raise the overlap; and reviews that keep finding new cases after two rounds should go to the operator as ship, cut or redesign.
