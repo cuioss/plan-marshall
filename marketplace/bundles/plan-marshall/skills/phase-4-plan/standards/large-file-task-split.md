@@ -12,7 +12,7 @@ When a task's write target is a large file, the planner MUST NOT persist the tas
 
 1. **Disjoint regions.** Every batch declares the region it owns, and no two batches of the same file declare overlapping regions. The union of the batches' regions MUST cover every region the unsplit task would have edited — a batch set that misses a region is an incomplete split, not a smaller task.
 2. **One task per batch.** Each batch is persisted as its own task with the profile and skill set the unsplit task would have carried, and with its `steps[]` naming the same write target and the intent the unsplit task declared.
-3. **Order where order matters.** A batch that must land after another (a rename applied before its call-site rewrite, a section that depends on a definition introduced in an earlier batch) declares `depends_on` on the preceding batch. Batches whose regions are independent declare no `depends_on` edge and may be scheduled and executed in parallel.
+3. **Order where order matters.** A batch that must land after another (a rename applied before its call-site rewrite, a section that depends on a definition introduced in the preceding batch) declares `depends_on` on that batch. Batches whose regions are independent declare no `depends_on` edge and may be scheduled and executed in parallel.
 4. **Each batch closes something.** Every batch's verification is scoped to the file's own build (compile, test, lint, or the documentation check the project runs), so a completed batch leaves a green, committable state and an envelope always closes at least one task.
 5. **The split is recorded, not inferred.** The region partition lives in each batch's task `description` (see the declaration shape below), never only in the planner's reasoning, so an executor or reviewer can check coverage against the union without re-measuring the file.
 
@@ -63,7 +63,7 @@ region: src/main/java/com/example/Engine.java lines 261-410 — recalculateTotal
 region: src/main/java/com/example/Engine.java lines 411-540 — renderSummary(), exportReport(); batch 3/3
 ```
 
-Batches 2 and 3 declare `depends_on: [TASK-{batch_1_number}]` when the later methods reuse a helper the earlier batch introduces; otherwise they carry no edge and may run in parallel. Example for a documentation file split into two independent batches:
+Batches 2 and 3 declare `depends_on: [TASK-{batch_1_number}]` when the later methods reuse a helper the preceding batch introduces; otherwise they carry no edge and may run in parallel. Example for a documentation file split into two independent batches:
 
 ```text
 region: standards/recovery.md lines 1-120 — "Symptom: ...", "Solution: ..."; batch 1/2
