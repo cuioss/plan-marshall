@@ -101,11 +101,13 @@ These examples are calibrated to the bands above and are the canonical cases the
 | 55-step multi-file test refactor | 55 | `module_testing` | 3 | 20 | `10·55 + 1·12 + 3·3 + 4·20 = 651` | **XL** | 260K |
 | 70-step multi-module test rewrite | 70 | `module_testing` | 4 | 25 | `10·70 + 1·12 + 3·4 + 4·25 = 824` | **XXL** | 520K |
 
-The worked-example column order (step → profile → skills → target-file term → score → size → predicted) mirrors the deriver's computation exactly. A small task with few steps but unusually large files is the canonical case where the planner applies the consultation contract below rather than trusting the mechanical score alone.
+The worked-example column order (step → profile → skills → target-file term → score → size → predicted) mirrors the deriver's computation exactly. A small task with few steps but unusually large files is the canonical case where the planner applies the split rule in [`large-file-task-split.md`](large-file-task-split.md) FIRST — partitioning the file into region batches at task-creation time — and then consults the size rubric below for each batch rather than trusting the mechanical score alone.
 
 ## 5. Consultation contract
 
 The deterministic deriver (`manage-tasks derive-cost-size`, implemented by `_tasks_cost.py`) is the **default** — phase-4-plan stamps every task's `cost_size` and `predicted_cost_tokens` from it without LLM estimation. This doc is what the planner **consults** to MAP or DETERMINE a task's size when the mechanical estimate is ambiguous — for example, a task with few steps but very large target files whose true token cost exceeds what the step-count proxy predicts. In that case the planner may apply judgment within this rubric (e.g. treat the task as one size larger) and record the rationale, rather than blindly trusting the score.
+
+**A task over a large file is treated by the split rule first.** When any write target exceeds the line threshold owned by [`large-file-task-split.md`](large-file-task-split.md) § "Threshold", the planner splits the task into declared region batches per that standard *before* this rubric is consulted, so the mechanical size score is no longer the only — or the deciding — signal for such a task. This rubric then sizes each batch that survives the split. The threshold itself is stated only in that standard and is never repeated here.
 
 The doc also makes the model reviewable and tunable: the weights (§1), thresholds (§2), and size→token table (§3) are all stated here so they can be inspected and adjusted without reading the implementation.
 
