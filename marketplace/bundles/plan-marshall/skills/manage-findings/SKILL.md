@@ -131,7 +131,7 @@ See [standards/jsonl-format.md](standards/jsonl-format.md) for the complete type
 
 ## CLI Commands
 
-**Parser architecture**: This script uses a two-level subparser pattern. Top-level subcommands (`add`, `list`, `get`, `resolve`, `stamp-fix-commit`, `stamp-pr`, `promote`, `ingest`) handle plan-scoped findings directly. The `qgate` subcommand introduces a second parser level with its own subcommands (`qgate add`, `qgate list`, `qgate resolve`, `qgate resolve-evidenced`, `qgate resolve-by-rule`, `qgate clear`). The `assessment` subcommand introduces a third command group (`assessment add`, `assessment list`, `assessment get`, `assessment clear`). This mirrors the three storage scopes in the CLI surface.
+**Parser architecture**: This script uses a two-level subparser pattern. Top-level subcommands (`add`, `list`, `get`, `resolve`, `bulk-resolve`, `stamp-fix-commit`, `stamp-pr`, `promote`, `ingest`) handle plan-scoped findings directly. The `qgate` subcommand introduces a second parser level with its own subcommands (`qgate add`, `qgate list`, `qgate resolve`, `qgate resolve-evidenced`, `qgate resolve-by-rule`, `qgate clear`). The `assessment` subcommand introduces a third command group (`assessment add`, `assessment list`, `assessment get`, `assessment clear`). This mirrors the three storage scopes in the CLI surface.
 
 ### Plan-Scoped Finding Commands
 
@@ -159,6 +159,16 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   resolve --plan-id {plan_id} --hash-id {hash_id} --resolution {resolution} [--detail DETAIL] \
   [--task-number N]
+
+# Bulk-resolve every pending finding of one producer and one category.
+# {producer} selects the finding's module field (for a build finding, the tool that
+# filed it); {category} selects its rule field (the parser category). --type
+# narrows the selection further. The result reports resolved_count beside the
+# population it was drawn from (matched_count, pending_count), so a zero states
+# whether nothing matched or nothing was still pending.
+python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
+  bulk-resolve --plan-id {plan_id} --producer {producer} --category {category} \
+  --resolution {resolution} [--type {type}] [--detail DETAIL]
 
 # Stamp the commit that carries the fix onto fixed findings: every fixed finding
 # a fix task owns (--task-number), or one finding (--hash-id, the inline-fix form)
@@ -484,6 +494,27 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings re
 `--resolution fixed` only. A finding that becomes `fixed` in a call without it is an
 inline fix. A finding that is already `fixed` and is resolved `fixed` again without it
 keeps the task number and the commit it carries — see § "The fix stamp".
+
+### bulk-resolve
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings bulk-resolve \
+  --plan-id PLAN_ID --producer PRODUCER --category CATEGORY --resolution RESOLUTION \
+  [--type TYPE] [--detail TEXT]
+```
+
+`--producer` selects the finding's `module` field and `--category` its `rule`
+field — for a build finding, the tool that filed it and the parser category it
+filed it under. Both are required by the writer: an empty or blank selector is
+refused with `error: empty_selector` and writes nothing, because a selector
+naming neither would resolve findings of every producer and category. Only
+findings still `pending` are resolved; a matching finding of another producer or
+category is never touched. The result states `resolved_count` beside
+`matched_count` (every record the selector named, whatever its resolution) and
+`pending_count` (the pending subset); when nothing resolved, `empty_reason` is
+`none_matched` or `none_pending`, never a bare zero. No index carries the
+producer-and-category pair: the selection scans the plan's finding records, so a
+plan with a very large store pays that scan.
 
 ### stamp-fix-commit
 

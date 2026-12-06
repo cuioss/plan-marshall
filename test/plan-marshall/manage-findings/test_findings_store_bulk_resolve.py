@@ -1,0 +1,286 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Tests for the bulk resolve by producer and category (``bulk_resolve_findings``).
+
+The verb selects the pending findings of one producer and one category (and,
+optionally, one finding type), resolves them, and reports the resolved count
+together with the population it was drawn from — so a zero states whether
+nothing matched the selector or nothing among the matches was still pending.
+It refuses an empty selector and never touches a finding of another producer or
+category.
+"""
+
+import sys
+
+import pytest
+from toon_parser import parse_toon
+
+from conftest import load_script_module
+
+_mod = load_script_module('plan-marshall', 'manage-findings', 'manage-findings.py', 'manage_findings_bulk_resolve')
+
+
+def _seed(
+    plan_id,
+    *,
+    producer,
+    category,
+    finding_type='build-error',
+    title='a finding',
+    resolution=None,
+    detail='seeded',
+):
+    from _findings_core import add_finding, resolve_finding
+
+    added = add_finding(
+        plan_id=plan_id,
+        finding_type=finding_type,
+        title=title,
+        detail=detail,
+        module=producer,
+        rule=category,
+    )
+    assert added['status'] == 'success', added
+    if resolution is not None:
+        resolved = resolve_finding(plan_id, added['hash_id'], resolution)
+        assert resolved['status'] == 'success', resolved
+    return added['hash_id']
+
+
+def _records(plan_id):
+    from _findings_core import query_findings
+
+    return query_findings(plan_id)['findings']
+
+
+class TestBulkResolveSelection:
+    """Only pending findings of the named producer and category are resolved."""
+
+    def test_resolves_only_pending_findings_of_the_named_producer_and_category(self, plan_context):
+        from _findings_core import bulk_resolve_findings
+
+        plan_id = plan_context.plan_id
+        _seed(plan_id, producer='python', category='compilation', title='first')
+        _seed(plan_id, producer='python', category='compilation', title='second')
+        _seed(plan_id, producer='python', category='compilation', title='already fixed', resolution='fixed')
+        _seed(plan_id, producer='pyright', category='compilation', title='other producer')
+        _seed(plan_id, producer='python', category='type_error', title='other category')
+
+        result = bulk_resolve_findings(
+            plan_id=plan_id,
+            producer='python',
+            category='compilation',
+            to_resolution='fixed',
+            detail='bulk triaged after a noisy run',
+        )
+
+        assert result['status'] == 'success', result
+        assert result['resolved_count'] == 2
+        assert result['matched_count'] == 3
+        assert result['pending_count'] == 2
+        assert result['empty_reason'] is None
+
+        by_title = {record['title']: record for record in _records(plan_id)}
+        assert by_title['first']['resolution'] == 'fixed'
+        assert by_title['second']['resolution'] == 'fixed'
+        assert by_title['first']['resolution_detail'] == 'bulk triaged after a noisy run'
+        assert by_title['already fixed']['resolution'] == 'fixed'
+        assert by_title['other producer']['resolution'] == 'pending'
+        assert by_title['other category']['resolution'] == 'pending'
+
+    def test_a_missing_producer_or_category_on_a_record_never_matches(self, plan_context):
+        from _findings_core import add_finding, bulk_resolve_findings
+
+        plan_id = plan_context.plan_id
+        added = add_finding(plan_id=plan_id, finding_type='build-error', title='unattributed', detail='d')
+        assert added['status'] == 'success'
+
+        result = bulk_resolve_findings(
+            plan_id=plan_id,
+            producer='python',
+            category='compilation',
+            to_resolution='fixed',
+        )
+
+        assert result['status'] == 'success'
+        assert result['resolved_count'] == 0
+        assert result['matched_count'] == 0
+        assert _records(plan_id)[0]['resolution'] == 'pending'
+
+    def test_the_finding_type_narrows_the_selection(self, plan_context):
+        from _findings_core import bulk_resolve_findings
+
+        plan_id = plan_context.plan_id
+        _seed(plan_id, producer='python', category='style', finding_type='lint-issue', title='lint')
+        _seed(plan_id, producer='python', category='style', finding_type='build-error', title='build')
+
+        result = bulk_resolve_findings(
+            plan_id=plan_id,
+            producer='python',
+            category='style',
+            to_resolution='fixed',
+            finding_type='lint-issue',
+        )
+
+        assert result['status'] == 'success'
+        assert result['resolved_count'] == 1
+        by_title = {record['title']: record for record in _records(plan_id)}
+        assert by_title['lint']['resolution'] == 'fixed'
+        assert by_title['build']['resolution'] == 'pending'
+
+
+class TestBulkResolvePopulation:
+    """A zero states whether nothing matched or nothing was pending."""
+
+    def test_reports_none_matched_for_an_unknown_selector(self, plan_context):
+        from _findings_core import bulk_resolve_findings
+
+        result = bulk_resolve_findings(
+            plan_id=plan_context.plan_id,
+            producer='python',
+            category='compilation',
+            to_resolution='fixed',
+        )
+
+        assert result['status'] == 'success'
+        assert result['resolved_count'] == 0
+        assert result['matched_count'] == 0
+        assert result['pending_count'] == 0
+        assert result['empty_reason'] == 'none_matched'
+
+    def test_reports_none_pending_when_every_match_is_already_resolved(self, plan_context):
+        from _findings_core import bulk_resolve_findings
+
+        plan_id = plan_context.plan_id
+        _seed(plan_id, producer='python', category='compilation', title='first', resolution='fixed')
+        _seed(plan_id, producer='python', category='compilation', title='second', resolution='suppressed')
+
+        result = bulk_resolve_findings(
+            plan_id=plan_id,
+            producer='python',
+            category='compilation',
+            to_resolution='fixed',
+        )
+
+        assert result['status'] == 'success'
+        assert result['resolved_count'] == 0
+        assert result['matched_count'] == 2
+        assert result['pending_count'] == 0
+        assert result['empty_reason'] == 'none_pending'
+
+
+class TestBulkResolveRefusals:
+    """An empty selector and an invalid resolution are refused, writing nothing."""
+
+    @pytest.mark.parametrize('producer,category', [('', 'compilation'), ('python', ''), (None, 'compilation')])
+    def test_refuses_an_empty_selector(self, plan_context, producer, category):
+        from _findings_core import bulk_resolve_findings
+
+        plan_id = plan_context.plan_id
+        _seed(plan_id, producer='python', category='compilation')
+
+        result = bulk_resolve_findings(
+            plan_id=plan_id,
+            producer=producer,
+            category=category,
+            to_resolution='fixed',
+        )
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'empty_selector'
+        assert _records(plan_id)[0]['resolution'] == 'pending'
+
+    def test_refuses_a_blank_producer(self, plan_context):
+        from _findings_core import bulk_resolve_findings
+
+        result = bulk_resolve_findings(
+            plan_id=plan_context.plan_id,
+            producer='   ',
+            category='compilation',
+            to_resolution='fixed',
+        )
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'empty_selector'
+
+    def test_refuses_an_invalid_resolution(self, plan_context):
+        from _findings_core import bulk_resolve_findings
+
+        plan_id = plan_context.plan_id
+        _seed(plan_id, producer='python', category='compilation')
+
+        result = bulk_resolve_findings(
+            plan_id=plan_id,
+            producer='python',
+            category='compilation',
+            to_resolution='bogus',
+        )
+
+        assert result['status'] == 'error'
+        assert 'Invalid resolution' in result['message']
+        assert _records(plan_id)[0]['resolution'] == 'pending'
+
+    def test_refuses_an_unknown_finding_type(self, plan_context):
+        from _findings_core import bulk_resolve_findings
+
+        result = bulk_resolve_findings(
+            plan_id=plan_context.plan_id,
+            producer='python',
+            category='compilation',
+            to_resolution='fixed',
+            finding_type='not-a-type',
+        )
+
+        assert result['status'] == 'error'
+        assert 'Invalid finding type' in result['message']
+
+
+class TestBulkResolveCli:
+    """The verb is reachable through the script's own argparse surface."""
+
+    def _run_main(self, monkeypatch, capsys, argv):
+        monkeypatch.setattr(sys, 'argv', ['manage-findings', *argv])
+        with pytest.raises(SystemExit) as exc:
+            _mod.main()
+        code = exc.value.code if exc.value.code is not None else 0
+        return code, capsys.readouterr().out
+
+    def test_cli_resolves_and_reports_the_population(self, plan_context, monkeypatch, capsys):
+        plan_id = plan_context.plan_id
+        _seed(plan_id, producer='python', category='compilation', title='first')
+        _seed(plan_id, producer='python', category='compilation', title='second')
+
+        code, out = self._run_main(
+            monkeypatch,
+            capsys,
+            [
+                'bulk-resolve',
+                '--plan-id',
+                plan_id,
+                '--producer',
+                'python',
+                '--category',
+                'compilation',
+                '--resolution',
+                'fixed',
+                '--detail',
+                'bulk triaged',
+            ],
+        )
+
+        assert code == 0
+        payload = parse_toon(out)
+        assert payload['status'] == 'success'
+        assert payload['resolved_count'] == 2
+        assert payload['matched_count'] == 2
+
+    def test_cli_refuses_an_empty_selector(self, plan_context, monkeypatch, capsys):
+        code, out = self._run_main(
+            monkeypatch,
+            capsys,
+            ['bulk-resolve', '--plan-id', plan_context.plan_id, '--resolution', 'fixed'],
+        )
+
+        assert code == 0
+        payload = parse_toon(out)
+        assert payload['status'] == 'error'
+        assert payload['error'] == 'empty_selector'

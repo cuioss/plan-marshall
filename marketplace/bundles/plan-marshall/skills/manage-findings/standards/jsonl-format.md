@@ -95,6 +95,8 @@ Each line in a `findings/{type}.jsonl` file is a JSON object:
 
 | `fix_task_number` | int | Number of the fix task that owns the fix of a `fixed` finding. Written by `resolve --resolution fixed --task-number N`. Absent (or `null`) on a `fixed` finding whose fix was applied inline, and on every finding that is not `fixed` |
 | `fix_commit_sha` | string | The commit the fix of a `fixed` finding landed in, lower-cased, 7 to 40 hexadecimal characters. Written by `stamp-fix-commit`. Absent (or `null`) until it is stamped. See **The fix stamp** below |
+| `occurrence_count` | int | How many identical detections ONE finding represents. Written by a producer that groups identical issues (the shared build auto-store) as the group's size — at least 1. Distinct from `reobserved_count`, which counts cross-call re-detections of an unchanged record |
+| `suppressed_count` | int | How many issues a producer's own bound did NOT store one-for-one. Written on the ONE summary finding a capped build auto-store files (rule `findings-cap`), so a suppressed issue is never silent |
 
 For `pr-comment` findings, the queryable `author`, `kind`, `reviewed_commit_sha`, and `bot_kind` fields are the source of truth for reviewer identity, comment structure, and re-review matching; the author/kind lines written into the `detail` blob are retained for human readability only. `bot_kind` (the reviewer's identity) is distinct from `kind` (the comment's structure), and `reviewed_commit_sha` together with `bot_kind` are indexed/queryable so the re-review mechanism can match a reviewer to the commit it last saw.
 
