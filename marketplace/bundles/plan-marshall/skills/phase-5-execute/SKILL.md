@@ -119,7 +119,7 @@ Contains: Delegation patterns for builds, quality checks, PR creation
 ```text
 Read standards/recovery.md
 ```
-Contains: First-line response to mid-plan `origin/main` advances — stash + merge + pop, with works/does-not-work conditions and rationale vs rebase.
+Contains: First-line response to mid-plan `origin/main` advances — stash + merge + pop, with works/does-not-work conditions and rationale vs rebase; plus the `partial_envelope` classification and the batch remedy for a task over a large file that exhausts its envelope.
 
 ### Coverage Contract (per-task scope × thoroughness)
 ```text
