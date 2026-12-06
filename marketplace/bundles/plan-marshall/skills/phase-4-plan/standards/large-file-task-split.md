@@ -11,7 +11,7 @@ Phase-4-plan applies the split at task-creation time, for every task that **writ
 When a task's write target is a large file, the planner MUST NOT persist the task as one whole-file edit. It MUST partition the task's edits into **batches by method** (source code) or **by region** (documentation, configuration and any file without method structure), and create each batch as a task of its own:
 
 1. **Disjoint regions.** Every batch declares the region it owns, and no two batches of the same file declare overlapping regions. The union of the batches' regions MUST cover every region the unsplit task would have edited — a batch set that misses a region is an incomplete split, not a smaller task.
-2. **One task per batch.** Each batch is persisted as its own task with the profile and skill set the unsplit task would have carried, and with its `steps[]` naming the same write target and the intent the unsplit task declared.
+2. **One task per batch.** Each batch is persisted as its own task with the profile and skill set the unsplit task would have carried, and with its `steps[]` naming the write targets it covers and the intent the unsplit task declared.
 3. **Same-file batches are ordered.** Batches of one file mutate a single shared file, and a batch that lands shifts the line ranges after it, so each batch after the first declares `depends_on` on the batch before it. Only batches of different files carry no such edge and may be scheduled and executed in parallel. A batch may also wait on a change in another file when each side builds on its own; a change whose correctness spans files (a rename and its callers in other files) is not a dependency between batches — it is ONE batch naming every file it must change together.
 4. **Each batch closes something.** A batch boundary is valid only when the repository is green on its own after that batch: every batch's verification is scoped to the build of the files it names (compile, test, lint, or the documentation check the project runs), so a completed batch leaves a green, committable state and an envelope always closes at least one task. A change that cannot pass verification on its own — a rename and its call sites, a definition and the sections that immediately use it — belongs to ONE batch, across files when the change spans files; splitting it would produce a commit that does not build.
 5. **The split is recorded, not inferred.** The region partition lives in each batch's task `description` (see the declaration shape below), never only in the planner's reasoning, so an executor or reviewer can check coverage against the union without re-measuring the file.
@@ -40,7 +40,7 @@ At task-creation time, before composing the task record, the planner counts the 
 wc -l {target_path}
 ```
 
-`wc -l` is a count-only call: it loads no line of the file into context, and it is not one of the content-reading commands the project's shell rule names. Where a count-only shell call is unavailable in the reading agent's tool policy, the `Read` tool's header states the file's total line count on any read of that file, so a read the planner performs anyway supplies the same number. The measured count is compared with the threshold above; a `write-new` target with no file on disk is measured against its planned content, and its planned regions are declared as described in the next section.
+`wc -l` is a count-only call: it loads no line of the file into context, and it is not one of the content-reading commands the project's shell rule names. Where a count-only shell call is unavailable in the reading agent's tool policy, read the file through to its end and take the last line number the read reports; that loads the file's content, so use it only when the shell call is not an option. The measured count is compared with the threshold above; a `write-new` target with no file on disk is measured against its planned content, and its planned regions are declared as described in the next section.
 
 ## Region declaration shape
 
@@ -53,7 +53,7 @@ region: {path} lines {start}-{end} — {members}; batch {k}/{n}
 - `{path}` is the write target, exactly as it appears in the batch's `steps[]`.
 - `lines {start}-{end}` is the batch's inclusive line range in the file as measured at planning time; it is coverage metadata, because an ordered batch edits the file and shifts the ranges after it. For a `write-new` target, it is the planned range in the file being written.
 - `{members}` names what the range owns — and is the execution anchor, because it survives the edits that move the line numbers: the method signatures for source code (`applyDiscount(), refundOrder()`), or the section headings for documentation and configuration (`"## Threshold", "## Region declaration shape"`).
-- `batch {k}/{n}` states the batch's position and the total batch count for that file, so completeness and disjointness are checkable from the descriptions alone.
+- `batch {k}/{n}` states the batch's position and the total batch count for the split it belongs to, so completeness and disjointness are checkable from the descriptions alone.
 
 Example for a source file split into three ordered batches:
 
