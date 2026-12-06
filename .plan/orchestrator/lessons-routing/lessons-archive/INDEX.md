@@ -1521,3 +1521,37 @@ Operator rulings this run: `-074`, `-075` and `-076` were offered as borderline 
 | `-106` | covered | Same as `-098` for a second plan |
 
 Dispositions of the late arrivals: covered 7, medium 11, low 7, amended into an open filing 1 (total 26). The run therefore consumed 50 messages: 6 filed, 1 amended into a filing, 43 archived (medium 18, low 14, covered 11).
+
+## Sweep 2026-12-06 — `gather`: sibling checkouts on the macOS machine
+
+Machine: macOS (`/Users/oliver/git`). Ledger worktree fetched and replayed onto `origin/main` first (109 behind, 0 ahead). `live-blockers` open, live inbox empty before routing. All 40 sibling directories probed with the ruling's `git status --ignored`; sibling worktrees and the three plain directories globbed and returned no store. This repository's own corpus is `ingest` scope and was not touched.
+
+Active lessons by store: `Audit-Notary` 81 (new store), `pm-mcp-core` 49, `pm-mcp-clients` 7, `plan-marshall-mcp` 6, `nifi-extensions` 6, `cui-open-rewrite` 2, `TokenSheriff` 1, `cui-jsf-test-basic` 1, `API-Sheriff` 0 (tombstones only). 153 active lessons; 79 in scope, 74 project-only. Four read-only leaves drafted the grading; the five filed items' evidence was re-read at `f2c327622`.
+
+### Filed to `live-blockers` (5 filings)
+
+| Filing | Grade | Source | Subject |
+|---|---|---|---|
+| `lessons-routing-107` | high | `Audit-Notary 2026-12-01-17-007` | Build-error ingest stores one finding per log line, no noise table or grouping (2,434 findings, 508 hand-resolved) |
+| `lessons-routing-108` | high | `Audit-Notary 2026-12-03-07-008` | Execution-profile lane cutoff drops a Done-when-required step; no success-criterion check |
+| `lessons-routing-109` | high | `Audit-Notary 2026-12-04-13-002` | No rule binds a phase-5 leaf to an operator-approved outline decision |
+| `lessons-routing-110` | high | `pm-mcp-clients 2026-11-22-16-005` | A task over a >10k-line file exhausts envelopes twice; no method-batch split at planning |
+| `lessons-routing-111` | medium, domain | `Audit-Notary 2026-12-04-07-008` | `pm-dev-frontend:jest-testing` lacks the `toHaveLength` / Sonar S5906 rule |
+
+### Archived as covered/low (33)
+
+Audit-Notary: `2026-11-30-19-003`, `-19-004`, `-19-005`, `-19-006`, `-19-007`, `-19-009`; `2026-12-01-17-006`, `-17-008`; `2026-12-02-16-003`, `-16-004`, `-16-005`, `-16-006`; `2026-12-03-07-001`, `-07-004`, `-07-012`, `-07-013`, `-15-001`, `-15-004`, `-15-005`, `-15-007`, `-15-008`, `-17-003`, `-17-004`; `2026-12-04-07-002`, `-07-009`, `2026-12-05-11-002`, `-11-004`, `-11-005`, `-11-007`, `2026-12-05-22-001`, `-22-002`, `-22-005`. pm-mcp-clients: `2026-11-22-16-003`.
+
+### Archived as medium (41)
+
+Audit-Notary: `2026-11-30-19-001`, `-19-002`, `-19-008`, `-19-010`; `2026-12-01-17-001`..`-17-005`; `2026-12-02-16-001`; `2026-12-03-07-002`, `-07-005`..`-07-007`, `-07-009`, `-07-011`, `-15-006`, `-17-001`, `-17-002`, `-17-005`; `2026-12-04-07-001`, `-07-003`..`-07-007`, `-07-010`; `2026-12-05-11-001`, `-11-003`, `-11-006`; `2026-12-05-22-003`, `-22-004`, `-22-006`..`-22-010`. pm-mcp-clients: `2026-11-21-19-001`, `2026-11-22-16-001`, `-16-002`, `-16-004`.
+
+### Project-only, left in source (74)
+
+`Audit-Notary` 8, `pm-mcp-clients` 1, `pm-mcp-core` 49, `plan-marshall-mcp` 6, `nifi-extensions` 6, `cui-open-rewrite` 2, `TokenSheriff` 1, `cui-jsf-test-basic` 1.
+
+### Relocation and deviation
+
+The five filed lessons were archived to `filed-live-blockers/sweep-2026-12-06/{repo}/` and removed with `manage-lessons remove` run in the remote repo (tombstones written — a deviation from the earlier runs' no-tombstone note). The 74 non-filed in-scope lessons were moved by the operator-run script `.plan/temp/relocate-gather-2026-12-06.py --apply` with `mv -n` semantics (37 medium + 32 low `Audit-Notary`, 4 medium + 1 low `pm-mcp-clients`); `moved: 74`, every other outcome 0, destinations verified and sources gone, with the project-only lessons left in place (`Audit-Notary` 8, `pm-mcp-clients` 1). Report: `.plan/temp/relocate-gather-2026-12-06-report.json`.
+
+Dispositions: filed 5, medium 41, covered/low 33, project-only 74; total 153.
