@@ -30,6 +30,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import os
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -98,11 +99,19 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _write_records(path: Path, records: list[dict[str, Any]]) -> None:
-    """Rewrite the whole file from ``records`` (the caller holds the lock)."""
+    """Publish ``records`` as the whole file, atomically (the caller holds the lock).
+
+    The complete file is written to a sibling temp file and moved into place with
+    ``os.replace``, so a concurrent reader sees either the old file or the new one
+    — never a truncated middle. Readers do not take the lock (that would serialise
+    every read behind writers), so the atomic replace is what keeps them whole.
+    """
     ensure_parent_dir(path)
-    with open(path, 'w', encoding='utf-8') as f:
+    temp_path = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    with open(temp_path, 'w', encoding='utf-8') as f:
         for record in records:
             f.write(json.dumps(record, ensure_ascii=False) + '\n')
+    os.replace(temp_path, path)
 
 
 def update_jsonl(path: Path, hash_id: str, updates: dict[str, Any]) -> bool:

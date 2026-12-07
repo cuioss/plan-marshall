@@ -583,6 +583,29 @@ class TestPerProducerAndCommandCap:
         assert len(summaries) == 2, 'an unchanged count over different findings is not the same overflow'
         assert {summary['suppressed_count'] for summary in summaries} == {2}
 
+    def test_a_folded_summary_carries_the_current_runs_suppressed_count(self, plan_context):
+        """The same overflow SHAPE can suppress a different number of occurrences."""
+        from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
+
+        base = _distinct_issues(BUILD_FINDINGS_STORE_CAP, prefix='base-')
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=[*base, _issue(message='overflow', line=99)],
+            command_str='verify',
+        )
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=[*base, _issue(message='overflow', line=99), _issue(message='overflow', line=99)],
+            command_str='verify',
+        )
+
+        summaries = _summary_records(plan_context.plan_id)
+        assert len(summaries) == 1, 'the suppressed SET is unchanged, so the record folds'
+        assert summaries[0]['suppressed_count'] == 2, "the fold keeps the current run's figure"
+        assert '2 issue(s)' in summaries[0]['title']
+
     def test_an_unchanged_overflow_set_keeps_the_summary_it_was_fixed_under(self, plan_context):
         """A rerun reopens the owned summary instead of filing an unowned one."""
         from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings

@@ -1170,7 +1170,18 @@ _BLOCK_SCALAR_KEYS = (
     'message:',
     'wrapper:',
     'project_dir:',
+    'qgate_persist_failed:',
 )
+
+#: Nested blocks the reader recovers from the verdict body. The build formatter
+#: renders each as a column-0 ``key:`` header over indented ``field: value`` lines,
+#: so they cannot be read by the scalar loop above; the child's auto-store bound
+#: and its failed-mismatch descriptor live ONLY here.
+_BLOCK_NESTED_KEYS = ('findings_bound', 'qgate_persist_failure')
+
+#: Numeric fields of a nested block, coerced back to ``int`` so a republished block
+#: carries numbers rather than the strings the log rendered them as.
+_NESTED_INT_FIELDS = frozenset({'cap', 'grouped_issues', 'suppressed_issues'})
 
 
 def _block_scalar(line: str) -> tuple[str | None, str]:
@@ -1299,6 +1310,12 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
     # Non-None only while an `errors[N]{...}:` header has been seen and its
     # indented rows are still being collected.
     errors_block: list[str] | None = None
+    # Non-None while a nested `findings_bound:` / `qgate_persist_failure:` block is
+    # being collected; holds its field map until the block closes.
+    nested_key: str | None = None
+    nested_block: dict[str, Any] = {}
+    nested: dict[str, dict[str, Any]] = {}
+    verdict_nested: dict[str, dict[str, Any]] | None = None
     # The scalar keys of the verdict block being read, and of the last completed
     # block that carried a `status:`. A key is read from the latter only, so a
     # line from a block that is not the verdict can never supply one of its fields.
@@ -1325,6 +1342,20 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
                     errors_block = [line]
                     table_owned_by_open_block = bool(block)
                     continue
+                if nested_key is not None and line[:1].isspace() and ':' in line:
+                    field_line = line.strip()
+                    field, _, _ = field_line.partition(':')
+                    nested_block[field.strip()] = _nested_value(field.strip(), _toon_scalar(field_line))
+                    continue
+                if nested_key is not None:
+                    # A column-0 line closes the nested block; fall through.
+                    nested[nested_key] = nested_block
+                    nested_key = None
+                    nested_block = {}
+                if line.rstrip(':') in _BLOCK_NESTED_KEYS and line.endswith(':') and not line[:1].isspace():
+                    nested_key = line[:-1]
+                    nested_block = {}
+                    continue
                 if line.startswith('status:'):
                     # A `status:` line opens a block. The one being read becomes
                     # the verdict candidate, and if a later block states a status
@@ -1334,7 +1365,11 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
                     # carried them, exactly as the scalars do.
                     if block:
                         verdict_block = block
+                        verdict_nested = nested
                     block = {'status': _toon_scalar(line)}
+                    nested = {}
+                    nested_key = None
+                    nested_block = {}
                     if table_owned_by_open_block:
                         errors = ()
                     # Whatever table is held now belongs to the block just opened,
@@ -1347,10 +1382,13 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
             # A table that ran to end-of-file is closed by the file's end.
             if errors_block is not None:
                 errors = _parse_errors_table(errors_block)
+            if nested_key is not None:
+                nested[nested_key] = nested_block
     except OSError:
         return None
     if block:
         verdict_block = block
+        verdict_nested = nested
     if verdict_block is None:
         return _json_log_verdict(log_file)
     status = verdict_block.get('status', '')
@@ -1406,9 +1444,9 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
     child_fault = None
     if fault_error in PRE_TOOL_FAULT_ERRORS:
         child_fault = ChildFault(error=fault_error, reason=fault_reason, message=fault_message)
-    raw_findings_bound = verdict_block.get('findings_bound')
+    raw_findings_bound = (verdict_nested or {}).get('findings_bound')
     findings_bound = raw_findings_bound if isinstance(raw_findings_bound, dict) else None
-    raw_qgate_failure = verdict_block.get('qgate_persist_failure')
+    raw_qgate_failure = (verdict_nested or {}).get('qgate_persist_failure')
     return LogVerdict(
         status=status,
         exit_code=exit_code,
@@ -1421,9 +1459,24 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
         child_fault=child_fault,
         message=fault_message,
         findings_bound=findings_bound,
-        qgate_persist_failed=bool(verdict_block.get('qgate_persist_failed')),
+        qgate_persist_failed=_toon_flag(verdict_block.get('qgate_persist_failed')),
         qgate_persist_failure=raw_qgate_failure if isinstance(raw_qgate_failure, dict) else None,
     )
+
+
+def _nested_value(field: str, value: str) -> Any:
+    """Coerce one nested-block value: the numeric fields become ``int`` when they parse."""
+    if field in _NESTED_INT_FIELDS:
+        try:
+            return int(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _toon_flag(value: str | None) -> bool:
+    """Read a TOON boolean: only an explicit true spelling is true."""
+    return (value or '').strip().lower() in {'true', '1', 'yes'}
 
 
 def _last_json_object(content: str) -> dict[str, Any] | None:

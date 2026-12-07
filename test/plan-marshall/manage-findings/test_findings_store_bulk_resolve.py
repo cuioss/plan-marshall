@@ -293,6 +293,38 @@ class TestBulkResolveRefusals:
 class TestBulkResolvePartialWrite:
     """A per-record write failure never loses the records that did change."""
 
+    def test_a_corrupt_sibling_file_does_not_block_the_selection(self, plan_context):
+        """A malformed lint store must not stop a build-error bulk resolve."""
+        from _build_shared import _store_build_findings
+        from _findings_core import bulk_resolve_findings, get_findings_dir
+
+        plan_id = plan_context.plan_id
+        _store_build_findings(
+            plan_id=plan_id,
+            tool_name='python',
+            issues=[_issue(message='compile one')],
+            command_str='verify',
+        )
+        _store_build_findings(
+            plan_id=plan_id,
+            tool_name='python',
+            issues=[_issue(message='style one', line=20, severity='warning', category='lint_error')],
+            command_str='verify',
+        )
+        corrupt = get_findings_dir(plan_id) / 'lint-issue.jsonl'
+        corrupt.write_text('{not json\n')
+
+        result = bulk_resolve_findings(
+            plan_id=plan_id,
+            producer='python',
+            category='compilation',
+            to_resolution='fixed',
+        )
+
+        assert result['status'] == 'success'
+        assert result['resolved_count'] == 1
+        assert result['corrupt_files'] == ['lint-issue.jsonl']
+
     def test_a_partial_write_failure_still_reports_the_changes(self, plan_context):
         from _build_shared import _store_build_findings
         from _findings_core import bulk_resolve_findings
@@ -330,6 +362,37 @@ class TestBulkResolvePartialWrite:
         assert result['resolved_count'] == 0
         assert result['rejected_count'] == 1
         assert result['empty_reason'] == 'resolve_failed'
+
+    def test_a_mixed_success_and_failure_keeps_the_successful_change(self, plan_context):
+        """One rejected record must not discard the record that did resolve."""
+        from _findings_core import bulk_resolve_findings
+        from _findings_core import update_jsonl as real_update
+
+        plan_id = plan_context.plan_id
+        first = _seed(plan_id, producer='python', category='compilation', title='first')
+        second = _seed(plan_id, producer='python', category='compilation', title='second')
+
+        def flaky_update(path, hash_id, updates):
+            if hash_id == second:
+                raise OSError('read-only record')
+            return real_update(path, hash_id, updates)
+
+        with patch('_findings_core.update_jsonl', side_effect=flaky_update):
+            result = bulk_resolve_findings(
+                plan_id=plan_id,
+                producer='python',
+                category='compilation',
+                to_resolution='fixed',
+                detail='bulk triaged',
+            )
+
+        assert result['resolved_count'] == 1
+        assert result['rejected_count'] == 1
+        assert result['hash_ids'] == [first]
+        assert result['empty_reason'] is None
+        by_title = {record['title']: record for record in _records(plan_id)}
+        assert by_title['first']['resolution'] == 'fixed'
+        assert by_title['second']['resolution'] == 'pending'
 
 
 class TestBulkResolveCli:

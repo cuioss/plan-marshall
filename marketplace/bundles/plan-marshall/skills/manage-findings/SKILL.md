@@ -521,7 +521,10 @@ category and is a separate call. The result states `resolved_count` beside
 why — `none_matched`, `none_pending`, or `resolve_failed` when every pending
 write was rejected — never a bare zero. No index carries the
 producer-and-category pair: the selection scans the plan's finding records, so a
-plan with a very large store pays that scan.
+plan with a very large store pays that scan. A sibling store file the scan cannot
+read is named in `corrupt_files` — the readable records are still resolved — and a
+write the store rejects for one record is counted in `rejected_count` instead of
+aborting the batch.
 
 ### stamp-fix-commit
 

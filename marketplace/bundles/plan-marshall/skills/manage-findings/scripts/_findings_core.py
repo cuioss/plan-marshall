@@ -663,7 +663,11 @@ def _fold_plan_re_detection(
 
 
 def _accumulate_occurrence_count(
-    store: FindingsStore, hash_id: str, occurrence_count: int, dedup_key: str | None = None
+    store: FindingsStore,
+    hash_id: str,
+    occurrence_count: int,
+    dedup_key: str | None = None,
+    refresh: dict[str, Any] | None = None,
 ) -> bool:
     """Add a freshly detected group's size onto an already-stored record's count.
 
@@ -694,6 +698,8 @@ def _accumulate_occurrence_count(
             updates: dict[str, Any] = {
                 'occurrence_count': int(record.get('occurrence_count', 1) or 1) + occurrence_count
             }
+            if refresh:
+                updates.update(refresh)
             if dedup_key is not None and record.get('dedup_key') is None:
                 updates['dedup_key'] = dedup_key
             return updates
@@ -724,6 +730,7 @@ def add_finding(
     suppressed_count: int | None = None,
     suppressed_types: list[str] | None = None,
     dedup_key: str | None = None,
+    refresh_on_fold: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Add a finding record.
 
@@ -746,6 +753,11 @@ def add_finding(
     is the fold identity under ``deduplicate`` (title and path are display only,
     and a title truncated for display can collide across distinct failures), and
     it is stored on the record so a later run folds onto the same one.
+
+    ``refresh_on_fold`` names the fields a fold must UPDATE from this call rather
+    than keep from the record. A cap summary uses it: its title, detail, severity
+    and figures describe the CURRENT run's suppression, so a fold that kept the
+    first run's figures would understate the issues this run represented.
 
     Untrusted free-text supplied via ``raw_input`` is stored under a quarantined
     ``raw_input.{field}`` sub-object (per-field byte cap ``raw_input_max_bytes``);
@@ -792,7 +804,9 @@ def add_finding(
         folded = _fold_plan_re_detection(store, finding_type, title, file_path, dedup_key)
         if folded is not None:
             if occurrence_count and folded.get('status') in PLAN_PERSIST_OK:
-                if not _accumulate_occurrence_count(store, folded['hash_id'], occurrence_count, dedup_key):
+                if not _accumulate_occurrence_count(
+                    store, folded['hash_id'], occurrence_count, dedup_key, refresh_on_fold
+                ):
                     return {
                         'status': 'error',
                         'error': 'occurrence_count_not_written',
@@ -1481,7 +1495,7 @@ def resolve_findings_by_type(
         return unresolved_store_error(plan_id, store)
 
     type_set = set(finding_types)
-    records = query_findings(plan_id)['findings']
+    records, corrupt_files = _scan_finding_records(store)
     matched = [
         r
         for r in records
@@ -1496,6 +1510,7 @@ def resolve_findings_by_type(
         'status': 'success',
         'resolved_count': len(resolved_hash_ids),
         'rejected_count': rejected_count,
+        'corrupt_files': corrupt_files,
         'hash_ids': resolved_hash_ids,
         **store_state_fields(store),
     }
@@ -1566,7 +1581,7 @@ def bulk_resolve_findings(
     if store_unreached(store):
         return unresolved_store_error(plan_id, store)
 
-    records = query_findings(plan_id)['findings']
+    records, corrupt_files = _scan_finding_records(store)
     matched = [
         record
         for record in records
@@ -1591,12 +1606,32 @@ def bulk_resolve_findings(
         'status': 'success',
         'resolved_count': resolved_count,
         'rejected_count': rejected_count,
+        'corrupt_files': corrupt_files,
         'matched_count': len(matched),
         'pending_count': len(pending),
         'empty_reason': empty_reason,
         'hash_ids': resolved_hash_ids,
         **store_state_fields(store),
     }
+
+
+def _scan_finding_records(store: FindingsStore) -> tuple[list[dict[str, Any]], list[str]]:
+    """Read every plan-findings record, surviving one unreadable file.
+
+    The selection scan behind the bulk resolvers must not let a corrupt sibling
+    file swallow the records it CAN read: a malformed line in ``lint-issue.jsonl``
+    would otherwise abort a merge-resolve of healthy ``build-error.jsonl`` rows.
+    The unreadable files are returned by name so the caller reports them rather
+    than silently treating their contents as absent.
+    """
+    records: list[dict[str, Any]] = []
+    corrupt: list[str] = []
+    for path in _list_finding_files_in(store):
+        try:
+            records.extend(read_jsonl(path))
+        except (OSError, ValueError):
+            corrupt.append(path.name)
+    return records, corrupt
 
 
 def _apply_bulk_resolution(

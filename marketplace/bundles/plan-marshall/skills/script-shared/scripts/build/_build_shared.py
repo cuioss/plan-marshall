@@ -532,6 +532,13 @@ def _store_cap_summary(
         suppressed_count=suppressed_issues,
         suppressed_types=sorted(breakdown),
         dedup_key=suppressed_identity,
+        refresh_on_fold={
+            'title': title,
+            'detail': '\n'.join(detail_lines),
+            'severity': severity,
+            'suppressed_count': suppressed_issues,
+            'suppressed_types': sorted(breakdown),
+        },
         deduplicate=True,
     )
 
