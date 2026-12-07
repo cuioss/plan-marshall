@@ -10,15 +10,17 @@ Phase-4-plan applies the split at task-creation time, for every task that **writ
 
 When a task's write target is a large file, the planner MUST NOT persist the task as one whole-file edit. It MUST partition the task's edits into **batches by method** (source code) or **by region** (documentation, configuration and any file without method structure), and create each batch as a task of its own:
 
-1. **Disjoint regions.** Every batch declares the region it owns, and no two batches of the same file declare overlapping regions. The union of the batches' regions MUST cover every region the unsplit task would have edited — a batch set that misses a region is an incomplete split, not a smaller task.
+1. **Disjoint ranges.** Every batch declares the ranges it owns. A batch MAY declare several disjoint ranges of one file when an atomic change spans them (a rename at lines 120 and 900, with an unrelated edit at 300–400 owned by another batch); no two batches of the same file may declare overlapping ranges. The union of the batches' ranges MUST cover every range the unsplit task would have edited — a batch set that misses a range is an incomplete split, not a smaller task.
 2. **One task per batch.** Each batch is persisted as its own task with the profile and skill set the unsplit task would have carried, and with its `steps[]` naming the write targets it covers and the intent the unsplit task declared.
 3. **Same-file batches are ordered.** Batches of one file mutate a single shared file, and a batch that lands shifts the line ranges after it, so each batch after the first declares `depends_on` on the batch before it. Only batches of different files carry no such edge and may be scheduled and executed in parallel. A batch may also wait on a change in another file when each side builds on its own; a change whose correctness spans files (a rename and its callers in other files) is not a dependency between batches — it is ONE batch naming every file it must change together.
-4. **Each batch closes something.** A batch boundary is valid only when the repository is green on its own after that batch: every batch's verification is scoped to the build of the files it names (compile, test, lint, or the documentation check the project runs), so a completed batch leaves a verified, committable state and an envelope always closes at least one task. A change that cannot pass verification on its own — a rename and its call sites, a definition and the sections that immediately use it — belongs to ONE batch, across files when the change spans files; splitting it would produce a commit that does not build. Two stated exceptions keep this rule from over-merging or from rejecting planned work:
+4. **Each batch closes something.** A batch boundary is valid only when the file — and the repository — verifies on its own after that batch: compile, test, lint, or the documentation check the project runs, so a completed batch leaves a verified, committable state and an envelope always closes at least one task. A change that cannot pass verification on its own — a rename and its call sites, a definition and the sections that immediately use it — belongs to ONE batch, across files when the change spans files; splitting it would produce a commit that does not build. The split therefore descends to the finest **verification boundary** and no finer:
    - **Planned-failure implementation batch.** An implementation batch whose verification fails exactly in the way a downstream `module_testing` task is scoped to fix satisfies this rule through the planned-failure exception of [`breaking-refactor-task-split.md`](breaking-refactor-task-split.md) § (c) when that exception's three boundary conditions hold; the batch is green for this rule and the test-contract task carries the fix.
-   - **Oversized single method.** When one method's own edit exceeds what one envelope can hold, split it at statement-block boundaries inside the method; the batch that completes the method carries the verification, because a half-edited method cannot compile, and the intermediate batches are not independently green.
-5. **The split is recorded, not inferred.** The region partition lives in each batch's task `description` (see the declaration shape below), never only in the planner's reasoning, so an executor or reviewer can check coverage against the union without re-measuring the file.
+   - **Oversized method.** A method whose own edit exceeds one envelope splits across its **complete statement groups**, each group leaving the method compilable, so every batch is verified and closed like any other batch. A method whose edit cannot be partitioned at a compilable statement boundary is NOT split further: it stays one batch, and an envelope that still exhausts on it is reported as a blocker by the recovery path rather than split again.
+   - **Oversized documentation section.** A section larger than one envelope splits at **paragraph boundaries**, each batch leaving valid markup that passes the documentation check.
+   - **Oversized configuration block.** A block larger than one envelope splits at **top-level key groups**, each batch leaving a parseable file.
+5. **The split is recorded, not inferred.** The range partition lives in each batch's task `description` (see the declaration shape below), never only in the planner's reasoning, so an executor or reviewer can check coverage against the union without re-measuring the file.
 
-A task whose unsplit edit would touch exactly one method or region still declares that region: its batch set has one member and it remains a single task, but the declared region makes the size visible. The split changes task granularity only; it adds no runtime check to the phase-5 task runner.
+A task whose unsplit edit would touch exactly one method or region still declares that region, and it remains a single task unless that single method or region is itself larger than one envelope — in which case rule 4's per-part split applies. The split changes task granularity only; it adds no runtime check to the phase-5 task runner.
 
 ### When the rule does not fire
 
@@ -49,27 +51,38 @@ wc -l {target_path}
 Every batch carries one region line per target in its task `description`, in this exact shape:
 
 ```text
-region: {path} lines {start}-{end} — {members}; batch {k}/{n}
+region: {path} ranges {ranges} — {anchors}; batch {k}/{n}
 ```
 
 - `{path}` is the write target, exactly as it appears in the batch's `steps[]`.
-- `lines {start}-{end}` is the batch's inclusive line range in the file as measured at planning time; it is coverage metadata, because an ordered batch edits the file and shifts the ranges after it. For a `write-new` target, it is the planned range in the file being written.
-- `{members}` names what the range owns — and is the execution anchor, because it survives the edits that move the line numbers: the method signatures for source code (`applyDiscount(), refundOrder()`), or the section headings for documentation and configuration (`"## Threshold", "## Region declaration shape"`).
+- `ranges {ranges}` is one or more comma-separated inclusive line ranges (`120-260`, or `120-150,900-910` for an atomic change that spans disjoint ranges), measured at planning time. It is coverage metadata, because an ordered batch edits the file and shifts the ranges after it. For a `write-new` target, it is the planned range in the file being written.
+- `{anchors}` names one stable anchor per range — it is the execution anchor, because it survives the edits that move the line numbers, and each anchor MUST be unique within the file. Source code: the method signature; for a within-method batch, the signature plus the block's leading statement (`` `applyDiscount() @ if (total > limit)` ``). Documentation: the section heading; for a paragraph-split section, the heading plus that part's lead sentence. Configuration without headings: the key path (`` `"scripts.build"` `` for a JSON or YAML block).
 - `batch {k}/{n}` states the batch's position and the total batch count for the split it belongs to, so completeness and disjointness are checkable from the descriptions alone.
 
 Example for a source file split into three ordered batches:
 
 ```text
-region: src/main/java/com/example/Engine.java lines 120-260 — applyDiscount(), refundOrder(); batch 1/3
-region: src/main/java/com/example/Engine.java lines 261-410 — recalculateTotals(); batch 2/3
-region: src/main/java/com/example/Engine.java lines 411-540 — renderSummary(), exportReport(); batch 3/3
+region: src/main/java/com/example/Engine.java ranges 120-260 — applyDiscount(), refundOrder(); batch 1/3
+region: src/main/java/com/example/Engine.java ranges 261-410 — recalculateTotals(); batch 2/3
+region: src/main/java/com/example/Engine.java ranges 411-540 — renderSummary(), exportReport(); batch 3/3
 ```
 
-Batches 2 and 3 declare `depends_on` on the batch before them (same-file order); where the later methods also reuse a helper the preceding batch introduces, that order is mandatory rather than incidental. Example for a documentation file split into two batches:
+A batch whose atomic change spans disjoint ranges keeps them in one line, and an oversized method is expressed as its own ordered batches under one signature with distinct block anchors:
 
 ```text
-region: standards/recovery.md lines 1-120 — "Symptom: ...", "Solution: ..."; batch 1/2
-region: standards/recovery.md lines 121-260 — "When this works", "Why prefer this ..."; batch 2/2
+region: src/main/java/com/example/Engine.java ranges 120-150,900-910 — applyDiscount(); batch 1/2
+region: src/main/java/com/example/Engine.java ranges 300-400 — recalculateTotals(); batch 2/2
+region: src/main/java/com/example/Engine.java ranges 500-560 — rebalance() @ if (drift > limit); batch 1/2
+region: src/main/java/com/example/Engine.java ranges 561-620 — rebalance() @ return normalized; batch 2/2
+```
+
+Batches 2 and 3 declare `depends_on` on the batch before them (same-file order); where the later methods also reuse a helper the preceding batch introduces, that order is mandatory rather than incidental. Example for a documentation file split into two batches, and a configuration block split by key group:
+
+```text
+region: standards/recovery.md ranges 1-120 — "Symptom: ...", "Solution: ..."; batch 1/2
+region: standards/recovery.md ranges 121-260 — "When this works", "Why prefer this ..."; batch 2/2
+region: config/settings.json ranges 40-200 — "scripts.build", "scripts.test"; batch 1/2
+region: config/settings.json ranges 201-320 — "scripts.lint"; batch 2/2
 ```
 
 ## Cross-references
