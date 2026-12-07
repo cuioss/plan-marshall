@@ -79,8 +79,8 @@ def _plan(plan_context: Any) -> Path:
     return plan_dir
 
 
-def _prepare(plan_context: Any, repo: Path, path: str) -> tuple[str, str]:
-    """Create the plan, mark the review looped back at head A, and file the finding."""
+def _create_plan(plan_context: Any) -> Path:
+    """Create the plan and return its directory, leaving the review unmarked."""
     _lifecycle.cmd_create(
         Namespace(
             plan_id=PLAN_ID,
@@ -89,6 +89,30 @@ def _prepare(plan_context: Any, repo: Path, path: str) -> tuple[str, str]:
             force=False,
         )
     )
+    plan_dir = _plan(plan_context)
+    status = json.loads((plan_dir / 'status.json').read_text(encoding='utf-8'))
+    status.setdefault('metadata', {})['use_worktree'] = False
+    (plan_dir / 'status.json').write_text(json.dumps(status), encoding='utf-8')
+    return plan_dir
+
+
+def _file_finding(path: str) -> str:
+    filed = _findings_core.add_qgate_finding(
+        PLAN_ID,
+        '6-finalize',
+        'qgate',
+        'bug',
+        f'unrequested_change at {path}',
+        'nobody asked for this file [fix_kind implementation]',
+        rule='functional-review',
+    )
+    assert filed['status'] == 'success', filed
+    return str(filed['hash_id'])
+
+
+def _prepare(plan_context: Any, repo: Path, path: str) -> tuple[str, str]:
+    """Create the plan, mark the review looped back at head A, and file the finding."""
+    _create_plan(plan_context)
     head = _git(repo, 'rev-parse', 'HEAD')
     marked = _loop_back.cmd_mark_step_done(
         Namespace(
@@ -105,21 +129,7 @@ def _prepare(plan_context: Any, repo: Path, path: str) -> tuple[str, str]:
         )
     )
     assert marked is not None and marked['status'] == 'success', marked
-    plan_dir = _plan(plan_context)
-    status = json.loads((plan_dir / 'status.json').read_text(encoding='utf-8'))
-    status.setdefault('metadata', {})['use_worktree'] = False
-    (plan_dir / 'status.json').write_text(json.dumps(status), encoding='utf-8')
-    filed = _findings_core.add_qgate_finding(
-        PLAN_ID,
-        '6-finalize',
-        'qgate',
-        'bug',
-        f'unrequested_change at {path}',
-        'nobody asked for this file [fix_kind implementation]',
-        rule='functional-review',
-    )
-    assert filed['status'] == 'success', filed
-    return head, str(filed['hash_id'])
+    return head, _file_finding(path)
 
 
 def _close(head: str, hash_id: str) -> dict[str, Any]:
@@ -191,3 +201,52 @@ def test_the_accepted_scope_makes_the_later_round_raise_no_blocking_finding(
     assert payload['accepted_unrequested_changes'] == [
         {'path': 'scripts/extra.sh', 'content_hash': _snap.file_content_hash(repo, 'scripts/extra.sh')}
     ]
+
+
+def test_an_acceptance_with_no_review_validated_head_is_refused(plan_context, tmp_path, monkeypatch) -> None:
+    """The acceptance is bound to content the REVIEW graded; without a reviewed head it is refused."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _commit(repo, {'scripts/extra.sh': 'echo hi\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    _create_plan(plan_context)
+    hash_id = _file_finding('scripts/extra.sh')
+    head = _git(repo, 'rev-parse', 'HEAD')
+
+    closed = _loop_back.cmd_loop_back_close(
+        Namespace(
+            plan_id=PLAN_ID,
+            step=_loop_back.FUNCTIONAL_REVIEW_STEP,
+            head=head,
+            accept=[hash_id],
+            rationale='the operator asked for this file',
+            waive_refire=[],
+        )
+    )
+
+    assert closed is not None
+    assert (closed['status'], closed['error']) == ('error', 'accepted_scope_head_unvalidated')
+    assert _snap.accepted_unrequested_changes(PLAN_ID) == []
+
+
+def test_an_acceptance_whose_file_cannot_be_hashed_reports_scope_not_recorded(
+    plan_context, tmp_path, monkeypatch
+) -> None:
+    """A named file the tree does not carry is reported, never read as a recorded set."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    head, hash_id = _prepare(plan_context, repo, 'scripts/absent.sh')
+
+    closed = _close(head, hash_id)
+
+    assert closed['accepted_scope'] == []
+    assert closed['accepted_scope_recorded'] is False
+    assert 'accepted_scope_warning' in closed
+    assert _snap.accepted_unrequested_changes(PLAN_ID) == []

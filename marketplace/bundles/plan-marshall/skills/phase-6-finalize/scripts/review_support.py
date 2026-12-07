@@ -536,7 +536,9 @@ def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str 
     # author what to fix; dropping it left the refusal as a bare shape error.
     payload['findings'] = grading.findings
     payload['accepted_removals'] = accepted_removals
-    if kind == KIND_FUNCTIONAL:
+    if kind == KIND_FUNCTIONAL and accepted_unrequested is not None:
+        # Omitted, not `[]`, when the scope tree could not be resolved: a check that
+        # never ran is not an empty accepted set.
         payload['accepted_unrequested_changes'] = accepted_unrequested
     if not grading.valid:
         return payload

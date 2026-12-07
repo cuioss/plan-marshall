@@ -100,7 +100,7 @@ The judgment criteria are frozen at outline approval, and the round judges the c
 |-------------------|:--------:|-------------|
 | `plan_id` | Yes | Plan identifier. |
 | `WORKTREE` | Yes | Working-directory path of the plan's worktree. |
-| `attribution` | Yes | The TOON the dispatcher's Step 1 `review_support attribution` call returned, forwarded verbatim: the round kind, the deliverables in scope with their attribution source, the per-deliverable file set, the base ref and the unrequested-change candidates. The author does NOT re-run attribution. |
+| `attribution` | Yes | The TOON the dispatcher's Step 1 `review_support attribution` call returned, forwarded verbatim: the round kind, the deliverables in scope with their attribution source, the per-deliverable file set, the base ref, the unrequested-change candidates and — on a delta round — the accepted candidates carried forward (`carried_forward_accepted`). The author does NOT re-run attribution. |
 | `verdict_file` | Yes | Absolute path of the verdict file the author writes (Step 1 resolves it). On a delta round the file still holds the previous round's verdict, which the author reads before overwriting it. |
 
 Skills the caller forwards in `skills[]`: `plan-marshall:persona-plan-marshall-agent`.
@@ -284,7 +284,7 @@ For each deliverable in the `deliverables` rows of `{attribution_toon}`, write o
 
 ### 3c. Audit for unrequested changes
 
-Every path in `unrequested_candidates` is a file the change touches that no deliverable declares or is attributed. Write exactly one `unrequested_changes` entry per candidate: read its diff, say why it changed in `reason`, and grade it by consequence (`consequential`) as [`review-rubric.md`](../standards/review-rubric.md) § 2 states. On a delta round the candidates are narrowed to the changed paths; copy every previous entry for a path outside them. A candidate the delta rule narrows out whose path and content hash are in the accepted-scope set is carried forward with its acceptance in the attribution payload's `carried_forward_accepted`, and a previous entry for that path is copied with `consequential: false` — a copied blocking entry for an accepted, unchanged path is not raised. A narrowed-out path whose accepted content has moved is raised as a candidate again rather than read as accepted.
+Every path in `unrequested_candidates` is a file the change touches that no deliverable declares or is attributed. Write exactly one `unrequested_changes` entry per candidate: read its diff, say why it changed in `reason`, and grade it by consequence (`consequential`) as [`review-rubric.md`](../standards/review-rubric.md) § 2 states. On a delta round the candidates are narrowed to the changed paths; copy every previous entry for a path outside them. A candidate the delta rule narrows out whose path and content hash are in the accepted-scope set is carried forward with its acceptance in the attribution payload's `carried_forward_accepted`, and a previous entry the review copies for that path is listed with the acceptance and files no finding — `validate` matches the acceptance before it reads `consequential`. A narrowed-out path whose accepted content has moved is raised as a candidate again rather than read as accepted.
 
 ### 3d. Audit the plan's self-reports
 

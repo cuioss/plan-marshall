@@ -482,6 +482,21 @@ _WEAKENED_TITLE_PREFIX = 'weakened_test at '
 _UNREQUESTED_TITLE_PREFIX = 'unrequested_change at '
 
 
+def _unrequested_change_path(finding: dict[str, Any]) -> str:
+    """The file an ``unrequested_change`` finding names, or ``''`` when it names none.
+
+    ``file_path`` is read FIRST (the workflow files the finding with ``--file-path``
+    when it has one); the title prefix is the fallback the documented
+    ``--title '{kind} at {ref}'`` shape provides. The prefix also GATES the finding,
+    so an unrelated finding that happens to name a file is not read as a scope
+    acceptance.
+    """
+    title = str(finding.get('title') or '')
+    if not title.startswith(_UNREQUESTED_TITLE_PREFIX):
+        return ''
+    return str(finding.get('file_path') or '').strip() or title[len(_UNREQUESTED_TITLE_PREFIX) :].strip()
+
+
 def _recompute_test_integrity(plan_id: str, head_ref: str | None = None) -> dict[str, Any] | None:
     """The plan's test-integrity report at the validated head, or ``None``.
 
@@ -642,14 +657,7 @@ def _accepted_scope_entries_for_accept(
     for finding in findings:
         if not isinstance(finding, dict) or finding.get('hash_id') not in accept:
             continue
-        # Only an unrequested-change finding names a scope acceptance. ``file_path``
-        # is read FIRST; the title prefix is the fallback the documented
-        # ``--title '{kind} at {ref}'`` shape provides, and it also gates the finding.
-        title = str(finding.get('title') or '')
-        if not title.startswith(_UNREQUESTED_TITLE_PREFIX):
-            continue
-        explicit = str(finding.get('file_path') or '').strip()
-        path = explicit or title[len(_UNREQUESTED_TITLE_PREFIX) :].strip()
+        path = _unrequested_change_path(finding)
         if path:
             paths.append(path)
     if not paths:
@@ -866,6 +874,11 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
         for finding in pending['findings']
         if finding.get('hash_id') in accept and str(finding.get('title') or '').startswith(_WEAKENED_TITLE_PREFIX)
     ]
+    accepted_scope_candidates = [
+        str(finding.get('hash_id') or '')
+        for finding in pending['findings']
+        if finding.get('hash_id') in accept and _unrequested_change_path(finding)
+    ]
     review_validated_head = _validated_head(status, FUNCTIONAL_REVIEW_STEP)
     if accepted_weakened and review_validated_head is None:
         return _close_error(
@@ -875,6 +888,19 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
             'The functional review carries no validated head, so an accepted test removal would be read '
             'from a head no review validated; re-run the review at the closing head first.',
             unvalidated_accept=accepted_weakened,
+        )
+    # An accepted SCOPE is bound to the content the review graded. With no
+    # review-validated head there is no such content: hashing the closing tree
+    # would accept whatever it holds now, a file changed since the reviewed round
+    # included. Refuse rather than accept content nobody reviewed.
+    if accepted_scope_candidates and review_validated_head is None:
+        return _close_error(
+            plan_id,
+            'accepted_scope_head_unvalidated',
+            step,
+            'The functional review carries no validated head, so an accepted scope would be bound to '
+            'content no review validated; re-run the review at the closing head first.',
+            unvalidated_accept=accepted_scope_candidates,
         )
 
     marked = cmd_mark_step_done(
@@ -946,6 +972,10 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
         accepted_scope_recorded = record_accepted_unrequested_changes(plan_id, accepted_scope_entries)
         if not accepted_scope_recorded:
             accepted_scope_error = 'the accepted scope could not be recorded in the plan status record'
+    elif accepted_scope_warning:
+        # The findings named files, yet none could be recorded: the field must not
+        # claim a set landed that never did (the warning names why).
+        accepted_scope_recorded = False
 
     # From here on the step IS recorded done, so a failure below is reported as
     # an incomplete close naming what did and did not land — never as a refusal.

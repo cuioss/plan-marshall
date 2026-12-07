@@ -598,6 +598,23 @@ def _scope_key(entry: dict[str, Any]) -> tuple[str, str]:
     return str(entry.get('path')), str(entry.get('content_hash'))
 
 
+def accepted_scope_match(root: Path, path: str, accepted: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The accepted entry covering ``path`` at ``root``, or ``None``.
+
+    Matched by the path AND the file's CURRENT content hash, so an acceptance
+    whose content moved is never read as one that still holds, and a file whose
+    hash cannot be computed covers nothing. The one definition both the verdict
+    grader and the delta attribution use, so the two readers cannot drift.
+    """
+    digest = file_content_hash(root, path)
+    if digest is None:
+        return None
+    for entry in accepted:
+        if entry.get('path') == path and entry.get('content_hash') == digest:
+            return {'path': path, 'content_hash': digest}
+    return None
+
+
 def accepted_unrequested_changes(plan_id: str) -> list[dict[str, Any]]:
     """Return the accepted-scope set recorded in the plan's status record.
 
@@ -2607,13 +2624,14 @@ __all__ = [
     'SPEC_MISSING',
     'STATUS_FILE',
     'SUPERSEDED',
+    'accepted_scope_match',
+    'accepted_unrequested_changes',
     'authorize_change',
     'authorize_refreeze',
     'build_snapshot',
     'criterion_id_parts',
     'criteria_drift',
     'file_content_hash',
-    'accepted_unrequested_changes',
     'integrity_record',
     'normalize_criterion',
     'open_criteria',
@@ -2621,10 +2639,10 @@ __all__ = [
     'path_digest',
     'plan_uses_worktree',
     'read_snapshot',
+    'record_accepted_unrequested_changes',
     'record_integrity',
     'record_snapshot_digest',
     'record_verdict_digest',
-    'record_accepted_unrequested_changes',
     'request_done_when',
     'retirement_state',
     'snapshot_path',
