@@ -235,8 +235,8 @@ def cmd_bulk_resolve(args: argparse.Namespace) -> dict:
     """Handle: bulk-resolve"""
     return bulk_resolve_findings(
         plan_id=args.plan_id,
-        producer=getattr(args, 'producer', None),
-        category=getattr(args, 'category', None),
+        producer=args.producer,
+        category=args.category,
         to_resolution=args.resolution,
         detail=args.detail,
         finding_type=getattr(args, 'type', None),

@@ -651,7 +651,7 @@ def _fold_plan_re_detection(
     }
 
 
-def _accumulate_occurrence_count(store: FindingsStore, hash_id: str, occurrence_count: int) -> None:
+def _accumulate_occurrence_count(store: FindingsStore, hash_id: str, occurrence_count: int) -> bool:
     """Add a freshly detected group's size onto an already-stored record's count.
 
     Called when ``add_finding``'s ``deduplicate`` opt-in folds a re-detection
@@ -659,13 +659,18 @@ def _accumulate_occurrence_count(store: FindingsStore, hash_id: str, occurrence_
     represents at least one detection, so it contributes one — never zero,
     which would under-report the population the occurrence count exists to
     state.
+
+    Returns ``True`` when the accumulation was written. A ``False`` is reported
+    by the caller as a failed add rather than swallowed: the detections the
+    group represents are then NOT in the store, and a caller that counted them
+    would hide a real loss.
     """
     for path in _list_finding_files_in(store):
         for record in read_jsonl(path):
             if record.get('hash_id') == hash_id:
                 total = int(record.get('occurrence_count', 1) or 1) + occurrence_count
-                update_jsonl(path, hash_id, {'occurrence_count': total})
-                return
+                return update_jsonl(path, hash_id, {'occurrence_count': total})
+    return False
 
 
 def add_finding(
@@ -703,7 +708,6 @@ def add_finding(
     ``suppressed_count`` records how many issues a producer's own bound DID NOT
     store one-for-one — a cap summary finding carries the figure it stands for,
     so a suppressed issue is never silent.
-
 
     Untrusted free-text supplied via ``raw_input`` is stored under a quarantined
     ``raw_input.{field}`` sub-object (per-field byte cap ``raw_input_max_bytes``);
@@ -750,7 +754,18 @@ def add_finding(
         folded = _fold_plan_re_detection(store, finding_type, title, file_path)
         if folded is not None:
             if occurrence_count and folded.get('status') in PLAN_PERSIST_OK:
-                _accumulate_occurrence_count(store, folded['hash_id'], occurrence_count)
+                if not _accumulate_occurrence_count(store, folded['hash_id'], occurrence_count):
+                    return {
+                        'status': 'error',
+                        'error': 'occurrence_count_not_written',
+                        'hash_id': folded['hash_id'],
+                        'message': (
+                            f'Finding {folded["hash_id"]} was re-detected with '
+                            f'{occurrence_count} occurrence(s) but its occurrence_count could not be '
+                            f'updated; the detections are not represented in the store'
+                        ),
+                        **store_state_fields(store),
+                    }
             return folded
 
     hash_id = generate_hash_id()

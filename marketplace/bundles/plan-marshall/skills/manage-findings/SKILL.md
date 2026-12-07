@@ -511,8 +511,9 @@ naming neither would resolve findings of every producer and category. Only
 findings still `pending` are resolved; a matching finding of another producer or
 category is never touched. The result states `resolved_count` beside
 `matched_count` (every record the selector named, whatever its resolution) and
-`pending_count` (the pending subset); when nothing resolved, `empty_reason` is
-`none_matched` or `none_pending`, never a bare zero. No index carries the
+`pending_count` (the pending subset); when nothing resolved, `empty_reason` names
+why — `none_matched`, `none_pending`, or `resolve_failed` when every pending
+write was rejected — never a bare zero. No index carries the
 producer-and-category pair: the selection scans the plan's finding records, so a
 plan with a very large store pays that scan.
 
@@ -730,6 +731,8 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings as
 | `invalid_resolution` | Resolution not in the valid values |
 | `invalid_phase` | Phase not in 2-refine through 6-finalize |
 | `fix_task_number_requires_fixed` | `resolve` was given `--task-number` with a resolution other than `fixed`. Nothing is written. |
+| `empty_selector` | `bulk-resolve` was given an empty or blank `--producer` or `--category`. Nothing is written — a selector naming neither would resolve findings of every producer and category. |
+| `occurrence_count_not_written` | The `add` opt-in `deduplicate` folded a re-detection into an existing record but its `occurrence_count` could not be updated. The detections are not represented in the store, so the caller must not count them as stored. The payload carries the `hash_id`. |
 | `invalid_commit_sha` | `stamp-fix-commit` was given a `--commit-sha` that is not 7 to 40 hexadecimal characters. |
 | `fix_stamp_selector_required` | `stamp-fix-commit` was given neither `--task-number` nor `--hash-id`, or both. |
 | `finding_not_fixed` | `stamp-fix-commit --hash-id` named a finding whose resolution is not `fixed`. The payload carries its `resolution`. |

@@ -361,15 +361,15 @@ def _group_build_issues(issues: list[Issue]) -> list[tuple[Issue, int]]:
     Order is first-seen, so the cap below keeps the first distinct failures a
     run reported rather than an arbitrary subset.
     """
-    groups: dict[tuple[str, str, str | None, int | None], list[Any]] = {}
+    groups: dict[tuple[str, str, str | None, int | None], tuple[Issue, int]] = {}
     for issue in issues:
         key = _issue_collapse_key(issue)
         group = groups.get(key)
         if group is None:
-            groups[key] = [issue, 1]
+            groups[key] = (issue, 1)
         else:
-            group[1] += 1
-    return [(representative, int(count)) for representative, count in groups.values()]
+            groups[key] = (group[0], group[1] + 1)
+    return list(groups.values())
 
 
 def _build_issue_payload(issue: Issue, tool_name: str, command_str: str) -> dict[str, Any]:
@@ -440,7 +440,15 @@ def _store_cap_summary(
     stored_group_count: int,
     suppressed_groups: list[tuple[Issue, int]],
 ) -> dict[str, Any]:
-    """File the ONE summary finding that stands in for the cap's suppressed issues."""
+    """File the ONE summary finding that stands in for the cap's suppressed issues.
+
+    The summary carries the finding type of the suppressed set when that set is
+    one type, so a run that overflowed entirely in ``lint-issue`` files a
+    ``lint-issue`` summary (the type decides which analysis may clear it at
+    reconcile time) instead of a ``build-error`` that no lint run would ever
+    clear. A mixed suppression falls back to ``build-error``, the union's
+    blocking home, with the per-type composition in the detail.
+    """
     from _findings_core import add_finding
 
     suppressed_issues = sum(count for _, count in suppressed_groups)
@@ -449,6 +457,7 @@ def _store_cap_summary(
         finding_type = _classify_issue_finding_type(issue)
         breakdown[finding_type] = breakdown.get(finding_type, 0) + count
     breakdown_text = ', '.join(f'{finding_type}={count}' for finding_type, count in sorted(breakdown.items()))
+    summary_type = next(iter(breakdown)) if len(breakdown) == 1 else 'build-error'
 
     title = (
         f'Build findings suppressed: {suppressed_issues} issue(s) over the '
@@ -457,7 +466,7 @@ def _store_cap_summary(
     detail_lines = [
         f'producer: {tool_name}',
         f'command: {command_str}',
-        f'cap: {BUILD_FINDINGS_STORE_CAP} distinct findings per producer and command',
+        f'cap: {BUILD_FINDINGS_STORE_CAP} distinct findings per producer and command run',
         f'distinct_groups: {len(grouped)}',
         f'stored_groups: {stored_group_count}',
         f'suppressed_groups: {len(suppressed_groups)}',
@@ -470,7 +479,7 @@ def _store_cap_summary(
     ]
     return add_finding(
         plan_id=plan_id,
-        finding_type='build-error',
+        finding_type=summary_type,
         title=title,
         detail='\n'.join(detail_lines),
         module=tool_name,
@@ -496,10 +505,16 @@ def _store_build_findings(
     - **Collapse.** Identical issues — same finding type, same normalised
       message signature, same location — become ONE finding whose
       ``occurrence_count`` states how many detections it represents.
-    - **Cap.** At most :data:`BUILD_FINDINGS_STORE_CAP` distinct findings are
-      written per producer and command. The remaining groups are replaced by ONE
-      summary finding (rule :data:`BUILD_FINDINGS_CAP_RULE`) whose
-      ``suppressed_count`` states how many issues it stands for.
+    - **Cap.** One invocation files at most :data:`BUILD_FINDINGS_STORE_CAP`
+      distinct findings — one run has exactly one producer and one command, which
+      is what the bound is stated per. The remaining groups are replaced by ONE
+      summary finding (rule :data:`BUILD_FINDINGS_CAP_RULE`, one per run) whose
+      ``suppressed_count`` states how many issues it stands for. A second failing
+      run of the same command applies the bound to ITS OWN issues; the cap bounds
+      what one run can add, not the store's lifetime total.
+
+    The store therefore gains at most ``BUILD_FINDINGS_STORE_CAP`` distinct
+    findings plus that one summary record per failing run.
 
     ``count_stored`` counts the issues REPRESENTED in the store — a collapsed
     group's occurrences, plus the issues the summary stands for — not the number
@@ -536,7 +551,6 @@ def _store_build_findings(
         # `suppressed_issues` instead, so the two figures never overlap.
         'grouped_issues': sum(count - 1 for _, count in stored_groups),
         'suppressed_issues': suppressed_issues,
-        'summary_hash_id': None,
     }
 
     for issue, occurrences in stored_groups:
@@ -562,7 +576,6 @@ def _store_build_findings(
         )
         if summary_result.get('status') in PLAN_PERSIST_OK:
             count_stored += suppressed_issues
-            bound['summary_hash_id'] = summary_result.get('hash_id')
         else:
             store_failures.append('cap summary finding rejected')
 
@@ -850,6 +863,25 @@ def _measured_executed(test_summary: UnitTestSummary | None) -> int | None:
     if test_summary is None or test_summary.population == POPULATION_UNMEASURED:
         return None
     return test_summary.executed
+
+
+def _publish_findings_bound(output: dict[str, Any], findings_bound: dict[str, Any] | None) -> None:
+    """Attach the auto-store's bound block to a failing run's result.
+
+    A bound the store applied is published with the result, never left to be
+    inferred from a count: a reader sees which cap ran and how many issues were
+    collapsed or suppressed. Attached only when the bound actually changed what
+    was stored, so a clean run's TOON is unchanged.
+    """
+    if not findings_bound:
+        return
+    if not (findings_bound['grouped_issues'] or findings_bound['suppressed_issues']):
+        return
+    output['findings_bound'] = {
+        'cap': findings_bound['cap'],
+        'grouped_issues': findings_bound['grouped_issues'],
+        'suppressed_issues': findings_bound['suppressed_issues'],
+    }
 
 
 def cmd_run_common(
@@ -1315,16 +1347,7 @@ def cmd_run_common(
             output['qgate_persist_failed'] = True
             output['qgate_persist_failure'] = qgate_persist_failure
 
-        # A bound the store applied is published with the result, never left to
-        # be inferred from a count: a reader sees which cap ran and how many
-        # issues were collapsed or suppressed. Emitted only when the bound
-        # actually changed what was stored, so a clean run's TOON is unchanged.
-        if findings_bound and (findings_bound['grouped_issues'] or findings_bound['suppressed_issues']):
-            output['findings_bound'] = {
-                'cap': findings_bound['cap'],
-                'grouped_issues': findings_bound['grouped_issues'],
-                'suppressed_issues': findings_bound['suppressed_issues'],
-            }
+        _publish_findings_bound(output, findings_bound)
 
         print(formatter(output))
 
@@ -1341,6 +1364,9 @@ def cmd_run_common(
         if qgate_persist_failure is not None:
             output['qgate_persist_failed'] = True
             output['qgate_persist_failure'] = qgate_persist_failure
+        # A bounded write that ALREADY happened stays visible even when the work
+        # after it raised: the store was changed, so the result must say so.
+        _publish_findings_bound(output, findings_bound)
         print(formatter(output))
 
     return 0  # Status modeled in output, not exit code

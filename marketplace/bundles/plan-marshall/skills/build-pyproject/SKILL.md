@@ -57,7 +57,7 @@ Severity is mapped from `Issue.severity`: `error` → `error`, `warning` → `wa
 **The auto-store is bounded, and the bound is visible.** Two stages sit between parse and store, both in the shared `_build_shared` path (so every build wrapper gets them):
 
 - **Collapse.** Issues sharing a finding type, a normalised message signature and a location become ONE finding whose `occurrence_count` states how many detections it represents.
-- **Cap.** At most `BUILD_FINDINGS_STORE_CAP` distinct findings are written per producer and command. The rest become ONE summary finding (rule `findings-cap`, `suppressed_count` stating how many issues it stands for) that names the cap, the suppressed count and the producer.
+- **Cap.** One invocation — one producer and one command — files at most `BUILD_FINDINGS_STORE_CAP` distinct findings. The rest become ONE summary finding per run (rule `findings-cap`, `suppressed_count` stating how many issues it stands for) that names the cap, the suppressed count and the producer. The cap bounds what one run can add, not the store's lifetime total.
 
 Neither bound is a silent drop, and neither is a producer mismatch: the fidelity count compares parsed issues against issues REPRESENTED in the store, so a collapse or a cap the wrapper applied itself accounts for every parsed issue. A failing run's result carries a `findings_bound` block (`cap`, `grouped_issues`, `suppressed_issues`) whenever a bound actually changed what was stored. A noisy run that is still too much to triage is reversible in one call with [`manage-findings bulk-resolve`](../manage-findings/SKILL.md) (see its Canonical invocations → `bulk-resolve`).
 

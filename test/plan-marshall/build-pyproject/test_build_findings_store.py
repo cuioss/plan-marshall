@@ -53,7 +53,12 @@ class TestClassifyIssueFindingType:
 
 
 class TestStoreBuildFindings:
-    """Every parsed Issue must be persisted as a finding."""
+    """Every parsed Issue must be represented in the store.
+
+    Representation, not one record per issue: identical issues collapse into one
+    finding carrying an occurrence count, and issues beyond the cap are
+    represented by one summary finding.
+    """
 
     def test_store_three_issue_kinds(self, plan_context):
         from _build_parse import Issue
@@ -211,11 +216,13 @@ class TestCmdRunCommonPlanIdGuard:
             patch('_build_shared._store_build_findings') as mock_store,
             patch('_build_shared._record_producer_mismatch') as mock_qgate,
         ):
+            from _build_shared import BUILD_FINDINGS_STORE_CAP
+
             mock_store.return_value = (
                 1,
                 1,
                 [],
-                {'cap': 50, 'distinct_groups': 1, 'grouped_issues': 0, 'suppressed_issues': 0, 'summary_hash_id': None},
+                {'cap': BUILD_FINDINGS_STORE_CAP, 'grouped_issues': 0, 'suppressed_issues': 0},
             )
             buf = io.StringIO()
             with redirect_stdout(buf):
@@ -1264,6 +1271,7 @@ class TestShortCircuitGuardVerdict:
             plan_id=plan_id, tool_name='python', issues=[Issue(**self._ISSUE)], command_str='verify'
         )
         assert first[:3] == (1, 1, [])
+        assert first[3]['grouped_issues'] == 0 and first[3]['suppressed_issues'] == 0
 
         detected = query_findings(plan_id, finding_type='build-error', resolution='pending')
         assert detected['filtered_count'] == 1
@@ -1280,6 +1288,7 @@ class TestShortCircuitGuardVerdict:
             plan_id=plan_id, tool_name='python', issues=[Issue(**self._ISSUE)], command_str='verify'
         )
         assert repeated[:3] == (1, 1, [])
+        assert repeated[3]['grouped_issues'] == 0 and repeated[3]['suppressed_issues'] == 0
 
         assert _short_circuit_verdict(plan_id, {7}) == 'all-owned-by-TASK-7', (
             'a repeated owned failure must take the all-owned branch (no second fix task); '
