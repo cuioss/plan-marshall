@@ -941,7 +941,7 @@ The payload is emitted through the canonical `serialize_toon`, so both path list
 **Boundary conditions** (ALL must hold; if any fails, fall through to the standard triage branches below):
 
 1. The downstream task's `profile` is `module_testing` AND its `deliverable` matches the current task's `deliverable` AND its description enumerates the pre-existing tests being rewritten.
-2. The downstream task has explicit `depends_on: [TASK-{current_task_number}]` linkage declared at planning time. A downstream task that happens to run later without a `depends_on` edge does NOT qualify.
+2. The downstream task has explicit `depends_on: [TASK-{current_task_number}]` linkage declared at planning time. A downstream task that happens to run later without a `depends_on` edge does NOT qualify. A replacement batch created by the `partial_envelope` recovery ([`standards/recovery.md`](standards/recovery.md)) satisfies this condition when its edge, and the test-contract task's direct edge to it, are persisted to the task ledger before any replacement batch runs.
 3. The set of failing tests reported by the implementation task's verification command is a subset of the tests enumerated in the downstream task's description. New failures (tests not on the list) are real regressions and MUST fall through to standard triage.
 
 When all three boundary conditions hold, log the planned-failure decision, mark the implementation task as `done` (not `blocked`), and proceed to the next task in the queue (which will be the test-contract task by `depends_on` ordering):
