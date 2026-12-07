@@ -485,11 +485,12 @@ _UNREQUESTED_TITLE_PREFIX = 'unrequested_change at '
 def _unrequested_change_path(finding: dict[str, Any]) -> str:
     """The file an ``unrequested_change`` finding names, or ``''`` when it names none.
 
-    ``file_path`` is read FIRST (the workflow files the finding with ``--file-path``
-    when it has one); the title prefix is the fallback the documented
-    ``--title '{kind} at {ref}'`` shape provides. The prefix also GATES the finding,
-    so an unrelated finding that happens to name a file is not read as a scope
-    acceptance.
+    ``file_path`` wins when a finding carries one — the findings store supports it
+    for any producer — but the functional review files these findings as
+    ``--title '{kind} at {ref}'`` with no ``file_path``, so the title suffix is the
+    source for every finding this close actually sees. The title prefix also GATES
+    the finding, so an unrelated finding that happens to name a file is not read as
+    a scope acceptance.
     """
     title = str(finding.get('title') or '')
     if not title.startswith(_UNREQUESTED_TITLE_PREFIX):
@@ -901,6 +902,23 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
             'The functional review carries no validated head, so an accepted scope would be bound to '
             'content no review validated; re-run the review at the closing head first.',
             unvalidated_accept=accepted_scope_candidates,
+        )
+    # The acceptance is bound to the content the REVIEW graded. Closing another
+    # step at a later head leaves the worktree at content the review never saw, so
+    # it is refused rather than bound to that content.
+    if (
+        accepted_scope_candidates
+        and review_validated_head is not None
+        and review_validated_head.strip().lower() != head.strip().lower()
+    ):
+        return _close_error(
+            plan_id,
+            'accepted_scope_head_not_reviewed',
+            step,
+            f'The functional review was validated at {review_validated_head}, not at {head}; an accepted scope '
+            'is bound to the content that review graded. Re-run the review at the closing head first.',
+            review_validated_head=review_validated_head,
+            closing_head=head,
         )
 
     marked = cmd_mark_step_done(

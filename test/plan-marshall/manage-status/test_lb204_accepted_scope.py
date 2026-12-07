@@ -250,3 +250,47 @@ def test_an_acceptance_whose_file_cannot_be_hashed_reports_scope_not_recorded(
     assert closed['accepted_scope_recorded'] is False
     assert 'accepted_scope_warning' in closed
     assert _snap.accepted_unrequested_changes(PLAN_ID) == []
+
+
+def test_an_acceptance_closed_at_a_head_the_review_never_graded_is_refused(plan_context, tmp_path, monkeypatch) -> None:
+    """Closing another step at a later head must not bind the acceptance to unreviewed content."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _commit(repo, {'scripts/extra.sh': 'echo hi\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    head_a, hash_id = _prepare(plan_context, repo, 'scripts/extra.sh')
+    head_b = _commit(repo, {'doc/seen.md': 'later\n'})
+    marked = _loop_back.cmd_mark_step_done(
+        Namespace(
+            plan_id=PLAN_ID,
+            phase='6-finalize',
+            step='default:code-review',
+            outcome='loop_back',
+            display_detail='code review found 1 blocking',
+            head_at_completion=head_b,
+            loop_back_target='6-finalize',
+            fact=None,
+            force=False,
+            no_completion_log=False,
+        )
+    )
+    assert marked is not None and marked['status'] == 'success', marked
+
+    closed = _loop_back.cmd_loop_back_close(
+        Namespace(
+            plan_id=PLAN_ID,
+            step='default:code-review',
+            head=head_b,
+            accept=[hash_id],
+            rationale='the operator asked for this file',
+            waive_refire=[],
+        )
+    )
+
+    assert closed is not None
+    assert (closed['status'], closed['error']) == ('error', 'accepted_scope_head_not_reviewed')
+    assert closed['review_validated_head'] == head_a
+    assert _snap.accepted_unrequested_changes(PLAN_ID) == []

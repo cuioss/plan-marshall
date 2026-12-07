@@ -811,3 +811,14 @@ def test_a_previous_blocking_entry_for_an_accepted_unchanged_path_is_not_raised(
 
     assert payload['findings'] == []
     assert payload['facts']['unrequested_changes'] == 1
+
+
+def test_an_unresolvable_scope_tree_omits_the_accepted_list(env: Env) -> None:
+    """A scope check that never ran is omitted, not reported as an empty accepted set."""
+    env.plan()
+    env.worktree = env.tmp_path / 'gone'
+
+    payload = _validate(env, _functional(unrequested_changes=[_unrequested('scripts/extra.sh')]))
+
+    assert 'accepted_unrequested_changes' not in payload
+    assert [f['ref'] for f in _unrequested_findings(payload)] == ['scripts/extra.sh']
