@@ -47,10 +47,16 @@ A ``check`` that does not carry a readable kind and its fields is
 
 The diff
 --------
-``--diff`` names a unified diff. Produce a task's diff without rename detection,
-so a rename shows as a delete plus an add::
+``--diff`` names a unified diff of the TASK's changes, including its uncommitted
+working-tree edits — a leaf's edits are not committed until the deliverable's
+chain-tail. Produce it against the task's recorded baseline, without rename
+detection, so a rename shows as a delete plus an add::
 
-    git diff --no-renames {base} {head} > {diff_file}
+    git diff --no-renames {task_start_sha} > {diff_file}
+
+A single-operand diff omits untracked files; stage each new path with
+``git add -N`` first, or append a ``git diff --no-index /dev/null {path}``
+block for it.
 
 The check reports and never reverts anything itself.
 """
