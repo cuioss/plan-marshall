@@ -443,12 +443,14 @@ def _store_cap_summary(
     """File the ONE summary finding that stands in for the cap's suppressed issues.
 
     The summary inherits the finding type of the suppressed set — that type is
-    what decides which analysis may clear the record at reconcile time — and a
-    mixed set inherits its LARGEST component (ties resolve to ``build-error``,
-    the blocking union home). The per-type composition is always named in the
-    detail, so a reader sees every component whatever the inherited type.
-    Severity is ``error`` when any suppressed issue was an error, so the summary
-    of a suppressed-error set does not read as a warning.
+    what decides which analysis may clear the record at reconcile time. A mixed
+    set inherits its LARGEST component; a tie is resolved to ``build-error`` when
+    that type is one of the tied components, and otherwise to the alphabetically
+    first of them (``lint-issue`` before ``test-failure``). The per-type
+    composition is always named in the detail, so a reader sees every component
+    whatever the inherited type. Severity is ``error`` when any suppressed issue
+    was an error, so the summary of a suppressed-error set does not read as a
+    warning.
     """
     from _findings_core import add_finding
 
@@ -460,7 +462,12 @@ def _store_cap_summary(
         breakdown[finding_type] = breakdown.get(finding_type, 0) + count
         severities.add(issue.severity)
     breakdown_text = ', '.join(f'{finding_type}={count}' for finding_type, count in sorted(breakdown.items()))
-    summary_type = max(sorted(breakdown), key=lambda finding_type: breakdown[finding_type])
+    # Largest component first; on a tie, `build-error` (the blocking union home)
+    # wins over the others, and the remaining ties fall to the alphabetically
+    # first key — the docstring's rule, implemented rather than described.
+    summary_type = max(
+        sorted(breakdown), key=lambda finding_type: (breakdown[finding_type], finding_type == 'build-error')
+    )
     severity = 'error' if SEVERITY_ERROR in severities else 'warning'
 
     title = (

@@ -130,6 +130,9 @@ class TestStoreBuildFindings:
         assert (count_seen, count_stored, failures) == (0, 0, [])
         assert bound['grouped_issues'] == 0
         assert bound['suppressed_issues'] == 0
+        from _findings_core import query_findings
+
+        assert query_findings(plan_context.plan_id)['findings'] == []
 
 
 class TestRecordProducerMismatch:

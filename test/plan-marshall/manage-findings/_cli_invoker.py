@@ -27,6 +27,6 @@ def run_main(module, monkeypatch, capsys, argv) -> tuple[int, str]:
         module.main()
     except SystemExit as exc:
         code = exc.code if exc.code is not None else 0
-    else:  # pragma: no cover - @safe_main always exits
-        code = 0
+    else:
+        raise AssertionError('main() returned without exiting; @safe_main is not applied')
     return code, capsys.readouterr().out

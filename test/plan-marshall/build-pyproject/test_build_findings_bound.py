@@ -320,6 +320,27 @@ class TestPerProducerAndCommandCap:
         assert summaries[0]['type'] == 'test-failure'
         assert summaries[0]['severity'] == 'error'
 
+    def test_a_mixed_tie_resolves_to_build_error_when_it_is_tied(self, plan_context):
+        """A build-error/lint tie picks build-error; a lint/test tie picks the first."""
+        from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
+
+        issues = _distinct_issues(BUILD_FINDINGS_STORE_CAP, prefix='build-')
+        issues.extend(
+            [
+                _issue(message='build overflow', line=80),
+                _issue(message='lint overflow', line=81, severity='warning', category='lint_error'),
+            ]
+        )
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=issues,
+            command_str='verify',
+        )
+        summaries = _summary_records(plan_context.plan_id)
+        assert len(summaries) == 1
+        assert summaries[0]['type'] == 'build-error'
+
     def test_a_mixed_overflow_summary_inherits_its_largest_component(self, plan_context):
         """A mixed suppression names every component and inherits the largest."""
         from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
