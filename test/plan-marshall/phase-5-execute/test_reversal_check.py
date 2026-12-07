@@ -312,7 +312,16 @@ def test_missing_diff_file_is_an_error(tmp_path, capsys):
     assert payload['error'] == rc.ERROR_DIFF_UNREADABLE
 
 
-@pytest.mark.parametrize('check', [None, {'kind': 'path_preserved'}, {'kind': 'line_absent', 'path': ''}])
+@pytest.mark.parametrize(
+    'check',
+    [
+        None,
+        {'kind': 'path_preserved'},
+        {'kind': 'line_absent', 'path': ''},
+        {'kind': 'line_preserved', 'path': 'src/x.py', 'value': 'a\nb'},
+    ],
+    ids=['prose', 'no-path', 'blank-path', 'multiline-value'],
+)
 def test_unreadable_forms_never_count_as_a_pass(tmp_path, capsys, check):
     """Every form the script cannot read is reported, never silently passed."""
     code, payload = _run(tmp_path, _decisions(_entry('UA-007', check)), _modify('src/x.py', ('a',), ()), capsys)
@@ -320,4 +329,92 @@ def test_unreadable_forms_never_count_as_a_pass(tmp_path, capsys, check):
     assert code == 0
     assert payload['not_checkable'] == ['UA-007']
     assert payload['checkable_count'] == 0
+    assert payload['reversal_count'] == 0
+
+
+def test_duplicate_ids_are_an_error(tmp_path, capsys):
+    """Two decisions sharing one id cannot be told apart, so the document is invalid."""
+    decisions = _decisions(_entry('UA-1'), _entry('UA-1'))
+    code, payload = _run(tmp_path, decisions, _modify('src/x.py', ('a',), ()), capsys)
+
+    assert code == 1
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DECISIONS_INVALID
+
+
+def test_invalid_utf8_decisions_is_a_structured_error(tmp_path, capsys):
+    """Non-UTF-8 bytes yield the structured unreadable error, not a traceback."""
+    decisions_path = tmp_path / 'decisions.json'
+    decisions_path.write_bytes(b'\xff\xfe\x00not-utf8')
+    diff_path = tmp_path / 'changes.patch'
+    diff_path.write_text(_modify('src/x.py', ('a',), ()), encoding='utf-8')
+
+    code = rc.main(['check', '--decisions', str(decisions_path), '--diff', str(diff_path)])
+    payload = parse_toon(capsys.readouterr().out)
+
+    assert code == 1
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DECISIONS_UNREADABLE
+
+
+def test_unrecognized_diff_is_an_error(tmp_path, capsys):
+    """A non-empty diff with no diff --git block is refused, not read as clean."""
+    code, payload = _run(tmp_path, _decisions(), 'not a unified diff\n', capsys)
+
+    assert code == 1
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+
+
+# ---------------------------------------------------------------------------
+# Path decoding and headerless blocks
+# ---------------------------------------------------------------------------
+
+
+def test_quoted_git_path_is_decoded(tmp_path, capsys):
+    """A C-quoted non-ASCII header path matches the decision's UTF-8 path."""
+    quoted = '"a/caf\\303\\251.txt"'
+    quoted_new = '"b/caf\\303\\251.txt"'
+    diff = f'diff --git {quoted} {quoted_new}\n--- {quoted}\n+++ {quoted_new}\n@@ -1,1 +1,1 @@\n-keep-me\n+other\n'
+    check = {'kind': 'line_preserved', 'path': 'caf\u00e9.txt', 'value': 'keep-me'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-008', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['reversal_count'] == 1
+    assert payload['findings'][0]['path'] == 'caf\u00e9.txt'
+
+
+def test_binary_deletion_is_recorded_from_the_git_header(tmp_path, capsys):
+    """A binary deletion has no ---/+++ header; its diff --git header still names it."""
+    diff = (
+        'diff --git a/src/blob.bin b/src/blob.bin\n'
+        'deleted file mode 100644\n'
+        'index abc..0000000\n'
+        'Binary files a/src/blob.bin and /dev/null differ\n'
+    )
+    check = {'kind': 'path_preserved', 'path': 'src/blob.bin'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-009', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['reversal_count'] == 1
+    assert payload['findings'][0]['path'] == 'src/blob.bin'
+
+
+def test_deleted_empty_file_is_recorded_from_the_git_header(tmp_path, capsys):
+    """A deleted empty file has no ---/+++ header; its diff --git header still names it."""
+    diff = 'diff --git a/src/empty.txt b/src/empty.txt\ndeleted file mode 100644\nindex e69de29..0000000\n'
+    check = {'kind': 'path_preserved', 'path': 'src/empty.txt'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-010', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['reversal_count'] == 1
+
+
+def test_preserved_marker_readded_with_an_edit_is_clean(tmp_path, capsys):
+    """A marker retained on an edited line is preserved, not reversed."""
+    check = {'kind': 'line_preserved', 'path': 'src/f.py', 'value': 'def keep('}
+    diff = _modify('src/f.py', ('def keep(x):',), ('def keep(x: int) -> None:',))
+    code, payload = _run(tmp_path, _decisions(_entry('UA-011', check)), diff, capsys)
+
+    assert code == 0
     assert payload['reversal_count'] == 0
