@@ -61,10 +61,13 @@ def test_extra_fields():
 
 
 def test_structured_fields():
-    """STRUCTURED_FIELDS contains expected fields."""
-    assert 'errors' in STRUCTURED_FIELDS
-    assert 'warnings' in STRUCTURED_FIELDS
-    assert 'tests' in STRUCTURED_FIELDS
+    """STRUCTURED_FIELDS is exactly the set of structured branches the formatter renders.
+
+    Equality, not a subset: a new structured branch added without a set entry, and
+    a set entry whose branch was removed, both fail here — the drift the constant
+    otherwise invites.
+    """
+    assert STRUCTURED_FIELDS == {'errors', 'warnings', 'tests', 'findings_bound'}
 
 
 #: The applied-bound triple a ``timeout`` or ``killed`` result carries: the bound

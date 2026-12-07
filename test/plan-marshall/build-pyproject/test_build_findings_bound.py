@@ -193,14 +193,15 @@ class TestPerProducerAndCommandCap:
         assert summaries[0]['suppressed_count'] == 3
 
     def test_the_cap_bounds_each_run_not_the_store(self, plan_context):
-        """The same producer and command, twice, each get their own cap and summary.
+        """The same producer and command, twice, each get their own cap.
 
         This is the configuration that tells a per-run bound from a store-level
         one: if the cap were read across the store, the second run would suppress
         everything. A third run of ANOTHER producer shows the figures stay
-        separate per producer too.
+        separate per producer too. The summary itself folds, because an unchanged
+        overflow set must keep its ownership.
         """
-        from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
+        from _build_shared import BUILD_FINDINGS_CAP_RULE, BUILD_FINDINGS_STORE_CAP, _store_build_findings
 
         for prefix in ('a-', 'b-'):
             _store_build_findings(
@@ -216,10 +217,15 @@ class TestPerProducerAndCommandCap:
             command_str='verify',
         )
 
+        records = _stored_records(plan_context.plan_id)
+        individual = [record for record in records if record.get('rule') != BUILD_FINDINGS_CAP_RULE]
+        assert len([record for record in individual if record['module'] == 'python']) == 2 * BUILD_FINDINGS_STORE_CAP
+        assert len([record for record in individual if record['module'] == 'maven']) == BUILD_FINDINGS_STORE_CAP
+
         summaries = _summary_records(plan_context.plan_id)
-        assert len(summaries) == 3, 'each capped run files its own summary'
-        assert [summary['suppressed_count'] for summary in summaries] == [1, 1, 1]
-        assert [summary['module'] for summary in summaries] == ['python', 'python', 'maven']
+        assert len(summaries) == 2, 'an unchanged overflow set folds into its summary; another producer is its own'
+        assert [summary['module'] for summary in summaries] == ['python', 'maven']
+        assert [summary['suppressed_count'] for summary in summaries] == [1, 1]
 
     def test_a_repeated_run_accumulates_onto_the_stored_occurrence_count(self, plan_context):
         """One record states the total detections across runs, not the last run's."""
@@ -239,11 +245,21 @@ class TestPerProducerAndCommandCap:
 
     def test_a_record_stored_before_the_field_counts_as_one_detection(self, plan_context):
         """A pre-field record contributes one, never zero."""
-        from _build_shared import _build_issue_payload, _store_build_findings
+        from _build_shared import (
+            _build_issue_payload,
+            _classify_finding_severity,
+            _issue_dedup_key,
+            _store_build_findings,
+        )
         from _findings_core import add_finding
 
         issue = _issue()
-        seeded = add_finding(plan_id=plan_context.plan_id, **_build_issue_payload(issue, 'python', 'verify'))
+        seeded = add_finding(
+            plan_id=plan_context.plan_id,
+            **_build_issue_payload(
+                issue, 'python', 'verify', _classify_finding_severity(issue), _issue_dedup_key(issue)
+            ),
+        )
         assert seeded['status'] == 'success'
         assert 'occurrence_count' not in _stored_records(plan_context.plan_id)[0]
 
@@ -319,6 +335,7 @@ class TestPerProducerAndCommandCap:
         assert len(summaries) == 1
         assert summaries[0]['type'] == 'test-failure'
         assert summaries[0]['severity'] == 'error'
+        assert summaries[0]['suppressed_types'] == ['test-failure']
 
     def test_a_mixed_tie_resolves_to_build_error_when_it_is_tied(self, plan_context):
         """A build-error/lint tie picks build-error; a lint/test tie picks the first."""
@@ -366,6 +383,174 @@ class TestPerProducerAndCommandCap:
         assert summaries[0]['type'] == 'test-failure'
         assert 'lint-issue=1' in summaries[0]['detail']
         assert 'test-failure=2' in summaries[0]['detail']
+        assert summaries[0]['suppressed_types'] == ['lint-issue', 'test-failure']
+
+    def test_distinct_messages_that_agree_for_the_title_budget_stay_separate(self, plan_context):
+        """The fold identity is the full signature, not the truncated title."""
+        from _build_shared import _store_build_findings
+
+        shared = 'X' * 80
+        issues = [
+            _issue(message=f'{shared} alpha'),
+            _issue(message=f'{shared} beta'),
+        ]
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='maven',
+            issues=issues,
+            command_str='verify',
+        )
+
+        records = _stored_records(plan_context.plan_id)
+        assert len(records) == 2, 'a title shared for its 80-character budget is not one identity'
+        assert {record['occurrence_count'] for record in records} == {1}
+
+    def test_the_highest_severity_of_a_group_is_stored(self, plan_context):
+        """A warning seen first never downgrades the error that follows it."""
+        from _build_shared import _store_build_findings
+
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=[
+                _issue(message='missing import', severity='warning'),
+                _issue(message='missing import', severity='error'),
+            ],
+            command_str='verify',
+        )
+
+        records = _stored_records(plan_context.plan_id)
+        assert len(records) == 1
+        assert records[0]['occurrence_count'] == 2
+        assert records[0]['severity'] == 'error'
+
+    def test_a_store_exception_keeps_the_writes_already_made(self, plan_context):
+        """A later write raising must not hide the groups already stored."""
+        from _build_shared import _store_build_findings
+        from _findings_core import query_findings
+
+        real_add = __import__('_findings_core', fromlist=['add_finding']).add_finding
+        calls = {'n': 0}
+
+        def flaky_add(**kwargs):
+            calls['n'] += 1
+            if calls['n'] == 2:
+                raise OSError('disk gone')
+            return real_add(**kwargs)
+
+        with patch('_findings_core.add_finding', side_effect=flaky_add):
+            count_seen, count_stored, failures, bound = _store_build_findings(
+                plan_id=plan_context.plan_id,
+                tool_name='python',
+                issues=[_issue(message='first'), _issue(message='second'), _issue(message='third')],
+                command_str='verify',
+            )
+
+        assert count_seen == 3
+        assert count_stored == 2, 'the first and third groups reached the store'
+        assert any('OSError' in failure for failure in failures)
+        assert len(query_findings(plan_context.plan_id)['findings']) == 2
+        assert bound['grouped_issues'] == 0
+
+    def test_a_rejected_group_does_not_publish_a_collapse(self, plan_context):
+        """The bound reports collapses that reached the store, not attempts."""
+        with patch('_findings_core.add_finding', return_value={'status': 'error', 'message': 'rejected'}):
+            from _build_shared import _store_build_findings
+
+            count_seen, count_stored, failures, bound = _store_build_findings(
+                plan_id=plan_context.plan_id,
+                tool_name='python',
+                issues=[_issue(), _issue()],
+                command_str='verify',
+            )
+
+        assert (count_seen, count_stored) == (2, 0)
+        assert failures
+        assert bound['grouped_issues'] == 0
+
+    def test_a_capped_run_is_cleared_only_when_every_component_was_examined(self, plan_context):
+        """A green compile must not resolve a summary that hides lint issues."""
+        from _build_shared import (
+            BUILD_FINDINGS_CAP_RULE,
+            BUILD_FINDINGS_STORE_CAP,
+            _reconcile_pending_build_findings,
+            _store_build_findings,
+        )
+        from _findings_core import query_findings
+
+        issues = _distinct_issues(BUILD_FINDINGS_STORE_CAP, prefix='build-')
+        issues.extend(
+            [
+                _issue(message='build overflow', line=80),
+                _issue(message='lint overflow', line=81, severity='warning', category='lint_error'),
+            ]
+        )
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=issues,
+            command_str='verify',
+        )
+        summaries = _summary_records(plan_context.plan_id)
+        assert len(summaries) == 1
+        assert summaries[0]['rule'] == BUILD_FINDINGS_CAP_RULE
+        assert summaries[0]['suppressed_types'] == ['build-error', 'lint-issue']
+
+        # A compile-only green is not entitled to clear the lint component.
+        _reconcile_pending_build_findings(
+            plan_id=plan_context.plan_id,
+            command_str='compile python',
+            analyses=frozenset({'compile'}),
+            tests_run=0,
+        )
+        pending = [
+            record
+            for record in query_findings(plan_context.plan_id)['findings']
+            if record.get('rule') == BUILD_FINDINGS_CAP_RULE
+        ]
+        assert [record['resolution'] for record in pending] == ['pending']
+
+        # A run that examined both components clears it.
+        _reconcile_pending_build_findings(
+            plan_id=plan_context.plan_id,
+            command_str='verify python',
+            analyses=frozenset({'compile', 'lint', 'test'}),
+            tests_run=3,
+        )
+        resolved = [
+            record
+            for record in query_findings(plan_context.plan_id)['findings']
+            if record.get('rule') == BUILD_FINDINGS_CAP_RULE
+        ]
+        assert [record['resolution'] for record in resolved] == ['fixed']
+
+    def test_an_unchanged_overflow_set_keeps_the_summary_it_was_fixed_under(self, plan_context):
+        """A rerun reopens the owned summary instead of filing an unowned one."""
+        from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
+        from _findings_core import get_finding, resolve_finding
+
+        issues = _distinct_issues(BUILD_FINDINGS_STORE_CAP + 1, prefix='a-')
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=issues,
+            command_str='verify',
+        )
+        summary = _summary_records(plan_context.plan_id)[0]
+        resolve_finding(plan_context.plan_id, str(summary['hash_id']), 'fixed', detail='triaged', fix_task_number=7)
+
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=issues,
+            command_str='verify',
+        )
+
+        after = get_finding(plan_context.plan_id, str(summary['hash_id']))
+        assert after['status'] == 'success'
+        assert after['resolution'] == 'pending', 'the recurrence re-arms the summary'
+        assert after['fix_task_number'] == 7, 'and it stays owned, so the guard sees no new work'
+        assert len(_summary_records(plan_context.plan_id)) == 1
 
     def test_the_bound_survives_a_failure_after_the_store(self, plan_context):
         """A bounded write that already happened is published even if the emit path raises."""
@@ -454,6 +639,72 @@ class TestBoundVisibility:
         emitted = self._run_failing_build(plan_context, [_issue()])
 
         assert 'findings_bound' not in emitted
+
+    def test_a_routed_failure_does_not_store_the_child_rows_again(self, plan_context):
+        """The daemon child stored under the plan; the parent must not write a second copy."""
+        from _build_shared import cmd_run_common
+        from _findings_core import query_findings
+
+        log_file = plan_context.fixture_dir / 'routed.log'
+        log_file.write_text('child result\n')
+        result = {
+            'status': 'error',
+            'exit_code': 1,
+            'duration_seconds': 0.1,
+            'log_file': str(log_file),
+            'command': 'verify',
+            'routed_errors': [
+                {
+                    'file': 'src/Main.py',
+                    'line': 10,
+                    'message': 'Compile failed',
+                    'category': 'compilation',
+                }
+            ],
+        }
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cmd_run_common(
+                result=result,
+                parser_fn=lambda _log: ([], None, 'failed'),
+                tool_name='python',
+                plan_id=plan_context.plan_id,
+                command_args='verify',
+            )
+
+        assert query_findings(plan_context.plan_id)['findings'] == []
+
+    def test_a_routed_failure_republishes_the_childs_bound(self, plan_context):
+        from _build_shared import cmd_run_common
+
+        log_file = plan_context.fixture_dir / 'routed.log'
+        log_file.write_text('child result\n')
+        result = {
+            'status': 'error',
+            'exit_code': 1,
+            'duration_seconds': 0.1,
+            'log_file': str(log_file),
+            'command': 'verify',
+            'routed_errors': [
+                {'file': 'src/Main.py', 'line': 10, 'message': 'Compile failed', 'category': 'compilation'}
+            ],
+            'findings_bound': {'cap': 50, 'grouped_issues': 4, 'suppressed_issues': 2},
+        }
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cmd_run_common(
+                result=result,
+                parser_fn=lambda _log: ([], None, 'failed'),
+                tool_name='python',
+                plan_id=plan_context.plan_id,
+                command_args='verify',
+            )
+
+        from toon_parser import parse_toon
+
+        emitted = parse_toon(buf.getvalue())
+        assert emitted['findings_bound']['grouped_issues'] == 4
+        assert emitted['findings_bound']['suppressed_issues'] == 2
 
 
 class TestProducerMismatchAccountsForTheBound:

@@ -355,27 +355,45 @@ def _issue_collapse_key(issue: Issue) -> tuple[str, str, str | None, int | None]
     return (_classify_issue_finding_type(issue), _issue_store_signature(issue), file_path, line)
 
 
-def _group_build_issues(issues: list[Issue]) -> list[tuple[Issue, int]]:
-    """Collapse identical issues into ``(representative, occurrence_count)`` pairs.
+def _issue_dedup_key(issue: Issue) -> str:
+    """The stable identity the store folds a re-detection on.
+
+    It is the COLLAPSE key, not the truncated displayed title: two distinct
+    messages that agree for the title's 80-character budget keep distinct keys,
+    so one finding never absorbs the other's occurrences. It travels to
+    ``add_finding`` as ``dedup_key`` — the same identity used to group within a
+    run is the one used to fold across runs.
+    """
+    finding_type, signature, file_path, line = _issue_collapse_key(issue)
+    return '|'.join([finding_type, signature, file_path or '', '' if line is None else str(line)])
+
+
+def _group_build_issues(issues: list[Issue]) -> list[tuple[Issue, int, str]]:
+    """Collapse identical issues into ``(representative, occurrence_count, severity)``.
 
     Order is first-seen, so the cap below keeps the first distinct failures a
-    run reported rather than an arbitrary subset.
+    run reported rather than an arbitrary subset. The severity is the HIGHEST in
+    the group: a warning seen first must not downgrade the error that follows it
+    at the same location.
     """
-    groups: dict[tuple[str, str, str | None, int | None], tuple[Issue, int]] = {}
+    groups: dict[tuple[str, str, str | None, int | None], tuple[Issue, int, str]] = {}
     for issue in issues:
         key = _issue_collapse_key(issue)
+        severity = _classify_finding_severity(issue)
         group = groups.get(key)
         if group is None:
-            groups[key] = (issue, 1)
+            groups[key] = (issue, 1, severity)
         else:
-            groups[key] = (group[0], group[1] + 1)
+            highest = 'error' if 'error' in (group[2], severity) else severity
+            groups[key] = (group[0], group[1] + 1, highest)
     return list(groups.values())
 
 
-def _build_issue_payload(issue: Issue, tool_name: str, command_str: str) -> dict[str, Any]:
+def _build_issue_payload(
+    issue: Issue, tool_name: str, command_str: str, severity: str, dedup_key: str
+) -> dict[str, Any]:
     """Translate one parsed Issue into the ``add_finding`` payload it files."""
     finding_type = _classify_issue_finding_type(issue)
-    severity = _classify_finding_severity(issue)
     file_path = issue.file or None
     line = issue.line if isinstance(issue.line, int) and issue.line > 0 else None
 
@@ -429,6 +447,7 @@ def _build_issue_payload(issue: Issue, tool_name: str, command_str: str) -> dict
         'module': tool_name,
         'rule': issue.category or None,
         'severity': severity,
+        'dedup_key': dedup_key,
     }
 
 
@@ -436,9 +455,9 @@ def _store_cap_summary(
     plan_id: str,
     tool_name: str,
     command_str: str,
-    grouped: list[tuple[Issue, int]],
+    grouped: list[tuple[Issue, int, str]],
     stored_group_count: int,
-    suppressed_groups: list[tuple[Issue, int]],
+    suppressed_groups: list[tuple[Issue, int, str]],
 ) -> dict[str, Any]:
     """File the ONE summary finding that stands in for the cap's suppressed issues.
 
@@ -447,20 +466,25 @@ def _store_cap_summary(
     set inherits its LARGEST component; a tie is resolved to ``build-error`` when
     that type is one of the tied components, and otherwise to the alphabetically
     first of them (``lint-issue`` before ``test-failure``). The per-type
-    composition is always named in the detail, so a reader sees every component
-    whatever the inherited type. Severity is ``error`` when any suppressed issue
+    composition is always named in the detail, AND carried machine-readably in
+    ``suppressed_types``: the reconciler resolves a cap summary only when a run
+    was entitled to clear EVERY component, so a green compile can never mark
+    suppressed lint issues fixed. Severity is ``error`` when any suppressed issue
     was an error, so the summary of a suppressed-error set does not read as a
-    warning.
+    warning. The title names producer, cap and command, so ``deduplicate`` folds
+    an unchanged overflow set into its own record (the short-circuit guard then
+    keeps seeing that record's ownership) instead of appending a fresh unowned
+    summary.
     """
     from _findings_core import add_finding
 
-    suppressed_issues = sum(count for _, count in suppressed_groups)
+    suppressed_issues = sum(count for _, count, _ in suppressed_groups)
     breakdown: dict[str, int] = {}
     severities: set[str] = set()
-    for issue, count in suppressed_groups:
+    for issue, count, severity in suppressed_groups:
         finding_type = _classify_issue_finding_type(issue)
         breakdown[finding_type] = breakdown.get(finding_type, 0) + count
-        severities.add(issue.severity)
+        severities.add(severity)
     breakdown_text = ', '.join(f'{finding_type}={count}' for finding_type, count in sorted(breakdown.items()))
     # Largest component first; on a tie, `build-error` (the blocking union home)
     # wins over the others, and the remaining ties fall to the alphabetically
@@ -472,7 +496,7 @@ def _store_cap_summary(
 
     title = (
         f'Build findings suppressed: {suppressed_issues} issue(s) over the '
-        f'{tool_name} cap of {BUILD_FINDINGS_STORE_CAP}'
+        f'{tool_name} cap of {BUILD_FINDINGS_STORE_CAP} ({command_str})'
     )
     detail_lines = [
         f'producer: {tool_name}',
@@ -498,6 +522,8 @@ def _store_cap_summary(
         severity=severity,
         occurrence_count=1,
         suppressed_count=suppressed_issues,
+        suppressed_types=sorted(breakdown),
+        deduplicate=True,
     )
 
 
@@ -519,13 +545,19 @@ def _store_build_findings(
     - **Cap.** One invocation files at most :data:`BUILD_FINDINGS_STORE_CAP`
       distinct findings — one run has exactly one producer and one command, which
       is what the bound is stated per. The remaining groups are replaced by ONE
-      summary finding (rule :data:`BUILD_FINDINGS_CAP_RULE`, one per run) whose
-      ``suppressed_count`` states how many issues it stands for. A second failing
-      run of the same command applies the bound to ITS OWN issues; the cap bounds
-      what one run can add, not the store's lifetime total.
+      summary finding (rule :data:`BUILD_FINDINGS_CAP_RULE`) whose
+      ``suppressed_count`` states how many issues it stands for. That record's
+      identity is (producer, command, suppressed count), so an UNCHANGED overflow
+      re-detected by a later run folds into it — reopening it when it was fixed,
+      carrying its ``fix_task_number``, so the short-circuit guard keeps seeing an
+      owned recurrence rather than filing fresh triage work. A run whose
+      suppressed count differs has a different identity and files its own
+      summary. A second failing run of the same command still applies the cap to
+      ITS OWN issues; the cap bounds what one run can add, not the store's
+      lifetime total.
 
     The store therefore gains at most ``BUILD_FINDINGS_STORE_CAP`` distinct
-    findings plus that one summary record per failing run.
+    findings plus one summary record per distinct overflow shape.
 
     ``count_stored`` counts the issues REPRESENTED in the store — a collapsed
     group's occurrences, plus the issues the summary stands for — not the number
@@ -553,37 +585,45 @@ def _store_build_findings(
     grouped = _group_build_issues(issues)
     stored_groups = grouped[:BUILD_FINDINGS_STORE_CAP]
     suppressed_groups = grouped[BUILD_FINDINGS_STORE_CAP:]
-    suppressed_issues = sum(count for _, count in suppressed_groups)
+    suppressed_issues = sum(count for _, count, _ in suppressed_groups)
     bound: dict[str, Any] = {
         'cap': BUILD_FINDINGS_STORE_CAP,
-        # Issues folded into another issue by the collapse, among the groups that
-        # were STORED. A suppressed group's issues are counted by
-        # `suppressed_issues` instead, so the two figures never overlap.
-        'grouped_issues': sum(count - 1 for _, count in stored_groups),
+        # Counted from groups that were ACTUALLY stored, below: a group whose
+        # write was rejected was not collapsed into anything, so publishing it
+        # here would claim a bound that never reached the store.
+        'grouped_issues': 0,
         'suppressed_issues': suppressed_issues,
     }
 
-    for issue, occurrences in stored_groups:
-        add_result = add_finding(
-            plan_id=plan_id,
-            occurrence_count=occurrences,
-            deduplicate=True,
-            **_build_issue_payload(issue, tool_name, command_str),
-        )
+    for issue, occurrences, severity in stored_groups:
+        try:
+            add_result = add_finding(
+                plan_id=plan_id,
+                occurrence_count=occurrences,
+                deduplicate=True,
+                **_build_issue_payload(issue, tool_name, command_str, severity, _issue_dedup_key(issue)),
+            )
+        except Exception as exc:  # a store fault must not hide the writes already made
+            store_failures.append(f'{issue.message[:40]} ({type(exc).__name__})')
+            continue
         if add_result.get('status') in PLAN_PERSIST_OK:
             count_stored += occurrences
+            bound['grouped_issues'] += occurrences - 1
         else:
             store_failures.append(issue.message[:60])
 
     if suppressed_groups:
-        summary_result = _store_cap_summary(
-            plan_id=plan_id,
-            tool_name=tool_name,
-            command_str=command_str,
-            grouped=grouped,
-            stored_group_count=len(stored_groups),
-            suppressed_groups=suppressed_groups,
-        )
+        try:
+            summary_result = _store_cap_summary(
+                plan_id=plan_id,
+                tool_name=tool_name,
+                command_str=command_str,
+                grouped=grouped,
+                stored_group_count=len(stored_groups),
+                suppressed_groups=suppressed_groups,
+            )
+        except Exception as exc:
+            summary_result = {'status': 'error', 'message': f'{type(exc).__name__}: {exc}'}
         if summary_result.get('status') in PLAN_PERSIST_OK:
             count_stored += suppressed_issues
         else:
@@ -688,20 +728,48 @@ def _reconcile_pending_build_findings(
     if not clearable_types:
         return 0
 
+    detail = (
+        f'auto-resolved by green build '
+        f'({population_label(analyses, tests_run)}; '
+        f'types entitled: {", ".join(clearable_types)} '
+        f'of {", ".join(BUILD_FINDING_TYPES)}): {command_str}'
+    )
     reconcile_result = resolve_findings_by_type(
         plan_id=plan_id,
         finding_types=clearable_types,
         to_resolution='fixed',
-        detail=(
-            f'auto-resolved by green build '
-            f'({population_label(analyses, tests_run)}; '
-            f'types entitled: {", ".join(clearable_types)} '
-            f'of {", ".join(BUILD_FINDING_TYPES)}): {command_str}'
-        ),
+        detail=detail,
+        exclude_rule=BUILD_FINDINGS_CAP_RULE,
     )
-    if reconcile_result.get('status') == 'success':
-        return int(reconcile_result.get('resolved_count', 0))
-    return 0
+    resolved = int(reconcile_result.get('resolved_count', 0)) if reconcile_result.get('status') == 'success' else 0
+    return resolved + _resolve_eligible_cap_summaries(plan_id, clearable_types, detail)
+
+
+def _resolve_eligible_cap_summaries(plan_id: str, clearable_types: tuple[str, ...] | list[str], detail: str) -> int:
+    """Resolve the pending cap summaries whose EVERY component type this run examined.
+
+    A cap summary carries ``suppressed_types`` — the finding types it stands in
+    for. Its own ``type`` is a single inherited component, so resolving it by type
+    alone would let a green ``compile`` mark suppressed lint issues fixed, which
+    the reconciliation contract forbids. The summary therefore clears only when
+    the run's entitled set covers all of its components. A summary with no
+    recorded components (a record predating the field) stays pending — the
+    fail-closed direction.
+    """
+    from _findings_core import query_findings, resolve_finding
+
+    entitled = set(clearable_types)
+    resolved = 0
+    for record in query_findings(plan_id)['findings']:
+        if record.get('rule') != BUILD_FINDINGS_CAP_RULE or record.get('resolution') != 'pending':
+            continue
+        components = set(record.get('suppressed_types') or [])
+        if not components or not components <= entitled:
+            continue
+        result = resolve_finding(plan_id, str(record['hash_id']), 'fixed', detail=detail)
+        if result.get('status') == 'success':
+            resolved += 1
+    return resolved
 
 
 # Maximum number of error rows surfaced on a failing build result. The cap
@@ -885,12 +953,14 @@ def _publish_findings_bound(output: dict[str, Any], findings_bound: dict[str, An
     """
     if not findings_bound:
         return
-    if not (findings_bound['grouped_issues'] or findings_bound['suppressed_issues']):
+    grouped_issues = findings_bound.get('grouped_issues') or 0
+    suppressed_issues = findings_bound.get('suppressed_issues') or 0
+    if not (grouped_issues or suppressed_issues):
         return
     output['findings_bound'] = {
-        'cap': findings_bound['cap'],
-        'grouped_issues': findings_bound['grouped_issues'],
-        'suppressed_issues': findings_bound['suppressed_issues'],
+        'cap': findings_bound.get('cap'),
+        'grouped_issues': grouped_issues,
+        'suppressed_issues': suppressed_issues,
     }
 
 
@@ -1272,28 +1342,40 @@ def cmd_run_common(
             issues = _issues_from_routed_errors(routed_errors)
 
         # Auto-store parsed issues as findings when --plan-id is provided.
-        # Always-on: every parsed issue (build-error / test-failure /
-        # lint-issue) reaches the per-type finding store behind the collapse and
-        # cap bounds described in `_store_build_findings`, before any
+        # Always-on for an IN-PROCESS run: every parsed issue (build-error /
+        # test-failure / lint-issue) reaches the per-type finding store behind the
+        # collapse and cap bounds described in `_store_build_findings`, before any
         # mode-specific warning filtering is applied. Producer-side mismatch
         # (parsed != represented) is surfaced as a Q-Gate finding. A plan-less
         # build owns no finding store and stores nothing.
+        #
+        # A DAEMON-ROUTED failure is the exception: its child re-ran this same argv
+        # (the plan id included) and already stored its own issues under the plan.
+        # The parent receives only the child's DISPLAY rows, so storing them again
+        # would double-count every detection (a fold into the same record adds the
+        # occurrences a second time). Exactly one writer per run therefore holds:
+        # the child stores, the parent reports. The child's own `findings_bound`,
+        # when it published one, rides the result and is re-published below.
         if names_real_plan(plan_id):
-            count_seen, count_stored, store_failures, findings_bound = _store_build_findings(
-                plan_id=plan_id,
-                tool_name=tool_name,
-                issues=issues,
-                command_str=command_str,
-            )
-            if count_stored != count_seen:
-                qgate_persist_failure = _record_producer_mismatch(
+            if routed_errors:
+                child_bound = result.get('findings_bound')
+                findings_bound = child_bound if isinstance(child_bound, dict) else None
+            else:
+                count_seen, count_stored, store_failures, findings_bound = _store_build_findings(
                     plan_id=plan_id,
                     tool_name=tool_name,
+                    issues=issues,
                     command_str=command_str,
-                    count_seen=count_seen,
-                    count_stored=count_stored,
-                    store_failures=store_failures,
                 )
+                if count_stored != count_seen:
+                    qgate_persist_failure = _record_producer_mismatch(
+                        plan_id=plan_id,
+                        tool_name=tool_name,
+                        command_str=command_str,
+                        count_seen=count_seen,
+                        count_stored=count_stored,
+                        store_failures=store_failures,
+                    )
 
         # Partition issues into errors and warnings
         errors, warnings = partition_issues(issues)

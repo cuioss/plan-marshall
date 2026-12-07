@@ -152,7 +152,9 @@ routing seam's generic serializer, so they do not flow through this formatter
 today; they are whitelisted beside the rest of the wait vocabulary so a future
 result that carries them is not silently stripped."""
 
-# Structured fields handled specially
+# Structured fields handled specially. The formatter's structured branches and this
+# set are a checked pair: `test_build_format` asserts exact equality, so a branch
+# added without a set entry (or an entry with no branch) fails there.
 STRUCTURED_FIELDS = {'errors', 'warnings', 'tests', 'findings_bound'}
 """Fields containing structured data (lists/dicts) formatted specially in TOON."""
 

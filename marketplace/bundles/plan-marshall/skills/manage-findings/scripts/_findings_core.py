@@ -569,14 +569,20 @@ def _fold_plan_re_detection(
     finding_type: str,
     title: str,
     file_path: str | None,
+    dedup_key: str | None = None,
 ) -> dict[str, Any] | None:
     """Fold a re-detected plan-scoped finding into its equivalent stored record.
 
     Called by :func:`add_finding` under its ``deduplicate`` opt-in. Identity is
-    (type, title, ``file_path``) — the type narrows the scan to its own store
-    file. Returns the fold-in outcome when an equivalent record exists, so the
-    caller must NOT append a copy; returns ``None`` when the finding is new and
-    must be filed fresh:
+    (type, ``dedup_key``) when the caller supplies one, and (type, title,
+    ``file_path``) otherwise — the type narrows the scan to its own store file.
+    A ``dedup_key`` is the producer's full, un-truncated identity: a build store
+    uses it so two distinct messages that agree only within the displayed title's
+    80-character budget never fold into one record. A legacy record carrying no
+    ``dedup_key`` still matches on title and path, so an upgrade does not
+    duplicate the first re-detection. Returns the fold-in outcome when an
+    equivalent record exists, so the caller must NOT append a copy; returns
+    ``None`` when the finding is new and must be filed fresh:
 
     - ``reopened`` — the equivalent record was ``fixed``: the recurrence
       restores it to ``pending``, carrying its ``fix_task_number`` forward (the
@@ -590,9 +596,13 @@ def _fold_plan_re_detection(
       re-detection alone) and only the re-observation counter moves.
     """
     path = _store_findings_path(store, finding_type)
-    matches = [
-        record for record in read_jsonl(path) if record.get('title') == title and record.get('file_path') == file_path
-    ]
+
+    def _equivalent(record: dict[str, Any]) -> bool:
+        if dedup_key is not None and record.get('dedup_key') is not None:
+            return record.get('dedup_key') == dedup_key
+        return record.get('title') == title and record.get('file_path') == file_path
+
+    matches = [record for record in read_jsonl(path) if _equivalent(record)]
     if not matches:
         return None
 
@@ -651,7 +661,9 @@ def _fold_plan_re_detection(
     }
 
 
-def _accumulate_occurrence_count(store: FindingsStore, hash_id: str, occurrence_count: int) -> bool:
+def _accumulate_occurrence_count(
+    store: FindingsStore, hash_id: str, occurrence_count: int, dedup_key: str | None = None
+) -> bool:
     """Add a freshly detected group's size onto an already-stored record's count.
 
     Called when ``add_finding``'s ``deduplicate`` opt-in folds a re-detection
@@ -660,16 +672,39 @@ def _accumulate_occurrence_count(store: FindingsStore, hash_id: str, occurrence_
     which would under-report the population the occurrence count exists to
     state.
 
+    The read-modify-write runs under an exclusive lock on the store file: two
+    builds for one plan can fold into the same record at the same time (an
+    in-process build releases its directory lock before it stores), and each
+    would otherwise read the same count and lose the other's increment. The
+    record is re-read INSIDE the lock, so the value written is the sum of every
+    increment that reached it. A record that a legacy match reached without a
+    ``dedup_key`` is stamped with the caller's key on the way through.
+
     Returns ``True`` when the accumulation was written. A ``False`` is reported
     by the caller as a failed add rather than swallowed: the detections the
-    group represents are then NOT in the store, and a caller that counted them
-    would hide a real loss.
+    group represents are then NOT counted in the store, and a caller that
+    counted them would hide a real loss.
     """
+    import fcntl
+
     for path in _list_finding_files_in(store):
-        for record in read_jsonl(path):
-            if record.get('hash_id') == hash_id:
-                total = int(record.get('occurrence_count', 1) or 1) + occurrence_count
-                return update_jsonl(path, hash_id, {'occurrence_count': total})
+        if not any(record.get('hash_id') == hash_id for record in read_jsonl(path)):
+            continue
+        lock_path = path.with_name(f'.{path.name}.lock')
+        ensure_parent_dir(lock_path)
+        with open(lock_path, 'a', encoding='utf-8') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                current = next((record for record in read_jsonl(path) if record.get('hash_id') == hash_id), None)
+                if current is None:
+                    return False
+                total = int(current.get('occurrence_count', 1) or 1) + occurrence_count
+                updates: dict[str, Any] = {'occurrence_count': total}
+                if dedup_key is not None and current.get('dedup_key') is None:
+                    updates['dedup_key'] = dedup_key
+                return update_jsonl(path, hash_id, updates)
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
     return False
 
 
@@ -693,6 +728,8 @@ def add_finding(
     deduplicate: bool = False,
     occurrence_count: int | None = None,
     suppressed_count: int | None = None,
+    suppressed_types: list[str] | None = None,
+    dedup_key: str | None = None,
 ) -> dict[str, Any]:
     """Add a finding record.
 
@@ -707,7 +744,14 @@ def add_finding(
 
     ``suppressed_count`` records how many issues a producer's own bound DID NOT
     store one-for-one — a cap summary finding carries the figure it stands for,
-    so a suppressed issue is never silent.
+    so a suppressed issue is never silent. ``suppressed_types`` names the finding
+    types that figure covers, which is what lets the reconciler refuse to clear a
+    summary for an analysis the run never performed.
+
+    ``dedup_key`` is the producer's full identity for the record. When present it
+    is the fold identity under ``deduplicate`` (title and path are display only,
+    and a title truncated for display can collide across distinct failures), and
+    it is stored on the record so a later run folds onto the same one.
 
     Untrusted free-text supplied via ``raw_input`` is stored under a quarantined
     ``raw_input.{field}`` sub-object (per-field byte cap ``raw_input_max_bytes``);
@@ -751,10 +795,10 @@ def add_finding(
         return unresolved_store_error(plan_id, store)
 
     if deduplicate:
-        folded = _fold_plan_re_detection(store, finding_type, title, file_path)
+        folded = _fold_plan_re_detection(store, finding_type, title, file_path, dedup_key)
         if folded is not None:
             if occurrence_count and folded.get('status') in PLAN_PERSIST_OK:
-                if not _accumulate_occurrence_count(store, folded['hash_id'], occurrence_count):
+                if not _accumulate_occurrence_count(store, folded['hash_id'], occurrence_count, dedup_key):
                     return {
                         'status': 'error',
                         'error': 'occurrence_count_not_written',
@@ -807,6 +851,10 @@ def add_finding(
         record['occurrence_count'] = occurrence_count
     if suppressed_count is not None:
         record['suppressed_count'] = suppressed_count
+    if suppressed_types:
+        record['suppressed_types'] = list(suppressed_types)
+    if dedup_key is not None:
+        record['dedup_key'] = dedup_key
 
     quarantined, original_lengths = _quarantine_raw_input_with_lengths(raw_input, raw_input_max_bytes)
     if quarantined:
@@ -1412,6 +1460,8 @@ def resolve_findings_by_type(
     to_resolution: str,
     detail: str | None = None,
     from_resolution: str = 'pending',
+    *,
+    exclude_rule: str | None = None,
 ) -> dict[str, Any]:
     """Bulk-resolve all findings of the given types in a single call.
 
@@ -1419,6 +1469,11 @@ def resolve_findings_by_type(
     whose current ``resolution`` equals ``from_resolution``, then resolves each to
     ``to_resolution`` (optionally stamping ``resolution_detail`` with ``detail``).
     This is the typed bulk counterpart of the hash-id-scoped ``resolve_finding``.
+
+    ``exclude_rule`` narrows the selection by leaving out records filed under that
+    rule. The build reconciler passes the cap summary's rule because a summary
+    covers several finding types at once and may be cleared only when a run was
+    entitled to clear every one of them — a decision that type alone cannot make.
 
     Returns ``{'status': 'success', 'resolved_count': N, 'hash_ids': [...]}`` on
     success, or the canonical ``{'status': 'error', 'message': ...}`` shape when
@@ -1433,7 +1488,13 @@ def resolve_findings_by_type(
 
     type_set = set(finding_types)
     records = query_findings(plan_id)['findings']
-    matched = [r for r in records if r.get('type') in type_set and r.get('resolution') == from_resolution]
+    matched = [
+        r
+        for r in records
+        if r.get('type') in type_set
+        and r.get('resolution') == from_resolution
+        and (exclude_rule is None or r.get('rule') != exclude_rule)
+    ]
 
     resolved_hash_ids = _apply_bulk_resolution(store, matched, to_resolution, detail, from_resolution)
 
@@ -1465,16 +1526,20 @@ def bulk_resolve_findings(
 
     Only records still at ``from_resolution`` (``pending`` by default) are
     resolved; a match already carrying another disposition is counted in the
-    population and left untouched. The result states the resolved count beside
+    population and left untouched. A target EQUAL to the source state is refused
+    as ``redundant_resolution``: writing ``pending`` over pending records changes
+    nothing, yet every successful write would count as a resolution and could
+    stamp a detail onto a finding whose disposition never moved. ``producer`` and
+    ``category`` are compared to the stored values exactly as supplied — the blank
+    check strips, the match does not, so a padded selector never resolves a
+    record the caller did not name. The result states the resolved count beside
     the population it was drawn from — ``matched_count`` (every record the
     selector named, whatever its resolution) and ``pending_count`` (the pending
-    subset). When nothing resolved, ``empty_reason`` says why: ``none_matched``
-    (the selector named no record at all) or ``none_pending`` (it named records
-    but none were still pending). The two are never collapsed into one zero.
+    subset). When nothing resolved, ``empty_reason`` names why — ``none_matched``,
+    ``none_pending``, or ``resolve_failed`` when every pending write was rejected
+    — never a bare zero.
     """
-    producer_value = (producer or '').strip()
-    category_value = (category or '').strip()
-    if not producer_value or not category_value:
+    if not (producer or '').strip() or not (category or '').strip():
         return {
             'status': 'error',
             'error': 'empty_selector',
@@ -1483,9 +1548,21 @@ def bulk_resolve_findings(
                 'neither would resolve findings of every producer and category'
             ),
         }
+    producer_value = str(producer)
+    category_value = str(category)
 
     if to_resolution not in RESOLUTIONS:
         return {'status': 'error', 'message': f'Invalid resolution: {to_resolution}. Must be one of {RESOLUTIONS}'}
+
+    if to_resolution == from_resolution:
+        return {
+            'status': 'error',
+            'error': 'redundant_resolution',
+            'message': (
+                f'bulk-resolve refuses to write {to_resolution!r} over records that are already '
+                f'{from_resolution!r}: the disposition would not change, so nothing is written'
+            ),
+        }
 
     if finding_type is not None and finding_type not in FINDING_TYPES:
         return {'status': 'error', 'message': f'Invalid finding type: {finding_type}. Must be one of {FINDING_TYPES}'}

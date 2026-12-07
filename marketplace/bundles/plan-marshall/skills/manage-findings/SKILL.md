@@ -507,9 +507,15 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings bu
 field — for a build finding, the tool that filed it and the parser category it
 filed it under. Both are required by the writer: an empty or blank selector is
 refused with `error: empty_selector` and writes nothing, because a selector
-naming neither would resolve findings of every producer and category. Only
+naming neither would resolve findings of every producer and category. The values
+are compared to the stored ones exactly as supplied, so a padded selector never
+resolves a record the caller did not name. Only
 findings still `pending` are resolved; a matching finding of another producer or
-category is never touched. The result states `resolved_count` beside
+category is never touched, and a target equal to the source state is refused as
+`redundant_resolution` (nothing would change, so no write is made). Note the
+scope: the selection is EVERY pending finding carrying that producer and
+category, whatever run filed it; a cap summary sits under the `findings-cap`
+category and is a separate call. The result states `resolved_count` beside
 `matched_count` (every record the selector named, whatever its resolution) and
 `pending_count` (the pending subset); when nothing resolved, `empty_reason` names
 why — `none_matched`, `none_pending`, or `resolve_failed` when every pending
@@ -732,6 +738,7 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings as
 | `invalid_phase` | Phase not in 2-refine through 6-finalize |
 | `fix_task_number_requires_fixed` | `resolve` was given `--task-number` with a resolution other than `fixed`. Nothing is written. |
 | `empty_selector` | `bulk-resolve` was given an empty or blank `--producer` or `--category`. Nothing is written — a selector naming neither would resolve findings of every producer and category. |
+| `redundant_resolution` | `bulk-resolve` was asked to write a resolution equal to the state it selects (`--resolution pending` over pending findings). Nothing is written: the disposition would not change. |
 | `occurrence_count_not_written` | The `add` opt-in `deduplicate` folded a re-detection into an existing record, but that record's `occurrence_count` could not be updated. The fold itself stands (`fold_status` names it — `deduplicated`, `reopened` or `kept`), but the additional occurrences are not counted, so the caller must not count them as stored. The payload carries the `hash_id`. |
 | `invalid_commit_sha` | `stamp-fix-commit` was given a `--commit-sha` that is not 7 to 40 hexadecimal characters. |
 | `fix_stamp_selector_required` | `stamp-fix-commit` was given neither `--task-number` nor `--hash-id`, or both. |

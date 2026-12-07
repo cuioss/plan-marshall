@@ -218,6 +218,46 @@ class TestBulkResolveRefusals:
         assert 'Invalid resolution' in result['message']
         assert _records(plan_id)[0]['resolution'] == 'pending'
 
+    def test_refuses_a_target_equal_to_the_source_state(self, plan_context):
+        """Writing pending over pending is not a resolution and must not count as one."""
+        from _findings_core import bulk_resolve_findings
+
+        plan_id = plan_context.plan_id
+        _seed(plan_id, producer='python', category='compilation')
+
+        result = bulk_resolve_findings(
+            plan_id=plan_id,
+            producer='python',
+            category='compilation',
+            to_resolution='pending',
+            detail='should not be stamped',
+        )
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'redundant_resolution'
+        record = _records(plan_id)[0]
+        assert record['resolution'] == 'pending'
+        assert record.get('resolution_detail') is None
+
+    def test_a_padded_selector_matches_nothing_rather_than_a_stored_value(self, plan_context):
+        """The blank check strips; the comparison does not."""
+        from _findings_core import bulk_resolve_findings
+
+        plan_id = plan_context.plan_id
+        _seed(plan_id, producer='python', category='compilation')
+
+        result = bulk_resolve_findings(
+            plan_id=plan_id,
+            producer=' python ',
+            category='compilation',
+            to_resolution='fixed',
+        )
+
+        assert result['status'] == 'success'
+        assert result['resolved_count'] == 0
+        assert result['matched_count'] == 0
+        assert _records(plan_id)[0]['resolution'] == 'pending'
+
     def test_refuses_an_unknown_finding_type(self, plan_context):
         from _findings_core import bulk_resolve_findings
 
