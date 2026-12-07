@@ -227,6 +227,18 @@ OVERRIDE_HEADS_KEY = 'functional_review_override_heads'
 #: ``markers`` / ``marked_tests`` may ride along, but they are not the pairing. A
 #: generic ``metadata --set`` must refuse it, so it joins the protected set below.
 ACCEPTED_TEST_REMOVALS_KEY = 'accepted_test_removals'
+#: The status-record metadata list of accepted unrequested changes — the
+#: operator-accepted SCOPE for files no deliverable declares. Its writers are
+#: ``review_support accept-scope`` (an operator-requested change recorded as a
+#: declared scope amendment) and ``loop-back close --accept`` on an
+#: ``unrequested_change`` finding. Each entry names the file's ``path`` plus a
+#: ``content_hash`` of the file's bytes at acceptance, because an acceptance
+#: applies only to the content it was recorded at; no acceptance is path-only.
+#: It reuses the accepted-removal STORAGE and key discipline — the same guarded
+#: read-modify-write on the same status record — while staying a distinct set:
+#: the two lists never accept one another. A generic ``metadata --set`` must
+#: refuse it, so it joins the protected set below.
+ACCEPTED_UNREQUESTED_CHANGES_KEY = 'accepted_unrequested_changes'
 #: The status-record metadata keys whose only writers commit through their own
 #: guarded read-modify-write. ``_status_core.write_status`` must carry them
 #: forward from the live document, and a generic ``metadata --set`` must refuse
@@ -237,6 +249,7 @@ PROTECTED_STATUS_METADATA_KEYS: tuple[str, ...] = (
     INTEGRITY_KEY,
     OVERRIDE_HEADS_KEY,
     ACCEPTED_TEST_REMOVALS_KEY,
+    ACCEPTED_UNREQUESTED_CHANGES_KEY,
 )
 
 #: The key INSIDE the integrity block that carries the identity of the re-freeze
@@ -540,6 +553,123 @@ def record_accepted_removals(plan_id: str, entries: list[dict[str, Any]]) -> boo
                 values.append(entry)
                 existing.add(key)
         metadata[ACCEPTED_TEST_REMOVALS_KEY] = values
+
+    return _merge_metadata(plan_id, _apply)
+
+
+_SCOPE_HASH_RE = re.compile(r'^[0-9a-f]{64}$')
+
+
+def file_content_hash(root: Path, path: str) -> str | None:
+    """SHA-256 of a repository-relative file's bytes, or ``None`` when it cannot be computed.
+
+    Fail-closed by design: an absent ``path``, an absolute one, a path that
+    escapes ``root`` (directly or through a symlink) and an unreadable file all
+    answer ``None``, which the acceptance rule reads as *raised, not accepted*.
+    """
+    if not isinstance(path, str) or not path.strip():
+        return None
+    relative = Path(path)
+    if relative.is_absolute():
+        return None
+    try:
+        resolved_root = Path(root).resolve()
+        target = (resolved_root / relative).resolve()
+        if not target.is_relative_to(resolved_root) or not target.is_file():
+            return None
+        return path_digest(target)
+    except (OSError, ValueError):
+        return None
+
+
+def _normalized_scope_entry(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """One accepted-scope entry, normalized, or ``None`` when it names no content."""
+    path = entry.get('path')
+    digest = entry.get('content_hash')
+    if not isinstance(path, str) or not path.strip():
+        return None
+    if not isinstance(digest, str) or not _SCOPE_HASH_RE.match(digest.strip().lower()):
+        return None
+    return {'path': path.strip(), 'content_hash': digest.strip().lower()}
+
+
+def _scope_key(entry: dict[str, Any]) -> tuple[str, str]:
+    """The accepted-scope key: the path AND the content hash it was recorded at."""
+    return str(entry.get('path')), str(entry.get('content_hash'))
+
+
+def accepted_unrequested_changes(plan_id: str) -> list[dict[str, Any]]:
+    """Return the accepted-scope set recorded in the plan's status record.
+
+    One entry per accepted change: ``{path, content_hash}``. It shares the
+    accepted-removal storage and key discipline but never its entries — an
+    acceptance of an unrequested change is keyed by the file's path and the
+    content hash it was recorded at, so a changed file is raised again and no
+    acceptance is path-only. Deduplicated by that pair; an entry that names no
+    hash (the legacy or hand-written shape) is not read as an acceptance.
+    """
+    entries: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    metadata = (_status_doc(plan_id) or {}).get('metadata')
+    recorded = metadata.get(ACCEPTED_UNREQUESTED_CHANGES_KEY) if isinstance(metadata, dict) else None
+    for entry in recorded if isinstance(recorded, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        normalized = _normalized_scope_entry(entry)
+        if normalized is None:
+            continue
+        key = _scope_key(normalized)
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append(normalized)
+    return entries
+
+
+def record_accepted_unrequested_changes(plan_id: str, entries: list[dict[str, Any]]) -> bool:
+    """Union ``entries`` into the plan's accepted-scope set; return success.
+
+    The one writer shape both owning verbs call: ``review_support accept-scope``
+    (an operator-requested change recorded as a declared scope amendment) and
+    ``loop-back close --accept`` on an ``unrequested_change`` finding. The merge
+    is a union keyed by :func:`_scope_key`, so a repeated acceptance neither
+    duplicates an entry nor drops another one.
+
+    Success means every requested entry is in the set afterwards — appended now
+    or already present. An entry that names no path and hash was neither
+    appended nor present, so it makes the call fail rather than reporting a
+    silent success.
+    """
+    wanted: list[dict[str, Any]] = []
+    unnamed = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            unnamed += 1
+            continue
+        normalized = _normalized_scope_entry(entry)
+        if normalized is None:
+            unnamed += 1
+            continue
+        wanted.append(normalized)
+    if unnamed:
+        return False
+    if not wanted:
+        return True
+
+    def _apply(metadata: dict[str, Any]) -> None:
+        current = metadata.get(ACCEPTED_UNREQUESTED_CHANGES_KEY)
+        values = list(current) if isinstance(current, list) else []
+        existing: set[tuple[str, str]] = set()
+        for value in values:
+            normalized = _normalized_scope_entry(value) if isinstance(value, dict) else None
+            if normalized is not None:
+                existing.add(_scope_key(normalized))
+        for entry in wanted:
+            key = _scope_key(entry)
+            if key not in existing:
+                values.append(entry)
+                existing.add(key)
+        metadata[ACCEPTED_UNREQUESTED_CHANGES_KEY] = values
 
     return _merge_metadata(plan_id, _apply)
 
@@ -2482,6 +2612,8 @@ __all__ = [
     'build_snapshot',
     'criterion_id_parts',
     'criteria_drift',
+    'file_content_hash',
+    'accepted_unrequested_changes',
     'integrity_record',
     'normalize_criterion',
     'open_criteria',
@@ -2492,6 +2624,7 @@ __all__ = [
     'record_integrity',
     'record_snapshot_digest',
     'record_verdict_digest',
+    'record_accepted_unrequested_changes',
     'request_done_when',
     'retirement_state',
     'snapshot_path',

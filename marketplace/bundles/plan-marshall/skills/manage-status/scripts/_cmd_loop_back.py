@@ -78,7 +78,12 @@ from _cmd_mark_step import (
     find_step_record,
     write_refire_waiver,
 )
-from _criteria_snapshot import OVERRIDE_HEADS_KEY, record_accepted_removals
+from _criteria_snapshot import (
+    OVERRIDE_HEADS_KEY,
+    file_content_hash,
+    record_accepted_removals,
+    record_accepted_unrequested_changes,
+)
 from _locks_core import rmw_json
 from _status_core import get_status_path, require_status, write_status
 from _step_key_canonical import canonicalize_step_key
@@ -470,6 +475,12 @@ def _record_override_head(plan_id: str, step: str, head: str) -> tuple[bool, str
 #: ``file_path`` is read from that first.
 _WEAKENED_TITLE_PREFIX = 'weakened_test at '
 
+#: The prefix the review's own grader gives an unrequested-change finding's title
+#: (``unrequested_change at {path}``). A finding that carries ``file_path`` is read
+#: from that first; the prefix also GATES the finding, so an unrelated accepted
+#: finding that happens to name a file is not read as a scope acceptance.
+_UNREQUESTED_TITLE_PREFIX = 'unrequested_change at '
+
 
 def _recompute_test_integrity(plan_id: str, head_ref: str | None = None) -> dict[str, Any] | None:
     """The plan's test-integrity report at the validated head, or ``None``.
@@ -607,6 +618,61 @@ def _removed_identities_for_accept(
         return entries, (
             'these accepted findings carry no test identity this run could record, so their removals will be '
             'raised again at the next head: ' + ', '.join(unaccounted)
+        )
+    return entries, None
+
+
+def _accepted_scope_entries_for_accept(
+    plan_id: str, accept: set[str], findings: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The accepted-scope entries the accepted ``unrequested_change`` findings account for.
+
+    An operator close accepts a finding, and the finding's own row names the file
+    no deliverable declared. Each entry names that path plus a content hash of the
+    file in the plan's graded tree, so the acceptance applies only to the content
+    it was recorded at — a later edit raises the file again instead of riding on a
+    path-only acceptance.
+
+    Returns the entries plus a WARNING string when the tree cannot be resolved or a
+    named file's hash cannot be computed. The warning is reported, never fatal: the
+    Q-Gate resolution still records the operator's decision, and an entry that
+    cannot be recorded simply makes that file a candidate again at the next head.
+    """
+    paths: list[str] = []
+    for finding in findings:
+        if not isinstance(finding, dict) or finding.get('hash_id') not in accept:
+            continue
+        # Only an unrequested-change finding names a scope acceptance. ``file_path``
+        # is read FIRST; the title prefix is the fallback the documented
+        # ``--title '{kind} at {ref}'`` shape provides, and it also gates the finding.
+        title = str(finding.get('title') or '')
+        if not title.startswith(_UNREQUESTED_TITLE_PREFIX):
+            continue
+        explicit = str(finding.get('file_path') or '').strip()
+        path = explicit or title[len(_UNREQUESTED_TITLE_PREFIX) :].strip()
+        if path:
+            paths.append(path)
+    if not paths:
+        return [], None
+    try:
+        import _review_support_integrity as integrity
+    except ImportError:
+        return [], 'the graded tree could not be resolved, so no accepted scope was recorded'
+    root, _kind = integrity._evidence_root(plan_id)
+    if root is None:
+        return [], 'the graded tree could not be resolved, so no accepted scope was recorded'
+    entries: list[dict[str, Any]] = []
+    unaccounted: list[str] = []
+    for path in paths:
+        digest = file_content_hash(root, path)
+        if digest is None:
+            unaccounted.append(path)
+            continue
+        entries.append({'path': path, 'content_hash': digest})
+    if unaccounted:
+        return entries, (
+            'these accepted findings name a file whose content hash could not be computed, so no accepted '
+            'scope was recorded for it and it will be raised again at the next head: ' + ', '.join(unaccounted)
         )
     return entries, None
 
@@ -866,6 +932,21 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
         if not accepted_removals_recorded:
             accepted_removals_error = 'the accepted removal identities could not be recorded in the plan status record'
 
+    # The close is the owning writer of the accepted SCOPE too: accepting an
+    # ``unrequested_change`` finding records that file's path plus a content hash
+    # of the file at acceptance, so the same unchanged file is not raised as
+    # blocking again at a later head. The two sets share the store and the guard
+    # and never share an entry.
+    accepted_scope_entries, accepted_scope_warning = _accepted_scope_entries_for_accept(
+        plan_id, set(accept), list(pending['findings'])
+    )
+    accepted_scope_recorded = True
+    accepted_scope_error: str | None = None
+    if accepted_scope_entries:
+        accepted_scope_recorded = record_accepted_unrequested_changes(plan_id, accepted_scope_entries)
+        if not accepted_scope_recorded:
+            accepted_scope_error = 'the accepted scope could not be recorded in the plan status record'
+
     # From here on the step IS recorded done, so a failure below is reported as
     # an incomplete close naming what did and did not land — never as a refusal.
     accepted: list[str] = []
@@ -908,6 +989,8 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
             str(entry.get('identity') or entry.get('path') or '') for entry in accepted_removal_entries
         ],
         'accepted_removals_recorded': accepted_removals_recorded,
+        'accepted_scope': accepted_scope_entries,
+        'accepted_scope_recorded': accepted_scope_recorded,
         'state_rule': rule,
         'state_findings_resolved': len(state.get('resolved', [])) if state_resolved else 0,
         'waived_steps': waived_steps,
@@ -919,7 +1002,18 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
         result['accepted_removals_warning'] = accepted_removals_warning
     if accepted_removals_error:
         result['accepted_removals_error'] = accepted_removals_error
-    if not_accepted or not state_resolved or waiver_refusals or override_head_error or accepted_removals_error:
+    if accepted_scope_warning:
+        result['accepted_scope_warning'] = accepted_scope_warning
+    if accepted_scope_error:
+        result['accepted_scope_error'] = accepted_scope_error
+    if (
+        not_accepted
+        or not state_resolved
+        or waiver_refusals
+        or override_head_error
+        or accepted_removals_error
+        or accepted_scope_error
+    ):
         result['status'] = 'error'
         result['error'] = 'close_incomplete'
         result['not_accepted'] = not_accepted
@@ -927,7 +1021,7 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
         result['waiver_refusals'] = waiver_refusals
         result['message'] = (
             f'Step {step!r} was recorded done at {closing_head}, but the close did not complete: '
-            'see not_accepted, state_error, waiver_refusals, override_head_error and '
-            'accepted_removals_error for what did not land.'
+            'see not_accepted, state_error, waiver_refusals, override_head_error, '
+            'accepted_removals_error and accepted_scope_error for what did not land.'
         )
     return result

@@ -18,7 +18,13 @@ instead of re-deriving it in prose:
   with ``error: footprint_unresolved`` when the footprint could not be derived.
 * ``validate`` — the author's verdict file checked against the schema below,
   with the grading, the loop-back target, the closure decision and the recorded
-  fact set derived from it (grading lives in ``_review_support_validate``).
+  fact set derived from it (grading lives in ``_review_support_validate``). An
+  unrequested change whose path and content hash match the accepted-scope set is
+  published as ``accepted_unrequested_changes`` and files no finding.
+* ``accept-scope`` — record operator-requested files as accepted scope in the
+  plan status record, each entry naming the path plus a content hash of the file
+  at acceptance. The declared-scope-amendment writer beside an operator close's
+  acceptance of an ``unrequested_change`` finding.
 * ``author-verdict`` — seal a verdict with the authorship marker, so a verdict
   edited after the reviewer wrote it no longer matches the recorded output.
 * ``open-criteria`` — the frozen Done-when criteria the plan has not yet graded
@@ -103,6 +109,7 @@ Usage::
     review_support.py author-verdict --plan-id P --kind functional|code --verdict-file F
     review_support.py open-criteria --plan-id P
     review_support.py test-integrity --plan-id P [--base-ref R]
+    review_support.py accept-scope --plan-id P --path PATH [--path PATH ...]
 """
 
 from __future__ import annotations
@@ -118,11 +125,14 @@ from _criteria_snapshot import (
     FUNCTIONAL_VERDICT_FILE,
     STATUS_FILE,
     accepted_test_removals,
+    accepted_unrequested_changes,
     criteria_drift,
     criterion_id_parts,
+    file_content_hash,
     open_criteria,
     plan_uses_worktree,
     read_snapshot,
+    record_accepted_unrequested_changes,
     record_verdict_digest,
     snapshot_state,
 )
@@ -458,7 +468,19 @@ def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str 
         if deliverables is None:
             return error_payload(plan_id, 'outline_not_found', f'{SOLUTION_FILE} not found for plan {plan_id!r}')
         evidence_root = _evidence_root(plan_id) if snapshot is not None else None
-        facts = validate_functional(verdict, deliverables, grading, plan_id, evidence_root)
+        # The accepted-scope check needs the tree EVEN when no criteria snapshot
+        # exists: an acceptance is a review-time record, not a frozen one, and a
+        # tree that cannot be resolved covers no acceptance (the fail-closed arm).
+        scope_root = _evidence_root(plan_id)
+        facts, accepted_unrequested = validate_functional(
+            verdict,
+            deliverables,
+            grading,
+            plan_id,
+            evidence_root,
+            scope_root=scope_root,
+            accepted_scope=accepted_unrequested_changes(plan_id),
+        )
         if snapshot is not None:
             grade_frozen_criteria(grading, criteria_drift(plan_id, deliverables))
             report_unmatched_rows(grading, verdict, snapshot, deliverables)
@@ -514,6 +536,8 @@ def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str 
     # author what to fix; dropping it left the refusal as a bare shape error.
     payload['findings'] = grading.findings
     payload['accepted_removals'] = accepted_removals
+    if kind == KIND_FUNCTIONAL:
+        payload['accepted_unrequested_changes'] = accepted_unrequested
     if not grading.valid:
         return payload
 
@@ -633,6 +657,51 @@ def run_open_criteria(plan_id: str) -> dict[str, Any]:
     return {'status': 'success', 'plan_id': plan_id, **payload}
 
 
+def run_accept_scope(plan_id: str, paths: list[str]) -> dict[str, Any]:
+    """Record operator-requested files as accepted scope, keyed by path and content hash.
+
+    This is the declared-scope-amendment writer: the operator asked for a change
+    no deliverable declares, so the file's path is recorded together with a
+    SHA-256 of its current bytes. A later round lists it with the accepted entries
+    and raises no blocking finding while the content is unchanged; a changed file,
+    a rename and a deletion are raised again, because no acceptance is path-only.
+
+    A path whose content hash cannot be computed is REFUSED and reported, never
+    recorded: an acceptance the lane cannot bind to content would accept whatever
+    that path later holds.
+    """
+    root = _evidence_root(plan_id)
+    if root is None:
+        return error_payload(
+            plan_id,
+            'evidence_root_unresolved',
+            'the graded tree could not be resolved, so no accepted scope could be recorded',
+        )
+    accepted: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    for raw in paths:
+        path = str(raw or '').strip()
+        digest = file_content_hash(root, path) if path else None
+        if digest is None:
+            rejected.append({'path': path, 'reason': 'content_hash_uncomputable'})
+            continue
+        accepted.append({'path': path, 'content_hash': digest})
+    if accepted and not record_accepted_unrequested_changes(plan_id, accepted):
+        return error_payload(
+            plan_id,
+            'scope_not_recorded',
+            'the accepted scope could not be recorded in the plan status record',
+        )
+    return {
+        'status': 'success',
+        'plan_id': plan_id,
+        'accepted': accepted,
+        'rejected': rejected,
+        'accepted_count': len(accepted),
+        'rejected_count': len(rejected),
+    }
+
+
 def cmd_attribution(args: argparse.Namespace) -> int:
     """CLI wrapper for ``compute_attribution`` — emits TOON, returns 0."""
     require_valid_plan_id(args)
@@ -665,6 +734,13 @@ def cmd_open_criteria(args: argparse.Namespace) -> int:
     """CLI wrapper for :func:`run_open_criteria` — emits TOON, returns 0."""
     require_valid_plan_id(args)
     print(serialize_toon(run_open_criteria(args.plan_id)))
+    return 0
+
+
+def cmd_accept_scope(args: argparse.Namespace) -> int:
+    """CLI wrapper for :func:`run_accept_scope` — emits TOON, returns 0."""
+    require_valid_plan_id(args)
+    print(serialize_toon(run_accept_scope(args.plan_id, args.path or [])))
     return 0
 
 
@@ -757,6 +833,21 @@ def build_parser() -> argparse.ArgumentParser:
     open_criteria_parser.add_argument('--plan-id', required=True, dest='plan_id', help='Plan identifier.')
     open_criteria_parser.set_defaults(func=cmd_open_criteria)
 
+    accept_scope = sub.add_parser(
+        'accept-scope',
+        help='Record operator-requested files as accepted scope, keyed by path plus content hash',
+        allow_abbrev=False,
+    )
+    accept_scope.add_argument('--plan-id', required=True, dest='plan_id', help='Plan identifier.')
+    accept_scope.add_argument(
+        '--path',
+        action='append',
+        required=True,
+        dest='path',
+        help='Repository-relative path of an operator-requested change; repeat for several.',
+    )
+    accept_scope.set_defaults(func=cmd_accept_scope)
+
     integrity = sub.add_parser(
         'test-integrity',
         help='Changed tests whose assertions the branch removed or filtered',
@@ -786,6 +877,7 @@ __all__ = [
     'TARGET_NONE',
     'build_parser',
     'loop_back_target',
+    'run_accept_scope',
     'run_author_verdict',
     'run_open_criteria',
     'run_validate',
