@@ -4,6 +4,8 @@ sender_id=client-framework-aspects
 epic=lessons-routing
 kind=candidate-lesson
 created=2026-12-07T13:58:28Z
+revision=1
+amended=2026-12-07T14:04:29Z
 
 # Candidate lesson: `--plan-id` appended to `manage-change-ledger` inside the functional-review dispatch (argparse rejection, twice)
 
@@ -13,7 +15,7 @@ Observation: both calls exited 2 with `failure_kind=argparse_rejection`: `manage
 
 Where: the documented invocations do NOT carry the flag. `phase-6-finalize/SKILL.md` (around line 1450) and `manage-change-ledger/SKILL.md` (line 266) both show `manage-change-ledger query --kind build` with no `--plan-id`. So the leaf appended the flag by rote: the known "verb-scoped --plan-id" recurrence signature, here inside a dispatched functional-review leaf.
 
-Corrective rule: a dispatched leaf forwards `--plan-id` only to a parser that declares it. Either have `manage-change-ledger` accept and ignore a `--plan-id` on its read verbs (a tolerant read surface), or put the canonical `query` block in the functional-review workflow itself with an explicit "no --plan-id" note. Add an executor-level check that flags a `--plan-id` on a notation whose parser does not declare it, before the call runs.
+Corrective rule: a dispatched leaf forwards `--plan-id` only to a parser that declares it. Put the canonical `query` block in the functional-review workflow itself with an explicit "no --plan-id" note. Do NOT make `manage-change-ledger` accept and ignore `--plan-id`: `run_query` filters only by `kind` and `exit_code`, so a caller passing `--plan-id` would believe the result is plan-scoped while receiving other plans' build and job records. Rejecting the flag is the safe behaviour; plan scoping, if ever wanted, must actually filter. Add an executor-level check that flags a `--plan-id` on a notation whose parser does not declare it, before the call runs.
 
 Transferability: every plan-scoped leaf that calls a store-global script (the change ledger, lessons, locks).
 
