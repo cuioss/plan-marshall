@@ -586,6 +586,50 @@ def test_lane_report_keeps_the_criteria_keep_out_of_binds_and_reason(plan_contex
     assert rows['sonar-roundtrip']['kept_by_criteria'] is True
 
 
+def test_kept_by_criteria_is_false_where_the_rule_changed_nothing(plan_context, monkeypatch):
+    """The column reports an actual keep, not a mention.
+
+    Two shapes where a criterion names the step but the immunity fired no keep: an
+    explicit ``off`` opt-out (the operator wins, the step is dropped from every
+    lane) and a step no posture drops (``push`` is core/minimal, kept everywhere).
+    A `true` here would tell the operator the rule saved a step it never touched.
+    """
+    from file_ops import get_marshal_path
+
+    _patch_element_lane(monkeypatch)
+    plan_id = 'lanes-preview-kept-by-criteria-false'
+    marshal = {
+        'plan': {
+            'phase-6-finalize': {
+                'steps': {step: ({'lane': 'off'} if step == 'sonar-roundtrip' else None) for step in _LANE_STEPS}
+            }
+        },
+        'build': {'map': {'python': [{'glob': '**/*.py', 'role': 'production', 'build_class': 'compile'}]}},
+    }
+    marshal_path = get_marshal_path()
+    marshal_path.parent.mkdir(parents=True, exist_ok=True)
+    marshal_path.write_text(json.dumps(marshal, indent=2), encoding='utf-8')
+    _write_criteria_snapshot(
+        plan_context,
+        plan_id,
+        criteria=(
+            'the sonar-roundtrip step reports the head it read',
+            'push must land on the base branch',
+        ),
+    )
+
+    result = cmd_lanes_preview(_lanes_preview_ns(plan_id, _LANE_STEPS))
+
+    assert result is not None
+    rows = {row['step']: row for row in result['lane_report']}
+    # A criterion-named step the operator opted out stays dropped and is not a keep.
+    assert rows['sonar-roundtrip']['binds'] is True
+    assert rows['sonar-roundtrip']['kept_by_criteria'] is False
+    assert 'sonar-roundtrip' not in result['lanes']['minimal']['phase_6_steps']
+    # A criterion-named step no posture drops needed no keep.
+    assert rows['push']['kept_by_criteria'] is False
+
+
 def test_a_frozen_snapshot_that_does_not_parse_is_unreadable(plan_context, monkeypatch):
     """A digest-matching snapshot this reader cannot parse is ``unreadable``, never ``absent``.
 

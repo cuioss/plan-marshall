@@ -2417,9 +2417,10 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
     stored actually in force?* One row per lane-participating candidate carries
     the ``declared`` value (``-`` when none is stored), the ``effective`` value,
     whether the declaration ``binds``, the verbatim neutralization ``reason``
-    when it does not, and ``kept_by_criteria`` — whether the plan's own criteria
-    name the step. The last column is separate from ``binds``/``reason`` because
-    the required-step immunity neutralises the CUTOFF, not the stored
+    when it does not, and ``kept_by_criteria`` — whether the required-step
+    immunity actually kept the step against a cutoff drop (not merely whether a
+    criterion mentions it). The last column is separate from ``binds``/``reason``
+    because the required-step immunity neutralises the CUTOFF, not the stored
     declaration: a criterion-named step keeps whatever its declaration says, so
     its ``reason`` stays empty and its ``binds`` still describes the declaration.
     The effective value is resolved PER STEP rather than read
@@ -2485,6 +2486,7 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
     # quotes, and the per-posture drops are surfaced beside each posture's kept
     # set so a step missing from a lane is diagnosable from this one payload.
     neutralization_reason: dict[str, str] = {}
+    kept_by_criteria: set[str] = set()
     for posture in LANE_TIERS:
         kept, dropped, warnings = _apply_lane_resolution(
             candidates,
@@ -2494,11 +2496,14 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
             criteria_state=projection_state,
         )
         for warned_step, warning in warnings:
-            # A required-step immunity warning neutralises the CUTOFF, not a stored
-            # declaration. Feeding it into this mapping would report a row with no
+            # Two kinds of note arrive here and they are different facts. A
+            # criterion note says the immunity KEPT a step the cutoff would have
+            # dropped; a floor note says a stored declaration was neutralised.
+            # Feeding the first into the reason mapping would report a row with no
             # declaration as "neutralised" and flip a binding declaration to
-            # non-binding, so it is reported per row as `kept_by_criteria` instead.
+            # non-binding, so it is collected into its own column instead.
             if warning.startswith(_REQUIRED_STEP_IMMUNITY_MARKER):
+                kept_by_criteria.add(warned_step)
                 continue
             neutralization_reason.setdefault(warned_step, warning)
         # Same ordering authority the composer applies to its final list.
@@ -2528,12 +2533,12 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
                 'effective': 'off' if is_off else (effective or '-'),
                 # A declaration binds when one was made AND nothing neutralized it.
                 'binds': override is not None and not reason,
-                # The step is kept by the plan's own criteria, whatever the cutoff
-                # would do and whatever the stored declaration asked for. A separate
-                # column because it is neither the declaration nor its
-                # neutralisation: `binds`/`reason` describe this setting, this
-                # describes the drop decision the criteria overrode.
-                'kept_by_criteria': step in criteria_named,
+                # The immunity actually KEPT this step against a posture cutoff
+                # that would have dropped it — not merely "a criterion mentions the
+                # step". A criterion-named step no posture drops, and a
+                # criterion-named step under an explicit `off` opt-out, both read
+                # false here, because in both the rule changed nothing.
+                'kept_by_criteria': step in kept_by_criteria,
                 'reason': reason,
             }
         )
