@@ -55,8 +55,10 @@ detection, so a rename shows as a delete plus an add::
     git diff --no-renames {task_start_sha} > {diff_file}
 
 A single-operand diff omits untracked files; stage each new path with
-``git add -N`` first, or append a ``git diff --no-index /dev/null {path}``
-block for it.
+``git add -N {path}`` first. When the task carries no ``task_start_sha`` yet (a
+single-step task checked before its closing ``finalize-step``), use ``git diff
+--no-renames HEAD`` instead — the leaf's edits are uncommitted, so HEAD is the
+task's start state.
 
 The check reports and never reverts anything itself.
 """
