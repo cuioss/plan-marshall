@@ -578,7 +578,8 @@ def file_content_hash(root: Path, path: str) -> str | None:
         if not target.is_relative_to(resolved_root) or not target.is_file():
             return None
         return path_digest(target)
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
+        # ``Path.resolve`` raises RuntimeError for a symlink loop on Python 3.12.
         return None
 
 

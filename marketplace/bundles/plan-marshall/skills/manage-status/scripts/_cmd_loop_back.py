@@ -638,6 +638,60 @@ def _removed_identities_for_accept(
     return entries, None
 
 
+def _accepted_scope_paths(accept: set[str], findings: list[dict[str, Any]]) -> list[str]:
+    """The files the accepted ``unrequested_change`` findings name, deduplicated."""
+    paths: list[str] = []
+    for finding in findings:
+        if not isinstance(finding, dict) or finding.get('hash_id') not in accept:
+            continue
+        path = _unrequested_change_path(finding)
+        if path and path not in paths:
+            paths.append(path)
+    return paths
+
+
+def _accepted_scope_refusal(plan_id: str, accept: set[str], findings: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The named refusal when an accepted scope's live content is not the reviewed content.
+
+    The acceptance is bound to the bytes the functional review graded. A named file
+    with uncommitted changes is those bytes no longer, so the close is refused
+    rather than recording content nobody reviewed; a tree that cannot be inspected
+    is refused the same way, never read as clean.
+    """
+    paths = _accepted_scope_paths(accept, findings)
+    if not paths:
+        return None
+    try:
+        import _review_support_integrity as integrity
+    except ImportError:
+        return {
+            'code': 'accepted_scope_tree_unreadable',
+            'message': 'The graded tree could not be inspected, so the accepted scope is not bound to reviewed content.',
+        }
+    root, _kind = integrity._evidence_root(plan_id)
+    if root is None:
+        return {
+            'code': 'accepted_scope_tree_unreadable',
+            'message': 'The graded tree could not be resolved, so the accepted scope is not bound to reviewed content.',
+        }
+    try:
+        dirty = integrity.dirty_paths(root, paths)
+    except Exception:
+        return {
+            'code': 'accepted_scope_tree_unreadable',
+            'message': 'The graded tree could not be inspected for uncommitted changes, so the accepted scope is '
+            'not bound to reviewed content.',
+        }
+    if dirty:
+        return {
+            'code': 'accepted_scope_worktree_dirty',
+            'message': 'These accepted files carry uncommitted changes, so their live bytes are not the content the '
+            'review graded; commit or revert them and re-run the review first.',
+            'dirty_paths': dirty,
+        }
+    return None
+
+
 def _accepted_scope_entries_for_accept(
     plan_id: str, accept: set[str], findings: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], str | None]:
@@ -654,13 +708,7 @@ def _accepted_scope_entries_for_accept(
     Q-Gate resolution still records the operator's decision, and an entry that
     cannot be recorded simply makes that file a candidate again at the next head.
     """
-    paths: list[str] = []
-    for finding in findings:
-        if not isinstance(finding, dict) or finding.get('hash_id') not in accept:
-            continue
-        path = _unrequested_change_path(finding)
-        if path:
-            paths.append(path)
+    paths = _accepted_scope_paths(accept, findings)
     if not paths:
         return [], None
     try:
@@ -920,6 +968,12 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
             review_validated_head=review_validated_head,
             closing_head=head,
         )
+    scope_refusal = _accepted_scope_refusal(plan_id, set(accept), list(pending['findings']))
+    if scope_refusal is not None:
+        error_code = str(scope_refusal['code'])
+        message = str(scope_refusal['message'])
+        details = {key: value for key, value in scope_refusal.items() if key not in ('code', 'message')}
+        return _close_error(plan_id, error_code, step, message, **details)
 
     marked = cmd_mark_step_done(
         argparse.Namespace(
@@ -987,8 +1041,11 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
     accepted_scope_recorded = True
     accepted_scope_error: str | None = None
     if accepted_scope_entries:
-        accepted_scope_recorded = record_accepted_unrequested_changes(plan_id, accepted_scope_entries)
-        if not accepted_scope_recorded:
+        written = record_accepted_unrequested_changes(plan_id, accepted_scope_entries)
+        # A PARTIAL record is reported as false while the entries that did land are
+        # kept: the field answers "is every named file accepted", not "did any".
+        accepted_scope_recorded = written and not accepted_scope_warning
+        if not written:
             accepted_scope_error = 'the accepted scope could not be recorded in the plan status record'
     elif accepted_scope_warning:
         # The findings named files, yet none could be recorded: the field must not

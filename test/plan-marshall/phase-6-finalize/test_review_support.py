@@ -736,6 +736,16 @@ def test_accept_scope_reports_a_file_whose_content_hash_cannot_be_computed(env: 
     assert recorded['rejected'] == [{'path': 'scripts/missing.sh', 'reason': 'content_hash_uncomputable'}]
 
 
+def test_a_symlink_loop_is_not_a_computable_hash(env: Env) -> None:
+    """A path whose hash cannot be computed is refused, never raised as a crash."""
+    root = env.tmp_path / 'loop'
+    root.mkdir()
+    (root / 'a').symlink_to(root / 'b')
+    (root / 'b').symlink_to(root / 'a')
+
+    assert _snap.file_content_hash(root, 'a') is None
+
+
 def test_the_scope_set_and_the_removal_set_are_distinct_entries(env: Env) -> None:
     """The two sets share the store and the guard, never an entry."""
     env.plan()
@@ -822,3 +832,13 @@ def test_an_unresolvable_scope_tree_omits_the_accepted_list(env: Env) -> None:
 
     assert 'accepted_unrequested_changes' not in payload
     assert [f['ref'] for f in _unrequested_findings(payload)] == ['scripts/extra.sh']
+
+
+def test_the_acceptance_root_refuses_a_worktree_bound_plan_with_no_worktree(env: Env, monkeypatch) -> None:
+    """The matching tree follows the verdict grader's contract, never a cwd fallback."""
+    env.plan()
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: None)
+    monkeypatch.setattr(_attr, 'plan_uses_worktree', lambda _plan_id: True)
+    assert _attr._acceptance_root(PLAN_ID) is None
+    monkeypatch.setattr(_attr, 'plan_uses_worktree', lambda _plan_id: False)
+    assert _attr._acceptance_root(PLAN_ID) == Path.cwd()

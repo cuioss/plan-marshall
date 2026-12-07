@@ -31,6 +31,7 @@ from _criteria_snapshot import (
     accepted_scope_match,
     accepted_unrequested_changes,
     outline_deliverables,
+    plan_uses_worktree,
 )
 from _ledger_core import KIND_CHANGE, read_entries
 from _plan_parsing import deliverable_write_set, normalize_declared_path
@@ -196,6 +197,25 @@ def _scope_names_path(path: str, accepted: list[dict[str, Any]]) -> bool:
     return any(entry.get('path') == path for entry in accepted)
 
 
+def _acceptance_root(plan_id: str) -> Path | None:
+    """The tree an acceptance is matched against, or ``None`` when it cannot be trusted.
+
+    This is the SAME contract the verdict grader uses: a plan bound to a worktree
+    whose worktree does not resolve has no tree an acceptance may be matched
+    against, so the call answers ``None`` rather than falling back to the current
+    directory — a different checkout that happens to carry matching bytes must not
+    read as the plan's accepted content.
+    """
+    try:
+        worktree = resolve_live_worktree(plan_id)
+    except Exception:
+        worktree = None
+    if worktree is None and plan_uses_worktree(plan_id):
+        return None
+    root = Path(worktree) if worktree is not None else Path.cwd()
+    return root if root.is_dir() else None
+
+
 def compute_attribution(plan_id: str, delta_step: str | None) -> dict[str, Any]:
     """Assemble the ``attribution`` payload.
 
@@ -221,6 +241,7 @@ def compute_attribution(plan_id: str, delta_step: str | None) -> dict[str, Any]:
     commits = branch_commits(worktree, base_ref)
     change_rows = [row for row in read_entries() if row.get('kind') == KIND_CHANGE]
     accepted_scope = accepted_unrequested_changes(plan_id)
+    acceptance_root = _acceptance_root(plan_id)
 
     rows: list[dict[str, Any]] = []
     files: list[dict[str, Any]] = []
@@ -262,7 +283,9 @@ def compute_attribution(plan_id: str, delta_step: str | None) -> dict[str, Any]:
             if path in owned:
                 continue
             if changed is not None and path not in changed:
-                match = accepted_scope_match(worktree, path, accepted_scope)
+                match = (
+                    accepted_scope_match(acceptance_root, path, accepted_scope) if acceptance_root is not None else None
+                )
                 if match is not None:
                     # Narrowed out by the delta rule, still accepted at this exact
                     # content: carried forward WITH its acceptance, not re-graded.

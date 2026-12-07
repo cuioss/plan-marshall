@@ -132,13 +132,13 @@ def _prepare(plan_context: Any, repo: Path, path: str) -> tuple[str, str]:
     return head, _file_finding(path)
 
 
-def _close(head: str, hash_id: str) -> dict[str, Any]:
+def _close(head: str, *hash_ids: str) -> dict[str, Any]:
     closed = _loop_back.cmd_loop_back_close(
         Namespace(
             plan_id=PLAN_ID,
             step=_loop_back.FUNCTIONAL_REVIEW_STEP,
             head=head,
-            accept=[hash_id],
+            accept=list(hash_ids),
             rationale='the operator asked for this file',
             waive_refire=[],
         )
@@ -294,3 +294,52 @@ def test_an_acceptance_closed_at_a_head_the_review_never_graded_is_refused(plan_
     assert (closed['status'], closed['error']) == ('error', 'accepted_scope_head_not_reviewed')
     assert closed['review_validated_head'] == head_a
     assert _snap.accepted_unrequested_changes(PLAN_ID) == []
+
+
+def test_an_acceptance_on_a_file_with_uncommitted_changes_is_refused(plan_context, tmp_path, monkeypatch) -> None:
+    """The acceptance is bound to the reviewed bytes; a dirty file is not those bytes."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _commit(repo, {'scripts/extra.sh': 'echo hi\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    head, hash_id = _prepare(plan_context, repo, 'scripts/extra.sh')
+    (repo / 'scripts/extra.sh').write_text('echo edited after the review\n', encoding='utf-8')
+
+    closed = _loop_back.cmd_loop_back_close(
+        Namespace(
+            plan_id=PLAN_ID,
+            step=_loop_back.FUNCTIONAL_REVIEW_STEP,
+            head=head,
+            accept=[hash_id],
+            rationale='the operator asked for this file',
+            waive_refire=[],
+        )
+    )
+
+    assert closed is not None
+    assert (closed['status'], closed['error']) == ('error', 'accepted_scope_worktree_dirty')
+    assert closed['dirty_paths'] == ['scripts/extra.sh']
+    assert _snap.accepted_unrequested_changes(PLAN_ID) == []
+
+
+def test_a_partial_scope_record_is_reported_as_not_recorded(plan_context, tmp_path, monkeypatch) -> None:
+    """The entries that landed are kept, and the field does not claim the whole set did."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _commit(repo, {'scripts/extra.sh': 'echo hi\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    head, recorded = _prepare(plan_context, repo, 'scripts/extra.sh')
+    missing = _file_finding('scripts/absent.sh')
+
+    closed = _close(head, recorded, missing)
+
+    assert [entry['path'] for entry in closed['accepted_scope']] == ['scripts/extra.sh']
+    assert closed['accepted_scope_recorded'] is False
+    assert 'accepted_scope_warning' in closed
+    assert [entry['path'] for entry in _snap.accepted_unrequested_changes(PLAN_ID)] == ['scripts/extra.sh']
