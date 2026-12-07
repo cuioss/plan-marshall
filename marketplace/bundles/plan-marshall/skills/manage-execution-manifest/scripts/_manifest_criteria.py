@@ -12,11 +12,15 @@ The source is the frozen criteria snapshot the outline phase writes at outline
 approval (``work/criteria-snapshot.json``, through the outline skill's
 ``snapshot-criteria`` verb): the request's Done-when text, every outline
 deliverable's success criteria, and every spec deliverable's own Done-when clause.
-Compose runs after outline approval, so the snapshot is present in the ordinary
-flow. Where it is not — a plan that predates the freeze, or a flow that has not
-frozen it yet — the reader reports that state instead of an empty criterion set,
-because "no criteria readable" and "criteria that name nothing" are different
-facts and only one of them may let a step be pruned.
+Compose reads it at init (before the freeze exists) and at the end of phase 4
+(after it), so both moments are ordinary inputs rather than error cases: the init
+run reports ``absent`` and the caller decides what that means.
+
+A snapshot whose freeze refuses it — bytes that no longer match the recorded
+digest (``tampered``) or a frozen file that is gone (``deleted``) — is
+``unreadable``, never a criteria set: an edit that deletes a naming criterion
+must not become a silent prune. That is the same refusal every other reader of
+the seam applies, and it is the direction this module exists to protect.
 
 This module is pure reading: it never writes the snapshot and never judges a plan.
 """
@@ -26,14 +30,23 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from _criteria_snapshot import read_snapshot, snapshot_path
+from _criteria_snapshot import read_snapshot, snapshot_state
 
 #: At least one criterion / Done-when clause was read.
 CRITERIA_READABLE = 'readable'
 #: No criteria text is available: no snapshot, or a snapshot carrying none.
 CRITERIA_ABSENT = 'absent'
-#: A snapshot file exists but cannot be read as the current schema.
+#: The criteria cannot be trusted: an unparseable snapshot, or a freeze state that
+#: refuses the artifact (tampered / deleted).
 CRITERIA_UNREADABLE = 'unreadable'
+#: The caller consulted no criteria at all — the pure configuration projection.
+#: Only meaningful for a pass that drops nothing (`full`) or for a preview, which
+#: reports the projection and names this state rather than implying a read.
+CRITERIA_NOT_APPLIED = 'not_applied'
+
+#: The freeze states :func:`_criteria_snapshot.snapshot_state` answers for an
+#: artifact that exists but must not be trusted.
+_REFUSED_SNAPSHOT_STATES = ('tampered', 'deleted')
 
 #: One identity token: the characters a registered step id is made of. A
 #: ``.`` (a ``….md`` path suffix) or any other punctuation is a boundary, so a
@@ -98,18 +111,23 @@ def plan_criteria(plan_id: str) -> tuple[list[str], str]:
 
     ``state`` is :data:`CRITERIA_READABLE` when at least one criterion was read,
     :data:`CRITERIA_ABSENT` when there is no snapshot or it froze no criteria, and
-    :data:`CRITERIA_UNREADABLE` when a snapshot file exists but does not parse as
-    the current schema. The last two are DISTINCT facts and neither is an empty
-    criteria set: a caller that treats them as "names nothing" would prune a step
-    it cannot show to be unnamed.
+    :data:`CRITERIA_UNREADABLE` when the artifact exists but must not be trusted —
+    it does not parse as the current schema, or its freeze refuses it
+    (``tampered`` / ``deleted``). The last two are DISTINCT facts and neither is an
+    empty criteria set: a caller that treats them as "names nothing" would prune a
+    step it cannot show to be unnamed.
     """
     try:
+        state = snapshot_state(plan_id)
+        if state in _REFUSED_SNAPSHOT_STATES:
+            return [], CRITERIA_UNREADABLE
         snapshot = read_snapshot(plan_id)
-        present = snapshot_path(plan_id).is_file()
     except OSError:
         return [], CRITERIA_UNREADABLE
     if snapshot is None:
-        return [], CRITERIA_UNREADABLE if present else CRITERIA_ABSENT
+        # 'present' means the file is there but does not parse as the schema;
+        # 'absent' means no snapshot was ever written for this plan.
+        return [], CRITERIA_UNREADABLE if state == 'present' else CRITERIA_ABSENT
     criteria = _snapshot_criteria_text(snapshot)
     if not criteria:
         return [], CRITERIA_ABSENT

@@ -3,6 +3,7 @@
 import json
 
 from _manage_execution_manifest_manage_execution_manifest_compose_fixtures import (
+    _LANE_BLOCKS,
     _LANE_STEPS,
     NO_STEP_CRITERION,
     _apply_lane_resolution,
@@ -19,7 +20,7 @@ from _manage_execution_manifest_manage_execution_manifest_compose_fixtures impor
 )
 
 
-def _compose_with_posture(plan_context, plan_id, posture):
+def _compose_with_posture(plan_context, plan_id, posture, *, steps=None):
     """Compose the canned lane steps under ``posture`` through the compose entry point."""
     _write_status_metadata(plan_context, plan_id, {'execution_profile': posture})
     return cmd_compose(
@@ -28,7 +29,7 @@ def _compose_with_posture(plan_context, plan_id, posture):
             change_type='feature',
             scope_estimate='multi_module',
             affected_files_count=5,
-            phase_6_steps=','.join(_LANE_STEPS),
+            phase_6_steps=','.join(steps or _LANE_STEPS),
         )
     )
 
@@ -211,8 +212,9 @@ def test_criterion_named_step_is_kept_against_the_posture_cutoff(plan_context, m
     assert 'required-step immunity' in warned['finalize-step-security-audit']
     assert criterion in warned['finalize-step-security-audit']
     # "Kept at its class-default tier": adversarial defaults to standard, while the
-    # element's declared tier is full — the message names the tier it runs at.
-    assert "class-default tier 'standard'" in warned['finalize-step-security-audit']
+    # element's declared tier is full — the message names the tier as the decision
+    # basis and does not claim a runtime assignment the manifest cannot carry.
+    assert "its class-default tier is 'standard'" in warned['finalize-step-security-audit']
 
 
 def test_criterion_named_step_the_profile_already_keeps_records_no_neutralisation(plan_context, monkeypatch):
@@ -364,3 +366,173 @@ def test_explicit_off_opt_out_is_not_overturned_by_a_criterion(plan_context, mon
     assert "'off'" in dropped['sonar-roundtrip']
     warned = {entry['step']: entry['warning'] for entry in result['lane_warnings']}
     assert 'sonar-roundtrip' not in warned
+
+
+def test_declared_name_scalar_is_a_registered_identity(plan_context, monkeypatch):
+    """The ``name`` a source doc declares is an identity (``default:…`` spelling too).
+
+    A criterion that writes the registered ``name`` - ``default:finalize-step-simplify``
+    - names the step whose canonical id is ``finalize-step-simplify``. This is the one
+    leg a canonical-id-only matcher would miss.
+    """
+    blocks = {**_LANE_BLOCKS, 'finalize-step-simplify': {'class': 'prunable', 'tier': 'standard', 'cost_size': 'S'}}
+    _patch_element_lane(monkeypatch, blocks)
+    plan_id = 'required-step-declared-name'
+    _write_criteria_snapshot(
+        plan_context, plan_id, criteria=('The default:finalize-step-simplify pass runs over the change surface.',)
+    )
+
+    result = _compose_with_posture(plan_context, plan_id, 'minimal', steps=[*_LANE_STEPS, 'finalize-step-simplify'])
+
+    assert result['criteria_state'] == 'readable'
+    assert 'finalize-step-simplify' in read_manifest(plan_id)['phase_6']['steps']
+
+
+def test_a_token_containing_the_identity_does_not_name_it(plan_context, monkeypatch):
+    """A longer token that CONTAINS the identity is a different token, not a name.
+
+    Substring matching would read ``x-finalize-step-security-audit`` as naming
+    ``finalize-step-security-audit``; whole-token matching does not.
+    """
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-token-boundary'
+    _write_criteria_snapshot(
+        plan_context, plan_id, criteria=('the x-finalize-step-security-audit variant is unrelated',)
+    )
+
+    result = _compose_with_posture(plan_context, plan_id, 'minimal')
+
+    assert result['criteria_state'] == 'readable'
+    assert 'finalize-step-security-audit' in _dropped_steps(result['lane_dropped'])
+
+
+def test_request_done_when_clause_is_read_as_criteria_text(plan_context, monkeypatch):
+    """The request's Done-when clause is criteria text, and a readable read is not fail-closed.
+
+    The second assertion is what catches a lost ``request.done_when`` leg: with the
+    leg gone the reader would report ``absent``, fail closed, and keep a step this
+    criterion does not name.
+    """
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-request-done-when'
+    _write_criteria_snapshot(
+        plan_context, plan_id, done_when=('the finalize-step-security-audit pass runs before the push',)
+    )
+
+    result = _compose_with_posture(plan_context, plan_id, 'minimal')
+
+    assert result['criteria_state'] == 'readable'
+    assert 'finalize-step-security-audit' in read_manifest(plan_id)['phase_6']['steps']
+    assert 'plan-marshall:plan-retrospective' in _dropped_steps(result['lane_dropped'])
+
+
+def test_skill_name_segment_names_an_external_step(plan_context, monkeypatch):
+    """An external step's registered id is also named by its own skill-name segment.
+
+    ``plan-retrospective`` is how the registered id ``plan-marshall:plan-retrospective``
+    spells its skill name, so a criterion naming it names the step. Without that
+    segment the qualified id would be the only identity and the step would be
+    pruned - an under-keep in the direction this rule exists to prevent.
+    """
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-skill-segment'
+    _write_criteria_snapshot(
+        plan_context, plan_id, criteria=('the plan-retrospective step reports the outcome to the epic inbox',)
+    )
+
+    result = _compose_with_posture(plan_context, plan_id, 'minimal')
+
+    assert result['criteria_state'] == 'readable'
+    assert 'plan-marshall:plan-retrospective' in read_manifest(plan_id)['phase_6']['steps']
+
+
+def test_full_posture_reports_criteria_not_applied(plan_context, monkeypatch):
+    """Under ``full`` no criteria are consulted, and the result says so rather than 'readable'."""
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-full-posture'
+    _write_criteria_snapshot(plan_context, plan_id, criteria=('the finalize-step-security-audit pass runs',))
+
+    result = _compose_with_posture(plan_context, plan_id, 'full')
+
+    assert result['criteria_state'] == 'not_applied'
+    assert set(read_manifest(plan_id)['phase_6']['steps']) == set(_LANE_STEPS)
+
+
+def test_unreadable_criteria_fail_closed_under_standard_too(plan_context, monkeypatch):
+    """Fail-closed is posture-independent: ``standard`` keeps the full-tier steps an absent read cannot rule out."""
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-criteria-absent-standard'
+
+    result = _compose_with_posture(plan_context, plan_id, 'standard')
+
+    assert result['criteria_state'] == 'absent'
+    assert result['lane_dropped'] == []
+    composed = read_manifest(plan_id)['phase_6']['steps']
+    assert {'finalize-step-security-audit', 'plan-marshall:plan-retrospective'} <= set(composed)
+
+
+def test_tampered_snapshot_is_unreadable_and_fails_closed(plan_context, monkeypatch):
+    """A frozen snapshot whose bytes no longer match its digest is REFUSED, then fails closed.
+
+    Trusting a tampered artifact would let an in-place edit that deletes a naming
+    criterion restore the pruned step silently - the exact direction this rule
+    exists to close, using the artifact the freeze machinery protects.
+    """
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-criteria-tampered'
+    _write_status_metadata(
+        plan_context,
+        plan_id,
+        {
+            'execution_profile': 'minimal',
+            'criteria_integrity': {'snapshot_frozen': True, 'snapshot_digest': '0' * 64},
+        },
+    )
+    _write_criteria_snapshot(plan_context, plan_id, criteria=(NO_STEP_CRITERION,))
+
+    result = cmd_compose(
+        _compose_ns(
+            plan_id=plan_id,
+            change_type='feature',
+            scope_estimate='multi_module',
+            affected_files_count=5,
+            phase_6_steps=','.join(_LANE_STEPS),
+        )
+    )
+
+    assert result is not None and result['status'] == 'success'
+    assert result['criteria_state'] == 'unreadable'
+    assert result['lane_dropped'] == []
+    assert set(read_manifest(plan_id)['phase_6']['steps']) == set(_LANE_STEPS)
+
+
+# --- lanes preview: the same keep, and its own state report ------------------
+
+
+def test_lanes_preview_applies_readable_criteria(plan_context, monkeypatch):
+    """A plan-scoped preview with readable criteria keeps the step a criterion names."""
+    _patch_element_lane(monkeypatch)
+    plan_id = 'lanes-preview-criteria'
+    _write_criteria_snapshot(plan_context, plan_id, criteria=('the finalize-step-security-audit pass runs',))
+
+    result = cmd_lanes_preview(_lanes_preview_ns(plan_id, _LANE_STEPS))
+
+    assert result is not None
+    assert result['criteria_state'] == 'readable'
+    assert 'finalize-step-security-audit' in result['lanes']['minimal']['phase_6_steps']
+
+
+def test_lanes_preview_reports_absent_criteria_beside_the_configuration_projection(plan_context, monkeypatch):
+    """With no criteria the preview shows the config projection AND names the state.
+
+    Compose fails closed in this state and keeps more, so the preview says so
+    rather than presenting its drops as the composed result.
+    """
+    _patch_element_lane(monkeypatch)
+    plan_id = 'lanes-preview-absent'
+
+    result = cmd_lanes_preview(_lanes_preview_ns(plan_id, _LANE_STEPS))
+
+    assert result is not None
+    assert result['criteria_state'] == 'absent'
+    assert 'finalize-step-security-audit' not in result['lanes']['minimal']['phase_6_steps']

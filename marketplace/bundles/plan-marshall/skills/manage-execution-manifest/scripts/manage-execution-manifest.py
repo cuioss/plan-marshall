@@ -26,13 +26,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import _manifest_criteria
+
 # Imported as a MODULE (not `from … import`) so the domain-seeded resolvability
 # filter and the resolution gate's `_verify_canonicals_universe` both resolve
 # `_domain_appended_canonicals` through the SAME module attribute at call time —
 # a single test patch of `_manifest_validation._domain_appended_canonicals` keeps
 # the filter's domain-seeded membership check and the resolution gate's universe
 # in lock-step.
-import _manifest_criteria
 import _manifest_validation
 from _decision_line_shapes import RECONCILE_CALLER, format_dropped_record
 from _manifest_core import (
@@ -2053,15 +2054,17 @@ def _is_security_class_step(step_id: str) -> bool:
 def _registered_step_identities(step_id: str) -> tuple[str, ...]:
     """The identity tokens a criterion may use to name ``step_id``.
 
-    A step's registered identity is its canonical step id plus the ``name`` scalar
-    its source doc declares (``default:finalize-step-simplify`` for the built-in
+    A step's registered identity is its canonical step id, the skill-name segment
+    of that id (``plan-retrospective`` for ``plan-marshall:plan-retrospective``,
+    which is how the registered id itself spells it), and the ``name`` scalar its
+    source doc declares (``default:finalize-step-simplify`` for the built-in
     simplify step). Nothing else is an identity: a free-text variant of the step's
     description would let a criterion keep a step it never named, and a substring
     test would let ``x-finalize-step-simplify`` name ``finalize-step-simplify``.
     The source is resolved the same way :func:`_resolve_element_lane` resolves it,
-    so identity and lane come from ONE document. An external step with no readable
-    source carries its canonical id alone — the same answered absence
-    :func:`_resolve_element_lane` reports for it.
+    so identity and lane come from ONE document. A ``bundle:skill`` step has no
+    project-local source, so its ``name`` leg drops out — an answered absence, the
+    same one :func:`_resolve_element_lane` reports for it.
     """
     identities = [step_id]
     if step_id.startswith('project:'):
@@ -2071,6 +2074,11 @@ def _registered_step_identities(step_id: str) -> tuple[str, ...]:
         path = None
     else:
         path = _resolve_standards_path(step_id)
+    if _is_external_step(step_id):
+        # The registered id's own skill-name segment is part of its identity: a
+        # criterion that writes ``plan-retrospective`` names a step whose
+        # registered id is ``plan-marshall:plan-retrospective``.
+        identities.append(step_id.rsplit(':', 1)[-1])
     if path is not None:
         declared = _read_frontmatter_scalar(path, 'name')
         if declared:
@@ -2150,7 +2158,7 @@ def _apply_lane_resolution(
     posture: str,
     marshal_phase_6_map: dict[str, dict] | None,
     criterion_kept: dict[str, str] | None = None,
-    criteria_state: str = _manifest_criteria.CRITERIA_READABLE,
+    criteria_state: str = _manifest_criteria.CRITERIA_NOT_APPLIED,
 ) -> tuple[list[str], list[dict[str, str]], list[tuple[str, str]]]:
     """Resolve the phase-6 step list under ``posture`` — returns (kept, dropped, warnings).
 
@@ -2172,18 +2180,22 @@ def _apply_lane_resolution(
     it must not remove a step the plan's own success criteria or Done-when text
     requires. ``criterion_kept`` maps each step a criterion names to that
     criterion's text (built by :func:`_criteria_named_steps`); a step it names is
-    KEPT at its class-default tier, and the neutralisation is reported on the same
-    ``warnings`` channel the mandatory-finalize-floor immunity uses, naming the
-    criterion. It is that ONE immunity mechanism reused, not a second keep path: a
-    step required by a criterion stays kept exactly as a floor element stays kept
-    against a weakening ``off``. An explicit ``off`` override is the operator's own
-    per-element opt-out, never a posture cutoff, so this immunity does not overturn
-    it.
+    KEPT, and the neutralisation is reported on the same ``warnings`` channel — in
+    the same "neutralised, kept at the class-default tier" vocabulary — as the
+    mandatory-finalize-floor immunity. It is that mechanism applied inside the ONE
+    resolver: the criterion is an additional cause this pass honours, not a second
+    resolution pass. An explicit ``off`` override is the operator's own per-element
+    opt-out, never a posture cutoff, so this immunity does not overturn it.
 
     **Unreadable criteria fail closed.** ``criteria_state`` is the reader's answer
-    (:func:`_manifest_criteria.plan_criteria`). When it is not ``readable`` the
-    composer cannot show a step to be unnamed, so every step the posture would drop
-    is kept and warned about rather than treated as "the criteria name nothing".
+    (:func:`_manifest_criteria.plan_criteria`). When it is ``absent`` or
+    ``unreadable`` the composer cannot show a step to be unnamed, so every step the
+    posture would drop is kept and warned about rather than treated as "the criteria
+    name nothing". ``not_applied`` (the default) means the caller supplied no
+    criteria basis: the pass is then the pure configuration projection and neither
+    keeps nor fails closed on criteria. That default is deliberately NOT
+    ``readable``: the state is named rather than assumed, so a caller cannot
+    silently inherit the fail-open projection as if it had read the criteria.
     """
     if posture == 'full':
         return list(phase_6_steps), [], []
@@ -2238,6 +2250,8 @@ def _required_step_immunity(
     """
     if is_off:
         return None
+    if criteria_state == _manifest_criteria.CRITERIA_NOT_APPLIED:
+        return None
     cls = lane.get('class', '')
     class_tier = _CLASS_DEFAULT_TIER.get(cls, '')
     if criteria_state == _manifest_criteria.CRITERIA_READABLE:
@@ -2252,7 +2266,7 @@ def _required_step_immunity(
         )
     return (
         f'required-step immunity — the {posture} posture cutoff would drop this {cls} element '
-        f'(effective tier {effective}) — kept at its class-default tier {class_tier!r} because {because}'
+        f'(effective tier {effective}) — kept because {because}; its class-default tier is {class_tier!r}'
     )
 
 
@@ -2370,6 +2384,15 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
     the final list, so an unsorted preview would report a different ORDER for an
     identical membership.
 
+    **The required-step immunity.** A plan-scoped preview applies the same
+    criteria-driven keep a compose applies, whenever the criteria are readable.
+    ``criteria_state`` reports the read: ``readable`` means each lane already
+    includes every step the plan's criteria name; ``absent`` / ``unreadable`` mean
+    the preview shows the configuration projection only, and compose will fail
+    CLOSED there and keep MORE than the preview shows — so a previewed drop is an
+    upper bound, never a promise; ``not_applied`` means no plan id was supplied
+    and no criteria were consulted.
+
     It cannot apply the pre-filters, the six-row matrix, or ceremony selection:
     those read plan inputs (``change_type`` / ``scope_estimate`` / ``track`` /
     ``affected_files_count`` / ``commit_and_push`` / the live footprint) that do
@@ -2418,6 +2441,24 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
         channels_covered = ['project']
     table = _read_cost_size_token_table()
 
+    # The required-step immunity a compose would apply. Only a plan-scoped preview
+    # can read the criteria, and only a READABLE set changes the projection. When
+    # the read is absent/unreadable the preview keeps showing the configuration
+    # projection compose refines, and `criteria_state` says so: compose fails
+    # CLOSED there and keeps MORE than this preview shows, so the preview's drops
+    # are an upper bound rather than a promise.
+    criteria_state = _manifest_criteria.CRITERIA_NOT_APPLIED
+    criteria_named: dict[str, str] = {}
+    if plan_id is not None:
+        criteria_lines, criteria_state = _manifest_criteria.plan_criteria(plan_id)
+        if criteria_state == _manifest_criteria.CRITERIA_READABLE:
+            criteria_named = _criteria_named_steps(candidates, criteria_lines)
+    projection_state = (
+        _manifest_criteria.CRITERIA_READABLE
+        if criteria_state == _manifest_criteria.CRITERIA_READABLE
+        else _manifest_criteria.CRITERIA_NOT_APPLIED
+    )
+
     # Composer pre-filter 6 — decided by marshal config plus provider presence
     # alone, so the preview reaches the composer's verdict exactly.
     candidates, _ask_dropped = _apply_unresolved_ask_provider_drop(
@@ -2432,7 +2473,13 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
     # set so a step missing from a lane is diagnosable from this one payload.
     neutralization_reason: dict[str, str] = {}
     for posture in LANE_TIERS:
-        kept, dropped, warnings = _apply_lane_resolution(candidates, posture, marshal_phase_6_map)
+        kept, dropped, warnings = _apply_lane_resolution(
+            candidates,
+            posture,
+            marshal_phase_6_map,
+            criterion_kept=criteria_named,
+            criteria_state=projection_state,
+        )
         for warned_step, warning in warnings:
             neutralization_reason.setdefault(warned_step, warning)
         # Same ordering authority the composer applies to its final list.
@@ -2472,6 +2519,7 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
         'lane_report': lane_report,
         'lane_report_count': len(lane_report),
         'channels_covered': channels_covered,
+        'criteria_state': criteria_state,
         'plan_input_dependent_steps': sorted(plan_input_dependent),
     }
     if plan_id is not None:
@@ -3028,17 +3076,22 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
     execution_profile = _read_execution_profile(plan_id)
     # Required-step immunity: the posture cutoff is a projection, so a step the
     # plan's own criteria / Done-when text requires is immune to it — the step is
-    # kept at its class-default tier and the neutralisation rides the same
-    # ``lane_warnings`` channel as the floor immunity (it is that mechanism reused,
-    # not a second one). The criteria text is reached through the frozen snapshot
-    # the outline phase writes at approval; when it cannot be read at all the pass
-    # fails CLOSED (keep the steps the cutoff would drop, and warn), because
-    # "unreadable" is not "names nothing". An explicit per-element ``off`` is the
-    # operator's own decision and is never overturned by this immunity.
-    criteria_lines, criteria_state = _manifest_criteria.plan_criteria(plan_id)
+    # kept and the neutralisation rides the same ``lane_warnings`` channel, in the
+    # same neutralisation vocabulary, as the floor immunity: one resolver honouring
+    # an additional cause, not a second resolution pass. The criteria text is
+    # reached through the frozen snapshot the outline phase writes at approval;
+    # when it cannot be read at all the pass fails CLOSED (keep the steps the
+    # cutoff would drop, and warn), because "unreadable" is not "names nothing". An
+    # explicit per-element ``off`` is the operator's own decision and is never
+    # overturned by this immunity. ``full`` drops nothing, so no criteria are
+    # consulted there and the state says exactly that.
     criteria_named: dict[str, str] = {}
-    if criteria_state == _manifest_criteria.CRITERIA_READABLE:
-        criteria_named = _criteria_named_steps(body['phase_6']['steps'], criteria_lines)
+    if execution_profile == 'full':
+        criteria_state = _manifest_criteria.CRITERIA_NOT_APPLIED
+    else:
+        criteria_lines, criteria_state = _manifest_criteria.plan_criteria(plan_id)
+        if criteria_state == _manifest_criteria.CRITERIA_READABLE:
+            criteria_named = _criteria_named_steps(body['phase_6']['steps'], criteria_lines)
     lane_kept, lane_dropped, lane_warnings = _apply_lane_resolution(
         body['phase_6']['steps'],
         execution_profile,
@@ -3380,10 +3433,11 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
         'execution_profile': execution_profile,
         # How the plan's criteria / Done-when text was read for the required-step
         # immunity: ``readable`` (a step can be shown to be unnamed), ``absent``
-        # (no criteria text froze) or ``unreadable`` (a snapshot exists but does
-        # not parse). The last two fail closed, so this field is what tells a
-        # reader whether an unpruned list means "nothing required was dropped" or
-        # "the criteria could not be read".
+        # (no criteria text froze) or ``unreadable`` (an artifact that does not
+        # parse or whose freeze refuses it). The last two fail closed, so this
+        # field is what tells a reader whether an unpruned list means "nothing
+        # required was dropped" or "the criteria could not be read".
+        # ``not_applied`` means the ``full`` posture consulted no criteria at all.
         'criteria_state': criteria_state,
         'lane_dropped': lane_dropped,
         'lane_warnings': [{'step': s, 'warning': w} for s, w in lane_warnings],
