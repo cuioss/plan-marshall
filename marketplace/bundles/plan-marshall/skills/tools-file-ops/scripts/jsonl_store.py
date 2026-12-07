@@ -30,7 +30,6 @@ import contextlib
 import fcntl
 import hashlib
 import json
-import os
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -38,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from constants import HASH_ID_LENGTH
-from file_ops import base_path
+from file_ops import atomic_write_bytes, base_path
 
 
 def get_artifact_path(plan_id: str, filename: str) -> Path:
@@ -101,17 +100,15 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 def _write_records(path: Path, records: list[dict[str, Any]]) -> None:
     """Publish ``records`` as the whole file, atomically (the caller holds the lock).
 
-    The complete file is written to a sibling temp file and moved into place with
-    ``os.replace``, so a concurrent reader sees either the old file or the new one
-    — never a truncated middle. Readers do not take the lock (that would serialise
-    every read behind writers), so the atomic replace is what keeps them whole.
+    The complete file is handed to ``file_ops.atomic_write_bytes``, which writes a
+    temp file in the target directory, fsyncs it, renames it into place and — the
+    part a plain temp-file write would lose — captures and re-applies the
+    destination's permission bits. A findings file restricted to ``0600``
+    therefore stays ``0600`` across a rewrite, and a concurrent reader sees either
+    the old file or the new one, never a truncated middle.
     """
-    ensure_parent_dir(path)
-    temp_path = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
-    with open(temp_path, 'w', encoding='utf-8') as f:
-        for record in records:
-            f.write(json.dumps(record, ensure_ascii=False) + '\n')
-    os.replace(temp_path, path)
+    payload = ''.join(json.dumps(record, ensure_ascii=False) + '\n' for record in records)
+    atomic_write_bytes(path, payload.encode('utf-8'))
 
 
 def update_jsonl(path: Path, hash_id: str, updates: dict[str, Any]) -> bool:

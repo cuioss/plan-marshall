@@ -524,7 +524,10 @@ producer-and-category pair: the selection scans the plan's finding records, so a
 plan with a very large store pays that scan. A sibling store file the scan cannot
 read is named in `corrupt_files` — the readable records are still resolved — and a
 write the store rejects for one record is counted in `rejected_count` instead of
-aborting the batch.
+aborting the batch. When `corrupt_files` is non-empty the counts and
+`empty_reason` describe the READABLE files only: a match in a corrupt file is not
+seen, so treat a `none_matched` beside a non-empty `corrupt_files` as incomplete
+and repair the named files before relying on it.
 
 ### stamp-fix-commit
 
