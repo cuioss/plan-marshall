@@ -128,7 +128,9 @@ _SHAPE_A_INVOCATIONS = {
     'get_finding': lambda core, pid: core.get_finding(pid, _ABSENT_HASH),
     'resolve_finding': lambda core, pid: core.resolve_finding(pid, _ABSENT_HASH, 'fixed'),
     'resolve_findings_by_type': lambda core, pid: core.resolve_findings_by_type(pid, ('bug',), 'fixed'),
-    'bulk_resolve_findings': lambda core, pid: core.bulk_resolve_findings(pid, 'roster-producer', 'roster-category', 'fixed'),
+    'bulk_resolve_findings': lambda core, pid: core.bulk_resolve_findings(
+        pid, 'roster-producer', 'roster-category', 'fixed'
+    ),
     # Driven by finding, with a hash that is in no store: the by-task form would
     # answer an empty selection with a success, which says nothing about a refusal.
     'stamp_fix_commit': lambda core, pid: core.stamp_fix_commit(pid, _FIX_COMMIT, hash_id=_ABSENT_HASH),
