@@ -1098,6 +1098,25 @@ class LogVerdict:
     prefers the daemon's wording over its own fallback).
     """
 
+    findings_bound: dict[str, Any] | None = None
+    """The child's own ``findings_bound`` block, when its result carried one.
+
+    The child is the single storage writer for a routed run, so the bound its
+    auto-store applied exists only in its result. Carrying it lets the parent
+    republish what the run actually stored instead of reporting a bounded write
+    as an unbounded one.
+    """
+
+    qgate_persist_failed: bool = False
+    """Whether the child's own producer-mismatch finding could not be persisted.
+
+    The parent cannot re-derive this: it no longer stores the child's rows. The
+    flag rides through so a loss the child could not record is still reported.
+    """
+
+    qgate_persist_failure: dict[str, Any] | None = None
+    """The child's descriptor for that unpersisted mismatch, when it stated one."""
+
 
 # The wrapper's emitted ``errors[N]{cols}:`` table header, matched at column 0 so
 # an indented table row can never be mistaken for the start of a table. ``N`` is
@@ -1387,6 +1406,9 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
     child_fault = None
     if fault_error in PRE_TOOL_FAULT_ERRORS:
         child_fault = ChildFault(error=fault_error, reason=fault_reason, message=fault_message)
+    raw_findings_bound = verdict_block.get('findings_bound')
+    findings_bound = raw_findings_bound if isinstance(raw_findings_bound, dict) else None
+    raw_qgate_failure = verdict_block.get('qgate_persist_failure')
     return LogVerdict(
         status=status,
         exit_code=exit_code,
@@ -1398,6 +1420,9 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
         fault=fault,
         child_fault=child_fault,
         message=fault_message,
+        findings_bound=findings_bound,
+        qgate_persist_failed=bool(verdict_block.get('qgate_persist_failed')),
+        qgate_persist_failure=raw_qgate_failure if isinstance(raw_qgate_failure, dict) else None,
     )
 
 
@@ -1501,6 +1526,8 @@ def _json_log_verdict(log_file: str) -> LogVerdict | None:
     child_fault = None
     if error_name in PRE_TOOL_FAULT_ERRORS:
         child_fault = ChildFault(error=error_name, reason=reason, message=message)
+    raw_findings_bound = result.get('findings_bound')
+    raw_qgate_failure = result.get('qgate_persist_failure')
     return LogVerdict(
         status=status,
         exit_code=exit_code,
@@ -1512,4 +1539,7 @@ def _json_log_verdict(log_file: str) -> LogVerdict | None:
         fault=fault,
         child_fault=child_fault,
         message=message,
+        findings_bound=raw_findings_bound if isinstance(raw_findings_bound, dict) else None,
+        qgate_persist_failed=bool(result.get('qgate_persist_failed')),
+        qgate_persist_failure=raw_qgate_failure if isinstance(raw_qgate_failure, dict) else None,
     )

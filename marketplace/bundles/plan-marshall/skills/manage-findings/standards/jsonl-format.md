@@ -20,6 +20,7 @@ All finding-related JSONL files live under a single subdirectory:
 | `findings/qgate-{phase}.jsonl` | Phase | Per-phase verification findings, not promotable |
 | `findings/assessments.jsonl` | Plan | Component assessments (certainty/confidence) |
 | `findings/sonar-scan-summary.jsonl` | Plan | Producer-written verified-scan attestation rows — NOT managed by the `manage-findings` add/resolve verbs (see [Producer-Written Attestation Files](#producer-written-attestation-files)) |
+| `findings/.{store}.jsonl.lock` | Store | Advisory lock sidecar beside every store file (dot-prefixed, holds no data): each append and rewrite holds it, so a reader that rewrites cannot truncate a row another process appended between its read and its write. The enumerated store file sets never read it |
 
 ### Per-Type Splitting
 

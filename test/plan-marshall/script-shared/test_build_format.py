@@ -11,7 +11,6 @@ from toon_parser import parse_toon
 
 CORE_FIELDS = _build_format_mod.CORE_FIELDS
 EXTRA_FIELDS = _build_format_mod.EXTRA_FIELDS
-STRUCTURED_FIELDS = _build_format_mod.STRUCTURED_FIELDS
 format_json = _build_format_mod.format_json
 format_toon = _build_format_mod.format_toon
 
@@ -60,14 +59,22 @@ def test_extra_fields():
     assert 'timeout_used_seconds' in EXTRA_FIELDS
 
 
-def test_structured_fields():
-    """STRUCTURED_FIELDS is exactly the set of structured branches the formatter renders.
+def test_a_structured_section_renders_as_a_nested_block():
+    """A dict-valued section is rendered structurally, not dropped by the whitelist.
 
-    Equality, not a subset: a new structured branch added without a set entry, and
-    a set entry whose branch was removed, both fail here — the drift the constant
-    otherwise invites.
+    This is the behaviour the old ``STRUCTURED_FIELDS`` literal only claimed: the
+    formatter must actually emit every structured section it handles, which the
+    nested-block round trip proves.
     """
-    assert STRUCTURED_FIELDS == {'errors', 'warnings', 'tests', 'findings_bound'}
+    from _build_format import format_toon
+    from toon_parser import parse_toon
+
+    rendered = format_toon(
+        {'status': 'error', 'findings_bound': {'cap': 50, 'grouped_issues': 2, 'suppressed_issues': 1}}
+    )
+    parsed = parse_toon(rendered)
+
+    assert parsed['findings_bound']['grouped_issues'] == 2
 
 
 #: The applied-bound triple a ``timeout`` or ``killed`` result carries: the bound

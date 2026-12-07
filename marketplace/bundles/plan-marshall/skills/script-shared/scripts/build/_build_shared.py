@@ -355,17 +355,19 @@ def _issue_collapse_key(issue: Issue) -> tuple[str, str, str | None, int | None]
     return (_classify_issue_finding_type(issue), _issue_store_signature(issue), file_path, line)
 
 
-def _issue_dedup_key(issue: Issue) -> str:
+def _issue_dedup_key(issue: Issue, tool_name: str) -> str:
     """The stable identity the store folds a re-detection on.
 
-    It is the COLLAPSE key, not the truncated displayed title: two distinct
-    messages that agree for the title's 80-character budget keep distinct keys,
-    so one finding never absorbs the other's occurrences. It travels to
+    It is the COLLAPSE key plus the PRODUCER, JSON-encoded: two distinct messages
+    that agree for the title's 80-character budget keep distinct keys, a
+    delimiter inside a message cannot make two different tuples collide, and two
+    producers reporting the same finding never fold into one record (which would
+    attribute the second producer's occurrences to the first). It travels to
     ``add_finding`` as ``dedup_key`` — the same identity used to group within a
     run is the one used to fold across runs.
     """
     finding_type, signature, file_path, line = _issue_collapse_key(issue)
-    return '|'.join([finding_type, signature, file_path or '', '' if line is None else str(line)])
+    return json.dumps([finding_type, tool_name, signature, file_path, line], separators=(',', ':'))
 
 
 def _group_build_issues(issues: list[Issue]) -> list[tuple[Issue, int, str]]:
@@ -389,9 +391,7 @@ def _group_build_issues(issues: list[Issue]) -> list[tuple[Issue, int, str]]:
     return list(groups.values())
 
 
-def _build_issue_payload(
-    issue: Issue, tool_name: str, command_str: str, severity: str, dedup_key: str
-) -> dict[str, Any]:
+def _build_issue_payload(issue: Issue, tool_name: str, command_str: str, severity: str) -> dict[str, Any]:
     """Translate one parsed Issue into the ``add_finding`` payload it files."""
     finding_type = _classify_issue_finding_type(issue)
     file_path = issue.file or None
@@ -447,7 +447,7 @@ def _build_issue_payload(
         'module': tool_name,
         'rule': issue.category or None,
         'severity': severity,
-        'dedup_key': dedup_key,
+        'dedup_key': _issue_dedup_key(issue, tool_name),
     }
 
 
@@ -493,6 +493,14 @@ def _store_cap_summary(
         sorted(breakdown), key=lambda finding_type: (breakdown[finding_type], finding_type == 'build-error')
     )
     severity = 'error' if SEVERITY_ERROR in severities else 'warning'
+    # The summary's identity is the SET of suppressed findings, not the counts:
+    # an unchanged overflow folds into its existing (possibly task-owned) record,
+    # while a different set that happens to suppress the same number is a new
+    # summary. A count-based title alone cannot tell those apart.
+    suppressed_identity = json.dumps(
+        sorted(_issue_dedup_key(issue, tool_name) for issue, _, _ in suppressed_groups),
+        separators=(',', ':'),
+    )
 
     title = (
         f'Build findings suppressed: {suppressed_issues} issue(s) over the '
@@ -523,6 +531,7 @@ def _store_cap_summary(
         occurrence_count=1,
         suppressed_count=suppressed_issues,
         suppressed_types=sorted(breakdown),
+        dedup_key=suppressed_identity,
         deduplicate=True,
     )
 
@@ -601,7 +610,7 @@ def _store_build_findings(
                 plan_id=plan_id,
                 occurrence_count=occurrences,
                 deduplicate=True,
-                **_build_issue_payload(issue, tool_name, command_str, severity, _issue_dedup_key(issue)),
+                **_build_issue_payload(issue, tool_name, command_str, severity),
             )
         except Exception as exc:  # a store fault must not hide the writes already made
             store_failures.append(f'{issue.message[:40]} ({type(exc).__name__})')
@@ -941,6 +950,30 @@ def _measured_executed(test_summary: UnitTestSummary | None) -> int | None:
     if test_summary is None or test_summary.population == POPULATION_UNMEASURED:
         return None
     return test_summary.executed
+
+
+def _publish_qgate_diagnostic(
+    output: dict[str, Any],
+    qgate_persist_failure: dict[str, str] | None,
+    child_qgate_failed: bool,
+    child_qgate_failure: Any,
+) -> None:
+    """Publish the failed-mismatch descriptor this run is responsible for.
+
+    A locally failed mismatch wins (this run tried to record one). On a routed
+    run there is no local attempt — the child is the writer — so the child's own
+    flag and descriptor are forwarded instead. Without that, a child whose
+    producer-mismatch finding could not be persisted reports a plain build
+    failure and the loss is invisible.
+    """
+    if qgate_persist_failure is not None:
+        output['qgate_persist_failed'] = True
+        output['qgate_persist_failure'] = qgate_persist_failure
+        return
+    if child_qgate_failed:
+        output['qgate_persist_failed'] = True
+        if isinstance(child_qgate_failure, dict):
+            output['qgate_persist_failure'] = child_qgate_failure
 
 
 def _publish_findings_bound(output: dict[str, Any], findings_bound: dict[str, Any] | None) -> None:
@@ -1319,7 +1352,13 @@ def cmd_run_common(
     # cannot take a build result at face value while the mismatch finding was
     # lost.
     qgate_persist_failure: dict[str, str] | None = None
-    findings_bound: dict[str, Any] | None = None
+    # Captured BEFORE the parse: a routed child already stored and may have
+    # published a bound and a failed-mismatch descriptor, and a parse that raises
+    # must not make the parent forget what the child reported.
+    child_bound = result.get('findings_bound')
+    findings_bound: dict[str, Any] | None = child_bound if isinstance(child_bound, dict) else None
+    child_qgate_failed = bool(result.get('qgate_persist_failed'))
+    child_qgate_failure = result.get('qgate_persist_failure')
     try:
         if parser_needs_command:
             issues, test_summary, build_status = parser_fn(log_file, command_str)
@@ -1354,28 +1393,24 @@ def cmd_run_common(
         # The parent receives only the child's DISPLAY rows, so storing them again
         # would double-count every detection (a fold into the same record adds the
         # occurrences a second time). Exactly one writer per run therefore holds:
-        # the child stores, the parent reports. The child's own `findings_bound`,
-        # when it published one, rides the result and is re-published below.
-        if names_real_plan(plan_id):
-            if routed_errors:
-                child_bound = result.get('findings_bound')
-                findings_bound = child_bound if isinstance(child_bound, dict) else None
-            else:
-                count_seen, count_stored, store_failures, findings_bound = _store_build_findings(
+        # the child stores, the parent reports. The child's own `findings_bound`
+        # and failed-mismatch descriptor were captured above and are re-published.
+        if names_real_plan(plan_id) and not routed_errors:
+            count_seen, count_stored, store_failures, findings_bound = _store_build_findings(
+                plan_id=plan_id,
+                tool_name=tool_name,
+                issues=issues,
+                command_str=command_str,
+            )
+            if count_stored != count_seen:
+                qgate_persist_failure = _record_producer_mismatch(
                     plan_id=plan_id,
                     tool_name=tool_name,
-                    issues=issues,
                     command_str=command_str,
+                    count_seen=count_seen,
+                    count_stored=count_stored,
+                    store_failures=store_failures,
                 )
-                if count_stored != count_seen:
-                    qgate_persist_failure = _record_producer_mismatch(
-                        plan_id=plan_id,
-                        tool_name=tool_name,
-                        command_str=command_str,
-                        count_seen=count_seen,
-                        count_stored=count_stored,
-                        store_failures=store_failures,
-                    )
 
         # Partition issues into errors and warnings
         errors, warnings = partition_issues(issues)
@@ -1435,9 +1470,7 @@ def cmd_run_common(
             if measured_executed is not None:
                 result['measured_tests_run'] = measured_executed
 
-        if qgate_persist_failure is not None:
-            output['qgate_persist_failed'] = True
-            output['qgate_persist_failure'] = qgate_persist_failure
+        _publish_qgate_diagnostic(output, qgate_persist_failure, child_qgate_failed, child_qgate_failure)
 
         _publish_findings_bound(output, findings_bound)
 
@@ -1453,9 +1486,7 @@ def cmd_run_common(
             log_file=log_file,
             command=command_str,
         )
-        if qgate_persist_failure is not None:
-            output['qgate_persist_failed'] = True
-            output['qgate_persist_failure'] = qgate_persist_failure
+        _publish_qgate_diagnostic(output, qgate_persist_failure, child_qgate_failed, child_qgate_failure)
         # A bounded write that ALREADY happened stays visible even when the work
         # after it raised: the store was changed, so the result must say so.
         _publish_findings_bound(output, findings_bound)

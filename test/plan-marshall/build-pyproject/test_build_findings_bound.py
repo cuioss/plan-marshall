@@ -198,8 +198,9 @@ class TestPerProducerAndCommandCap:
         This is the configuration that tells a per-run bound from a store-level
         one: if the cap were read across the store, the second run would suppress
         everything. A third run of ANOTHER producer shows the figures stay
-        separate per producer too. The summary itself folds, because an unchanged
-        overflow set must keep its ownership.
+        separate per producer too. Here the two python runs suppress DIFFERENT
+        findings, so each files its own summary; the unchanged-set fold is pinned
+        by `test_an_unchanged_overflow_set_keeps_the_summary_it_was_fixed_under`.
         """
         from _build_shared import BUILD_FINDINGS_CAP_RULE, BUILD_FINDINGS_STORE_CAP, _store_build_findings
 
@@ -223,9 +224,9 @@ class TestPerProducerAndCommandCap:
         assert len([record for record in individual if record['module'] == 'maven']) == BUILD_FINDINGS_STORE_CAP
 
         summaries = _summary_records(plan_context.plan_id)
-        assert len(summaries) == 2, 'an unchanged overflow set folds into its summary; another producer is its own'
-        assert [summary['module'] for summary in summaries] == ['python', 'maven']
-        assert [summary['suppressed_count'] for summary in summaries] == [1, 1]
+        assert len(summaries) == 3, 'each distinct overflow set has its own summary'
+        assert [summary['module'] for summary in summaries] == ['python', 'python', 'maven']
+        assert [summary['suppressed_count'] for summary in summaries] == [1, 1, 1]
 
     def test_a_repeated_run_accumulates_onto_the_stored_occurrence_count(self, plan_context):
         """One record states the total detections across runs, not the last run's."""
@@ -248,7 +249,6 @@ class TestPerProducerAndCommandCap:
         from _build_shared import (
             _build_issue_payload,
             _classify_finding_severity,
-            _issue_dedup_key,
             _store_build_findings,
         )
         from _findings_core import add_finding
@@ -256,9 +256,7 @@ class TestPerProducerAndCommandCap:
         issue = _issue()
         seeded = add_finding(
             plan_id=plan_context.plan_id,
-            **_build_issue_payload(
-                issue, 'python', 'verify', _classify_finding_severity(issue), _issue_dedup_key(issue)
-            ),
+            **_build_issue_payload(issue, 'python', 'verify', _classify_finding_severity(issue)),
         )
         assert seeded['status'] == 'success'
         assert 'occurrence_count' not in _stored_records(plan_context.plan_id)[0]
@@ -298,7 +296,7 @@ class TestPerProducerAndCommandCap:
             'command': 'verify',
         }
 
-        with patch('_findings_core.update_jsonl', return_value=False):
+        with patch('_findings_core.mutate_jsonl', return_value=False):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 cmd_run_common(
@@ -403,6 +401,41 @@ class TestPerProducerAndCommandCap:
 
         records = _stored_records(plan_context.plan_id)
         assert len(records) == 2, 'a title shared for its 80-character budget is not one identity'
+        assert {record['occurrence_count'] for record in records} == {1}
+
+    def test_the_dedup_key_has_no_delimiter_collisions(self, plan_context):
+        """A delimiter inside a field cannot make two different tuples share a key."""
+        from _build_shared import _store_build_findings
+
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='npm',
+            issues=[
+                _issue(message='x', file='y|z', line=10, category='compilation'),
+                _issue(message='x|y', file='z', line=10, category='compilation'),
+            ],
+            command_str='verify',
+        )
+
+        records = _stored_records(plan_context.plan_id)
+        assert len(records) == 2
+        assert {record['occurrence_count'] for record in records} == {1}
+
+    def test_two_producers_never_fold_into_one_record(self, plan_context):
+        """The persisted identity carries the producer, so attribution survives."""
+        from _build_shared import _store_build_findings
+
+        for tool in ('python', 'maven'):
+            _store_build_findings(
+                plan_id=plan_context.plan_id,
+                tool_name=tool,
+                issues=[_issue()],
+                command_str='verify',
+            )
+
+        records = _stored_records(plan_context.plan_id)
+        assert len(records) == 2
+        assert {record['module'] for record in records} == {'python', 'maven'}
         assert {record['occurrence_count'] for record in records} == {1}
 
     def test_the_highest_severity_of_a_group_is_stored(self, plan_context):
@@ -524,6 +557,32 @@ class TestPerProducerAndCommandCap:
         ]
         assert [record['resolution'] for record in resolved] == ['fixed']
 
+    def test_a_changed_overflow_set_does_not_reuse_the_old_summary(self, plan_context):
+        """The same counts over different suppressed findings are a new summary."""
+        from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
+
+        first = _distinct_issues(BUILD_FINDINGS_STORE_CAP, prefix='a-')
+        first.extend([_issue(message='overflow one', line=90), _issue(message='overflow two', line=91)])
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=first,
+            command_str='verify',
+        )
+
+        second = _distinct_issues(BUILD_FINDINGS_STORE_CAP, prefix='b-')
+        second.extend([_issue(message='overflow one', line=90), _issue(message='overflow three', line=92)])
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=second,
+            command_str='verify',
+        )
+
+        summaries = _summary_records(plan_context.plan_id)
+        assert len(summaries) == 2, 'an unchanged count over different findings is not the same overflow'
+        assert {summary['suppressed_count'] for summary in summaries} == {2}
+
     def test_an_unchanged_overflow_set_keeps_the_summary_it_was_fixed_under(self, plan_context):
         """A rerun reopens the owned summary instead of filing an unowned one."""
         from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
@@ -584,6 +643,76 @@ class TestPerProducerAndCommandCap:
 
         emitted = parse_toon(buf.getvalue())
         assert emitted['findings_bound']['grouped_issues'] == 2
+
+    def test_a_routed_failure_forwards_the_childs_mismatch_diagnostic(self, plan_context):
+        """The child could not record its mismatch; the parent must still report it."""
+        from _build_shared import cmd_run_common
+
+        log_file = plan_context.fixture_dir / 'routed.log'
+        log_file.write_text('child result\n')
+        result = {
+            'status': 'error',
+            'exit_code': 1,
+            'duration_seconds': 0.1,
+            'log_file': str(log_file),
+            'command': 'verify',
+            'routed_errors': [
+                {'file': 'src/Main.py', 'line': 10, 'message': 'Compile failed', 'category': 'compilation'}
+            ],
+            'qgate_persist_failed': True,
+            'qgate_persist_failure': {'title': '(producer-mismatch) python build run', 'message': 'rejected'},
+        }
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cmd_run_common(
+                result=result,
+                parser_fn=lambda _log: ([], None, 'failed'),
+                tool_name='python',
+                plan_id=plan_context.plan_id,
+                command_args='verify',
+            )
+
+        from toon_parser import parse_toon
+
+        emitted = parse_toon(buf.getvalue())
+        assert emitted['qgate_persist_failed'] is True
+        assert emitted['qgate_persist_failure']['message'] == 'rejected'
+
+    def test_a_routed_bound_survives_a_parse_failure(self, plan_context):
+        """The child's bound is captured before the parse, so a raise cannot lose it."""
+        from _build_shared import cmd_run_common
+
+        log_file = plan_context.fixture_dir / 'routed.log'
+        log_file.write_text('child result\n')
+        result = {
+            'status': 'error',
+            'exit_code': 1,
+            'duration_seconds': 0.1,
+            'log_file': str(log_file),
+            'command': 'verify',
+            'routed_errors': [
+                {'file': 'src/Main.py', 'line': 10, 'message': 'Compile failed', 'category': 'compilation'}
+            ],
+            'findings_bound': {'cap': 50, 'grouped_issues': 7, 'suppressed_issues': 0},
+        }
+        buf = io.StringIO()
+
+        def raising_parser(_log):
+            raise RuntimeError('bad log')
+
+        with redirect_stdout(buf):
+            cmd_run_common(
+                result=result,
+                parser_fn=raising_parser,
+                tool_name='python',
+                plan_id=plan_context.plan_id,
+                command_args='verify',
+            )
+
+        from toon_parser import parse_toon
+
+        emitted = parse_toon(buf.getvalue())
+        assert emitted['findings_bound']['grouped_issues'] == 7
 
 
 class TestBoundVisibility:

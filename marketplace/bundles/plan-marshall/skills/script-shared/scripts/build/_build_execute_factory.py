@@ -603,7 +603,7 @@ def _launch_fault_extra(fault: Any) -> dict[str, Any]:
 
 
 def _routed_errors_extra(verdict: Any) -> dict[str, Any]:
-    """Carry the INNER wrapper's structured ``errors[]`` onto a routed result.
+    """Carry the INNER wrapper's own verdict facts onto a routed result.
 
     The routing counterpart of ``routed_tests_run``, and the same boundary defect
     one field over. The log a routed run hands back is the daemon job log — the
@@ -613,6 +613,12 @@ def _routed_errors_extra(verdict: Any) -> dict[str, Any]:
     errors were parsed"*. The inner wrapper had already parsed them correctly;
     the routing layer's job is to hand them on, not to re-derive them.
 
+    The child is also the single WRITER for a routed run, so the facts only it
+    knows ride with the rows: ``findings_bound`` (what its auto-store did) and
+    ``qgate_persist_failed`` / ``qgate_persist_failure`` (a producer mismatch its
+    store could not record). Without them the parent reports a bounded, possibly
+    lossy child run as a plain unbounded failure.
+
     An absent verdict or an empty table attaches NO key, so the renderer keeps its
     existing re-parse path unchanged for every build that carries nothing.
 
@@ -620,11 +626,20 @@ def _routed_errors_extra(verdict: Any) -> dict[str, Any]:
         verdict: The :class:`LogVerdict` read back from the job log, or ``None``.
 
     Returns:
-        ``{'routed_errors': [...]}`` when the log carried rows, else ``{}``.
+        The routed keys the verdict carries, or ``{}`` when it carries none.
     """
-    if verdict is None or not verdict.errors:
+    if verdict is None:
         return {}
-    return {'routed_errors': [dict(row) for row in verdict.errors]}
+    extra: dict[str, Any] = {}
+    if verdict.errors:
+        extra['routed_errors'] = [dict(row) for row in verdict.errors]
+    if verdict.findings_bound:
+        extra['findings_bound'] = dict(verdict.findings_bound)
+    if verdict.qgate_persist_failed:
+        extra['qgate_persist_failed'] = True
+        if verdict.qgate_persist_failure is not None:
+            extra['qgate_persist_failure'] = dict(verdict.qgate_persist_failure)
+    return extra
 
 
 def _wire_applied_bound(waited: dict[str, Any]) -> tuple[int | None, str | None]:

@@ -9,6 +9,8 @@ It refuses an empty selector and never touches a finding of another producer or
 category.
 """
 
+from unittest.mock import patch
+
 import pytest
 from _cli_invoker import run_main
 from toon_parser import parse_toon
@@ -16,6 +18,21 @@ from toon_parser import parse_toon
 from conftest import load_script_module
 
 _mod = load_script_module('plan-marshall', 'manage-findings', 'manage-findings.py', 'manage_findings_bulk_resolve')
+
+
+def _issue(**overrides):
+    """A parsed build issue, for the store-path test that seeds through the auto-store."""
+    from _build_parse import Issue
+
+    fields = {
+        'file': 'src/Main.py',
+        'line': 10,
+        'message': 'Compile failed: missing import',
+        'severity': 'error',
+        'category': 'compilation',
+    }
+    fields.update(overrides)
+    return Issue(**fields)
 
 
 def _seed(
@@ -271,6 +288,48 @@ class TestBulkResolveRefusals:
 
         assert result['status'] == 'error'
         assert 'Invalid finding type' in result['message']
+
+
+class TestBulkResolvePartialWrite:
+    """A per-record write failure never loses the records that did change."""
+
+    def test_a_partial_write_failure_still_reports_the_changes(self, plan_context):
+        from _build_shared import _store_build_findings
+        from _findings_core import bulk_resolve_findings
+        from _findings_core import update_jsonl as real_update
+
+        plan_id = plan_context.plan_id
+        _store_build_findings(
+            plan_id=plan_id,
+            tool_name='python',
+            issues=[_issue(message='compile one')],
+            command_str='verify',
+        )
+        _store_build_findings(
+            plan_id=plan_id,
+            tool_name='python',
+            issues=[_issue(message='style one', line=20, severity='warning', category='lint_error')],
+            command_str='verify',
+        )
+
+        def flaky_update(path, hash_id, updates):
+            if 'lint-issue' in str(path):
+                raise OSError('read-only store')
+            return real_update(path, hash_id, updates)
+
+        with patch('_findings_core.update_jsonl', side_effect=flaky_update):
+            result = bulk_resolve_findings(
+                plan_id=plan_id,
+                producer='python',
+                category='lint_error',
+                to_resolution='fixed',
+                detail='bulk triaged',
+            )
+
+        assert result['status'] == 'success'
+        assert result['resolved_count'] == 0
+        assert result['rejected_count'] == 1
+        assert result['empty_reason'] == 'resolve_failed'
 
 
 class TestBulkResolveCli:

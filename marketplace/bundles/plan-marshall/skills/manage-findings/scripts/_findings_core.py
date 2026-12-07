@@ -69,6 +69,7 @@ from jsonl_store import (
     ensure_parent_dir,
     generate_hash_id,
     get_artifact_path,
+    mutate_jsonl,
     read_jsonl,
     read_jsonl_merge,
     timestamp,
@@ -672,7 +673,7 @@ def _accumulate_occurrence_count(
     which would under-report the population the occurrence count exists to
     state.
 
-    The read-modify-write runs under an exclusive lock on the store file: two
+    The read-modify-write runs inside ``mutate_jsonl``'s exclusive lock: two
     builds for one plan can fold into the same record at the same time (an
     in-process build releases its directory lock before it stores), and each
     would otherwise read the same count and lose the other's increment. The
@@ -685,26 +686,19 @@ def _accumulate_occurrence_count(
     group represents are then NOT counted in the store, and a caller that
     counted them would hide a real loss.
     """
-    import fcntl
-
     for path in _list_finding_files_in(store):
         if not any(record.get('hash_id') == hash_id for record in read_jsonl(path)):
             continue
-        lock_path = path.with_name(f'.{path.name}.lock')
-        ensure_parent_dir(lock_path)
-        with open(lock_path, 'a', encoding='utf-8') as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            try:
-                current = next((record for record in read_jsonl(path) if record.get('hash_id') == hash_id), None)
-                if current is None:
-                    return False
-                total = int(current.get('occurrence_count', 1) or 1) + occurrence_count
-                updates: dict[str, Any] = {'occurrence_count': total}
-                if dedup_key is not None and current.get('dedup_key') is None:
-                    updates['dedup_key'] = dedup_key
-                return update_jsonl(path, hash_id, updates)
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+
+        def _increment(record: dict[str, Any]) -> dict[str, Any]:
+            updates: dict[str, Any] = {
+                'occurrence_count': int(record.get('occurrence_count', 1) or 1) + occurrence_count
+            }
+            if dedup_key is not None and record.get('dedup_key') is None:
+                updates['dedup_key'] = dedup_key
+            return updates
+
+        return mutate_jsonl(path, hash_id, _increment)
     return False
 
 
@@ -1496,11 +1490,12 @@ def resolve_findings_by_type(
         and (exclude_rule is None or r.get('rule') != exclude_rule)
     ]
 
-    resolved_hash_ids = _apply_bulk_resolution(store, matched, to_resolution, detail, from_resolution)
+    resolved_hash_ids, rejected_count = _apply_bulk_resolution(store, matched, to_resolution, detail, from_resolution)
 
     return {
         'status': 'success',
         'resolved_count': len(resolved_hash_ids),
+        'rejected_count': rejected_count,
         'hash_ids': resolved_hash_ids,
         **store_state_fields(store),
     }
@@ -1581,7 +1576,7 @@ def bulk_resolve_findings(
     ]
     pending = [record for record in matched if record.get('resolution') == from_resolution]
 
-    resolved_hash_ids = _apply_bulk_resolution(store, pending, to_resolution, detail, from_resolution)
+    resolved_hash_ids, rejected_count = _apply_bulk_resolution(store, pending, to_resolution, detail, from_resolution)
     resolved_count = len(resolved_hash_ids)
     if resolved_count:
         empty_reason: str | None = None
@@ -1595,6 +1590,7 @@ def bulk_resolve_findings(
     return {
         'status': 'success',
         'resolved_count': resolved_count,
+        'rejected_count': rejected_count,
         'matched_count': len(matched),
         'pending_count': len(pending),
         'empty_reason': empty_reason,
@@ -1609,8 +1605,8 @@ def _apply_bulk_resolution(
     to_resolution: str,
     detail: str | None,
     from_resolution: str,
-) -> list[str]:
-    """Write ``to_resolution`` onto every record, returning the hash ids written.
+) -> tuple[list[str], int]:
+    """Write ``to_resolution`` onto every record; return (hash ids written, rejected count).
 
     The one home of the bulk-resolve write, shared by the typed bulk resolve and
     the producer-and-category bulk resolve: a bulk resolve re-decides
@@ -1621,12 +1617,18 @@ def _apply_bulk_resolution(
     record passed in already carries ``from_resolution``); the reply body is
     compared per record. A bulk resolve names no fix task, so a changed
     resolution leaves no fix stamp behind.
+
+    A write that fails for ONE record — a read-only file, a malformed line in the
+    target's store — is counted as rejected and the loop continues, so a partial
+    run still reports the records it did change instead of losing them to an
+    exception. The caller turns "every write rejected" into ``resolve_failed``.
     """
     base_updates: dict[str, Any] = {'resolution': to_resolution}
     if detail:
         base_updates['resolution_detail'] = detail
     resolution_changed = to_resolution != from_resolution
     resolved_hash_ids: list[str] = []
+    rejected = 0
     for record in records:
         hash_id = record['hash_id']
         updates = dict(base_updates)
@@ -1638,9 +1640,17 @@ def _apply_bulk_resolution(
                 updates['responded'] = False
                 updates['responded_at'] = None
         path = _store_findings_path(store, record['type'])
-        if update_jsonl(path, hash_id, updates):
+        try:
+            written = update_jsonl(path, hash_id, updates)
+        except (OSError, ValueError):
+            # A write the store cannot perform (permissions, a corrupt sibling
+            # line) is a rejected record, not a reason to lose the whole batch.
+            written = False
+        if written:
             resolved_hash_ids.append(hash_id)
-    return resolved_hash_ids
+        else:
+            rejected += 1
+    return resolved_hash_ids, rejected
 
 
 def promote_finding(
