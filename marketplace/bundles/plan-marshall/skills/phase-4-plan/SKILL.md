@@ -173,6 +173,7 @@ The full return TOON contract — including `security_class_omitted[]` — is au
 |----------|---------|
 | [Task Creation Flow](references/task-creation-flow.md) | Visual overview of the 1:N task creation flow and output structure |
 | [Breaking-Refactor Task Split](standards/breaking-refactor-task-split.md) | Task-split contract for `tech_debt` / `feature_breaking` deliverables that intentionally invalidate existing test contracts (allocates `implementation` + `module_testing` task pair with `depends_on` linkage); paired with the phase-5-execute planned-failure exception |
+| [Large-File Task Split](standards/large-file-task-split.md) | Single source of the large-file line threshold, the measurement method, and the region-declaration shape for splitting a task whose write target is a very large file into method / region batches |
 | [Dispatch Granularity](../extension-api/standards/dispatch-granularity.md) | The 10K rule, script-over-dispatch, bundle-over-iterate, per-iteration only when models differ or parallel — explains why Steps 5+6 bundle into one `phase-4-plan` dispatch and why Step 8's mechanical Q-Gate checks live in `manage-tasks:qgate-mechanical-checks` rather than a dispatch |
 
 ## Workflow
@@ -397,12 +398,14 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 
 ### Step 6: Create Tasks
 
-For each deliverable, compose one task record per profile, then persist all
+For each deliverable, compose one task record per profile — and, where a write target is a large file, one task record per region batch instead of one whole-file task (the large-file split paragraph below) — then persist all
 records in a single atomic call via `manage-tasks batch-add` — one atomic
 transaction with all-or-nothing semantics. See
 `marketplace/bundles/plan-marshall/skills/manage-tasks/standards/task-contract.md`
 § "Atomic Batch Insertion (`batch-add`)" for the JSON array schema and
 failure modes.
+
+**Large-file task split**: When a task's write target exceeds the large-file line threshold, do NOT persist it as one whole-file edit — split it into method / region batches, one task per batch, each declaring its disjoint region and carrying `depends_on` where order matters. The threshold, the measurement method, the region-declaration shape and the completeness rule are owned by [standards/large-file-task-split.md](standards/large-file-task-split.md); this step applies them and does not restate the number.
 
 The three-step path-allocate flow (`prepare-add` → Write → `commit-add`)
 is available for ad-hoc single-task additions (Q-Gate auto-loop, fix tasks
@@ -626,7 +629,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks update \
   --cost-size {cost_size} --predicted-cost-tokens {predicted_cost_tokens}
 ```
 
-See [`manage-tasks` SKILL.md § "Canonical invocations" → `update`](../manage-tasks/SKILL.md) for the cost-field write-back contract and validation rules. The deriver is the deterministic default; the planner **consults** the legible rubric `phase-4-plan/standards/cost-sizing.md` (D1) — the single source of truth for the signals, weights, score thresholds, size→token table, and worked examples — to apply judgment (treat a task as one size larger) when a task's true token cost diverges from the mechanical step-count proxy (e.g. few steps but unusually large target files). Do NOT inline-copy the rubric's weight/threshold/token table here. The stamped `predicted_cost_tokens` is consumed by the bin-packer (Step 7a) and the stamped `cost_size`/`predicted_cost_tokens`/`envelope_id` are surfaced via `manage-tasks next` and read by the phase-5-execute envelope-group executor. See [`phase-4-plan/standards/cost-sizing.md`](standards/cost-sizing.md) for the rubric (signals, weights, thresholds, size→token table, and the deriver cross-reference) — it is the legible owner of the `derive-cost-size` model.
+See [`manage-tasks` SKILL.md § "Canonical invocations" → `update`](../manage-tasks/SKILL.md) for the cost-field write-back contract and validation rules. The deriver is the deterministic default; the planner **consults** the legible rubric `phase-4-plan/standards/cost-sizing.md` (D1) — the single source of truth for the signals, weights, score thresholds, size→token table, and worked examples — to apply judgment (treat a task as one size larger) when a task's true token cost diverges from the mechanical step-count proxy (e.g. few steps whose output is broader than the step count suggests). A task over a large file is split first per [`phase-4-plan/standards/large-file-task-split.md`](standards/large-file-task-split.md); the rubric then sizes each batch. Do NOT inline-copy the rubric's weight/threshold/token table here. The stamped `predicted_cost_tokens` is consumed by the bin-packer (Step 7a) and the stamped `cost_size`/`predicted_cost_tokens`/`envelope_id` are surfaced via `manage-tasks next` and read by the phase-5-execute envelope-group executor. See [`phase-4-plan/standards/cost-sizing.md`](standards/cost-sizing.md) for the rubric (signals, weights, thresholds, size→token table, and the deriver cross-reference) — it is the legible owner of the `derive-cost-size` model.
 
 ### Step 7: Determine Execution Order
 
