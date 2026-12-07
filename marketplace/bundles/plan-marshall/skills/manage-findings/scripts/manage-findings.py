@@ -239,7 +239,7 @@ def cmd_bulk_resolve(args: argparse.Namespace) -> dict:
         category=args.category,
         to_resolution=args.resolution,
         detail=args.detail,
-        finding_type=getattr(args, 'type', None),
+        finding_type=args.type,
     )
 
 

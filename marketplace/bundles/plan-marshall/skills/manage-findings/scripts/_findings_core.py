@@ -759,10 +759,12 @@ def add_finding(
                         'status': 'error',
                         'error': 'occurrence_count_not_written',
                         'hash_id': folded['hash_id'],
+                        'fold_status': folded.get('status'),
                         'message': (
                             f'Finding {folded["hash_id"]} was re-detected with '
-                            f'{occurrence_count} occurrence(s) but its occurrence_count could not be '
-                            f'updated; the detections are not represented in the store'
+                            f'{occurrence_count} additional occurrence(s), but its occurrence_count '
+                            f'could not be updated, so those occurrences are not counted in the store '
+                            f'(the fold itself stands: {folded.get("status")})'
                         ),
                         **store_state_fields(store),
                     }

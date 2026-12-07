@@ -442,22 +442,26 @@ def _store_cap_summary(
 ) -> dict[str, Any]:
     """File the ONE summary finding that stands in for the cap's suppressed issues.
 
-    The summary carries the finding type of the suppressed set when that set is
-    one type, so a run that overflowed entirely in ``lint-issue`` files a
-    ``lint-issue`` summary (the type decides which analysis may clear it at
-    reconcile time) instead of a ``build-error`` that no lint run would ever
-    clear. A mixed suppression falls back to ``build-error``, the union's
-    blocking home, with the per-type composition in the detail.
+    The summary inherits the finding type of the suppressed set — that type is
+    what decides which analysis may clear the record at reconcile time — and a
+    mixed set inherits its LARGEST component (ties resolve to ``build-error``,
+    the blocking union home). The per-type composition is always named in the
+    detail, so a reader sees every component whatever the inherited type.
+    Severity is ``error`` when any suppressed issue was an error, so the summary
+    of a suppressed-error set does not read as a warning.
     """
     from _findings_core import add_finding
 
     suppressed_issues = sum(count for _, count in suppressed_groups)
     breakdown: dict[str, int] = {}
+    severities: set[str] = set()
     for issue, count in suppressed_groups:
         finding_type = _classify_issue_finding_type(issue)
         breakdown[finding_type] = breakdown.get(finding_type, 0) + count
+        severities.add(issue.severity)
     breakdown_text = ', '.join(f'{finding_type}={count}' for finding_type, count in sorted(breakdown.items()))
-    summary_type = next(iter(breakdown)) if len(breakdown) == 1 else 'build-error'
+    summary_type = max(sorted(breakdown), key=lambda finding_type: breakdown[finding_type])
+    severity = 'error' if SEVERITY_ERROR in severities else 'warning'
 
     title = (
         f'Build findings suppressed: {suppressed_issues} issue(s) over the '
@@ -484,7 +488,7 @@ def _store_cap_summary(
         detail='\n'.join(detail_lines),
         module=tool_name,
         rule=BUILD_FINDINGS_CAP_RULE,
-        severity='warning',
+        severity=severity,
         occurrence_count=1,
         suppressed_count=suppressed_issues,
     )
@@ -545,7 +549,6 @@ def _store_build_findings(
     suppressed_issues = sum(count for _, count in suppressed_groups)
     bound: dict[str, Any] = {
         'cap': BUILD_FINDINGS_STORE_CAP,
-        'distinct_groups': len(grouped),
         # Issues folded into another issue by the collapse, among the groups that
         # were STORED. A suppressed group's issues are counted by
         # `suppressed_issues` instead, so the two figures never overlap.

@@ -732,7 +732,7 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings as
 | `invalid_phase` | Phase not in 2-refine through 6-finalize |
 | `fix_task_number_requires_fixed` | `resolve` was given `--task-number` with a resolution other than `fixed`. Nothing is written. |
 | `empty_selector` | `bulk-resolve` was given an empty or blank `--producer` or `--category`. Nothing is written — a selector naming neither would resolve findings of every producer and category. |
-| `occurrence_count_not_written` | The `add` opt-in `deduplicate` folded a re-detection into an existing record but its `occurrence_count` could not be updated. The detections are not represented in the store, so the caller must not count them as stored. The payload carries the `hash_id`. |
+| `occurrence_count_not_written` | The `add` opt-in `deduplicate` folded a re-detection into an existing record, but that record's `occurrence_count` could not be updated. The fold itself stands (`fold_status` names it — `deduplicated`, `reopened` or `kept`), but the additional occurrences are not counted, so the caller must not count them as stored. The payload carries the `hash_id`. |
 | `invalid_commit_sha` | `stamp-fix-commit` was given a `--commit-sha` that is not 7 to 40 hexadecimal characters. |
 | `fix_stamp_selector_required` | `stamp-fix-commit` was given neither `--task-number` nor `--hash-id`, or both. |
 | `finding_not_fixed` | `stamp-fix-commit --hash-id` named a finding whose resolution is not `fixed`. The payload carries its `resolution`. |

@@ -121,13 +121,15 @@ class TestStoreBuildFindings:
     def test_store_zero_issues(self, plan_context):
         from _build_shared import _store_build_findings
 
-        count_seen, count_stored, failures, _bound = _store_build_findings(
+        count_seen, count_stored, failures, bound = _store_build_findings(
             plan_id=plan_context.plan_id,
             tool_name='maven',
             issues=[],
             command_str='verify',
         )
         assert (count_seen, count_stored, failures) == (0, 0, [])
+        assert bound['grouped_issues'] == 0
+        assert bound['suppressed_issues'] == 0
 
 
 class TestRecordProducerMismatch:

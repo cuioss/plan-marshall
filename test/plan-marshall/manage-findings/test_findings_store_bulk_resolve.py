@@ -9,9 +9,8 @@ It refuses an empty selector and never touches a finding of another producer or
 category.
 """
 
-import sys
-
 import pytest
+from _cli_invoker import run_main
 from toon_parser import parse_toon
 
 from conftest import load_script_module
@@ -238,11 +237,7 @@ class TestBulkResolveCli:
     """The verb is reachable through the script's own argparse surface."""
 
     def _run_main(self, monkeypatch, capsys, argv):
-        monkeypatch.setattr(sys, 'argv', ['manage-findings', *argv])
-        with pytest.raises(SystemExit) as exc:
-            _mod.main()
-        code = exc.value.code if exc.value.code is not None else 0
-        return code, capsys.readouterr().out
+        return run_main(_mod, monkeypatch, capsys, argv)
 
     def test_cli_resolves_and_reports_the_population(self, plan_context, monkeypatch, capsys):
         plan_id = plan_context.plan_id

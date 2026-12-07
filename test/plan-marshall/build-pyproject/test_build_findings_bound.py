@@ -130,21 +130,6 @@ class TestCollapseIdenticalIssues:
         assert len(records) == 1
         assert records[0]['occurrence_count'] == 1
 
-    def test_empty_issue_list_stores_nothing(self, plan_context):
-        from _build_shared import _store_build_findings
-
-        count_seen, count_stored, failures, bound = _store_build_findings(
-            plan_id=plan_context.plan_id,
-            tool_name='python',
-            issues=[],
-            command_str='verify',
-        )
-
-        assert (count_seen, count_stored, failures) == (0, 0, [])
-        assert bound['grouped_issues'] == 0
-        assert bound['suppressed_issues'] == 0
-        assert _stored_records(plan_context.plan_id) == []
-
 
 class TestPerProducerAndCommandCap:
     """The cap is read from the stated constant and writes one visible summary."""
@@ -207,24 +192,34 @@ class TestPerProducerAndCommandCap:
         assert len(summaries) == 1
         assert summaries[0]['suppressed_count'] == 3
 
-    def test_the_cap_is_per_producer_and_command(self, plan_context):
+    def test_the_cap_bounds_each_run_not_the_store(self, plan_context):
+        """The same producer and command, twice, each get their own cap and summary.
+
+        This is the configuration that tells a per-run bound from a store-level
+        one: if the cap were read across the store, the second run would suppress
+        everything. A third run of ANOTHER producer shows the figures stay
+        separate per producer too.
+        """
         from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
 
-        for producer, command, prefix in (
-            ('python', 'verify', 'verify-'),
-            ('maven', 'module-tests', 'tests-'),
-        ):
+        for prefix in ('a-', 'b-'):
             _store_build_findings(
                 plan_id=plan_context.plan_id,
-                tool_name=producer,
+                tool_name='python',
                 issues=_distinct_issues(BUILD_FINDINGS_STORE_CAP + 1, prefix=prefix),
-                command_str=command,
+                command_str='verify',
             )
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='maven',
+            issues=_distinct_issues(BUILD_FINDINGS_STORE_CAP + 1, prefix='c-'),
+            command_str='verify',
+        )
 
         summaries = _summary_records(plan_context.plan_id)
-        assert len(summaries) == 2
-        assert all(summary['suppressed_count'] == 1 for summary in summaries)
-        assert {summary['module'] for summary in summaries} == {'python', 'maven'}
+        assert len(summaries) == 3, 'each capped run files its own summary'
+        assert [summary['suppressed_count'] for summary in summaries] == [1, 1, 1]
+        assert [summary['module'] for summary in summaries] == ['python', 'python', 'maven']
 
     def test_a_repeated_run_accumulates_onto_the_stored_occurrence_count(self, plan_context):
         """One record states the total detections across runs, not the last run's."""
@@ -242,35 +237,99 @@ class TestPerProducerAndCommandCap:
         assert len(records) == 1, 'the second run must fold into the first record'
         assert records[0]['occurrence_count'] == 6
 
-    def test_a_single_type_overflow_summary_inherits_that_type(self, plan_context):
-        """A lint-only overflow files a lint-issue summary the lint gate can clear."""
+    def test_a_record_stored_before_the_field_counts_as_one_detection(self, plan_context):
+        """A pre-field record contributes one, never zero."""
+        from _build_shared import _build_issue_payload, _store_build_findings
+        from _findings_core import add_finding
+
+        issue = _issue()
+        seeded = add_finding(plan_id=plan_context.plan_id, **_build_issue_payload(issue, 'python', 'verify'))
+        assert seeded['status'] == 'success'
+        assert 'occurrence_count' not in _stored_records(plan_context.plan_id)[0]
+
+        _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=[issue],
+            command_str='verify',
+        )
+
+        records = _stored_records(plan_context.plan_id)
+        assert len(records) == 1
+        assert records[0]['occurrence_count'] == 2
+
+    def test_an_unwritable_occurrence_count_is_reported_not_swallowed(self, plan_context):
+        """The fold stands, but the uncounted occurrences fail loud."""
+        from _build_shared import _store_build_findings, cmd_run_common
+        from _findings_core import query_qgate_findings
+
+        # Seed the record the re-detection will fold into.
+        first = _store_build_findings(
+            plan_id=plan_context.plan_id,
+            tool_name='python',
+            issues=[_issue()],
+            command_str='verify',
+        )
+        assert first[:3] == (1, 1, [])
+
+        log_file = plan_context.fixture_dir / 'fail.log'
+        log_file.write_text('failed\n')
+        result = {
+            'status': 'error',
+            'exit_code': 1,
+            'duration_seconds': 0.1,
+            'log_file': str(log_file),
+            'command': 'verify',
+        }
+
+        with patch('_findings_core.update_jsonl', return_value=False):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                cmd_run_common(
+                    result=result,
+                    parser_fn=lambda _log: ([_issue()], None, 'failed'),
+                    tool_name='python',
+                    plan_id=plan_context.plan_id,
+                    command_args='verify',
+                )
+
+        # The one re-detected occurrence is NOT counted as stored, so the fidelity
+        # check reports it as a producer mismatch rather than a silent loss.
+        qgate = query_qgate_findings(plan_context.plan_id, phase='5-execute')
+        mismatches = [finding for finding in qgate['findings'] if finding['title'].startswith('(producer-mismatch)')]
+        assert len(mismatches) == 1
+        assert 'count_seen=1' in mismatches[0]['detail']
+        assert 'count_stored=0' in mismatches[0]['detail']
+
+    def test_a_single_type_overflow_summary_inherits_that_type_and_severity(self, plan_context):
+        """A test-failure overflow files an error-severity test-failure summary."""
         from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
 
         issues = _distinct_issues(BUILD_FINDINGS_STORE_CAP, prefix='build-')
-        issues.extend(
-            _issue(message=f'lint overflow {i}', line=100 + i, severity='warning', category='lint_error')
-            for i in range(2)
-        )
+        issues.extend(_issue(message=f'test overflow {i}', line=200 + i, category='test_failure') for i in range(2))
 
         _store_build_findings(
             plan_id=plan_context.plan_id,
             tool_name='python',
             issues=issues,
-            command_str='quality-gate',
+            command_str='module-tests',
         )
 
         summaries = _summary_records(plan_context.plan_id)
         assert len(summaries) == 1
-        assert summaries[0]['type'] == 'lint-issue'
+        assert summaries[0]['type'] == 'test-failure'
+        assert summaries[0]['severity'] == 'error'
 
-    def test_a_mixed_overflow_summary_keeps_every_component_type_in_its_detail(self, plan_context):
+    def test_a_mixed_overflow_summary_inherits_its_largest_component(self, plan_context):
+        """A mixed suppression names every component and inherits the largest."""
         from _build_shared import BUILD_FINDINGS_STORE_CAP, _store_build_findings
 
         issues = _distinct_issues(BUILD_FINDINGS_STORE_CAP, prefix='build-')
         issues.extend(
             [
                 _issue(message='lint overflow', line=90, severity='warning', category='lint_error'),
-                _issue(message='test overflow', line=91, category='test_failure'),
+                _issue(message='test overflow 1', line=91, category='test_failure'),
+                _issue(message='test overflow 2', line=92, category='test_failure'),
             ]
         )
 
@@ -283,11 +342,42 @@ class TestPerProducerAndCommandCap:
 
         summaries = _summary_records(plan_context.plan_id)
         assert len(summaries) == 1
-        # A mixed suppression has no single type to inherit, so it files as the
-        # blocking union type and names every component in the detail.
-        assert summaries[0]['type'] == 'build-error'
+        assert summaries[0]['type'] == 'test-failure'
         assert 'lint-issue=1' in summaries[0]['detail']
-        assert 'test-failure=1' in summaries[0]['detail']
+        assert 'test-failure=2' in summaries[0]['detail']
+
+    def test_the_bound_survives_a_failure_after_the_store(self, plan_context):
+        """A bounded write that already happened is published even if the emit path raises."""
+        from _build_shared import cmd_run_common
+
+        log_file = plan_context.fixture_dir / 'fail.log'
+        log_file.write_text('failed\n')
+
+        def parser(_log):
+            return [_issue() for _ in range(3)], None, 'failed'
+
+        result = {
+            'status': 'error',
+            'exit_code': 1,
+            'duration_seconds': 0.1,
+            'log_file': str(log_file),
+            'command': 'verify',
+        }
+        buf = io.StringIO()
+        with patch('_build_shared.partition_issues', side_effect=RuntimeError('boom')):
+            with redirect_stdout(buf):
+                cmd_run_common(
+                    result=result,
+                    parser_fn=parser,
+                    tool_name='python',
+                    plan_id=plan_context.plan_id,
+                    command_args='verify',
+                )
+
+        from toon_parser import parse_toon
+
+        emitted = parse_toon(buf.getvalue())
+        assert emitted['findings_bound']['grouped_issues'] == 2
 
 
 class TestBoundVisibility:
