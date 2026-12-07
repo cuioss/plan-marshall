@@ -976,7 +976,7 @@ Resolve the operator-facing execution-profile posture (`minimal` / `standard` / 
 python3 .plan/execute-script.py plan-marshall:manage-config:manage-config plan phase-1-init get --field lane_selection
 ```
 
-**Resolve the three-posture preview** — call `lanes preview` for ONE TOON carrying every posture's resolved phase-6 step set, per-posture step counts, and summed `cost_size` token estimates. This is the SAME projection the phase-4 `compose` applies, so the dialogue preview cannot diverge from the executed flow:
+**Resolve the three-posture preview** — call `lanes preview` for ONE TOON carrying every posture's resolved phase-6 step set, per-posture step counts, and summed `cost_size` token estimates. This is the SAME projection the phase-4 `compose` applies, so the dialogue preview agrees with the executed flow on the configuration part. One caveat the payload states itself: `criteria_state` names whether the preview could read the plan's criteria. At init it is `absent` (the criteria snapshot is frozen at outline approval, later), and compose then FAILS CLOSED and keeps every step the cutoff would drop — so a previewed drop is an upper bound, never a promise:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-execution-manifest:manage-execution-manifest lanes preview \
@@ -1023,7 +1023,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   --message "(plan-marshall:phase-1-init) Execution-profile posture: {projected_posture} (lane_selection=auto, silent projection — no prompt)"
 ```
 
-**Manifest timing.** The persisted posture is consumed by the phase-4 Step 7b `compose`, which resolves the lane-pruned `execution.toon` with the firm `change_type` / `affected_files` signals — see [`../manage-execution-manifest/standards/decision-rules.md`](../manage-execution-manifest/standards/decision-rules.md) § "Execution-profile lane resolution" (twice-compose timing) and `manage-execution-manifest` Canonical invocations → `compose`. The `lanes preview` projection shown here and that composed manifest share one resolver, so the preview cannot diverge from the executed finalize flow; the posture is fixed here and never re-prompted at phase-4.
+**Manifest timing.** The persisted posture is consumed by the phase-4 Step 7b `compose`, which resolves the lane-pruned `execution.toon` with the firm `change_type` / `affected_files` signals — see [`../manage-execution-manifest/standards/decision-rules.md`](../manage-execution-manifest/standards/decision-rules.md) § "Execution-profile lane resolution" (twice-compose timing) and `manage-execution-manifest` Canonical invocations → `compose`. The `lanes preview` projection shown here and that composed manifest share one resolver, so they agree on the configuration part; a preview whose `criteria_state` is not `readable` shows an upper bound, because compose fails closed there (see [`../manage-execution-manifest/standards/decision-rules.md`](../manage-execution-manifest/standards/decision-rules.md) § "Execution-profile lane resolution"). The posture is fixed here and never re-prompted at phase-4.
 
 ### Step 8e: Build-Server Preflight
 
