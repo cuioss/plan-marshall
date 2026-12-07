@@ -264,7 +264,7 @@ def test_missing_decisions_file_is_an_error(tmp_path, capsys):
     code = rc.main(['check', '--decisions', str(tmp_path / 'absent.json'), '--diff', str(diff_path)])
     payload = parse_toon(capsys.readouterr().out)
 
-    assert code == 1
+    assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DECISIONS_UNREADABLE
 
@@ -273,7 +273,7 @@ def test_decisions_document_without_a_list_is_an_error(tmp_path, capsys):
     """A decisions object with no ``decisions`` list is an invalid document."""
     code, payload = _run(tmp_path, {}, _modify('src/x.py', ('a',), ()), capsys)
 
-    assert code == 1
+    assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DECISIONS_INVALID
 
@@ -282,7 +282,7 @@ def test_decisions_entry_without_an_id_is_an_error(tmp_path, capsys):
     """A decision that names no id cannot be reported, so the document is invalid."""
     code, payload = _run(tmp_path, _decisions({'statement': 'no id'}), _modify('src/x.py', ('a',), ()), capsys)
 
-    assert code == 1
+    assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DECISIONS_INVALID
 
@@ -294,7 +294,7 @@ def test_rename_shaped_diff_is_an_error(tmp_path, capsys):
     )
     code, payload = _run(tmp_path, _decisions(), rename_diff, capsys)
 
-    assert code == 1
+    assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DIFF_RENAME_SHAPE
 
@@ -307,7 +307,7 @@ def test_missing_diff_file_is_an_error(tmp_path, capsys):
     code = rc.main(['check', '--decisions', str(decisions_path), '--diff', str(tmp_path / 'absent.patch')])
     payload = parse_toon(capsys.readouterr().out)
 
-    assert code == 1
+    assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DIFF_UNREADABLE
 
@@ -337,7 +337,7 @@ def test_duplicate_ids_are_an_error(tmp_path, capsys):
     decisions = _decisions(_entry('UA-1'), _entry('UA-1'))
     code, payload = _run(tmp_path, decisions, _modify('src/x.py', ('a',), ()), capsys)
 
-    assert code == 1
+    assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DECISIONS_INVALID
 
@@ -352,7 +352,7 @@ def test_invalid_utf8_decisions_is_a_structured_error(tmp_path, capsys):
     code = rc.main(['check', '--decisions', str(decisions_path), '--diff', str(diff_path)])
     payload = parse_toon(capsys.readouterr().out)
 
-    assert code == 1
+    assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DECISIONS_UNREADABLE
 
@@ -361,7 +361,7 @@ def test_unrecognized_diff_is_an_error(tmp_path, capsys):
     """A non-empty diff with no diff --git block is refused, not read as clean."""
     code, payload = _run(tmp_path, _decisions(), 'not a unified diff\n', capsys)
 
-    assert code == 1
+    assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
 
@@ -410,11 +410,74 @@ def test_deleted_empty_file_is_recorded_from_the_git_header(tmp_path, capsys):
     assert payload['reversal_count'] == 1
 
 
-def test_preserved_marker_readded_with_an_edit_is_clean(tmp_path, capsys):
-    """A marker retained on an edited line is preserved, not reversed."""
+def test_preserved_marker_readded_with_an_edit_is_not_checkable(tmp_path, capsys):
+    """A marker removed and re-added cannot be told from a decoy in a diff — never a pass."""
     check = {'kind': 'line_preserved', 'path': 'src/f.py', 'value': 'def keep('}
     diff = _modify('src/f.py', ('def keep(x):',), ('def keep(x: int) -> None:',))
     code, payload = _run(tmp_path, _decisions(_entry('UA-011', check)), diff, capsys)
 
     assert code == 0
     assert payload['reversal_count'] == 0
+    assert payload['not_checkable'] == ['UA-011']
+    assert payload['checkable_count'] == 0
+
+
+def test_binary_change_under_a_line_decision_is_not_checkable(tmp_path, capsys):
+    """A binary change carries no lines, so a line decision over it is not checkable."""
+    diff = (
+        'diff --git a/src/blob.bin b/src/blob.bin\n'
+        'index abc..def 100644\n'
+        'Binary files a/src/blob.bin and b/src/blob.bin differ\n'
+    )
+    check = {'kind': 'line_preserved', 'path': 'src/blob.bin', 'value': 'keep-me'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-012', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['reversal_count'] == 0
+    assert payload['not_checkable'] == ['UA-012']
+    assert payload['checkable_count'] == 0
+
+
+def test_truncated_block_is_an_error(tmp_path, capsys):
+    """A block carrying only its header is truncated, not a clean no-op."""
+    code, payload = _run(tmp_path, _decisions(), 'diff --git a/src/x.py b/src/x.py\n', capsys)
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+
+
+def test_path_containing_space_b_slash_is_parsed(tmp_path, capsys):
+    """A path that itself contains ' b/' is not split at that occurrence."""
+    path = 'q b/r'
+    diff = (
+        f'diff --git a/{path} b/{path}\ndeleted file mode 100644\n--- a/{path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n'
+    )
+    check = {'kind': 'path_preserved', 'path': path}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-013', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['reversal_count'] == 1
+    assert payload['findings'][0]['path'] == path
+
+
+def test_control_character_in_id_is_an_error(tmp_path, capsys):
+    """A control character in an id could break the TOON envelope, so it is rejected."""
+    code, payload = _run(
+        tmp_path, _decisions({'id': 'UA' + chr(10) + '1', 'statement': 'x'}), _modify('src/x.py', ('a',), ()), capsys
+    )
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DECISIONS_INVALID
+
+
+def test_dot_slash_path_is_normalized(tmp_path, capsys):
+    """A './'-prefixed decision path still matches the Git-relative diff path."""
+    check = {'kind': 'line_preserved', 'path': './src/parser.py', 'value': 'keep-me'}
+    diff = _modify('src/parser.py', ('keep-me',), ())
+    code, payload = _run(tmp_path, _decisions(_entry('UA-014', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['reversal_count'] == 1
+    assert payload['findings'][0]['path'] == 'src/parser.py'

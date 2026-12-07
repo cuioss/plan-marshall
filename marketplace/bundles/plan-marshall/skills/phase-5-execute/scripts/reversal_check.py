@@ -13,6 +13,10 @@ Usage:
 Subcommands:
     check  Compare a unified diff against a list of approved decisions.
 
+Exit contract: a comparison that ran prints ``status: success``; an input the
+check cannot read prints ``status: error`` and exits 0 (the canonical
+operation-failure path — read ``status``, never the exit code).
+
 Decision document shape
 -----------------------
 ``--decisions`` names a JSON document::
@@ -25,15 +29,18 @@ Decision document shape
                    "value": "def parse_legacy("}}
     ]}
 
-``id`` names the decision and is required and unique. ``check`` is optional: a
-decision recorded in prose only carries no ``check`` (or a form this check
-cannot read), and is reported in ``not_checkable`` — never counted as a pass.
+``id`` names the decision and is required, unique and free of control
+characters. ``check`` is optional: a decision recorded in prose only carries no
+``check`` (or a form this check cannot read), and is reported in
+``not_checkable`` — never counted as a pass.
 
 A ``check`` names one of three readable forms:
 
 ``line_preserved``
     The decision preserves the content of ``path``. A diff that removes a line
     containing ``value`` from ``path`` — and does not re-add it — reverses it.
+    When the marker is removed AND re-added, the diff alone cannot tell an
+    edited line from a decoy, so the decision is ``not_checkable``.
 ``line_absent``
     The decision keeps ``value`` out of ``path``. A diff that adds a line
     containing ``value`` to ``path`` reverses it.
@@ -41,8 +48,11 @@ A ``check`` names one of three readable forms:
     The decision keeps ``path`` in the tree. A diff that deletes ``path``
     reverses it.
 
-``path`` and (for the two line kinds) ``value`` are required beside ``kind``. A
-multiline ``value`` cannot be matched against a line and is ``not_checkable``. A
+``path`` is the repository-relative path exactly as Git writes it (a leading
+``./`` is normalized away) and, for the two line kinds, ``value`` is required
+beside ``kind``. A multiline ``value`` cannot be matched against a line and is
+``not_checkable``. A line check on a path whose diff is binary is
+``not_checkable``: a binary change carries no lines the check can compare. A
 ``check`` that does not carry a readable kind and its fields is
 ``not_checkable``, never a pass.
 
@@ -64,8 +74,8 @@ task's start state.
 Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
 ``diff --git`` header so a ``path_preserved`` decision still sees the deletion.
-A non-empty diff with no ``diff --git`` block, and a rename-shaped diff, are
-refused rather than read as clean.
+A non-empty diff with no ``diff --git`` block, an ambiguous header, a truncated
+block, and a rename-shaped diff are refused rather than read as clean.
 
 The check reports and never reverts anything itself.
 """
@@ -95,7 +105,9 @@ ERROR_DIFF_UNREADABLE = 'diff_unreadable'
 ERROR_DIFF_UNRECOGNIZED = 'diff_unrecognized'
 ERROR_DIFF_RENAME_SHAPE = 'diff_rename_shape'
 
-_QUOTED_PAIR = re.compile(r'^"((?:\\.|[^"])*)" "((?:\\.|[^"])*)"$')
+# The alternatives are disjoint ([^"\\] excludes the backslash that \\. needs),
+# so the expression cannot backtrack exponentially on a long header.
+_QUOTED_PAIR = re.compile(r'^"((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"$')
 _SIMPLE_ESCAPES = {
     'n': 0x0A,
     't': 0x09,
@@ -116,6 +128,7 @@ class _FileChange:
     added: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     deleted: bool = False
+    binary: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,6 +160,11 @@ class _DiffShapeError(Exception):
         super().__init__(detail)
         self.code = code
         self.detail = detail
+
+
+def _has_control(value: str) -> bool:
+    """Return True when ``value`` carries a C0 control character or DEL."""
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
 
 
 def _decode_c_quoted(inner: str) -> str:
@@ -201,17 +219,25 @@ def _diff_git_path(line: str) -> str | None:
     """Return the new-side path from a ``diff --git a/X b/X`` header, or None.
 
     Both sides are the same path under ``--no-renames``. A header whose sides
-    are C-quoted is parsed as a quoted pair; otherwise the last `` b/`` marks
-    the new-side path, so a path containing spaces survives.
+    are C-quoted is parsed as a quoted pair; otherwise the split is the `` b/``
+    at which the two sides name the SAME path, so a path that itself contains
+    `` b/`` is not mistaken for the separator. ``None`` means no such split
+    exists (an ambiguous non-``--no-renames`` header).
     """
     rest = line[len('diff --git ') :]
     quoted = _QUOTED_PAIR.match(rest)
     if quoted:
         return _strip_diff_prefix(_decode_c_quoted(quoted.group(2)))
-    separator = rest.rfind(' b/')
-    if separator == -1:
-        return None
-    return rest[separator + 3 :]
+    start = 0
+    while True:
+        separator = rest.find(' b/', start)
+        if separator == -1:
+            return None
+        left = rest[:separator]
+        right = rest[separator + 3 :]
+        if left.startswith('a/') and left[2:] == right:
+            return right
+        start = separator + 1
 
 
 def _parse_diff(text: str) -> dict[str, _FileChange]:
@@ -221,36 +247,58 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
     path for a binary change or a deleted empty file that carries no ``---`` /
     ``+++`` header. Before its first ``@@`` hunk header, the block's ``---`` /
     ``+++`` lines name the old and new paths and a ``+++ /dev/null`` marks the
-    path deleted. Inside a hunk, a line is content: its leading ``+`` or ``-`` is
-    the change marker, and a removed line whose text itself begins with ``--
-    `` renders as ``--- ...`` without being a file header. The ``in_hunk`` flag
-    keeps the two apart. Header paths are decoded from Git's C-quoting. Hunk
-    headers, index lines and context lines carry no reversal evidence.
+    path deleted; a ``Binary files`` line marks the block binary. Inside a hunk,
+    a line is content: its leading ``+`` or ``-`` is the change marker, and a
+    removed line whose text itself begins with ``-- `` renders as ``--- ...``
+    without being a file header. The ``in_hunk`` flag keeps the two apart.
+
+    Header paths are decoded from Git's C-quoting. Hunk headers, index lines and
+    context lines carry no reversal evidence.
 
     Raises:
         _DiffShapeError: when the block is a rename (``rename from`` /
-            ``rename to``), which carries no single path a decision can be
-            matched against, or when a non-empty diff carries no ``diff --git``
-            header at all.
+            ``rename to``), when a non-empty diff carries no ``diff --git``
+            header at all, when a header cannot be split unambiguously, or when
+            a block is truncated before any metadata or hunk.
     """
     changes: dict[str, _FileChange] = {}
     current: _FileChange | None = None
     in_hunk = False
     saw_header = False
+    block_open = False
+    block_content = False
+
+    def _close_block() -> None:
+        if block_open and not block_content:
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff block carries only its header and no metadata or hunk; the diff is truncated',
+            )
 
     for raw in text.splitlines():
         if raw.startswith('diff --git '):
+            _close_block()
             saw_header = True
+            block_open = True
+            block_content = False
             in_hunk = False
             path = _diff_git_path(raw)
             current = changes.setdefault(path, _FileChange()) if path is not None else None
             continue
+        if block_open:
+            block_content = True
         if not in_hunk:
             if raw.startswith('rename from ') or raw.startswith('rename to '):
                 raise _DiffShapeError(
                     ERROR_DIFF_RENAME_SHAPE,
                     'the diff carries a rename; produce it with --no-renames so the rename shows as a delete plus an add',
                 )
+            if raw.startswith('Binary files '):
+                if current is not None:
+                    current.binary = True
+                    if raw.rstrip().endswith(' and /dev/null differ'):
+                        current.deleted = True
+                continue
             if raw.startswith('deleted file mode'):
                 if current is not None:
                     current.deleted = True
@@ -278,6 +326,7 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             if current is not None:
                 current.removed.append(raw[1:])
 
+    _close_block()
     if text.strip() and not saw_header:
         raise _DiffShapeError(
             ERROR_DIFF_UNRECOGNIZED,
@@ -291,9 +340,9 @@ def _load_decisions(path: Path) -> list[dict[str, Any]]:
 
     Returns the decision records. Raises ``_DecisionsError`` for a document that
     is not a JSON object carrying a ``decisions`` list of objects with a unique,
-    non-empty string ``id``. The *container* must be valid; a single decision's
-    ``check`` may still be prose or unreadable, and that decision is reported
-    ``not_checkable`` rather than failing the whole run.
+    non-empty, control-character-free string ``id``. The *container* must be
+    valid; a single decision's ``check`` may still be prose or unreadable, and
+    that decision is reported ``not_checkable`` rather than failing the run.
     """
     try:
         text = path.read_text(encoding='utf-8')
@@ -317,6 +366,8 @@ def _load_decisions(path: Path) -> list[dict[str, Any]]:
         decision_id = decision.get('id')
         if not isinstance(decision_id, str) or not decision_id.strip():
             raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] has no non-empty string "id"')
+        if _has_control(decision_id):
+            raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] id carries a control character')
         if decision_id in seen:
             raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] repeats id {decision_id!r}')
         seen.add(decision_id)
@@ -329,8 +380,9 @@ def _evaluate(
     """Compare decisions against the diff.
 
     Returns ``(findings, not_checkable_ids, checkable_count)``. A decision whose
-    ``check`` this function cannot read is named in ``not_checkable_ids`` and is
-    never counted as a pass.
+    ``check`` this function cannot read — or whose diff the check cannot read
+    (a binary change under a line kind, an ambiguous remove-and-re-add) — is
+    named in ``not_checkable_ids`` and is never counted as a pass.
     """
     findings: list[_Finding] = []
     not_checkable: list[str] = []
@@ -346,44 +398,58 @@ def _evaluate(
         if not isinstance(kind, str) or kind not in CHECKABLE_KINDS:
             not_checkable.append(decision_id)
             continue
-        if not isinstance(raw_path, str) or not raw_path.strip():
+        if not isinstance(raw_path, str) or not raw_path.strip() or _has_control(raw_path):
             not_checkable.append(decision_id)
             continue
-        if kind in LINE_KINDS and (
-            not isinstance(raw_value, str) or not raw_value or '\n' in raw_value or '\r' in raw_value
-        ):
-            # A value spanning lines can never match a single diff line.
+        if kind in LINE_KINDS and (not isinstance(raw_value, str) or not raw_value or _has_control(raw_value)):
+            # A value spanning lines, or carrying a control character, can never
+            # match a single diff line.
             not_checkable.append(decision_id)
             continue
 
-        checkable_count += 1
-        path = raw_path
+        path = raw_path[2:] if raw_path.startswith('./') else raw_path
+        value = str(raw_value) if kind in LINE_KINDS else ''
         change = changes.get(path)
         if change is None:
             # The diff does not touch the decided path: nothing was reversed.
+            checkable_count += 1
             continue
 
         if kind == KIND_PATH_PRESERVED:
+            checkable_count += 1
             if change.deleted:
                 findings.append(_Finding(decision_id, path, f'deleted the preserved path {path}'))
             continue
 
-        value = str(raw_value)
+        if change.binary:
+            # A binary change has no lines to compare; a line decision over it
+            # is unreadable, not a pass.
+            not_checkable.append(decision_id)
+            continue
+
         if kind == KIND_LINE_PRESERVED:
             removed_match = any(value in line for line in change.removed)
             readded_match = any(value in line for line in change.added)
-            if removed_match and not readded_match:
+            if removed_match and readded_match:
+                # The marker left and came back: an edit and a decoy look the
+                # same in a diff, so the check cannot tell — never a pass.
+                not_checkable.append(decision_id)
+                continue
+            checkable_count += 1
+            if removed_match:
                 findings.append(_Finding(decision_id, path, f'removed a preserved line from {path}: {value!r}'))
-        elif any(value in line for line in change.added):
-            findings.append(_Finding(decision_id, path, f'added a forbidden line to {path}: {value!r}'))
+        else:
+            checkable_count += 1
+            if any(value in line for line in change.added):
+                findings.append(_Finding(decision_id, path, f'added a forbidden line to {path}: {value!r}'))
 
     return findings, not_checkable, checkable_count
 
 
 def _emit_error(error: str, detail: str) -> int:
-    """Report an unreadable input without a misleading empty verdict."""
+    """Report an unreadable input; the caller branches on ``status``, not the exit code."""
     print(serialize_toon({'status': 'error', 'error': error, 'detail': detail}))
-    return 1
+    return 0
 
 
 def cmd_check(args: argparse.Namespace) -> int:
