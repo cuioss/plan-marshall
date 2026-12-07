@@ -255,6 +255,7 @@ python3 .plan/execute-script.py plan-marshall:manage-execution-manifest:manage-e
 status: success
 plan_id: my-feature
 channels_covered[2]: [ project, plan_local ]
+criteria_state: readable
 lanes:
   minimal:
     phase_6_steps[6]: [ push, create-pr, ci-verify, branch-cleanup, record-metrics, archive-plan ]

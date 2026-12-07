@@ -621,6 +621,9 @@ def test_kept_by_criteria_is_false_where_the_rule_changed_nothing(plan_context, 
     result = cmd_lanes_preview(_lanes_preview_ns(plan_id, _LANE_STEPS))
 
     assert result is not None
+    # Non-vacuity guard: every assertion below also holds on a criteria read that
+    # never happened, so the read itself must be shown to have produced the names.
+    assert result['criteria_state'] == 'readable'
     rows = {row['step']: row for row in result['lane_report']}
     # A criterion-named step the operator opted out stays dropped and is not a keep.
     assert rows['sonar-roundtrip']['binds'] is True
