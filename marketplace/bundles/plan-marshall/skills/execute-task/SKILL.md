@@ -52,6 +52,18 @@ When a planned deliverable turns out to be infeasible during execution — the t
 - **(c) Exact-pattern-spec rule.** When a step specifies an explicit literal — a regex, an enum value, an exact constant, a literal string — that literal is a HARD copy-target. Copy it verbatim from the step; never approximate or reconstruct it from general knowledge. A literal that "looks right" but does not match the spec character-for-character is a defect, not an acceptable rendering.
 - **(d) Update-tests-not-implementation rule.** In a breaking redesign, failing tests are MIGRATION WORK: the design specification is the authority, and the tests must be brought into line with it. Preserving the old form to keep tests green inverts the redesign and is prohibited. Update the tests to assert the new specified behavior; do not soften the implementation back toward the legacy form merely to satisfy a stale test. (This is the per-task application of the Scope-Deviation Escalation guard below — when satisfying the spec as written feels structurally riskier than estimated, escalate via AskUserQuestion rather than silently keeping both surfaces.)
 
+### Approved-Decision Binding Contract
+
+An operator-approved outline decision is **binding through execute**. A leaf that believes the decision is wrong MUST NOT re-decide it, revert it, or work around it: it stops, leaves the task not-done, and hands back with the disagreement and its evidence — the same escalation path the Scope-Deviation Escalation guard below uses, never a `log-and-continue`.
+
+The approved decisions are read from:
+
+- the plan's solution outline, `.plan/local/plans/{plan_id}/solution_outline.md`, the document the operator approved at outline;
+- the operator decisions recorded in the plan's criteria snapshot, `.plan/local/plans/{plan_id}/work/criteria-snapshot.json` — criterion rewrites and retirements in its `authorized_changes` list, written through `manage-solution-outline` `criteria-authorize`; a snapshot re-freeze (`criteria-refreeze-authorize`) is a related operator decision recorded as a flag in the plan status, beside the snapshot digest and the frozen/pending markers, not as an `authorized_changes` entry;
+- the plan's decision log, `.plan/local/plans/{plan_id}/logs/decision.log`.
+
+A decision recorded in prose only is still binding: it binds exactly as a structured one does. Before a task closes, the leaf runs the reversal check over the task's diff against the plan's approved decisions. A reported reversal means the diff undoes an approved decision, so the leaf leaves the task not-done and hands back; a decision the check reports `not_checkable` is confirmed by reading, never treated as a pass. The check's inputs and output are stated in [`../phase-5-execute/standards/workflow.md`](../phase-5-execute/standards/workflow.md) § "Reversal Check".
+
 ---
 
 ## Common Workflow
