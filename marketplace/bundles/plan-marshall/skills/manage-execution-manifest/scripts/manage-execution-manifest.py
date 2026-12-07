@@ -2230,6 +2230,13 @@ def _apply_lane_resolution(
     return kept, dropped, warnings
 
 
+#: The stable opening of the required-step immunity warning. Every such message
+#: carries it, so a consumer that must tell the CUTOFF immunity from a DECLARATION
+#: neutralisation (``lanes preview``'s ``lane_report[].reason``/``binds``) can do so
+#: deterministically without parsing the rest of the sentence.
+_REQUIRED_STEP_IMMUNITY_MARKER = 'required-step immunity'
+
+
 def _required_step_immunity(
     step: str,
     posture: str,
@@ -2242,9 +2249,10 @@ def _required_step_immunity(
     """The ``lane_warnings`` entry that keeps a required step, or ``None``.
 
     ``None`` means the drop stands: an explicit ``off`` opt-out (the operator's own
-    decision, not the posture cutoff), or a readable criteria set that does not name
-    the step. Otherwise the message names the cutoff, the effective tier, the
-    class-default tier the step is kept at, and the criterion — or the unreadable
+    decision, not the posture cutoff), a readable criteria set that does not name the
+    step, or a caller that supplied no criteria basis at all
+    (``not_applied``). Otherwise the message names the cutoff, the effective tier,
+    the class-default tier the step is kept at, and the criterion — or the unreadable
     criteria state that forced the fail-closed keep — so the neutralised drop is
     never silent.
     """
@@ -2265,7 +2273,7 @@ def _required_step_immunity(
             'ruled out (fail closed)'
         )
     return (
-        f'required-step immunity — the {posture} posture cutoff would drop this {cls} element '
+        f'{_REQUIRED_STEP_IMMUNITY_MARKER} — the {posture} posture cutoff would drop this {cls} element '
         f'(effective tier {effective}) — kept because {because}; its class-default tier is {class_tier!r}'
     )
 
@@ -2408,8 +2416,13 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
     an operator cannot otherwise ask without running a plan: *is the lane I
     stored actually in force?* One row per lane-participating candidate carries
     the ``declared`` value (``-`` when none is stored), the ``effective`` value,
-    whether the declaration ``binds``, and the verbatim neutralization ``reason``
-    when it does not. The effective value is resolved PER STEP rather than read
+    whether the declaration ``binds``, the verbatim neutralization ``reason``
+    when it does not, and ``kept_by_criteria`` — whether the plan's own criteria
+    name the step. The last column is separate from ``binds``/``reason`` because
+    the required-step immunity neutralises the CUTOFF, not the stored
+    declaration: a criterion-named step keeps whatever its declaration says, so
+    its ``reason`` stays empty and its ``binds`` still describes the declaration.
+    The effective value is resolved PER STEP rather than read
     off a posture pass, because the ``full`` posture short-circuits that pass
     without resolving anything — sourcing it there would report every
     full-posture element as unexamined.
@@ -2481,6 +2494,12 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
             criteria_state=projection_state,
         )
         for warned_step, warning in warnings:
+            # A required-step immunity warning neutralises the CUTOFF, not a stored
+            # declaration. Feeding it into this mapping would report a row with no
+            # declaration as "neutralised" and flip a binding declaration to
+            # non-binding, so it is reported per row as `kept_by_criteria` instead.
+            if warning.startswith(_REQUIRED_STEP_IMMUNITY_MARKER):
+                continue
             neutralization_reason.setdefault(warned_step, warning)
         # Same ordering authority the composer applies to its final list.
         kept = _sort_steps_by_frontmatter_order(kept)
@@ -2509,6 +2528,12 @@ def cmd_lanes_preview(args: argparse.Namespace) -> dict[str, Any] | None:
                 'effective': 'off' if is_off else (effective or '-'),
                 # A declaration binds when one was made AND nothing neutralized it.
                 'binds': override is not None and not reason,
+                # The step is kept by the plan's own criteria, whatever the cutoff
+                # would do and whatever the stored declaration asked for. A separate
+                # column because it is neither the declaration nor its
+                # neutralisation: `binds`/`reason` describe this setting, this
+                # describes the drop decision the criteria overrode.
+                'kept_by_criteria': step in criteria_named,
                 'reason': reason,
             }
         )

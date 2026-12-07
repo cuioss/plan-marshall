@@ -20,7 +20,10 @@ A snapshot whose freeze refuses it — bytes that no longer match the recorded
 digest (``tampered``) or a frozen file that is gone (``deleted``) — is
 ``unreadable``, never a criteria set: an edit that deletes a naming criterion
 must not become a silent prune. That is the same refusal every other reader of
-the seam applies, and it is the direction this module exists to protect.
+the seam applies, and it is the direction this module exists to protect. A plan
+whose status record is gone reverts to the legacy ``present`` state — and its
+``execution_profile`` with it — so dropping the record cannot make a pruned step
+reappear: it removes the posture that pruned it.
 
 This module is pure reading: it never writes the snapshot and never judges a plan.
 """
@@ -125,9 +128,10 @@ def plan_criteria(plan_id: str) -> tuple[list[str], str]:
     except OSError:
         return [], CRITERIA_UNREADABLE
     if snapshot is None:
-        # 'present' means the file is there but does not parse as the schema;
-        # 'absent' means no snapshot was ever written for this plan.
-        return [], CRITERIA_UNREADABLE if state == 'present' else CRITERIA_ABSENT
+        # Any state but 'absent' means the artifact is on disk but does not parse
+        # as the current schema (a 'frozen' digest can still match a document this
+        # reader cannot read). 'absent' means no snapshot was ever written.
+        return [], CRITERIA_ABSENT if state == 'absent' else CRITERIA_UNREADABLE
     criteria = _snapshot_criteria_text(snapshot)
     if not criteria:
         return [], CRITERIA_ABSENT

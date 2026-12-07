@@ -458,8 +458,8 @@ def test_full_posture_reports_criteria_not_applied(plan_context, monkeypatch):
     assert set(read_manifest(plan_id)['phase_6']['steps']) == set(_LANE_STEPS)
 
 
-def test_unreadable_criteria_fail_closed_under_standard_too(plan_context, monkeypatch):
-    """Fail-closed is posture-independent: ``standard`` keeps the full-tier steps an absent read cannot rule out."""
+def test_absent_criteria_fail_closed_under_standard_too(plan_context, monkeypatch):
+    """Fail-closed is posture-independent: under ``standard`` the full-tier steps an absent read cannot rule out are kept too."""
     _patch_element_lane(monkeypatch)
     plan_id = 'required-step-criteria-absent-standard'
 
@@ -536,3 +536,92 @@ def test_lanes_preview_reports_absent_criteria_beside_the_configuration_projecti
     assert result is not None
     assert result['criteria_state'] == 'absent'
     assert 'finalize-step-security-audit' not in result['lanes']['minimal']['phase_6_steps']
+
+
+def test_lane_report_keeps_the_criteria_keep_out_of_binds_and_reason(plan_context, monkeypatch):
+    """The criteria keep is a separate column, never a declaration neutralisation.
+
+    Two shapes that a shared `reason` channel would corrupt: a criterion-named step
+    with no declaration must not read as "neutralised" (there was nothing to
+    neutralise), and a criterion-named step whose stored override IS in force must
+    not lose `binds`.
+    """
+    from file_ops import get_marshal_path
+
+    _patch_element_lane(monkeypatch)
+    plan_id = 'lanes-preview-lane-report'
+    marshal = {
+        'plan': {
+            'phase-6-finalize': {
+                'steps': {step: ({'lane': 'full'} if step == 'sonar-roundtrip' else None) for step in _LANE_STEPS}
+            }
+        },
+        'build': {'map': {'python': [{'glob': '**/*.py', 'role': 'production', 'build_class': 'compile'}]}},
+    }
+    marshal_path = get_marshal_path()
+    marshal_path.parent.mkdir(parents=True, exist_ok=True)
+    marshal_path.write_text(json.dumps(marshal, indent=2), encoding='utf-8')
+    _write_criteria_snapshot(
+        plan_context,
+        plan_id,
+        criteria=(
+            'the finalize-step-security-audit pass runs before the push barrier',
+            'the sonar-roundtrip step reports the head it read',
+        ),
+    )
+
+    result = cmd_lanes_preview(_lanes_preview_ns(plan_id, _LANE_STEPS))
+
+    assert result is not None
+    rows = {row['step']: row for row in result['lane_report']}
+    # No declaration, named by a criterion → nothing was neutralised.
+    assert rows['finalize-step-security-audit']['declared'] == '-'
+    assert rows['finalize-step-security-audit']['reason'] == ''
+    assert rows['finalize-step-security-audit']['kept_by_criteria'] is True
+    # A declaration that IS in force stays binding even though the criteria keep
+    # the step the cutoff would otherwise drop.
+    assert rows['sonar-roundtrip']['declared'] == 'full'
+    assert rows['sonar-roundtrip']['binds'] is True
+    assert rows['sonar-roundtrip']['reason'] == ''
+    assert rows['sonar-roundtrip']['kept_by_criteria'] is True
+
+
+def test_a_frozen_snapshot_that_does_not_parse_is_unreadable(plan_context, monkeypatch):
+    """A digest-matching snapshot this reader cannot parse is ``unreadable``, never ``absent``.
+
+    Both states fail closed; the distinction is the label the operator sees, and
+    the module contract says "does not parse" is unreadable.
+    """
+    import hashlib
+
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-criteria-frozen-unparsed'
+    body = b'{not json'
+    work = plan_context.plan_dir_for(plan_id) / 'work'
+    work.mkdir(parents=True, exist_ok=True)
+    (work / 'criteria-snapshot.json').write_bytes(body)
+    _write_status_metadata(
+        plan_context,
+        plan_id,
+        {
+            'execution_profile': 'minimal',
+            'criteria_integrity': {
+                'snapshot_frozen': True,
+                'snapshot_digest': hashlib.sha256(body).hexdigest(),
+            },
+        },
+    )
+
+    result = cmd_compose(
+        _compose_ns(
+            plan_id=plan_id,
+            change_type='feature',
+            scope_estimate='multi_module',
+            affected_files_count=5,
+            phase_6_steps=','.join(_LANE_STEPS),
+        )
+    )
+
+    assert result is not None and result['status'] == 'success'
+    assert result['criteria_state'] == 'unreadable'
+    assert result['lane_dropped'] == []
