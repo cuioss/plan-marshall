@@ -26,7 +26,9 @@ def run_main(module, monkeypatch, capsys, argv) -> tuple[int, str]:
     try:
         module.main()
     except SystemExit as exc:
-        code = exc.code if exc.code is not None else 0
+        # ``SystemExit.code`` is ``int | str | None``; a non-int carries a message
+        # and exits as 1, exactly as the interpreter would.
+        code = exc.code if isinstance(exc.code, int) else 1
     else:
         raise AssertionError('main() returned without exiting; @safe_main is not applied')
     return code, capsys.readouterr().out
