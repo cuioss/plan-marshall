@@ -186,14 +186,27 @@ def test_unregister_absent_is_idempotent_noop(home):
 # =============================================================================
 
 
+def _ready_wait(bound=mbs._READINESS_WAIT_SECONDS, *, pid: int = 4242):
+    """A ``_wait_for_ready`` stand-in that answers on the first probe.
+
+    Returns the ``(ready, response, waited_seconds)`` shape the real helper
+    produces, so a start test exercises the readiness payload without standing up
+    a real daemon.
+    """
+    return lambda: (True, {'status': 'ok', 'pid': pid, 'version': mbs.marshalld.VERSION}, 0.01)
+
+
 def test_start_pins_version_and_writes_audit(home, monkeypatch):
     spawned: list[list[str]] = []
     monkeypatch.setattr(mbs, '_running_pid', lambda: None)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
 
     result = mbs.run_start(_START_ARGS)
 
     assert result['running'] is True
+    assert result['readiness'] == 'ready'
+    assert result['readiness_wait_seconds'] == mbs._READINESS_WAIT_SECONDS
     assert result['already_running'] is False
     assert result['version'] == mbs.marshalld.VERSION
     # The pinned binary path is the marshalld copy co-located with this skill.
@@ -209,13 +222,39 @@ def test_start_pins_version_and_writes_audit(home, monkeypatch):
     assert lines[0]['version'] == mbs.marshalld.VERSION
 
 
+def test_start_reports_starting_when_the_bound_passes_without_a_ping(home, monkeypatch):
+    # D1: a spawn that never answers a ping is NOT a started daemon. The verb
+    # returns readiness: starting with running: false and states the bound it
+    # waited — never `running: true` on a daemon nothing probed.
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', lambda: (False, None, 30.0))
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is False
+    assert result['readiness'] == 'starting'
+    assert result['readiness_wait_seconds'] == mbs._READINESS_WAIT_SECONDS
+    assert result['already_running'] is False
+    # The daemon WAS spawned — the readiness result is about the probe, not the spawn.
+    assert spawned
+
+
 def test_start_refuses_second_daemon(home, monkeypatch):
     spawned: list[list[str]] = []
     monkeypatch.setattr(mbs, '_running_pid', lambda: 4321)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 4321, 'version': mbs.marshalld.VERSION},
+    )
 
     result = mbs.run_start(_START_ARGS)
 
+    assert result['running'] is True
+    assert result['readiness'] == 'ready'
     assert result['already_running'] is True
     assert result['pid'] == 4321
     # No spawn, no audit — an already-running daemon is a no-op.
@@ -226,6 +265,11 @@ def test_start_refuses_second_daemon(home, monkeypatch):
 def test_install_is_idempotent_when_running(home, monkeypatch):
     monkeypatch.setattr(mbs, '_running_pid', lambda: 99)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 99, 'version': mbs.marshalld.VERSION},
+    )
 
     result = mbs.run_install(_INSTALL_ARGS)
 
@@ -324,6 +368,7 @@ def test_upgrade_drains_then_starts(home, monkeypatch):
     monkeypatch.setattr(mbs, '_signal', lambda pid, sig: calls.append('signal'))
     monkeypatch.setattr(mbs, '_wait_for_exit', lambda pid, grace: True)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: calls.append('spawn'))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
@@ -354,6 +399,11 @@ def test_upgrade_reports_a_failed_drain_instead_of_claiming_success(home, monkey
     monkeypatch.setattr(mbs, '_signal', lambda pid, sig: None)
     monkeypatch.setattr(mbs, '_wait_for_exit', lambda pid, grace: False)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 888, 'version': mbs.marshalld.VERSION},
+    )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
@@ -379,6 +429,11 @@ def test_upgrade_reports_a_daemon_still_up_after_a_clean_drain(home, monkeypatch
     monkeypatch.setattr(mbs, '_signal', lambda pid, sig: None)
     monkeypatch.setattr(mbs, '_wait_for_exit', lambda pid, grace: True)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 999, 'version': mbs.marshalld.VERSION},
+    )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
@@ -396,11 +451,13 @@ def test_upgrade_with_nothing_to_drain_stays_a_success(home, monkeypatch):
     # is what stops the guard above from firing on every daemon-down upgrade.
     monkeypatch.setattr(mbs, '_running_pid', lambda: None)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
     assert result['drain_exited'] is True
     assert result['already_running'] is False
+    assert result['running'] is True
     assert result['status'] == 'success'
 
 

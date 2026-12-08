@@ -139,6 +139,28 @@ _SPAWN_REAP_TIMEOUT_SECONDS = 10.0
 _PS_TIMEOUT_SECONDS = 5.0
 """Bounded timeout for the ``ps`` provenance fallback on non-``/proc`` platforms."""
 
+_READINESS_WAIT_SECONDS = 30.0
+"""Bound (seconds) a start/install/upgrade waits for the socket to answer a ping.
+
+The bound is stated on every readiness result (``readiness_wait_seconds``) so a
+caller never has to guess how long the verb waited. When it passes without an
+answer the verb returns ``readiness: starting`` and ``running: false`` — never
+``running: true`` on a daemon that has not answered. The wait is bounded because
+the daemon binds its socket before its start-up work: a large interaction-audit
+retention pass or a journal replay can still delay the bind, and this bound is
+what stops a verb from blocking indefinitely on a daemon that never comes up."""
+
+_READINESS_POLL_SECONDS = 0.2
+"""Interval between readiness pings while a start waits for the socket."""
+
+_START_LOCK_FILENAME = 'daemon.start.lock'
+"""Control-side admission guard so two concurrent ``start`` calls cannot both spawn.
+
+The daemon publishes its own readiness marker (:func:`marshalld.write_starting_marker`)
+but only once its process is up; this lock covers the window between the control
+verb's stale-state cleanup and that marker's appearance. A second ``start`` that
+cannot take the lock neither spawns a daemon nor unlinks the first one's state."""
+
 _UNKNOWN_PROVENANCE = 'unknown'
 """Sentinel ``status`` reports when the RUNNING daemon's binary cannot be
 determined from the live process. It is NEVER the resolved-now path — substituting
@@ -522,6 +544,141 @@ def _running_binary_path(pid: int) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# Readiness (start / install / upgrade)
+# ---------------------------------------------------------------------------
+
+
+def _read_pid_file(path: Path) -> int | None:
+    """Read an integer pid from a marker file, or ``None`` when absent/malformed."""
+    try:
+        text = path.read_text(encoding='utf-8').strip()
+    except OSError:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _start_lock_path() -> Path:
+    """Return the control-side start-admission lock path."""
+    return marshalld.daemon_dir() / _START_LOCK_FILENAME
+
+
+def _acquire_start_lock() -> bool:
+    """Take the cross-process start lock, or report that another verb holds it.
+
+    ``O_EXCL`` creation is the atomic primitive: exactly one concurrent ``start``
+    wins it. A lock left by a dead process is reclaimed (its pid no longer runs),
+    so a crashed start never wedges later ones.
+    """
+    marshalld.ensure_daemon_dir()
+    path = _start_lock_path()
+    for _attempt in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, _FILE_MODE)
+        except FileExistsError:
+            holder = _read_pid_file(path)
+            if holder is not None and marshalld.pid_alive(holder):
+                return False
+            path.unlink(missing_ok=True)
+            continue
+        try:
+            os.write(fd, f'{os.getpid()}\n'.encode('ascii'))
+        finally:
+            os.close(fd)
+        return True
+    return False
+
+
+def _release_start_lock() -> None:
+    """Release the start lock, but only when this process still owns it."""
+    path = _start_lock_path()
+    if _read_pid_file(path) == os.getpid():
+        path.unlink(missing_ok=True)
+
+
+def _is_foreign_pid(pid: int) -> bool:
+    """Return whether ``pid`` is POSITIVELY a non-marshalld process.
+
+    Fail-safe by contract: an unreadable argv is not evidence of a foreign
+    process, so the caller keeps treating the pid as possibly-live rather than
+    unlinking state under a process it could not identify. Only a readable argv
+    with no ``marshalld`` token is a reused pid.
+    """
+    argv = _read_process_argv(pid)
+    if not argv:
+        return False
+    target_name = Path(marshalld.__file__).name
+    return all(Path(token).name != target_name for token in argv if token)
+
+
+def _wait_for_ready(bound: float = _READINESS_WAIT_SECONDS) -> tuple[bool, dict[str, Any] | None, float]:
+    """Poll the socket until it answers a ping or ``bound`` seconds elapse.
+
+    Returns:
+        ``(ready, response, waited_seconds)``. ``ready`` is true only when a
+        ``status: ok`` ping was decoded; a bound that passed returns ``False``
+        with ``response`` ``None`` — never a fabricated success.
+    """
+    started = time.monotonic()
+    deadline = started + bound
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        response = _ping(timeout=min(_READINESS_POLL_SECONDS, remaining))
+        if response is not None and response.get('status') == 'ok':
+            return True, response, time.monotonic() - started
+        sleep_for = min(_READINESS_POLL_SECONDS, max(0.0, deadline - time.monotonic()))
+        if sleep_for > 0:
+            time.sleep(sleep_for)
+    return False, None, time.monotonic() - started
+
+
+def _readiness_payload(
+    *,
+    action: str,
+    ready: bool,
+    response: dict[str, Any] | None,
+    waited: float,
+    already_running: bool,
+    pid: int | None = None,
+    binary_path: str | None = None,
+    bound: float = _READINESS_WAIT_SECONDS,
+) -> dict[str, Any]:
+    """Build the start / install / upgrade readiness payload.
+
+    ``running`` is true ONLY for a daemon that answered a ping. A bound that
+    elapsed is reported as ``readiness: starting`` with ``running: false`` — a
+    started daemon is never claimed from a spawn that has not been probed. The
+    bound itself rides on ``readiness_wait_seconds`` so the caller sees how long
+    the verb waited.
+    """
+    reported_pid = response.get('pid') if isinstance(response, dict) else None
+    if isinstance(reported_pid, int):
+        resolved_pid: int | str = reported_pid
+    elif pid is not None:
+        resolved_pid = pid
+    else:
+        resolved_pid = _UNREPORTED
+    result: dict[str, Any] = {
+        'status': 'success',
+        'action': action,
+        'running': bool(ready),
+        'readiness': 'ready' if ready else 'starting',
+        'readiness_wait_seconds': bound,
+        'waited_seconds': round(waited, 3),
+        'already_running': already_running,
+        'pid': resolved_pid,
+        'version': response.get('version', marshalld.VERSION) if isinstance(response, dict) else marshalld.VERSION,
+    }
+    if binary_path is not None:
+        result['binary_path'] = binary_path
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Registration verbs
 # ---------------------------------------------------------------------------
 
@@ -646,35 +803,99 @@ def run_unregister(args: Namespace) -> dict[str, Any]:
 
 
 def _start_daemon() -> dict[str, Any]:
-    """Start the version-pinned daemon, or report it already running.
+    """Start the version-pinned daemon, or report it already running / starting.
 
-    Shared by ``start`` and ``install``: refuses to launch a second daemon when
-    one is already live (idempotent), otherwise cleans any stale socket/pidfile,
-    spawns the verified daemon detached, and audits the start with the pinned
-    binary path + version.
+    Shared by ``start``, ``install`` and ``upgrade``. It no longer reports
+    ``running: true`` the moment the spawn returns: it waits up to
+    :data:`_READINESS_WAIT_SECONDS` for the socket to answer a ping and reports
+    ``running`` only when one was answered. A bound that passes reports
+    ``readiness: starting`` and ``running: false``.
+
+    A concurrent ``start`` while an earlier daemon is still starting neither
+    spawns a second daemon nor removes the starting one's socket / pidfile: the
+    daemon's readiness marker, or the control-side start lock, is detected and
+    the verb waits for that daemon instead. A live pidfile whose pid is
+    positively a non-marshalld process (a reused pid) is treated as stale state,
+    never as a running daemon.
     """
     existing = _running_pid()
     if existing is not None:
-        return {
-            'status': 'success',
-            'action': 'start',
-            'running': True,
-            'already_running': True,
-            'pid': existing,
-            'version': marshalld.VERSION,
-        }
-    _cleanup_stale_state()
-    command, env, binary_path = _resolve_daemon_command()
-    _spawn_detached(command, env)
-    _append_lifecycle_audit('start', binary_path=binary_path, version=marshalld.VERSION)
-    return {
-        'status': 'success',
-        'action': 'start',
-        'running': True,
-        'already_running': False,
-        'binary_path': binary_path,
-        'version': marshalld.VERSION,
-    }
+        response = _ping()
+        if response is not None and response.get('status') == 'ok':
+            return _readiness_payload(
+                action='start',
+                ready=True,
+                response=response,
+                waited=0.0,
+                already_running=True,
+                pid=existing,
+                bound=0.0,
+            )
+        if _is_foreign_pid(existing):
+            _cleanup_stale_state()
+        else:
+            # Alive but not answering: it may be (re)starting. Wait for it rather
+            # than unlinking state out from under a live process.
+            ready, response, waited = _wait_for_ready()
+            return _readiness_payload(
+                action='start',
+                ready=ready,
+                response=response,
+                waited=waited,
+                already_running=True,
+                pid=existing,
+            )
+
+    starting_pid = marshalld.read_starting_pid()
+    if starting_pid is not None:
+        ready, response, waited = _wait_for_ready()
+        return _readiness_payload(
+            action='start',
+            ready=ready,
+            response=response,
+            waited=waited,
+            already_running=False,
+            pid=starting_pid,
+        )
+
+    if not _acquire_start_lock():
+        # Another control verb is spawning or waiting on a daemon. Wait for it.
+        ready, response, waited = _wait_for_ready()
+        return _readiness_payload(
+            action='start',
+            ready=ready,
+            response=response,
+            waited=waited,
+            already_running=False,
+        )
+    try:
+        starting_pid = marshalld.read_starting_pid()
+        if starting_pid is not None:
+            ready, response, waited = _wait_for_ready()
+            return _readiness_payload(
+                action='start',
+                ready=ready,
+                response=response,
+                waited=waited,
+                already_running=False,
+                pid=starting_pid,
+            )
+        marshalld.clear_starting_marker()
+        _cleanup_stale_state()
+        command, env, binary_path = _resolve_daemon_command()
+        _spawn_detached(command, env)
+        _append_lifecycle_audit('start', binary_path=binary_path, version=marshalld.VERSION)
+        ready, response, waited = _wait_for_ready()
+        return _readiness_payload(
+            action='start',
+            ready=ready,
+            response=response,
+            waited=waited,
+            already_running=False,
+            binary_path=binary_path,
+        )
+    finally:
+        _release_start_lock()
 
 
 def run_start(_args: Namespace) -> dict[str, Any]:
@@ -798,7 +1019,13 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         'drained': drain_result.get('was_running', False),
         'drain_exited': drain_exited,
         'already_running': already_running,
+        # The start half is a readiness WAIT now, so `running` is true only when
+        # the new daemon answered a ping; a bound the new daemon missed surfaces
+        # as `readiness: starting` with `running: false` rather than as a start
+        # that was never probed.
         'running': start_result.get('running', False),
+        'readiness': start_result.get('readiness', 'ready' if start_result.get('running') else 'starting'),
+        'readiness_wait_seconds': start_result.get('readiness_wait_seconds', _READINESS_WAIT_SECONDS),
         'binary_path': start_result.get('binary_path'),
         'version': marshalld.VERSION,
     }

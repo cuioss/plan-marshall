@@ -107,6 +107,17 @@ _POLL_INTERVAL_SECONDS = 0.5
 _LOG_MAX_BYTES = 8 * 1024 * 1024
 _DIR_MODE = 0o700
 _SOCKET_MODE = 0o600
+_FILE_MODE = 0o600
+
+_STARTING_FILENAME = 'daemon.starting'
+"""Name of the readiness marker written while the daemon is starting.
+
+The control verbs read it to tell "a daemon is coming up" (do not spawn a second
+one, do not unlink its socket or pidfile) from "no daemon and nothing coming up"
+(a genuinely stale socket / pidfile). The marker holds the starting daemon's pid
+and is removed once the socket is bound and the pidfile is written, so its
+presence means the daemon has not yet answered a readiness probe.
+"""
 
 
 def _ensure_private_directory(path: Path) -> None:
@@ -158,6 +169,49 @@ def pidfile_path() -> Path:
 def log_path() -> Path:
     """Return the daemon log path."""
     return daemon_dir() / 'daemon.log'
+
+
+def starting_marker_path() -> Path:
+    """Return the readiness-marker path a starting daemon publishes."""
+    return daemon_dir() / _STARTING_FILENAME
+
+
+def read_starting_pid() -> int | None:
+    """Return the pid of a daemon that is currently starting, or ``None``.
+
+    A marker is only reported when the pid it names is alive; a marker whose
+    process has exited is a stale leftover and reads as "nothing is starting",
+    so the caller is free to clean it up and spawn.
+    """
+    try:
+        text = starting_marker_path().read_text(encoding='utf-8').strip()
+    except OSError:
+        return None
+    try:
+        pid = int(text)
+    except ValueError:
+        return None
+    return pid if pid_alive(pid) else None
+
+
+def write_starting_marker(pid: int) -> None:
+    """Publish the readiness marker for the daemon process ``pid``.
+
+    The write goes through a sibling temporary file and ``os.replace`` so a
+    reader never observes a truncated pid; the marker is created ``0600`` inside
+    the ``0700`` state dir, like every other daemon-owned file.
+    """
+    ensure_daemon_dir()
+    path = starting_marker_path()
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(f'{pid}\n', encoding='utf-8')
+    os.chmod(temporary, _FILE_MODE)
+    os.replace(temporary, path)
+
+
+def clear_starting_marker() -> None:
+    """Remove the readiness marker (idempotent)."""
+    starting_marker_path().unlink(missing_ok=True)
 
 
 def ensure_daemon_dir() -> Path:
@@ -903,8 +957,31 @@ class Daemon:
     # -- socket server -----------------------------------------------------
 
     async def serve(self) -> None:
-        """Bind the Unix socket and serve requests until cancelled."""
+        """Bind the Unix socket and serve requests until cancelled.
+
+        A readiness marker is published before any start-up work and removed
+        only once the socket is bound and the pidfile written, so a concurrent
+        ``start`` can tell this daemon is still coming up (and must neither spawn
+        a second one nor unlink its socket / pidfile). The marker is cleared on
+        every exit path, including a start-up failure.
+        """
         ensure_daemon_dir()
+        existing_starting = read_starting_pid()
+        if existing_starting is not None and existing_starting != os.getpid():
+            raise DaemonAlreadyRunning(existing_starting)
+        write_starting_marker(os.getpid())
+        try:
+            await self._serve_bound()
+        finally:
+            clear_starting_marker()
+
+    async def _serve_bound(self) -> None:
+        """Run the start-up sequence and serve until cancelled.
+
+        Split from :meth:`serve` so the readiness marker is cleared on every exit
+        path — a raised ``DaemonAlreadyRunning``, a bind failure, or cancellation
+        — without duplicating the cleanup.
+        """
         rotate_log(log_path())
         stale_socket_takeover(socket_path(), pidfile_path())
         try:
