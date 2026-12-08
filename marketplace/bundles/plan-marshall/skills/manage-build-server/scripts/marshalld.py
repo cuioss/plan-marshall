@@ -42,6 +42,7 @@ import asyncio
 import contextlib
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -77,6 +78,7 @@ from _marshalld_supervisor import (
     run_job,
 )
 from _marshalld_verifier import git_common_dir_resolver, verify_submit
+from file_ops import now_utc_iso
 from marketplace_paths import ensure_home_root, home_root
 
 VERSION = '1'
@@ -107,6 +109,35 @@ _POLL_INTERVAL_SECONDS = 0.5
 _LOG_MAX_BYTES = 8 * 1024 * 1024
 _DIR_MODE = 0o700
 _SOCKET_MODE = 0o600
+_FILE_MODE = 0o600
+
+_STARTING_FILENAME = 'daemon.starting'
+"""Name of the readiness marker written while the daemon is starting.
+
+The control verbs read it to tell "a daemon is coming up" (do not spawn a second
+one, do not unlink its socket or pidfile) from "no daemon and nothing coming up"
+(a genuinely stale socket / pidfile). The marker holds the starting daemon's pid
+and is removed once the socket is bound and the pidfile is written, so its
+presence means the daemon has not yet answered a readiness probe.
+"""
+
+_STARTING_MARKER_MAX_AGE_SECONDS = 600
+"""Age past which a readiness marker is stale regardless of its pid's liveness.
+
+A daemon publishes the marker only for the seconds before it binds, so a marker
+older than this was left by a daemon that died during start-up. Ignoring it keeps
+that marker from wedging ``start`` forever if the pid it names is later reused by
+an unrelated process. The control verb additionally checks the pid's process
+identity, which covers a reuse inside the window.
+"""
+
+LIFECYCLE_AUDIT_FILENAME = 'lifecycle-audit.log'
+"""Append-only lifecycle audit shared by the daemon and the control verbs.
+
+The control script imports this name, so the daemon's own start/exit lines and
+the control verbs' start/stop/drain lines land in ONE store rather than two
+copies of the filename drifting apart.
+"""
 
 
 def _ensure_private_directory(path: Path) -> None:
@@ -158,6 +189,102 @@ def pidfile_path() -> Path:
 def log_path() -> Path:
     """Return the daemon log path."""
     return daemon_dir() / 'daemon.log'
+
+
+def starting_marker_path() -> Path:
+    """Return the readiness-marker path a starting daemon publishes."""
+    return daemon_dir() / _STARTING_FILENAME
+
+
+def read_starting_pid() -> int | None:
+    """Return the pid of a daemon that is currently starting, or ``None``.
+
+    A marker is reported only when the pid it names is alive AND the marker is
+    younger than :data:`_STARTING_MARKER_MAX_AGE_SECONDS`. A marker whose process
+    has exited, or that is older than that bound, is a stale leftover and reads as
+    "nothing is starting", so the caller is free to clean it up and spawn. The
+    age bound also keeps a SIGKILL'ed daemon's marker from wedging starts forever
+    when its pid is later reused.
+    """
+    path = starting_marker_path()
+    try:
+        text = path.read_text(encoding='utf-8').strip()
+        modified = path.stat().st_mtime
+    except OSError:
+        return None
+    try:
+        pid = int(text)
+    except ValueError:
+        return None
+    if not pid_alive(pid):
+        return None
+    if (time.time() - modified) > _STARTING_MARKER_MAX_AGE_SECONDS:
+        return None
+    return pid
+
+
+def write_starting_marker(pid: int) -> None:
+    """Publish the readiness marker for the daemon process ``pid``.
+
+    The write goes through a sibling temporary file and ``os.replace`` so a
+    reader never observes a truncated pid; the marker is created ``0600`` inside
+    the ``0700`` state dir, like every other daemon-owned file.
+    """
+    ensure_daemon_dir()
+    path = starting_marker_path()
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(f'{pid}\n', encoding='utf-8')
+    os.chmod(temporary, _FILE_MODE)
+    os.replace(temporary, path)
+
+
+def clear_starting_marker() -> None:
+    """Remove the readiness marker (idempotent)."""
+    starting_marker_path().unlink(missing_ok=True)
+
+
+# =============================================================================
+# Lifecycle / daemon-log writers
+# =============================================================================
+
+
+def _append_json_line(filename: str, entry: dict[str, Any]) -> None:
+    """Append one timestamped JSON line to ``filename`` under the state dir.
+
+    Best-effort by contract: the daemon's own logging must never abort its work,
+    so a disk failure is swallowed. ``timestamp`` is stamped by the writer and the
+    caller's keys ride beside it.
+    """
+    try:
+        ensure_daemon_dir()
+        path = daemon_dir() / filename
+        created = not path.exists()
+        stamped = {'timestamp': now_utc_iso(), **entry}
+        with open(path, 'a', encoding='utf-8') as handle:
+            handle.write(json.dumps(stamped, ensure_ascii=False) + '\n')
+        if created:
+            os.chmod(path, _FILE_MODE)
+    except OSError:
+        pass
+
+
+def write_lifecycle_audit(action: str, **detail: Any) -> None:
+    """Append one lifecycle line (the daemon's own exit / exception record)."""
+    _append_json_line(LIFECYCLE_AUDIT_FILENAME, {'action': action, **detail})
+
+
+def write_daemon_log(event: str, **detail: Any) -> None:
+    """Append one JSON line to ``daemon.log`` — the daemon's own trace.
+
+    The double fork sends the daemon's stdio to ``/dev/null``, so without this
+    writer an uncaught exception or a clean exit left nothing on disk. The line
+    shape is ``{"timestamp", "event", ...}``; events are ``started``, ``signal``,
+    ``exit``, ``uncaught_exception`` and ``start_refused``. :func:`rotate_log` runs
+    before every write, so ``daemon.log`` rotates to ``daemon.log.1`` at append time
+    once it passes the cap and never grows unbounded between restarts.
+    """
+    rotate_log(log_path())
+    _append_json_line(log_path().name, {'event': event, **detail})
 
 
 def ensure_daemon_dir() -> Path:
@@ -357,6 +484,9 @@ class Daemon:
         self._poll_interval = poll_interval
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._progress: dict[str, JobProgress] = {}
+        # Reference to the off-bind-path retention task, so it is neither garbage
+        # collected mid-run nor duplicated on a second serve() call.
+        self._retention_task: asyncio.Task[None] | None = None
 
     # -- request dispatch --------------------------------------------------
 
@@ -903,8 +1033,50 @@ class Daemon:
     # -- socket server -----------------------------------------------------
 
     async def serve(self) -> None:
-        """Bind the Unix socket and serve requests until cancelled."""
+        """Bind the Unix socket and serve requests until cancelled.
+
+        A readiness marker is published before any start-up work and removed
+        only once the socket is bound and the pidfile written, so a concurrent
+        ``start`` can tell this daemon is still coming up (and must neither spawn
+        a second one nor unlink its socket / pidfile). The marker is cleared on
+        every exit path, including a start-up failure.
+        """
         ensure_daemon_dir()
+        existing_starting = read_starting_pid()
+        if existing_starting is not None and existing_starting != os.getpid():
+            raise DaemonAlreadyRunning(existing_starting)
+        write_starting_marker(os.getpid())
+        try:
+            await self._serve_bound()
+        finally:
+            clear_starting_marker()
+
+    async def _serve_bound(self) -> None:
+        """Run the start-up sequence and serve until cancelled.
+
+        Split from :meth:`serve` so the readiness marker is cleared on every exit
+        path — a raised ``DaemonAlreadyRunning``, a bind failure, or cancellation
+        — without duplicating the cleanup.
+        """
+        # Install shutdown handlers BEFORE the pre-bind work, so a SIGTERM that
+        # arrives during start-up is observed (logged) rather than taking the
+        # process default and leaving no trace.
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        installed_signals: list[int] = []
+
+        def _on_signal(signum: int) -> None:
+            write_daemon_log('signal', pid=os.getpid(), signum=int(signum))
+            stop_event.set()
+
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(signum, _on_signal, signum)
+                installed_signals.append(signum)
+            except (NotImplementedError, RuntimeError):
+                # A loop that cannot install a handler falls back to serve_forever;
+                # the process default (terminate) still applies.
+                pass
         rotate_log(log_path())
         stale_socket_takeover(socket_path(), pidfile_path())
         try:
@@ -933,20 +1105,52 @@ class Daemon:
             # like the replay and GC guards around it, a failure here must never
             # abort daemon startup.
             pass
-        try:
-            self._interaction_audit.gc()
-        except OSError:
-            # Retention GC is best-effort — its prune path rewrites the log via
-            # atomic_write_file()/chmod(), either of which can raise OSError. A
-            # cleanup failure must never abort daemon startup; the stale records
-            # are simply carried to the next start's GC.
-            pass
-
         server = await asyncio.start_unix_server(self._on_client, path=str(socket_path()))
         os.chmod(socket_path(), _SOCKET_MODE)
         write_pid(pidfile_path(), os.getpid())
+        # The socket is bound and the pidfile written — the daemon is READY. Clear
+        # the readiness marker NOW (the finally below is only the crash/unwind
+        # safety net), so its presence means exactly "still starting".
+        clear_starting_marker()
+        # Start the retention pass OFF the serving path: it streams the (possibly
+        # large) interaction audit into a pruned copy in a worker thread, so the
+        # bind never waits on it and a readiness ping is answered meanwhile.
+        self._schedule_retention()
         async with server:
-            await server.serve_forever()
+            if installed_signals:
+                await stop_event.wait()
+            else:
+                await server.serve_forever()
+
+    def _schedule_retention(self) -> None:
+        """Start the interaction-audit retention pass without blocking the bind.
+
+        The pass runs as a background task on the already-running loop and does
+        its work in a worker thread (:func:`asyncio.to_thread`), so the Unix
+        socket accepts and answers requests while it streams. Best-effort by
+        contract, exactly as the previous in-line call was: a retention failure
+        must never abort startup or serving.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - serve() always runs in a loop
+            self._run_retention_blocking()
+            return
+        self._retention_task = loop.create_task(self._run_retention())
+
+    async def _run_retention(self) -> None:
+        """Run :meth:`InteractionAudit.gc` in a worker thread, swallowing failures."""
+        try:
+            await asyncio.to_thread(self._interaction_audit.gc)
+        except Exception:  # retention is best-effort; never abort serving
+            pass
+
+    def _run_retention_blocking(self) -> None:
+        """Run the retention pass synchronously when no loop is running."""
+        try:
+            self._interaction_audit.gc()
+        except Exception:  # retention is best-effort; never abort startup
+            pass
 
     async def _on_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -1020,17 +1224,43 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point: ``run`` starts the daemon."""
+    """CLI entry point: ``run`` starts the daemon.
+
+    Every exit the daemon can observe leaves a trace in TWO places: a
+    ``daemon.log`` line (the double fork's stdio goes to ``/dev/null``, so this is
+    the only destination) and a lifecycle-audit action, so a clean SIGTERM exit,
+    a refusal to start a second daemon, and an uncaught exception are each
+    distinguishable from an external SIGKILL — which no handler can observe — in
+    the same store the control verbs write to.
+    """
     args = _build_arg_parser().parse_args(argv)
     if args.command == 'run':
         if not args.foreground:
             double_fork()
-        daemon = build_daemon()
+        pid = os.getpid()
+        # write_daemon_log rotates first, so this run's start line lands in the
+        # fresh current generation rather than the one it renames to `.1`.
+        write_daemon_log('started', pid=pid, version=VERSION)
         try:
+            daemon = build_daemon()
             asyncio.run(daemon.serve())
         except DaemonAlreadyRunning as exc:
+            write_daemon_log('start_refused', pid=pid, reason=str(exc))
+            write_lifecycle_audit('daemon_start_refused', pid=pid, reason=str(exc))
             print(f'marshalld: {exc}', file=sys.stderr)
             return 1
+        except KeyboardInterrupt:
+            write_daemon_log('exit', pid=pid, reason='keyboard_interrupt')
+            write_lifecycle_audit('daemon_exit', pid=pid, reason='keyboard_interrupt')
+            return 0
+        except BaseException as exc:
+            error = f'{type(exc).__name__}: {exc}'
+            write_daemon_log('uncaught_exception', pid=pid, error=error)
+            write_lifecycle_audit('daemon_uncaught_exception', pid=pid, error=error)
+            raise
+        else:
+            write_daemon_log('exit', pid=pid, reason='signal')
+            write_lifecycle_audit('daemon_exit', pid=pid, reason='signal')
     return 0
 
 

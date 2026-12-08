@@ -254,6 +254,101 @@ def test_record_preserved_across_gc_rewrite_is_still_readable(home):
 
 
 # =============================================================================
+# InteractionAudit — runtime size bound (rotation)
+# =============================================================================
+
+
+def test_rotation_triggers_only_past_the_bound(home):
+    # The bound is `>` (not `>=`), matching daemon.log's rotate_log: a file
+    # exactly at the bound is not rotated, one byte over it is.
+    audit = audit_mod.InteractionAudit(max_bytes=10_000)
+    audit.record('ping', '', '', '', 'ok')
+    size = audit.path.stat().st_size
+
+    audit._max_bytes = size
+    audit._rotate_if_needed()
+    assert audit.rotated_path.exists() is False
+
+    audit._max_bytes = size - 1
+    audit._rotate_if_needed()
+    assert audit.rotated_path.exists() is True
+
+
+def test_append_rotates_to_one_retained_generation_mode_0600(home):
+    audit = audit_mod.InteractionAudit(max_bytes=120)
+    for index in range(10):
+        audit.record('ping', '', '', f'JOB-{index}', 'ok')
+
+    assert audit.rotated_path.exists()
+    # Exactly ONE generation is retained, like daemon.log.1 — no .2.
+    assert not (audit.path.parent / (audit.path.name + '.2')).exists()
+    assert (audit.rotated_path.stat().st_mode & 0o777) == 0o600
+    # Both generations hold well-formed interaction records; the rotation lost
+    # neither the schema nor (through the append split) the record it rotated on.
+    rotated = [json.loads(line) for line in audit.rotated_path.read_text(encoding='utf-8').splitlines() if line]
+    assert rotated
+    assert all(record['kind'] == audit_mod.KIND_INTERACTION for record in rotated + audit.read_all())
+
+
+def test_gc_copies_records_appended_while_it_streams(home, monkeypatch):
+    """A record appended during the retention pass survives the rewrite.
+
+    This is the "append crosses the bound while retention is running" edge made
+    deterministic: the pass's own per-line hook appends a fresh record mid-stream.
+    Whether the iterator consumes it or the locked tail copy catches it, the swap
+    must not drop it; ``test_copy_unread_tail_copies_bytes_written_after_the_read_point``
+    pins the copy itself.
+    """
+    audit = audit_mod.InteractionAudit(retention_seconds=100)
+    monkeypatch.setattr(audit_mod, 'now_utc_iso', lambda: '2000-01-01T00:00:00Z')
+    audit.record('ping', '', '', 'OLD-1', 'ok')
+    monkeypatch.setattr(audit_mod, 'now_utc_iso', lambda: '2100-01-01T00:00:00Z')
+
+    original_is_expired = audit._is_expired
+    appended: list[bool] = []
+
+    def _is_expired_then_append(record, current):
+        if not appended:
+            appended.append(True)
+            audit.record('submit', '/proj', 'p1', 'NEW-DURING-GC', 'queued')
+        return original_is_expired(record, current)
+
+    monkeypatch.setattr(audit, '_is_expired', _is_expired_then_append)
+
+    now_epoch = datetime(2100, 1, 1, 0, 0, 1, tzinfo=UTC).timestamp()
+    removed = audit.gc(now=now_epoch)
+
+    assert removed == 1
+    job_ids = [record['job_id'] for record in audit.read_all()]
+    assert 'OLD-1' not in job_ids
+    assert 'NEW-DURING-GC' in job_ids
+
+
+def test_copy_unread_tail_copies_bytes_written_after_the_read_point(home):
+    """The locked merge copies records appended after the streaming read point.
+
+    Pinned directly: the streaming test's hook appends before the source iterator
+    reaches EOF, so the iterator can consume the new line itself and leave
+    ``_copy_unread_tail`` with nothing to do. This test exercises the merge alone,
+    so dropping the tail copy fails here even while the streaming test passes.
+    """
+    audit = audit_mod.InteractionAudit()
+    audit.record('ping', '', '', 'BEFORE', 'ok')
+    offset = audit.path.stat().st_size
+    audit.record('submit', '/proj', 'p1', 'AFTER', 'queued')
+
+    temporary = audit.path.with_name(audit.path.name + '.copy-test')
+    temporary.write_bytes(b'')
+    audit._copy_unread_tail(temporary, offset)
+    copied = temporary.read_text(encoding='utf-8')
+
+    # Parse the copy: a seek one byte off would drop the opening brace yet still
+    # contain 'AFTER', so a substring check would miss that corruption.
+    records = [json.loads(line) for line in copied.splitlines() if line]
+    assert [record['job_id'] for record in records] == ['AFTER']
+
+
+# =============================================================================
 # Daemon dispatch — one attributed record per request
 # =============================================================================
 
