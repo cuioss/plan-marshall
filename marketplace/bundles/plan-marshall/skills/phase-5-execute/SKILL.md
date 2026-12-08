@@ -119,7 +119,7 @@ Contains: Delegation patterns for builds, quality checks, PR creation
 ```text
 Read standards/recovery.md
 ```
-Contains: First-line response to mid-plan `origin/main` advances — stash + merge + pop, with works/does-not-work conditions and rationale vs rebase.
+Contains: First-line response to mid-plan `origin/main` advances — stash + merge + pop, with works/does-not-work conditions and rationale vs rebase; plus the `partial_envelope` classification and the batch remedy for a task over a large file that exhausts its envelope.
 
 ### Coverage Contract (per-task scope × thoroughness)
 ```text
@@ -941,7 +941,7 @@ The payload is emitted through the canonical `serialize_toon`, so both path list
 **Boundary conditions** (ALL must hold; if any fails, fall through to the standard triage branches below):
 
 1. The downstream task's `profile` is `module_testing` AND its `deliverable` matches the current task's `deliverable` AND its description enumerates the pre-existing tests being rewritten.
-2. The downstream task has explicit `depends_on: [TASK-{current_task_number}]` linkage declared at planning time. A downstream task that happens to run later without a `depends_on` edge does NOT qualify.
+2. The downstream task has explicit `depends_on: [TASK-{current_task_number}]` linkage declared at planning time. A downstream task that happens to run later without a `depends_on` edge does NOT qualify. A replacement batch created by the `partial_envelope` recovery ([`standards/recovery.md`](standards/recovery.md)) satisfies this condition when its edge, and the test-contract task's direct edge to it, are persisted to the task ledger before any replacement batch runs.
 3. The set of failing tests reported by the implementation task's verification command is a subset of the tests enumerated in the downstream task's description. New failures (tests not on the list) are real regressions and MUST fall through to standard triage.
 
 When all three boundary conditions hold, log the planned-failure decision, mark the implementation task as `done` (not `blocked`), and proceed to the next task in the queue (which will be the test-contract task by `depends_on` ordering):
@@ -1600,7 +1600,7 @@ Re-entry)".
 
 ## Canonical invocations
 
-The canonical argparse surface for the two entry-point scripts this skill registers: `scope_creep_check.py` and `verify_failure_scope.py`. The plugin-doctor `missing-canonical-block` rule checks that this section is PRESENT, matching its heading only — the body is never read; `manage-invocation-invalid` derives its accept-set from a live `--help` walk rather than from this section. Consuming docs xref this section by name instead of restating the command inline. See [`pm-plugin-development:plugin-script-architecture` cross-skill-integration.md](../../../pm-plugin-development/skills/plugin-script-architecture/standards/cross-skill-integration.md) § "Script invocation in documentation".
+The canonical argparse surface for the three entry-point scripts this skill registers: `scope_creep_check.py`, `verify_failure_scope.py` and `reversal_check.py`. The plugin-doctor `missing-canonical-block` rule checks that this section is PRESENT, matching its heading only — the body is never read; `manage-invocation-invalid` derives its accept-set from a live `--help` walk rather than from this section. Consuming docs xref this section by name instead of restating the command inline. See [`pm-plugin-development:plugin-script-architecture` cross-skill-integration.md](../../../pm-plugin-development/skills/plugin-script-architecture/standards/cross-skill-integration.md) § "Script invocation in documentation".
 
 ### scope_creep_check — check
 
@@ -1614,5 +1614,12 @@ python3 .plan/execute-script.py plan-marshall:phase-5-execute:scope_creep_check 
 ```bash
 python3 .plan/execute-script.py plan-marshall:phase-5-execute:verify_failure_scope classify \
   --plan-id PLAN_ID [--error-paths ERROR_PATHS]
+```
+
+### reversal_check — check
+
+```bash
+python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check check \
+  --decisions DECISIONS_JSON --diff DIFF_FILE
 ```
 
