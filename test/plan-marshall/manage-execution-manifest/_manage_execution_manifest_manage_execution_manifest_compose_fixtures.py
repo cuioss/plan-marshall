@@ -300,3 +300,56 @@ from _manage_execution_manifest_manage_execution_manifest_compose_fixtures_surfa
     _phase_6_with_every_commit_push_gate,
 )
 from _manage_execution_manifest_manage_execution_manifest_compose_fixtures_surface_write_task import _read_task
+
+# =============================================================================
+# Plan criteria (required-step immunity input)
+#
+# The posture cutoff prunes only while the plan's criteria are READABLE; an absent
+# or unreadable criteria set fails CLOSED — every step the cutoff would drop is
+# kept. Compose reads the frozen snapshot the outline phase writes at approval, so
+# a pruning fixture needs one. ``_write_neutral_criteria`` freezes a readable set
+# that names no phase-6 step, which is the baseline the cutoff is tested against.
+# =============================================================================
+
+#: The schema tag ``_criteria_snapshot`` writes and the only one it reads.
+CRITERIA_SNAPSHOT_SCHEMA = 'criteria-snapshot/1'
+
+#: A readable criterion that names no phase-6 step, so the posture cutoff is free
+#: to prune. Deliberately free of any registered step id: a fixture criterion that
+#: said "push" would name the ``push`` step and turn the baseline into an immunity.
+NO_STEP_CRITERION = 'The diff introduces no unused imports and no dead files.'
+
+
+def _write_criteria_snapshot(plan_context, plan_id, *, criteria=(), done_when=(), spec_done_when=()):
+    """Freeze the plan's criteria snapshot the way the outline phase does at approval.
+
+    Writes ``work/criteria-snapshot.json`` through the schema ``snapshot-criteria``
+    emits: outline deliverables' success criteria, the request's Done-when clauses,
+    and (optionally) the spec deliverables' own Done-when clauses.
+    """
+    work = plan_context.plan_dir_for(plan_id) / 'work'
+    work.mkdir(parents=True, exist_ok=True)
+    spec = None
+    if spec_done_when:
+        spec = {
+            'path': 'spec.md',
+            'digest': '0' * 64,
+            'deliverables': [
+                {'spec_deliverable': f'D{index}', 'title': 'Spec row', 'done_when': clause}
+                for index, clause in enumerate(spec_done_when, start=1)
+            ],
+        }
+    payload = {
+        'schema': CRITERIA_SNAPSHOT_SCHEMA,
+        'plan_id': plan_id,
+        'deliverables': [{'number': 1, 'title': 'D1', 'criteria': list(criteria)}],
+        'request': {'done_when': list(done_when), 'source': 'clarified_request'},
+        'spec': spec,
+        'authorized_changes': [],
+    }
+    (work / 'criteria-snapshot.json').write_text(json.dumps(payload, indent=2), encoding='utf-8')
+
+
+def _write_neutral_criteria(plan_context, plan_id):
+    """Freeze a readable criteria snapshot that names no phase-6 step."""
+    _write_criteria_snapshot(plan_context, plan_id, criteria=(NO_STEP_CRITERION,))
