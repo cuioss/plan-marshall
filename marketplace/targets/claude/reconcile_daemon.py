@@ -29,15 +29,17 @@ status`` (through the executor) and applies the D1 idle-conditional contract:
   same fail-closed shape: an absent count is not a zero one, and reading it as
   idleness is what drains a live build;
 * **already current** (running the fresh pin) → no-op;
-* **down but enrolled** (``socket_absent`` / ``unreachable``) → ``start``: the
-  daemon is already dead, so a plain start of the verified version, no drain;
+* **down but enrolled** (``no_pidfile`` / ``dead`` / ``stale_pid`` /
+  ``unreachable``) → ``start``: the daemon is already dead, so a plain start of the
+  verified version, no drain;
 * **not enrolled / status unavailable** → silent no-op, so a repository not using
   marshalld (or a session without the executor) is unaffected.
 
 A reconcile verb that RAN is not a verb that WORKED. The result of ``upgrade`` /
-``start`` is gated on the fields that can carry a failure — ``drain_exited`` and
-``already_running`` — rather than on the verb's own ``status`` word, and only a
-confirmed success clears the owed marker. A failed or unverifiable reconcile
+``start`` is gated on the fields that can carry a failure — ``drain_exited``,
+``already_running`` and the start half's ``running`` readiness verdict — rather
+than on the verb's own ``status`` word, and only a confirmed success clears the
+owed marker. A failed or unverifiable reconcile
 writes the marker at ``reason='reconcile_failed'``, so a daemon that was never
 actually replaced stays visible instead of being recorded as discharged.
 
@@ -143,9 +145,9 @@ def decide(status: dict) -> ReconcileDecision:
         return ReconcileDecision(ACTION_NOOP, 'not_registered')
 
     if not bool(status.get('running')):
-        # Enrolled but the daemon is down (socket_absent / unreachable): already
-        # dead, so a plain start of the verified version — no drain, nothing in
-        # flight.
+        # Enrolled but the daemon is down (no_pidfile / dead / stale_pid /
+        # unreachable): already dead, so a plain start of the verified version — no
+        # drain, nothing in flight.
         return ReconcileDecision(ACTION_START, str(status.get('reason') or 'socket_absent'))
 
     running_binary = str(status.get('running_binary_path', '') or '')
@@ -350,10 +352,15 @@ def _reconcile_failure(action: str, result: dict) -> str | None:
       the decision that was made, so the reconcile is not confirmed.
     * ``drain_exited`` (``upgrade`` only) — the old daemon never exited, so the
       process the upgrade meant to replace is still running.
+    * ``running`` (both verbs) — the start half's readiness verdict. A verb that
+      spawned a daemon but did not get a ping answer within its bound reports
+      ``running: false`` (``readiness: starting``); the daemon is NOT up, so the
+      reconcile is not confirmed and the owed marker stays. A result that omits
+      the field cannot substantiate readiness and is a failure too.
 
-    A verb reporting NEITHER field cannot substantiate its own success, and is
-    treated as a failure: an unverifiable success is exactly the report this gate
-    exists to stop.
+    A verb reporting NONE of these fields cannot substantiate its own success, and
+    is treated as a failure: an unverifiable success is exactly the report this
+    gate exists to stop.
 
     The fail-open ``{}`` an unreachable executor produces is caught EARLIER and
     by a different arm — it carries no ``status`` word, so the status check above
@@ -377,6 +384,12 @@ def _reconcile_failure(action: str, result: dict) -> str | None:
         return 'already_running_absent'
     if already_running:
         return 'daemon_already_running'
+
+    running = _as_bool(result.get('running'))
+    if running is None:
+        return 'running_absent'
+    if not running:
+        return 'daemon_not_ready'
 
     if action == ACTION_UPGRADE:
         drain_exited = _as_bool(result.get('drain_exited'))

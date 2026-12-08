@@ -186,14 +186,27 @@ def test_unregister_absent_is_idempotent_noop(home):
 # =============================================================================
 
 
+def _ready_wait(bound=mbs._READINESS_WAIT_SECONDS, *, pid: int = 4242):
+    """A ``_wait_for_ready`` stand-in that answers on the first probe.
+
+    Returns the ``(ready, response, waited_seconds)`` shape the real helper
+    produces, so a start test exercises the readiness payload without standing up
+    a real daemon.
+    """
+    return lambda: (True, {'status': 'ok', 'pid': pid, 'version': mbs.marshalld.VERSION}, 0.01)
+
+
 def test_start_pins_version_and_writes_audit(home, monkeypatch):
     spawned: list[list[str]] = []
     monkeypatch.setattr(mbs, '_running_pid', lambda: None)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
 
     result = mbs.run_start(_START_ARGS)
 
     assert result['running'] is True
+    assert result['readiness'] == 'ready'
+    assert result['readiness_wait_seconds'] == mbs._READINESS_WAIT_SECONDS
     assert result['already_running'] is False
     assert result['version'] == mbs.marshalld.VERSION
     # The pinned binary path is the marshalld copy co-located with this skill.
@@ -209,13 +222,116 @@ def test_start_pins_version_and_writes_audit(home, monkeypatch):
     assert lines[0]['version'] == mbs.marshalld.VERSION
 
 
+def test_start_reports_starting_when_the_bound_passes_without_a_ping(home, monkeypatch):
+    # D1: a spawn that never answers a ping is NOT a started daemon. The verb
+    # returns readiness: starting with running: false and states the bound it
+    # waited — never `running: true` on a daemon nothing probed.
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', lambda: (False, None, 30.0))
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is False
+    assert result['readiness'] == 'starting'
+    assert result['readiness_wait_seconds'] == mbs._READINESS_WAIT_SECONDS
+    assert result['already_running'] is False
+    # The daemon WAS spawned — the readiness result is about the probe, not the spawn.
+    assert spawned
+
+
+def test_start_with_a_large_audit_log_reports_starting_until_the_socket_answers(home, monkeypatch):
+    # The runaway audit log that motivated this plan is the pathological case: the
+    # old start reported `running: true` the moment it spawned, before the daemon
+    # had even bound its socket. Seed a large log; the readiness verdict must still
+    # come from the SOCKET, never from the spawn.
+    audit = mbs.InteractionAudit()
+    audit.path.parent.mkdir(parents=True, exist_ok=True)
+    audit.path.write_text('{"kind": "interaction", "op": "ping"}\n' * 40_000, encoding='utf-8')
+    assert audit.path.stat().st_size > 1_000_000
+
+    monkeypatch.setattr(mbs, '_READINESS_WAIT_SECONDS', 0.3)
+    monkeypatch.setattr(mbs, '_READINESS_POLL_SECONDS', 0.02)
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+
+    # Nothing answers yet: the bound passes and the verb reports `starting`, never
+    # `running: true` on a socket nothing probed.
+    monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None)
+    not_ready = mbs.run_start(_START_ARGS)
+    assert not_ready['running'] is False
+    assert not_ready['readiness'] == 'starting'
+    assert not_ready['readiness_wait_seconds'] == 0.3
+
+    # The same verb reports `running: true` once the socket answers.
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 4242, 'version': mbs.marshalld.VERSION},
+    )
+    ready = mbs.run_start(_START_ARGS)
+    assert ready['running'] is True
+    assert ready['readiness'] == 'ready'
+    assert ready['pid'] == 4242
+
+
+_DEAD_PID = 2**22 - 1  # above any plausibly allocated pid
+
+
+def _seed_stale_state() -> None:
+    """Leave a dead daemon's pidfile and socket behind, with no exit record."""
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.pidfile_path().write_text(f'{_DEAD_PID}\n', encoding='utf-8')
+    mbs.marshalld.socket_path().touch()
+
+
+def test_start_records_an_unrecorded_death_for_a_dead_daemon(home, monkeypatch):
+    # SIGKILL leaves no exit record (no handler can observe it), so the control
+    # verb that cleans the dead daemon's state is the only witness. It names what
+    # it removed and that the death went unrecorded.
+    _seed_stale_state()
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    cleaned = [line for line in _lifecycle_lines() if line['action'] == 'stale_state_cleaned']
+    assert len(cleaned) == 1
+    assert cleaned[0]['death_recorded'] is False
+    assert set(cleaned[0]['removed']) == {'socket', 'pidfile'}
+    assert not mbs.marshalld.pidfile_path().exists()
+    assert _lifecycle_lines()[-1]['action'] == 'start'
+
+
+def test_start_does_not_mark_an_unrecorded_death_when_an_exit_record_exists(home, monkeypatch):
+    _seed_stale_state()
+    # The daemon recorded its own clean exit before dying: no "unrecorded" claim.
+    mbs.marshalld.write_daemon_log('started', pid=_DEAD_PID)
+    mbs.marshalld.write_daemon_log('exit', pid=_DEAD_PID, reason='signal')
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+
+    mbs.run_start(_START_ARGS)
+
+    assert [line['action'] for line in _lifecycle_lines()] == ['start']
+
+
 def test_start_refuses_second_daemon(home, monkeypatch):
     spawned: list[list[str]] = []
     monkeypatch.setattr(mbs, '_running_pid', lambda: 4321)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 4321, 'version': mbs.marshalld.VERSION},
+    )
 
     result = mbs.run_start(_START_ARGS)
 
+    assert result['running'] is True
+    assert result['readiness'] == 'ready'
     assert result['already_running'] is True
     assert result['pid'] == 4321
     # No spawn, no audit — an already-running daemon is a no-op.
@@ -223,9 +339,115 @@ def test_start_refuses_second_daemon(home, monkeypatch):
     assert _lifecycle_lines() == []
 
 
+def test_start_waits_on_a_starting_daemon_without_spawning_a_second(home, monkeypatch):
+    # A daemon is still starting (readiness marker present, live pid). A second
+    # start must neither spawn another daemon nor remove the starting one's socket
+    # or pidfile — it waits for the marker's daemon instead.
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.socket_path().touch()
+    mbs.marshalld.pidfile_path().write_text('12345\n', encoding='utf-8')
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs.marshalld, 'read_starting_pid', lambda: 4242)
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: False)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait(pid=4242))
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    assert result['pid'] == 4242
+    assert result['already_running'] is False
+    assert spawned == []
+    # The starting daemon's socket and pidfile were left untouched.
+    assert mbs.marshalld.socket_path().exists()
+    assert mbs.marshalld.pidfile_path().exists()
+
+
+def test_start_waits_when_the_start_lock_is_held_without_spawning(home, monkeypatch):
+    # Another control verb holds the start lock: this one waits for readiness but
+    # spawns nothing.
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs.marshalld, 'read_starting_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_acquire_start_lock', lambda: None)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    assert spawned == []
+
+
+def test_start_ignores_a_starting_marker_whose_pid_was_reused(home, monkeypatch):
+    # A daemon SIGKILL'ed before readiness left `daemon.starting`; its pid was then
+    # reused by an unrelated process. The marker must not be waited on — that would
+    # leave start/install/upgrade unresolved — so it is cleared and a real start runs.
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.starting_marker_path().write_text(f'{os.getpid()}\n', encoding='utf-8')
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: True)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    assert spawned  # it did not wait on the stale marker
+
+
+def test_start_rechecks_for_a_daemon_that_started_before_the_lock(home, monkeypatch):
+    # The marker is absent and no pid is recorded at the initial check, but a
+    # daemon is live by the time the lock is held. The re-check under the lock must
+    # return that ready daemon, never clean its state and spawn a second one.
+    pid_calls = {'n': 0}
+
+    def _running_pid() -> int | None:
+        pid_calls['n'] += 1
+        return None if pid_calls['n'] == 1 else 555
+
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', _running_pid)
+    monkeypatch.setattr(mbs.marshalld, 'read_starting_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 555, 'version': mbs.marshalld.VERSION},
+    )
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    assert result['already_running'] is True
+    assert result['pid'] == 555
+    assert spawned == []
+
+
+def test_wait_for_ready_succeeds_after_initial_silence(monkeypatch):
+    # The "answers after the wait" edge: the first probes fail, a later one is
+    # answered. The poll must return ready, not a prematurely-expired result.
+    monkeypatch.setattr(mbs, '_READINESS_POLL_SECONDS', 0.01)
+    responses = iter([None, None, {'status': 'ok', 'pid': 7, 'version': mbs.marshalld.VERSION}])
+    monkeypatch.setattr(mbs, '_ping', lambda timeout=None: next(responses))
+
+    ready, response, _waited = mbs._wait_for_ready(bound=1.0)
+
+    assert ready is True
+    assert response is not None
+    assert response['pid'] == 7
+
+
 def test_install_is_idempotent_when_running(home, monkeypatch):
     monkeypatch.setattr(mbs, '_running_pid', lambda: 99)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 99, 'version': mbs.marshalld.VERSION},
+    )
 
     result = mbs.run_install(_INSTALL_ARGS)
 
@@ -324,6 +546,7 @@ def test_upgrade_drains_then_starts(home, monkeypatch):
     monkeypatch.setattr(mbs, '_signal', lambda pid, sig: calls.append('signal'))
     monkeypatch.setattr(mbs, '_wait_for_exit', lambda pid, grace: True)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: calls.append('spawn'))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
@@ -354,6 +577,11 @@ def test_upgrade_reports_a_failed_drain_instead_of_claiming_success(home, monkey
     monkeypatch.setattr(mbs, '_signal', lambda pid, sig: None)
     monkeypatch.setattr(mbs, '_wait_for_exit', lambda pid, grace: False)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 888, 'version': mbs.marshalld.VERSION},
+    )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
@@ -379,6 +607,11 @@ def test_upgrade_reports_a_daemon_still_up_after_a_clean_drain(home, monkeypatch
     monkeypatch.setattr(mbs, '_signal', lambda pid, sig: None)
     monkeypatch.setattr(mbs, '_wait_for_exit', lambda pid, grace: True)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 999, 'version': mbs.marshalld.VERSION},
+    )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
@@ -396,11 +629,13 @@ def test_upgrade_with_nothing_to_drain_stays_a_success(home, monkeypatch):
     # is what stops the guard above from firing on every daemon-down upgrade.
     monkeypatch.setattr(mbs, '_running_pid', lambda: None)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
     assert result['drain_exited'] is True
     assert result['already_running'] is False
+    assert result['running'] is True
     assert result['status'] == 'success'
 
 
@@ -741,14 +976,43 @@ def test_status_down_reports_reason(home, monkeypatch):
 
 
 def test_status_down_unreachable_when_pid_present(home, monkeypatch):
-    # A recorded live pid but a socket that does not answer → unreachable.
+    # A recorded live daemon pid but a socket that does not answer → unreachable.
     monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None)
     monkeypatch.setattr(mbs, '_running_pid', lambda: 1234)
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: False)
 
     result = mbs.run_status(_STATUS_ARGS)
 
     assert result['running'] is False
     assert result['reason'] == 'unreachable'
+
+
+def test_status_reports_dead_for_a_pidfile_whose_pid_is_gone(home, monkeypatch):
+    # A pidfile naming a pid that is no longer alive is a DEAD daemon, not "no
+    # pidfile": the distinction is what lets an operator see stale state was left.
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.pidfile_path().write_text(f'{_DEAD_PID}\n', encoding='utf-8')
+    monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None)
+
+    result = mbs.run_status(_STATUS_ARGS)
+
+    assert result['running'] is False
+    assert result['reason'] == 'dead'
+
+
+def test_status_reports_stale_pid_for_a_live_foreign_process(home, monkeypatch):
+    # A pidfile whose pid is alive but is positively NOT a marshalld process is a
+    # reused pid — the daemon is dead, and the live unrelated process is never
+    # presented as it.
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.pidfile_path().write_text(f'{os.getpid()}\n', encoding='utf-8')
+    monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None)
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: True)
+
+    result = mbs.run_status(_STATUS_ARGS)
+
+    assert result['running'] is False
+    assert result['reason'] == 'stale_pid'
 
 
 def test_status_reports_registration(home, monkeypatch):
@@ -842,6 +1106,40 @@ def test_logs_limit_bounds_the_newest_tail(home):
     assert [record['job_id'] for record in result['records']] == ['JOB-3', 'JOB-4']
     # Bounding the tail does not drop the rendering.
     assert all(record['kind'] == 'interaction' for record in result['records'])
+
+
+def test_logs_reports_older_generations_when_the_log_has_rotated(home):
+    # The verb reads the CURRENT generation. When a rotation has retained older
+    # records in `interaction-audit.log.1`, it must SAY so rather than let an
+    # empty current tail read as "nothing older happened".
+    root = home / 'proj'
+    root.mkdir()
+    caller = mbs.canonicalize_root(str(root))
+    audit = mbs.InteractionAudit()
+    audit.record('submit', caller, 'p1', 'JOB-OLD', 'queued')
+    # Simulate a size rotation: the current generation becomes `.1`, and a fresh
+    # (empty) current generation starts.
+    audit.rotated_path.write_bytes(audit.path.read_bytes())
+    audit.path.write_text('', encoding='utf-8')
+
+    result = mbs.run_logs(_variant(_LOGS_ARGS, root=str(root)))
+
+    assert result['older_generations_exist'] is True
+    assert result['count'] == 0
+
+
+def test_logs_reports_no_older_generations_without_a_rotation(home):
+    # The matched negative control: with no retained generation the flag is false,
+    # so it marks a real rotation rather than being a constant.
+    root = home / 'proj'
+    root.mkdir()
+    caller = mbs.canonicalize_root(str(root))
+    audit = mbs.InteractionAudit()
+    audit.record('submit', caller, 'p1', 'JOB-NEW', 'queued')
+
+    result = mbs.run_logs(_variant(_LOGS_ARGS, root=str(root)))
+
+    assert result['older_generations_exist'] is False
 
 
 def test_logs_performs_no_mutation(home):
