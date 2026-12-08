@@ -128,6 +128,9 @@ _SHAPE_A_INVOCATIONS = {
     'get_finding': lambda core, pid: core.get_finding(pid, _ABSENT_HASH),
     'resolve_finding': lambda core, pid: core.resolve_finding(pid, _ABSENT_HASH, 'fixed'),
     'resolve_findings_by_type': lambda core, pid: core.resolve_findings_by_type(pid, ('bug',), 'fixed'),
+    'bulk_resolve_findings': lambda core, pid: core.bulk_resolve_findings(
+        pid, 'roster-producer', 'roster-category', 'fixed'
+    ),
     # Driven by finding, with a hash that is in no store: the by-task form would
     # answer an empty selection with a success, which says nothing about a refusal.
     'stamp_fix_commit': lambda core, pid: core.stamp_fix_commit(pid, _FIX_COMMIT, hash_id=_ABSENT_HASH),
@@ -180,8 +183,8 @@ def test_the_roster_is_non_empty():
     assert len(_operation_roster()) > 0, 'the derivation found no operation surfaces at all'
 
 
-def test_the_roster_partitions_exhaustively_and_disjointly_into_19_plus_4():
-    """Shape A (19) and Shape C (4) cover the derived roster with no overlap.
+def test_the_roster_partitions_exhaustively_and_disjointly_into_20_plus_4():
+    """Shape A (20) and Shape C (4) cover the derived roster with no overlap.
 
     The two counts are asserted alongside the exhaustiveness so a function added
     to either surface module later fails HERE — landing in neither bucket, or
@@ -195,9 +198,9 @@ def test_the_roster_partitions_exhaustively_and_disjointly_into_19_plus_4():
     assert shape_a | shape_c == set(roster), (
         f'buckets do not cover the roster; unbucketed: {sorted(set(roster) - shape_a - shape_c)}'
     )
-    assert len(shape_a) == 19, f'expected 19 Shape-A surfaces, got {sorted(shape_a)}'
+    assert len(shape_a) == 20, f'expected 20 Shape-A surfaces, got {sorted(shape_a)}'
     assert len(shape_c) == 4, f'expected 4 Shape-C surfaces, got {sorted(shape_c)}'
-    assert len(roster) == 23
+    assert len(roster) == 24
 
 
 def test_the_roster_spans_every_surface_module():

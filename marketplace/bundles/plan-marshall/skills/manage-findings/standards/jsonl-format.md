@@ -20,6 +20,7 @@ All finding-related JSONL files live under a single subdirectory:
 | `findings/qgate-{phase}.jsonl` | Phase | Per-phase verification findings, not promotable |
 | `findings/assessments.jsonl` | Plan | Component assessments (certainty/confidence) |
 | `findings/sonar-scan-summary.jsonl` | Plan | Producer-written verified-scan attestation rows — NOT managed by the `manage-findings` add/resolve verbs (see [Producer-Written Attestation Files](#producer-written-attestation-files)) |
+| `findings/.{store}.jsonl.lock` | Store | Advisory lock sidecar beside every store file (dot-prefixed, holds no data): each append and rewrite holds it, so a reader that rewrites cannot truncate a row another process appended between its read and its write. A rewrite publishes through a sibling temp file and an atomic replace, so a concurrent reader sees the old file or the new one — never a truncated middle. The enumerated store file sets never read either dot-file |
 
 ### Per-Type Splitting
 
@@ -95,6 +96,10 @@ Each line in a `findings/{type}.jsonl` file is a JSON object:
 
 | `fix_task_number` | int | Number of the fix task that owns the fix of a `fixed` finding. Written by `resolve --resolution fixed --task-number N`. Absent (or `null`) on a `fixed` finding whose fix was applied inline, and on every finding that is not `fixed` |
 | `fix_commit_sha` | string | The commit the fix of a `fixed` finding landed in, lower-cased, 7 to 40 hexadecimal characters. Written by `stamp-fix-commit`. Absent (or `null`) until it is stamped. See **The fix stamp** below |
+| `occurrence_count` | int | How many identical detections ONE finding represents. Written by a producer that groups identical issues (the shared build auto-store) as the group's size — at least 1. A `deduplicate` fold-in adds the re-detected group's size onto the existing record's count, so the figure is the total across runs. Distinct from `reobserved_count`, which counts cross-call re-detections of an unchanged record |
+| `suppressed_count` | int | How many issues a producer's own bound did NOT store one-for-one. Written on the ONE summary finding a capped build auto-store files (rule `findings-cap`), so a suppressed issue is never silent |
+| `suppressed_types` | array of string | The finding types the `suppressed_count` figure covers. The cap summary's own `type` is a single inherited component; this is what the reconciler reads to clear the summary only when a run was entitled to clear EVERY component |
+| `dedup_key` | string | A producer's full, un-truncated identity for the record. When present it is the `deduplicate` fold identity; the displayed `title` is truncated and two distinct failures can collide inside it |
 
 For `pr-comment` findings, the queryable `author`, `kind`, `reviewed_commit_sha`, and `bot_kind` fields are the source of truth for reviewer identity, comment structure, and re-review matching; the author/kind lines written into the `detail` blob are retained for human readability only. `bot_kind` (the reviewer's identity) is distinct from `kind` (the comment's structure), and `reviewed_commit_sha` together with `bot_kind` are indexed/queryable so the re-review mechanism can match a reviewer to the commit it last saw.
 

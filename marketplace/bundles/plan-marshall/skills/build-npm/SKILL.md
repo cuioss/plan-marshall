@@ -49,7 +49,7 @@ See `build-api-reference.md` for the full subcommand API and availability matrix
 
 ### Producer-Side Finding Storage (`run --plan-id`)
 
-When `run` is invoked with `--plan-id <P>`, every parsed issue from a failed build is auto-stored via the producer path (always-on). Without `--plan-id`, the build parses and formats only (no finding storage). The npm-specific issue→finding-type routing is:
+When `run` is invoked with `--plan-id <P>`, every parsed issue from a failed build is auto-stored via the producer path (always-on). The shared store path collapses identical issues and caps the distinct findings one run files per producer and command — see [`build-pyproject/SKILL.md`](../build-pyproject/SKILL.md) § "Producer-Side Finding Storage" for the bound and for querying it. Without `--plan-id`, the build parses and formats only (no finding storage). The npm-specific issue→finding-type routing is:
 
 | Parsed `category` (Issue) | Finding type |
 |---------------------------|--------------|

@@ -131,7 +131,7 @@ See [standards/jsonl-format.md](standards/jsonl-format.md) for the complete type
 
 ## CLI Commands
 
-**Parser architecture**: This script uses a two-level subparser pattern. Top-level subcommands (`add`, `list`, `get`, `resolve`, `stamp-fix-commit`, `stamp-pr`, `promote`, `ingest`) handle plan-scoped findings directly. The `qgate` subcommand introduces a second parser level with its own subcommands (`qgate add`, `qgate list`, `qgate resolve`, `qgate resolve-evidenced`, `qgate resolve-by-rule`, `qgate clear`). The `assessment` subcommand introduces a third command group (`assessment add`, `assessment list`, `assessment get`, `assessment clear`). This mirrors the three storage scopes in the CLI surface.
+**Parser architecture**: This script uses a two-level subparser pattern. Top-level subcommands (`add`, `list`, `get`, `resolve`, `bulk-resolve`, `stamp-fix-commit`, `stamp-pr`, `promote`, `ingest`) handle plan-scoped findings directly. The `qgate` subcommand introduces a second parser level with its own subcommands (`qgate add`, `qgate list`, `qgate resolve`, `qgate resolve-evidenced`, `qgate resolve-by-rule`, `qgate clear`). The `assessment` subcommand introduces a third command group (`assessment add`, `assessment list`, `assessment get`, `assessment clear`). This mirrors the three storage scopes in the CLI surface.
 
 ### Plan-Scoped Finding Commands
 
@@ -159,6 +159,16 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   resolve --plan-id {plan_id} --hash-id {hash_id} --resolution {resolution} [--detail DETAIL] \
   [--task-number N]
+
+# Bulk-resolve every pending finding of one producer and one category.
+# {producer} selects the finding's module field (for a build finding, the tool that
+# filed it); {category} selects its rule field (the parser category). --type
+# narrows the selection further. The result reports resolved_count beside the
+# population it was drawn from (matched_count, pending_count), so a zero states
+# whether nothing matched or nothing was still pending.
+python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
+  bulk-resolve --plan-id {plan_id} --producer {producer} --category {category} \
+  --resolution {resolution} [--type {type}] [--detail DETAIL]
 
 # Stamp the commit that carries the fix onto fixed findings: every fixed finding
 # a fix task owns (--task-number), or one finding (--hash-id, the inline-fix form)
@@ -485,6 +495,40 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings re
 inline fix. A finding that is already `fixed` and is resolved `fixed` again without it
 keeps the task number and the commit it carries — see § "The fix stamp".
 
+### bulk-resolve
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings bulk-resolve \
+  --plan-id PLAN_ID --producer PRODUCER --category CATEGORY --resolution RESOLUTION \
+  [--type TYPE] [--detail TEXT]
+```
+
+`--producer` selects the finding's `module` field and `--category` its `rule`
+field — for a build finding, the tool that filed it and the parser category it
+filed it under. Both are required by the writer: an empty or blank selector is
+refused with `error: empty_selector` and writes nothing, because a selector
+naming neither would resolve findings of every producer and category. The values
+are compared to the stored ones exactly as supplied, so a padded selector never
+resolves a record the caller did not name. Only
+findings still `pending` are resolved; a matching finding of another producer or
+category is never touched, and a target equal to the source state is refused as
+`redundant_resolution` (nothing would change, so no write is made). Note the
+scope: the selection is EVERY pending finding carrying that producer and
+category, whatever run filed it; a cap summary sits under the `findings-cap`
+category and is a separate call. The result states `resolved_count` beside
+`matched_count` (every record the selector named, whatever its resolution) and
+`pending_count` (the pending subset); when nothing resolved, `empty_reason` names
+why — `none_matched`, `none_pending`, or `resolve_failed` when every pending
+write was rejected — never a bare zero. No index carries the
+producer-and-category pair: the selection scans the plan's finding records, so a
+plan with a very large store pays that scan. A sibling store file the scan cannot
+read is named in `corrupt_files` — the readable records are still resolved — and a
+write the store rejects for one record is counted in `rejected_count` instead of
+aborting the batch. When `corrupt_files` is non-empty the counts and
+`empty_reason` describe the READABLE files only: a match in a corrupt file is not
+seen, so treat a `none_matched` beside a non-empty `corrupt_files` as incomplete
+and repair the named files before relying on it.
+
 ### stamp-fix-commit
 
 Exactly one of `--task-number` and `--hash-id` is required.
@@ -699,6 +743,9 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings as
 | `invalid_resolution` | Resolution not in the valid values |
 | `invalid_phase` | Phase not in 2-refine through 6-finalize |
 | `fix_task_number_requires_fixed` | `resolve` was given `--task-number` with a resolution other than `fixed`. Nothing is written. |
+| `empty_selector` | `bulk-resolve` was given an empty or blank `--producer` or `--category`. Nothing is written — a selector naming neither would resolve findings of every producer and category. |
+| `redundant_resolution` | `bulk-resolve` was asked to write a resolution equal to the state it selects (`--resolution pending` over pending findings). Nothing is written: the disposition would not change. |
+| `occurrence_count_not_written` | The `add` opt-in `deduplicate` folded a re-detection into an existing record, but that record's `occurrence_count` could not be updated. The fold itself stands (`fold_status` names it — `deduplicated`, `reopened` or `kept`), but the additional occurrences are not counted, so the caller must not count them as stored. The payload carries the `hash_id`. |
 | `invalid_commit_sha` | `stamp-fix-commit` was given a `--commit-sha` that is not 7 to 40 hexadecimal characters. |
 | `fix_stamp_selector_required` | `stamp-fix-commit` was given neither `--task-number` nor `--hash-id`, or both. |
 | `finding_not_fixed` | `stamp-fix-commit --hash-id` named a finding whose resolution is not `fixed`. The payload carries its `resolution`. |
