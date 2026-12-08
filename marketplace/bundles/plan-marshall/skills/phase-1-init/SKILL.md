@@ -989,7 +989,7 @@ Parse `lanes.{minimal,standard,full}.phase_6_steps`, `phase_6_steps_count`, and 
 
 ```text
 AskUserQuestion:
-  question: "When this plan finishes, its work goes through a series of checks before it ships. More checks catch more, but each one costs time and money. Judging by what you asked for, {projected_posture} is the fit. Take it?"
+  question: "When this plan finishes, its work goes through a series of checks before it ships. More checks catch more, but each one costs time and money. Judging by what you asked for, {projected_posture} is the fit. Take it? (The counts below come from the configuration preview: the plan's success criteria are not frozen yet, so a step a later criterion requires can be kept that the preview shows as dropped — read them as an upper bound.)"
   header: "Thoroughness"
   options:                        # order the {projected_posture} option FIRST and append " (recommended)" to its label
     - label: "full"    description: "{full_count} checks, roughly {full_tokens} tokens — everything below plus a security review and a written look back at how the run went"
@@ -997,6 +997,8 @@ AskUserQuestion:
     - label: "minimal" description: "{minimal_count} checks, roughly {minimal_tokens} tokens — the least that still ships safely; right for documentation and mechanical edits"
   multiSelect: false
 ```
+
+The preview's `criteria_state` decides whether the question carries that upper-bound caveat. At init it is `absent` — the criteria snapshot is frozen at outline approval, after this step — and compose then fails closed, keeping any step a later criterion names; the caveat is what stops the operator from choosing a posture on an understated estimate. Only a `readable` preview (a re-run on a plan whose criteria are already frozen) applies the criteria itself, and there its counts match compose.
 
 Persist the operator's choice in-context, overwriting Step 8b's projection. `{chosen_posture}` is the **canonical posture value** — `full`, `standard` or `minimal` — and not the label the operator clicked: the recommended option's label carries an appended ` (recommended)` display suffix per the ordering instruction above, so for that one option the two differ. Map the selected label back to its posture value before it reaches the setter; writing the label verbatim persists a value `execution_profile` does not accept:
 
