@@ -2,7 +2,7 @@
   "id": "PLAN-LB-205",
   "slug": "marshalld-start-readiness-and-audit-lifecycle",
   "workstream": "WS-02",
-  "status": "staged",
+  "status": "running",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",

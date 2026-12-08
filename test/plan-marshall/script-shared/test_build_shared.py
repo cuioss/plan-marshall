@@ -309,7 +309,15 @@ class TestCmdRunCommonPlanIdGuards:
         monkeypatch.setattr(
             _build_shared,
             '_store_build_findings',
-            lambda **kwargs: (calls['store'].append(kwargs['plan_id']), (0, 0, []))[1],
+            lambda **kwargs: (
+                calls['store'].append(kwargs['plan_id']),
+                (
+                    0,
+                    0,
+                    [],
+                    {'cap': _build_shared.BUILD_FINDINGS_STORE_CAP, 'grouped_issues': 0, 'suppressed_issues': 0},
+                ),
+            )[1],
         )
         monkeypatch.setattr(
             _build_shared,

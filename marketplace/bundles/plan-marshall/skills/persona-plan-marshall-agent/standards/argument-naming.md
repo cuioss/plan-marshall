@@ -140,6 +140,7 @@ The cross-cutting `--plan-id` and `--audit-plan-id` flags are accepted by virtua
 | `manage-findings` | List plan-scoped findings | `manage-findings list --plan-id {id} [--type {csv}] [--resolution {res}] [--promoted {bool}] [--file-pattern {glob}]` |
 | `manage-findings` | Get a single finding | `manage-findings get --plan-id {id} --hash-id {hash}` |
 | `manage-findings` | Resolve a finding | `manage-findings resolve --plan-id {id} --hash-id {hash} --resolution {res} [--detail "{d}"]` |
+| `manage-findings` | Bulk-resolve pending findings of one producer and category | `manage-findings bulk-resolve --plan-id {id} --producer {p} --category {c} --resolution {res} [--type {type}] [--detail "{d}"]` |
 | `manage-findings` | Add a Q-Gate finding | `manage-findings qgate add --plan-id {id} --phase {phase} --source qgate\|user_review --type {type} --title "{t}" --detail "{d}" [--file-path {p}] [--component {c}] [--severity error\|warning\|info] [--iteration {n}]` |
 | `manage-findings` | List Q-Gate findings | `manage-findings qgate list --plan-id {id} --phase {phase} [--resolution {res}] [--source qgate\|user_review] [--iteration {n}]` |
 | `manage-findings` | Resolve a Q-Gate finding | `manage-findings qgate resolve --plan-id {id} --hash-id {hash} --resolution {res} --phase {phase} [--detail "{d}"]` |

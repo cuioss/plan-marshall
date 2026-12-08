@@ -55,6 +55,8 @@ EXTRA_FIELDS = [
     'tests_run',
     'tests_population',
     'analyses_examined',
+    'qgate_persist_failed',
+    'qgate_persist_failure',
     'job_id',
     'job_status',
     'queued_seconds',
@@ -150,12 +152,13 @@ are the four facts of a ``directory_busy`` refusal: the build did not run, and
 these name the build that was holding the directory. That refusal is printed by the
 routing seam's generic serializer, so they do not flow through this formatter
 today; they are whitelisted beside the rest of the wait vocabulary so a future
-result that carries them is not silently stripped."""
+result that carries them is not silently stripped.
 
-# Structured fields handled specially
-STRUCTURED_FIELDS = {'errors', 'warnings', 'tests'}
-"""Fields containing structured data (lists/dicts) formatted specially in TOON."""
-
+``qgate_persist_failed`` / ``qgate_persist_failure`` are the failed-mismatch
+diagnostic a build result carries when its producer-side mismatch finding could
+not be persisted. Dropping them would report a mismatch as recorded when it was
+lost; they are emitted both on the in-process path and (forwarded) from a routed
+child, so both must survive the whitelist."""
 
 # =============================================================================
 # TOON Formatting
@@ -267,6 +270,13 @@ def format_toon(result: dict) -> str:
         if tests.get('population') is not None:
             tests_section['population'] = tests['population']
         ordered['tests'] = tests_section
+
+    # Findings-bound section — the bound the auto-store applied to a failing
+    # run's parsed issues, as one nested block. It carries what the bound DID
+    # (collapsed issues) and what it withheld (suppressed issues), so a reader
+    # never has to infer either from a count.
+    if 'findings_bound' in result and result['findings_bound']:
+        ordered['findings_bound'] = dict(result['findings_bound'])
 
     return serialize_toon(dict(ordered))
 
