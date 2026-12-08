@@ -17,39 +17,37 @@ Compose reads it at init (before the freeze exists) and at the end of phase 4
 run reports ``absent`` and the caller decides what that means.
 
 A snapshot whose freeze refuses it — bytes that no longer match the recorded
-digest (``tampered``) or a frozen file that is gone (``deleted``) — is
-``unreadable``, never a criteria set: an edit that deletes a naming criterion
-must not become a silent prune. That is the same refusal every other reader of
-the seam applies, and it is the direction this module exists to protect. A plan
-whose status record is gone reverts to the legacy ``present`` state — and its
-``execution_profile`` with it — so dropping the record cannot make a pruned step
-reappear: it removes the posture that pruned it.
+digest, or a frozen file that is gone — is ``unreadable``, never a criteria set:
+an edit that deletes a naming criterion must not become a silent prune. The file
+is read ONCE, and the digest is compared against exactly those bytes before they
+are parsed, so a replacement written between a digest read and a parse read cannot
+slip through as "verified". A plan whose status record is gone reverts to the
+legacy ``present`` state — and its ``execution_profile`` with it — so dropping the
+record cannot make a pruned step reappear: it removes the posture that pruned it.
 
 This module is pure reading: it never writes the snapshot and never judges a plan.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any
 
-from _criteria_snapshot import read_snapshot, snapshot_state
+from _criteria_snapshot import SCHEMA, SNAPSHOT_FROZEN_KEY, integrity_record, snapshot_path
 
 #: At least one criterion / Done-when clause was read.
 CRITERIA_READABLE = 'readable'
 #: No criteria text is available: no snapshot, or a snapshot carrying none.
 CRITERIA_ABSENT = 'absent'
 #: The criteria cannot be trusted: an unparseable snapshot, or a freeze state that
-#: refuses the artifact (tampered / deleted).
+#: refuses the artifact (digest mismatch, or a frozen file that is gone).
 CRITERIA_UNREADABLE = 'unreadable'
 #: The caller consulted no criteria at all — the pure configuration projection.
 #: Only meaningful for a pass that drops nothing (`full`) or for a preview, which
 #: reports the projection and names this state rather than implying a read.
 CRITERIA_NOT_APPLIED = 'not_applied'
-
-#: The freeze states :func:`_criteria_snapshot.snapshot_state` answers for an
-#: artifact that exists but must not be trusted.
-_REFUSED_SNAPSHOT_STATES = ('tampered', 'deleted')
 
 #: One identity token: the characters a registered step id is made of. A
 #: ``.`` (a ``….md`` path suffix) or any other punctuation is a boundary, so a
@@ -115,24 +113,36 @@ def plan_criteria(plan_id: str) -> tuple[list[str], str]:
     ``state`` is :data:`CRITERIA_READABLE` when at least one criterion was read,
     :data:`CRITERIA_ABSENT` when there is no snapshot or it froze no criteria, and
     :data:`CRITERIA_UNREADABLE` when the artifact exists but must not be trusted —
-    it does not parse as the current schema, or its freeze refuses it
-    (``tampered`` / ``deleted``). The last two are DISTINCT facts and neither is an
-    empty criteria set: a caller that treats them as "names nothing" would prune a
-    step it cannot show to be unnamed.
+    it does not parse as the current schema (a depth-related ``RecursionError``
+    included), its bytes do not match the recorded digest, or a frozen file has
+    gone. The last two are DISTINCT facts and neither is an empty criteria set: a
+    caller that treats them as "names nothing" would prune a step it cannot show to
+    be unnamed.
     """
+    path = snapshot_path(plan_id)
     try:
-        state = snapshot_state(plan_id)
-        if state in _REFUSED_SNAPSHOT_STATES:
-            return [], CRITERIA_UNREADABLE
-        snapshot = read_snapshot(plan_id)
+        data = path.read_bytes()
+    except FileNotFoundError:
+        # A frozen snapshot that is gone is a refused freeze; no freeze and no file
+        # is the legacy absence, which is a different fact.
+        frozen = integrity_record(plan_id).get(SNAPSHOT_FROZEN_KEY)
+        return [], CRITERIA_UNREADABLE if frozen else CRITERIA_ABSENT
     except OSError:
         return [], CRITERIA_UNREADABLE
-    if snapshot is None:
-        # Any state but 'absent' means the artifact is on disk but does not parse
-        # as the current schema (a 'frozen' digest can still match a document this
-        # reader cannot read). 'absent' means no snapshot was ever written.
-        return [], CRITERIA_ABSENT if state == 'absent' else CRITERIA_UNREADABLE
-    criteria = _snapshot_criteria_text(snapshot)
+    try:
+        parsed = json.loads(data.decode('utf-8'))
+    except (ValueError, RecursionError):
+        # A deeply nested document exhausts the parser's recursion before it raises
+        # the usual ValueError; it is a parse failure like any other and must fail
+        # closed here rather than escape compose.
+        return [], CRITERIA_UNREADABLE
+    recorded = integrity_record(plan_id).get('snapshot_digest')
+    if isinstance(recorded, str) and hashlib.sha256(data).hexdigest() != recorded:
+        # Checked against the bytes PARSED, not a second read of the same path.
+        return [], CRITERIA_UNREADABLE
+    if not isinstance(parsed, dict) or parsed.get('schema') != SCHEMA:
+        return [], CRITERIA_UNREADABLE
+    criteria = _snapshot_criteria_text(parsed)
     if not criteria:
         return [], CRITERIA_ABSENT
     return criteria, CRITERIA_READABLE

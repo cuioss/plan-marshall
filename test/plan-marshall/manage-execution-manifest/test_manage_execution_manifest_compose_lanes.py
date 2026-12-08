@@ -633,6 +633,26 @@ def test_kept_by_criteria_is_false_where_the_rule_changed_nothing(plan_context, 
     assert rows['push']['kept_by_criteria'] is False
 
 
+def test_a_deeply_nested_snapshot_fails_closed_instead_of_raising(plan_context, monkeypatch):
+    """A document that exhausts the parser's recursion is a parse failure, not a crash.
+
+    ``json.loads`` raises ``RecursionError`` on deep nesting rather than the usual
+    ``ValueError``; escaping compose with it would turn a malformed artifact into an
+    outage instead of the documented fail-closed keep.
+    """
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-criteria-deep-json'
+    work = plan_context.plan_dir_for(plan_id) / 'work'
+    work.mkdir(parents=True, exist_ok=True)
+    (work / 'criteria-snapshot.json').write_text('[' * 5000 + ']' * 5000, encoding='utf-8')
+
+    result = _compose_with_posture(plan_context, plan_id, 'minimal')
+
+    assert result is not None and result['status'] == 'success'
+    assert result['criteria_state'] == 'unreadable'
+    assert result['lane_dropped'] == []
+
+
 def test_a_frozen_snapshot_that_does_not_parse_is_unreadable(plan_context, monkeypatch):
     """A digest-matching snapshot this reader cannot parse is ``unreadable``, never ``absent``.
 
