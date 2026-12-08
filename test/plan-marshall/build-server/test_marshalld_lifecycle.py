@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for marshalld's ``daemon.log`` author and death records (deliverable 3).
+"""Tests for marshalld's ``daemon.log`` author and death records.
 
 The daemon writes its own exit / uncaught-exception record to ``daemon.log`` and
 a matching lifecycle-audit action, so a clean SIGTERM exit and a crash are
