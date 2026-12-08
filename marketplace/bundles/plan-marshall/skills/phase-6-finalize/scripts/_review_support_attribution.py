@@ -27,7 +27,12 @@ from typing import Any
 
 from _cmd_domain_detect import _glob_matched_domains
 from _config_core import load_config
-from _criteria_snapshot import outline_deliverables
+from _criteria_snapshot import (
+    accepted_scope_match,
+    accepted_unrequested_changes,
+    outline_deliverables,
+    plan_uses_worktree,
+)
 from _ledger_core import KIND_CHANGE, read_entries
 from _plan_parsing import deliverable_write_set, normalize_declared_path
 from _references_core import compute_plan_branch_diff, read_references, resolve_base_ref, resolve_live_worktree
@@ -187,12 +192,42 @@ def _round(plan_id: str, delta_step: str | None, worktree: Path) -> tuple[dict[s
     return {'round_kind': ROUND_DELTA, 'round_reason': outcome, 'changed_paths': sorted(changed)}, changed
 
 
+def _scope_names_path(path: str, accepted: list[dict[str, Any]]) -> bool:
+    """Whether any accepted entry names ``path`` at ANY recorded hash."""
+    return any(entry.get('path') == path for entry in accepted)
+
+
+def _acceptance_root(plan_id: str) -> Path | None:
+    """The tree an acceptance is matched against, or ``None`` when it cannot be trusted.
+
+    This is the SAME contract the verdict grader uses: a plan bound to a worktree
+    whose worktree does not resolve has no tree an acceptance may be matched
+    against, so the call answers ``None`` rather than falling back to the current
+    directory — a different checkout that happens to carry matching bytes must not
+    read as the plan's accepted content.
+    """
+    try:
+        worktree = resolve_live_worktree(plan_id)
+    except Exception:
+        worktree = None
+    if worktree is None and plan_uses_worktree(plan_id):
+        return None
+    root = Path(worktree) if worktree is not None else Path.cwd()
+    return root if root.is_dir() else None
+
+
 def compute_attribution(plan_id: str, delta_step: str | None) -> dict[str, Any]:
     """Assemble the ``attribution`` payload.
 
     A delta round keeps only the deliverables whose code set (declared write
     set ∪ attributed files) intersects the changed paths, and narrows the
     unrequested candidates to the changed paths too.
+
+    The accepted-scope set is consulted on that narrowing: a candidate the delta
+    rule narrows out whose acceptance still matches its current content is
+    carried forward in ``carried_forward_accepted`` — with its acceptance — instead
+    of being dropped, and one whose accepted content moved is raised as a
+    candidate rather than silently read as accepted.
     """
     deliverables = load_outline_deliverables(plan_id)
     if deliverables is None:
@@ -205,6 +240,8 @@ def compute_attribution(plan_id: str, delta_step: str | None) -> dict[str, Any]:
     footprint, footprint_source, base_ref = realized_footprint(refs, worktree)
     commits = branch_commits(worktree, base_ref)
     change_rows = [row for row in read_entries() if row.get('kind') == KIND_CHANGE]
+    accepted_scope = accepted_unrequested_changes(plan_id)
+    acceptance_root = _acceptance_root(plan_id)
 
     rows: list[dict[str, Any]] = []
     files: list[dict[str, Any]] = []
@@ -240,9 +277,30 @@ def compute_attribution(plan_id: str, delta_step: str | None) -> dict[str, Any]:
     payload['files'] = files
     payload['footprint_source'] = footprint_source
     if footprint is not None:
-        payload['unrequested_candidates'] = [
-            path for path in footprint if path not in owned and (changed is None or path in changed)
-        ]
+        candidates: list[str] = []
+        carried: list[dict[str, Any]] = []
+        for path in footprint:
+            if path in owned:
+                continue
+            if changed is not None and path not in changed:
+                match = (
+                    accepted_scope_match(acceptance_root, path, accepted_scope) if acceptance_root is not None else None
+                )
+                if match is not None:
+                    # Narrowed out by the delta rule, still accepted at this exact
+                    # content: carried forward WITH its acceptance, not re-graded.
+                    carried.append(match)
+                elif _scope_names_path(path, accepted_scope):
+                    # Accepted at a DIFFERENT content. Narrowing it out would read a
+                    # stale acceptance as one that still holds, so raise it.
+                    candidates.append(path)
+                # No acceptance at all: the previous round's entry is copied forward
+                # by the review, which is what the delta rule has always relied on.
+                continue
+            candidates.append(path)
+        payload['unrequested_candidates'] = candidates
+        if carried:
+            payload['carried_forward_accepted'] = carried
     return payload
 
 
