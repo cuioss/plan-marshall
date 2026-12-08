@@ -56,7 +56,7 @@ def test_findings_qgate_assessments_coexist_in_same_dir(plan_context):
     )
     add_assessment('storage-coexist', 'a.md', 'CERTAIN_INCLUDE', 90)
 
-    children = sorted(p.name for p in findings_dir.iterdir() if p.is_file())
+    children = sorted(p.name for p in findings_dir.iterdir() if p.is_file() and not p.name.startswith('.'))
     assert children == ['assessments.jsonl', 'bug.jsonl', 'qgate-5-execute.jsonl']
 
 
@@ -86,7 +86,7 @@ def test_distinct_types_create_distinct_files(plan_context):
     add_finding('storage-distinct-files', 'improvement', 'Improve A', 'Detail')
     add_finding('storage-distinct-files', 'sonar-issue', 'S1192', 'Detail')
 
-    children = sorted(p.name for p in findings_dir.iterdir() if p.is_file())
+    children = sorted(p.name for p in findings_dir.iterdir() if p.is_file() and not p.name.startswith('.'))
     assert children == ['bug.jsonl', 'improvement.jsonl', 'sonar-issue.jsonl']
 
 

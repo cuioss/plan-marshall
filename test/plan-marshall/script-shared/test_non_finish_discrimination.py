@@ -324,7 +324,12 @@ class TestEmitChokePointKeepsTheThreeApart:
 
     def test_control_red_build_still_stores_findings(self):
         """CONTROL: the producer-side finding store still fires on a real failure."""
-        with patch.object(_build_shared_mod, '_store_build_findings', return_value=(1, 1, [])) as store:
+        bound = {
+            'cap': _build_shared_mod.BUILD_FINDINGS_STORE_CAP,
+            'grouped_issues': 0,
+            'suppressed_issues': 0,
+        }
+        with patch.object(_build_shared_mod, '_store_build_findings', return_value=(1, 1, [], bound)) as store:
             cmd_run_common(
                 _CONDITIONS[_RED],
                 _failing_parser,

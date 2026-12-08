@@ -26,15 +26,18 @@ its own enumeration of the files it may touch, because a directory-wide glob
 cannot know which sibling files belong to the caller's store.
 """
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import secrets
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from constants import HASH_ID_LENGTH
-from file_ops import base_path
+from file_ops import atomic_write_bytes, base_path
 
 
 def get_artifact_path(plan_id: str, filename: str) -> Path:
@@ -53,11 +56,32 @@ def ensure_parent_dir(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
-def append_jsonl(path: Path, record: dict[str, Any]) -> None:
-    """Append a JSON record to a JSONL file."""
+@contextlib.contextmanager
+def _file_lock(path: Path):
+    """Hold an exclusive advisory lock on a JSONL file's dot-prefixed sidecar.
+
+    Every append and every rewrite of one file takes the same lock, so a reader
+    that rewrites (``update_jsonl`` / ``mutate_jsonl``) can never truncate a row
+    another process appended between its read and its write. The sidecar is
+    dot-prefixed and non-``.jsonl``, so the enumerated file sets (which list
+    ``{type}.jsonl`` explicitly, never a glob) do not mistake it for a store.
+    """
     ensure_parent_dir(path)
-    with open(path, 'a', encoding='utf-8') as f:
-        f.write(json.dumps(record, ensure_ascii=False) + '\n')
+    lock_path = path.with_name(f'.{path.name}.lock')
+    with open(lock_path, 'a', encoding='utf-8') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def append_jsonl(path: Path, record: dict[str, Any]) -> None:
+    """Append a JSON record to a JSONL file, under the file's exclusive lock."""
+    ensure_parent_dir(path)
+    with _file_lock(path):
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(record, ensure_ascii=False) + '\n')
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -73,26 +97,61 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return records
 
 
+def _write_records(path: Path, records: list[dict[str, Any]]) -> None:
+    """Publish ``records`` as the whole file, atomically (the caller holds the lock).
+
+    The complete file is handed to ``file_ops.atomic_write_bytes``, which writes a
+    temp file in the target directory, fsyncs it, renames it into place and — the
+    part a plain temp-file write would lose — captures and re-applies the
+    destination's permission bits. A findings file restricted to ``0600``
+    therefore stays ``0600`` across a rewrite, and a concurrent reader sees either
+    the old file or the new one, never a truncated middle.
+    """
+    payload = ''.join(json.dumps(record, ensure_ascii=False) + '\n' for record in records)
+    atomic_write_bytes(path, payload.encode('utf-8'))
+
+
 def update_jsonl(path: Path, hash_id: str, updates: dict[str, Any]) -> bool:
-    """Update a record in a JSONL file by hash_id."""
+    """Update a record in a JSONL file by hash_id, under the file's exclusive lock."""
     if not path.exists():
         return False
 
-    records = read_jsonl(path)
-    found = False
-    for record in records:
-        if record.get('hash_id') == hash_id:
-            record.update(updates)
-            found = True
-            break
-
-    if found:
-        ensure_parent_dir(path)
-        with open(path, 'w', encoding='utf-8') as f:
-            for record in records:
-                f.write(json.dumps(record, ensure_ascii=False) + '\n')
+    with _file_lock(path):
+        records = read_jsonl(path)
+        found = False
+        for record in records:
+            if record.get('hash_id') == hash_id:
+                record.update(updates)
+                found = True
+                break
+        if found:
+            _write_records(path, records)
 
     return found
+
+
+def mutate_jsonl(path: Path, hash_id: str, mutator: Callable[[dict[str, Any]], dict[str, Any] | None]) -> bool:
+    """Apply ``mutator`` to one record and write the result, all under the lock.
+
+    The read, the decision and the write are ONE critical section, so a counter
+    increment computed from the record can never be based on a snapshot another
+    writer has already superseded. ``mutator`` receives the record as read and
+    returns the fields to write, or ``None`` to write nothing (``False``).
+    """
+    if not path.exists():
+        return False
+
+    with _file_lock(path):
+        records = read_jsonl(path)
+        for record in records:
+            if record.get('hash_id') == hash_id:
+                updates = mutator(record)
+                if not updates:
+                    return False
+                record.update(updates)
+                _write_records(path, records)
+                return True
+    return False
 
 
 def read_jsonl_merge(paths: list[Path]) -> list[dict[str, Any]]:

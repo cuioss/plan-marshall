@@ -22,6 +22,7 @@ import sys
 from argparse import Namespace
 
 import pytest
+from _cli_invoker import run_main
 from toon_parser import parse_toon
 
 from conftest import load_script_module
@@ -65,14 +66,11 @@ def _run_main(monkeypatch, capsys, argv):
 
     ``main`` is wrapped by ``@safe_main`` which always calls ``sys.exit(...)``,
     so the call always raises ``SystemExit``; the wrapped return value is the
-    exit code. argparse reads the process-global ``sys.argv``.
+    exit code. argparse reads the process-global ``sys.argv``. The shared driver
+    lives in ``_cli_invoker`` so the sibling CLI test modules do not each carry a
+    copy of this dance.
     """
-    monkeypatch.setattr(sys, 'argv', ['manage-findings', *argv])
-    with pytest.raises(SystemExit) as exc:
-        _mod.main()
-    code = exc.value.code if exc.value.code is not None else 0
-    captured = capsys.readouterr()
-    return code, captured.out
+    return run_main(_mod, monkeypatch, capsys, argv)
 
 
 # =============================================================================

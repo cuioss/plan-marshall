@@ -62,6 +62,28 @@ tests:
 
 _GREEN_JOB_LOG = 'status: success\nexit_code: 0\ntests_run: 398\n'
 
+#: A routed failure that ALSO capped its store and could not persist its mismatch.
+#: The bound and the descriptor are NESTED blocks — the scalar loop cannot see
+#: them, so this is what pins the nested reader.
+_ROUTED_BOUNDED_LOG = """[EXEC] ./pw verify
+status: error
+exit_code: 1
+duration_seconds: 9
+log_file: /inner/python-run.log
+command: ./pw verify
+error: build_failed
+qgate_persist_failed: true
+findings_bound:
+  cap: 50
+  grouped_issues: 4
+  suppressed_issues: 2
+qgate_persist_failure:
+  title: (producer-mismatch) python build run
+  message: store rejected
+errors[1]{file,line,message,category}:
+  src/Main.py,10,"Compile failed",compilation
+"""
+
 
 def _write(tmp_path, name, content):
     """Write ``content`` to ``tmp_path/name`` and return the path as a string."""
@@ -133,6 +155,48 @@ class TestReadLogVerdictCarriesErrors:
         assert verdict is not None
         assert verdict.status == 'error'
         assert verdict.errors == ()
+
+
+class TestReadLogVerdictCarriesTheNestedBlocks:
+    """The child's bound and failed-mismatch descriptor survive the TOON reader.
+
+    Both are NESTED blocks, invisible to the scalar loop; without this the parent
+    reports a capped, lossy routed run as a plain unbounded failure.
+    """
+
+    def test_the_bound_is_read_back_with_numbers(self, tmp_path):
+        verdict = proto.read_log_verdict(_write(tmp_path, 'job.log', _ROUTED_BOUNDED_LOG))
+
+        assert verdict is not None
+        assert verdict.findings_bound == {'cap': 50, 'grouped_issues': 4, 'suppressed_issues': 2}
+
+    def test_the_persist_failure_flag_and_descriptor_are_read_back(self, tmp_path):
+        verdict = proto.read_log_verdict(_write(tmp_path, 'job.log', _ROUTED_BOUNDED_LOG))
+
+        assert verdict is not None
+        assert verdict.qgate_persist_failed is True
+        assert verdict.qgate_persist_failure == {
+            'title': '(producer-mismatch) python build run',
+            'message': 'store rejected',
+        }
+
+    def test_a_log_without_them_reports_absence(self, tmp_path):
+        """Matched negative: nothing is defaulted in."""
+        verdict = proto.read_log_verdict(_write(tmp_path, 'job.log', _GREEN_JOB_LOG))
+
+        assert verdict is not None
+        assert verdict.findings_bound is None
+        assert verdict.qgate_persist_failed is False
+        assert verdict.qgate_persist_failure is None
+
+    def test_the_routed_extra_attaches_them(self, tmp_path):
+        verdict = proto.read_log_verdict(_write(tmp_path, 'job.log', _ROUTED_BOUNDED_LOG))
+
+        extra = factory._routed_errors_extra(verdict)
+
+        assert extra['findings_bound']['grouped_issues'] == 4
+        assert extra['qgate_persist_failed'] is True
+        assert extra['qgate_persist_failure']['message'] == 'store rejected'
 
 
 # ===========================================================================
