@@ -65,15 +65,17 @@ detection and without ``-C`` / ``--find-copies``, so a rename or copy shows as a
 delete plus an add, and with the path prefixes pinned, so a local
 ``diff.mnemonicPrefix`` or ``diff.noprefix`` cannot change the header shape::
 
-    git diff --no-renames --no-ext-diff --no-textconv --full-index --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
+    git diff --no-renames --no-ext-diff --no-textconv --full-index --submodule=short --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
 
 A single-operand diff omits untracked files; stage each new path with
 ``git add -N -- {path}`` first. When the task carries no ``task_start_sha`` yet
 (a single-step task checked before its closing ``finalize-step``), use ``git diff
---no-renames --no-ext-diff --no-textconv --full-index --src-prefix=a/
---dst-prefix=b/ HEAD`` instead — the leaf's edits are uncommitted, so HEAD is
-the task's start state. ``--full-index`` makes every index side a full object
-name, which is what lets a created or deleted empty file be identified exactly.
+--no-renames --no-ext-diff --no-textconv --full-index --submodule=short
+--src-prefix=a/ --dst-prefix=b/ HEAD`` instead — the leaf's edits are
+uncommitted, so HEAD is the task's start state. ``--full-index`` makes every
+index side a full object name, which is what lets a created or deleted empty
+file be identified exactly; ``--submodule=short`` keeps a deleted submodule a
+normal block.
 
 Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
@@ -85,14 +87,16 @@ check does not strip), a rename-shaped diff, a copy-shaped diff, a block whose
 ``---`` / ``+++`` paths disagree with its ``diff --git`` path, a block truncated
 before any hunk, a created or deleted file that carries neither a hunk nor the
 empty blob's index, a block whose index names different content but carries no
-hunk, half of a mode change, a malformed hunk header, a hunk whose
-lines do not match its declared counts (too few or too many, or a second hunk
-starting before the first completes), and a hunk line that is neither context,
-added, removed nor the exact no-newline marker. A diff is split on newlines
-only: a trailing ``\r`` of a CRLF pair is dropped, but a content line carrying
-any other line separator (``\x0b``, ``\x0c``, ``\x1c``-``\x1e``, ``\x85``,
-U+2028, U+2029 or a lone ``\r``) is refused, because a lenient splitter would
-fragment it and a fragment could open a phantom block.
+hunk, half of a mode change, a malformed hunk header, a hunk that declares zero
+lines on both sides, a hunk whose lines do not match its declared counts (too few
+or too many, or a second hunk starting before the first completes), a hunk that
+starts without both file headers, an incomplete ``Binary files`` marker, and a
+hunk line that is neither context, added, removed nor the exact no-newline
+marker. A non-empty diff that does not end with a newline is truncated. A diff
+is split on newlines only: a trailing ``\r`` of a CRLF pair is dropped, but a
+content line carrying any other line separator (``\x0b``, ``\x0c``,
+``\x1c``-``\x1e``, ``\x85``, U+2028, U+2029 or a lone ``\r``) is refused, because
+a lenient splitter would fragment it and a fragment could open a phantom block.
 
 The check reports and never reverts anything itself.
 """
@@ -225,9 +229,19 @@ def _strip_diff_prefix(path: str) -> str:
     return path[2:] if path.startswith(('a/', 'b/')) else path
 
 
+def _file_header_value(raw: str) -> str:
+    """Return a ``---`` / ``+++`` value with only Git's trailing tab removed.
+
+    Git separates the path from any trailing metadata with one tab; the path
+    itself is preserved verbatim, so a path whose final character is a space is
+    not confused with a different path.
+    """
+    value = raw[4:]
+    return value[:-1] if value.endswith('\t') else value
+
+
 def _header_path(value: str) -> str:
     """Return the repository-relative path named by a ``---`` / ``+++`` value."""
-    value = value.strip()
     if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
         return _strip_diff_prefix(_decode_c_quoted(value[1:-1]))
     return _strip_diff_prefix(value)
@@ -261,15 +275,6 @@ def _diff_git_path(line: str) -> str | None:
         if left.startswith('a/') and left[2:] == right:
             return right
         start = separator + 1
-
-
-_NO_HUNK_MARKERS = (
-    'Binary files ',
-    'new file mode ',
-    'deleted file mode ',
-    'old mode ',
-    'new mode ',
-)
 
 
 # The separators str.splitlines honours beyond a newline. A diff is newline
@@ -340,6 +345,13 @@ def _diff_lines(text: str) -> list[str]:
                 'a diff line carries a line separator other than a newline, so a content line could '
                 'fragment into a phantom block; the diff cannot be read',
             )
+    if text and not ends_with_newline:
+        # A non-empty patch is newline-terminated; an unterminated last line is a
+        # cut-off record, and the hunk counts alone cannot detect it.
+        raise _DiffShapeError(
+            ERROR_DIFF_UNRECOGNIZED,
+            'the diff does not end with a newline, so its last line may be cut off; the diff is truncated',
+        )
     return stripped
 
 
@@ -361,6 +373,11 @@ def _hunk_counts(line: str) -> tuple[int, int]:
             ERROR_DIFF_UNRECOGNIZED,
             'a hunk header carries a line count the check cannot read; the diff cannot be read',
         ) from exc
+    if old_count == 0 and new_count == 0:
+        raise _DiffShapeError(
+            ERROR_DIFF_UNRECOGNIZED,
+            'a hunk header declares zero lines on both sides, so it can carry no change; the diff cannot be read',
+        )
     return old_count, new_count
 
 
@@ -394,11 +411,14 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             neither a hunk nor the empty-blob index, when a block's index names
             different content but no hunk follows, when only one half of a
             mode change is present, when a hunk header does not name its two
-            line ranges, when a second hunk starts before the first one's
-            declared counts are consumed, when a hunk line is neither context,
-            added, removed nor the exact no-newline marker, when a hunk carries
-            more lines than it declares, and when a hunk is still short of its
-            declared counts when its block ends.
+            line ranges, when a hunk header declares zero lines on both sides,
+            when a second hunk starts before the first one's declared counts are
+            consumed, when a hunk starts without both of its file headers, when
+            an incomplete ``Binary files`` marker appears, when a hunk line is
+            neither context, added, removed nor the exact no-newline marker,
+            when a hunk carries more lines than it declares, when a hunk is
+            still short of its declared counts when its block ends, and when a
+            non-empty diff does not end with a newline.
     """
     changes: dict[str, _FileChange] = {}
     current: _FileChange | None = None
@@ -407,6 +427,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
     block_marker = False
     block_has_hunk = False
     block_has_file_header = False
+    old_header_seen = False
+    new_header_seen = False
     block_path: str | None = None
     block_index_line: str | None = None
     block_creation_marker = False
@@ -479,6 +501,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             block_marker = False
             block_has_hunk = False
             block_has_file_header = False
+            old_header_seen = False
+            new_header_seen = False
             block_index_line = None
             block_creation_marker = False
             block_binary = False
@@ -502,10 +526,17 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             if raw == '':
                 # diff.suppressBlankEmpty writes an empty context line as ''.
                 # A blank line after a complete hunk (an editor-added final
-                # blank, a concatenated patch) is tolerated, not metered.
+                # blank, a concatenated patch) is tolerated, not metered; while
+                # a hunk is still incomplete it is a context line and obeys the
+                # same bounds as the space-prefixed form.
                 if remaining_old and remaining_new:
                     remaining_old -= 1
                     remaining_new -= 1
+                elif remaining_old or remaining_new:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk carries more context lines than its header declares; the diff is malformed',
+                    )
                 continue
             if raw.startswith('@@'):
                 if remaining_old or remaining_new:
@@ -566,31 +597,40 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
                 ERROR_DIFF_UNRECOGNIZED,
                 'the diff carries a copy; produce it without -C/--find-copies so the copy shows as an add',
             )
-        if raw.startswith(_NO_HUNK_MARKERS):
-            block_marker = True
-            if raw.startswith('Binary files '):
+        if raw.startswith('Binary files '):
+            if raw.rstrip().endswith(' differ'):
+                block_marker = True
                 block_binary = True
                 if current is not None:
                     current.binary = True
                     if raw.rstrip().endswith(' and /dev/null differ'):
                         current.deleted = True
-            elif raw.startswith('deleted file mode'):
-                block_creation_marker = True
-                if current is not None:
-                    current.deleted = True
-            elif raw.startswith('new file mode'):
-                block_creation_marker = True
-            elif raw.startswith('old mode '):
-                mode_old_seen = True
-            elif raw.startswith('new mode '):
-                mode_new_seen = True
+            continue
+        if raw.startswith('deleted file mode'):
+            block_marker = True
+            block_creation_marker = True
+            if current is not None:
+                current.deleted = True
+            continue
+        if raw.startswith('new file mode'):
+            block_marker = True
+            block_creation_marker = True
+            continue
+        if raw.startswith('old mode '):
+            block_marker = True
+            mode_old_seen = True
+            continue
+        if raw.startswith('new mode '):
+            block_marker = True
+            mode_new_seen = True
             continue
         if raw.startswith('index '):
             block_index_line = raw
             continue
         if raw.startswith('--- '):
             block_has_file_header = True
-            old = raw[4:].strip()
+            old_header_seen = True
+            old = _file_header_value(raw)
             if old != '/dev/null':
                 old_path = _header_path(old)
                 if block_path is not None and old_path != block_path:
@@ -602,7 +642,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             continue
         if raw.startswith('+++ '):
             block_has_file_header = True
-            target = raw[4:].strip()
+            new_header_seen = True
+            target = _file_header_value(raw)
             if target == '/dev/null':
                 if current is not None:
                     current.deleted = True
@@ -616,6 +657,11 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
                 current = changes.setdefault(new_path, _FileChange())
             continue
         if raw.startswith('@@'):
+            if block_has_file_header and not (old_header_seen and new_header_seen):
+                raise _DiffShapeError(
+                    ERROR_DIFF_UNRECOGNIZED,
+                    'a diff block starts a hunk without both of its file headers; the diff is truncated',
+                )
             hunk_open = True
             block_has_hunk = True
             remaining_old, remaining_new = _hunk_counts(raw)

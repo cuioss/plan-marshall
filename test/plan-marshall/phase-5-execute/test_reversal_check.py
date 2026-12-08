@@ -607,6 +607,16 @@ _MODE_AND_CONTENT_WITHOUT_HUNK_DIFF = (
 
 _ABBREVIATED_CREATION_DIFF = 'diff --git a/src/new.py b/src/new.py\nnew file mode 100644\nindex 0000..473a\n'
 
+_ZERO_LINE_HUNK_DIFF = 'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -0,0 +0,0 @@\n'
+
+_UNTERMINATED_DIFF = 'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -1,1 +1,1 @@\n-old\n+forbid'
+
+_INCOMPLETE_BINARY_MARKER_DIFF = (
+    'diff --git a/src/x.bin b/src/x.bin\nindex 1111111..2222222 100644\nBinary files a/src/x.bin and b/src/x.bin\n'
+)
+
+_OLD_HEADER_ONLY_DIFF = 'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+
 _MALFORMED_BACKSLASH_DIFF = (
     'diff --git a/src/x.py b/src/x.py\n'
     '--- a/src/x.py\n'
@@ -669,6 +679,12 @@ _REFUSED_SHAPES = [
         id='mode-and-content-without-hunk',
     ),
     pytest.param(_ABBREVIATED_CREATION_DIFF, 'does not name the empty blob', id='abbreviated-creation-index'),
+    pytest.param(_ZERO_LINE_HUNK_DIFF, 'zero lines on both sides', id='zero-line-hunk'),
+    pytest.param(_UNTERMINATED_DIFF, 'does not end with a newline', id='unterminated-diff'),
+    pytest.param(
+        _INCOMPLETE_BINARY_MARKER_DIFF, 'index for different content but no hunk', id='incomplete-binary-marker'
+    ),
+    pytest.param(_OLD_HEADER_ONLY_DIFF, 'without both of its file headers', id='missing-new-file-header'),
     pytest.param(
         _MALFORMED_BACKSLASH_DIFF, 'backslash line that is not the no-newline marker', id='malformed-backslash'
     ),
@@ -835,6 +851,17 @@ def test_a_blank_context_line_consumes_its_declared_lines(tmp_path, capsys):
     assert payload['reversal_count'] == 1
 
 
+def test_a_blank_context_line_beyond_the_declared_bounds_is_refused(tmp_path, capsys):
+    """A blank context line obeys the same bounds as its space-prefixed form."""
+    diff = 'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -0,0 +1,2 @@\n+a\n\n+b\n'
+    code, payload = _run(tmp_path, _decisions(), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+    assert 'more context lines' in payload['detail']
+
+
 def test_a_trailing_blank_line_after_a_complete_hunk_is_tolerated(tmp_path, capsys):
     """A benign blank line after a complete hunk is not a malformed hunk."""
     diff = _modify('src/x.py', ('keep',), ('gone',)) + '\n'
@@ -941,12 +968,22 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
     """The pinned-prefix recipe reads a repository whose diff.mnemonicPrefix is on."""
     repo = tmp_path / 'repo'
     repo.mkdir()
-    isolated_env = {
-        **os.environ,
-        'GIT_CONFIG_GLOBAL': os.devnull,
-        'GIT_CONFIG_SYSTEM': os.devnull,
-        'GIT_CONFIG_NOSYSTEM': '1',
+    inherited_git_locations = {
+        'GIT_DIR',
+        'GIT_WORK_TREE',
+        'GIT_INDEX_FILE',
+        'GIT_COMMON_DIR',
+        'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES',
     }
+    isolated_env = {key: value for key, value in os.environ.items() if key not in inherited_git_locations}
+    isolated_env.update(
+        {
+            'GIT_CONFIG_GLOBAL': os.devnull,
+            'GIT_CONFIG_SYSTEM': os.devnull,
+            'GIT_CONFIG_NOSYSTEM': '1',
+        }
+    )
 
     def _git(*arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -970,6 +1007,7 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
         '--no-ext-diff',
         '--no-textconv',
         '--full-index',
+        '--submodule=short',
         '--src-prefix=a/',
         '--dst-prefix=b/',
         'HEAD',
