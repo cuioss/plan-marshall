@@ -588,6 +588,33 @@ _DELETION_WITHOUT_HUNK_DIFF = (
     'diff --git a/src/x.py b/src/x.py\ndeleted file mode 100644\n--- a/src/x.py\n+++ /dev/null\n'
 )
 
+_MISMATCHED_FILE_HEADER_DIFF = (
+    'diff --git a/src/x.py b/src/x.py\n--- a/src/other.py\n+++ b/src/other.py\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+)
+
+_HALF_MODE_DIFF = 'diff --git a/src/tool.sh b/src/tool.sh\nold mode 100644\n'
+
+_NON_EMPTY_CREATION_WITHOUT_HUNK_DIFF = (
+    'diff --git a/src/new.py b/src/new.py\nnew file mode 100644\nindex 0000000..1234567\n'
+)
+
+_MALFORMED_BACKSLASH_DIFF = (
+    'diff --git a/src/x.py b/src/x.py\n'
+    '--- a/src/x.py\n'
+    '+++ b/src/x.py\n'
+    '@@ -1,2 +1,2 @@\n'
+    ' a\n'
+    '\\ not the no-newline marker\n'
+)
+
+_LONE_TERMINAL_CR_DIFF = (
+    'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -1,1 +1,1 @@\n-old\n+new\r'
+)
+
+_OVERLONG_HUNK_COUNT_DIFF = (
+    'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -1,' + '9' * 5000 + ' +1,1 @@\n-old\n+new\n'
+)
+
 _CUT_BEFORE_HUNK_DIFF = 'diff --git a/src/x.py b/src/x.py\nindex abc..def 100644\n'
 
 _CUT_AFTER_ONE_HUNK_DIFF = (
@@ -622,6 +649,16 @@ _REFUSED_SHAPES = [
     pytest.param(_COPY_DIFF, 'carries a copy', id='copy-block'),
     pytest.param(_QUOTED_MNEMONIC_DIFF, 'cannot be split into one a/ b/ path', id='quoted-mnemonic-prefix'),
     pytest.param(_DELETION_WITHOUT_HUNK_DIFF, 'carries file headers but no hunk', id='textual-headers-without-hunk'),
+    pytest.param(_MISMATCHED_FILE_HEADER_DIFF, 'file-header path does not match', id='mismatched-file-header'),
+    pytest.param(_HALF_MODE_DIFF, 'mode change is missing one of its two halves', id='half-mode-change'),
+    pytest.param(
+        _NON_EMPTY_CREATION_WITHOUT_HUNK_DIFF, 'does not name the empty blob', id='non-empty-creation-without-hunk'
+    ),
+    pytest.param(
+        _MALFORMED_BACKSLASH_DIFF, 'backslash line that is not the no-newline marker', id='malformed-backslash'
+    ),
+    pytest.param(_LONE_TERMINAL_CR_DIFF, 'carries a line separator other than a newline', id='lone-terminal-cr'),
+    pytest.param(_OVERLONG_HUNK_COUNT_DIFF, 'line count the check cannot read', id='overlong-hunk-count'),
     pytest.param(_CUT_BEFORE_HUNK_DIFF, 'carries no hunk and no marker', id='cut-before-any-hunk'),
     pytest.param(_CUT_AFTER_ONE_HUNK_DIFF, 'declares more lines than it carries', id='cut-after-one-hunk'),
     pytest.param(
@@ -698,12 +735,13 @@ def test_a_content_line_separator_is_refused(tmp_path, capsys, separator):
 
 
 def test_the_same_content_line_without_a_separator_is_read(tmp_path, capsys):
-    """The matched control: the same line without a separator is read, not refused."""
-    code, payload = _run(tmp_path, _decisions(), _fragmenting_diff('src/sep.py', ''), capsys)
+    """The matched control: the same line without a separator is read, and its content is captured."""
+    check = {'kind': 'line_preserved', 'path': 'src/sep.py', 'value': 'olddiff --git a/phantom.py b/phantom.py'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-024', check)), _fragmenting_diff('src/sep.py', ''), capsys)
 
     assert code == 0
     assert payload['status'] == 'success'
-    assert payload['reversal_count'] == 0
+    assert payload['reversal_count'] == 1
 
 
 _SPLITTABLE_COPY_DIFF = (
@@ -797,30 +835,35 @@ _MARKER_ONLY_BLOCKS = [
     pytest.param(
         'diff --git a/src/new.py b/src/new.py\nnew file mode 100644\nindex 0000000..e69de29\n',
         'src/new.py',
+        0,
         id='new-empty-file',
     ),
     pytest.param(
         'diff --git a/src/tool.sh b/src/tool.sh\nold mode 100644\nnew mode 100755\n',
         'src/tool.sh',
+        0,
         id='mode-only',
     ),
     pytest.param(
         'diff --git a/src/gone.py b/src/gone.py\ndeleted file mode 100644\nindex e69de29..0000000\n',
         'src/gone.py',
+        1,
         id='deleted-empty-file',
     ),
 ]
 
 
-@pytest.mark.parametrize(('diff', 'path'), _MARKER_ONLY_BLOCKS)
-def test_a_block_with_a_no_hunk_marker_is_read(tmp_path, capsys, diff, path):
-    """A created, mode-only or deleted-empty block carries no hunk and is still readable."""
+@pytest.mark.parametrize(('diff', 'path', 'reversals'), _MARKER_ONLY_BLOCKS)
+def test_a_block_with_a_no_hunk_marker_is_read(tmp_path, capsys, diff, path, reversals):
+    """A created, mode-only or deleted-empty block carries no hunk and is still classified."""
     check = {'kind': 'path_preserved', 'path': path}
     code, payload = _run(tmp_path, _decisions(_entry('UA-019', check)), diff, capsys)
 
     assert code == 0
     assert payload['status'] == 'success'
     assert payload['checkable_count'] == 1
+    assert payload['reversal_count'] == reversals
+    assert payload['touched_not_reversed_count'] == 1 - reversals
 
 
 def test_an_empty_diff_is_a_clean_no_op(tmp_path, capsys):
@@ -902,7 +945,9 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
     target.write_text('def parse(self):\n', encoding='utf-8')
 
     mnemonic = _git('diff', '--no-renames', 'HEAD').stdout
-    pinned = _git('diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD').stdout
+    pinned = _git(
+        'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD'
+    ).stdout
 
     assert mnemonic.startswith('diff --git c/parser.py w/parser.py\n')
     assert pinned.startswith('diff --git a/parser.py b/parser.py\n')

@@ -65,13 +65,13 @@ detection and without ``-C`` / ``--find-copies``, so a rename or copy shows as a
 delete plus an add, and with the path prefixes pinned, so a local
 ``diff.mnemonicPrefix`` or ``diff.noprefix`` cannot change the header shape::
 
-    git diff --no-renames --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
+    git diff --no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
 
 A single-operand diff omits untracked files; stage each new path with
-``git add -N {path}`` first. When the task carries no ``task_start_sha`` yet (a
-single-step task checked before its closing ``finalize-step``), use ``git diff
---no-renames --src-prefix=a/ --dst-prefix=b/ HEAD`` instead — the leaf's edits
-are uncommitted, so HEAD is the task's start state.
+``git add -N -- {path}`` first. When the task carries no ``task_start_sha`` yet
+(a single-step task checked before its closing ``finalize-step``), use ``git diff
+--no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD``
+instead — the leaf's edits are uncommitted, so HEAD is the task's start state.
 
 Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
@@ -79,15 +79,17 @@ empty file — which carries no ``---`` / ``+++`` header — is recorded from it
 The check refuses, rather than reading as clean, a non-empty diff with no
 ``diff --git`` block, a ``diff --git`` header it cannot split into one path (a
 ``c/`` / ``w/`` mnemonic prefix, ``diff.noprefix``, or any other prefix the
-check does not strip), a rename-shaped diff, a copy-shaped diff, a block
-truncated before any hunk, a malformed hunk header, a hunk whose lines do not
-match its declared counts (too few or too many, or a second hunk starting
-before the first completes), and a hunk line that is neither context, added,
-removed nor the no-newline marker. A diff is split on newlines only: a trailing
-``\r`` of a CRLF pair is dropped, but a content line carrying any other line
-separator (``\x0b``, ``\x0c``, ``\x1c``-``\x1e``, ``\x85``, U+2028, U+2029 or a
-lone ``\r``) is refused, because a lenient splitter would fragment it and a
-fragment could open a phantom block.
+check does not strip), a rename-shaped diff, a copy-shaped diff, a block whose
+``---`` / ``+++`` paths disagree with its ``diff --git`` path, a block truncated
+before any hunk, a created or deleted file that carries neither a hunk nor the
+empty blob's index, half of a mode change, a malformed hunk header, a hunk whose
+lines do not match its declared counts (too few or too many, or a second hunk
+starting before the first completes), and a hunk line that is neither context,
+added, removed nor the exact no-newline marker. A diff is split on newlines
+only: a trailing ``\r`` of a CRLF pair is dropped, but a content line carrying
+any other line separator (``\x0b``, ``\x0c``, ``\x1c``-``\x1e``, ``\x85``,
+U+2028, U+2029 or a lone ``\r``) is refused, because a lenient splitter would
+fragment it and a fragment could open a phantom block.
 
 The check reports and never reverts anything itself.
 """
@@ -272,20 +274,49 @@ _NO_HUNK_MARKERS = (
 # a lenient splitter would fragment it, and a fragment could open a phantom block.
 _SEPARATORS = ('\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029')
 
+_NO_NEWLINE_MARKER = '\\ No newline at end of file'
+
+# The empty blob's object name, per hash algorithm the project's Git may use.
+_EMPTY_BLOBS = (
+    'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391',
+    '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813',
+)
+
+
+def _names_empty_blob(index_line: str | None) -> bool:
+    """Return True when an ``index`` line names the empty blob on one side."""
+    if index_line is None:
+        return False
+    parts = index_line[len('index ') :].split()
+    sides = parts[0].split('..') if parts else []
+    if len(sides) != 2:
+        return False
+    for side in sides:
+        if not side or all(character == '0' for character in side):
+            continue
+        if any(blob.startswith(side) for blob in _EMPTY_BLOBS):
+            return True
+    return False
+
 
 def _diff_lines(text: str) -> list[str]:
     """Split a diff on newlines only, and refuse a line carrying another separator.
 
-    A CRLF pair is one line ending, so a single trailing ``\\r`` is dropped. Any
-    other separator ``str.splitlines`` honours (``\\x0b``, ``\\x0c``,
-    ``\\x1c``-``\\x1e``, ``\\x85``, U+2028, U+2029, or a ``\\r`` that is not part
-    of a CRLF pair) is refused: a lenient splitter would fragment that line, and
-    a fragment could open a phantom block.
+    A CRLF pair is one line ending, so its trailing ``\\r`` is dropped; a ``\\r``
+    on a line the text did not terminate with a newline is a lone separator and
+    is refused. Any other separator ``str.splitlines`` honours (``\\x0b``,
+    ``\\x0c``, ``\\x1c``-``\\x1e``, ``\\x85``, U+2028, U+2029) is refused too: a
+    lenient splitter would fragment that line, and a fragment could open a
+    phantom block.
     """
+    ends_with_newline = text.endswith('\n')
     lines = text.split('\n')
-    if lines and lines[-1] == '':
+    if ends_with_newline and lines and lines[-1] == '':
         lines.pop()
-    stripped = [line[:-1] if line.endswith('\r') else line for line in lines]
+    stripped = [
+        line[:-1] if line.endswith('\r') and (index < len(lines) - 1 or ends_with_newline) else line
+        for index, line in enumerate(lines)
+    ]
     for line in stripped:
         if '\r' in line or any(separator in line for separator in _SEPARATORS):
             raise _DiffShapeError(
@@ -304,8 +335,16 @@ def _hunk_counts(line: str) -> tuple[int, int]:
             ERROR_DIFF_UNRECOGNIZED,
             'a hunk header does not name its two line ranges; the diff cannot be read',
         )
-    old_count = int(match.group(2)) if match.group(2) is not None else 1
-    new_count = int(match.group(4)) if match.group(4) is not None else 1
+    try:
+        old_count = int(match.group(2)) if match.group(2) is not None else 1
+        new_count = int(match.group(4)) if match.group(4) is not None else 1
+    except ValueError as exc:
+        # int() refuses a count beyond the interpreter's digit limit; that is an
+        # unreadable header, not a traceback.
+        raise _DiffShapeError(
+            ERROR_DIFF_UNRECOGNIZED,
+            'a hunk header carries a line count the check cannot read; the diff cannot be read',
+        ) from exc
     return old_count, new_count
 
 
@@ -322,7 +361,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
     without being a file header. The parsed hunk state keeps the two apart, and
     each hunk's declared line counts are consumed as its lines are read.
 
-    Header paths are decoded from Git's C-quoting. Hunk headers, index lines and
+    Header paths are decoded from Git's C-quoting, and a block's ``---`` / ``+++``
+    paths must agree with its ``diff --git`` path. Hunk headers, index lines and
     context lines carry no reversal evidence. The text is split on newlines
     only, so no other line separator can fragment a content line into a phantom
     block.
@@ -331,13 +371,16 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
         _DiffShapeError: when the block is a rename (``rename from`` /
             ``rename to``) or a copy (``copy from`` / ``copy to``), when a
             non-empty diff carries no ``diff --git`` header at all, when a
-            ``diff --git`` header cannot be split into one path, when a block
-            carries file headers but no hunk, when a block is truncated before
-            any hunk, when a hunk header does not name its
-            two line ranges, when a second hunk starts before the first one's
+            ``diff --git`` header cannot be split into one path, when a block's
+            file headers name a different path than its ``diff --git`` header,
+            when a block carries file headers but no hunk, when a block is
+            truncated before any hunk, when a created or deleted file carries
+            neither a hunk nor the empty-blob index, when only one half of a
+            mode change is present, when a hunk header does not name its two
+            line ranges, when a second hunk starts before the first one's
             declared counts are consumed, when a hunk line is neither context,
-            added, removed nor the no-newline marker, when a hunk carries more
-            lines than it declares, and when a hunk is still short of its
+            added, removed nor the exact no-newline marker, when a hunk carries
+            more lines than it declares, and when a hunk is still short of its
             declared counts when its block ends.
     """
     changes: dict[str, _FileChange] = {}
@@ -347,6 +390,12 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
     block_marker = False
     block_has_hunk = False
     block_has_file_header = False
+    block_path: str | None = None
+    block_index_line: str | None = None
+    block_creation_marker = False
+    block_binary = False
+    mode_old_seen = False
+    mode_new_seen = False
     header_unreadable = False
     hunk_open = False
     remaining_old = 0
@@ -374,6 +423,23 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
                 ERROR_DIFF_UNRECOGNIZED,
                 'a diff block carries file headers but no hunk; the diff is truncated',
             )
+        if mode_old_seen != mode_new_seen:
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a mode change is missing one of its two halves; the diff is truncated',
+            )
+        if (
+            block_creation_marker
+            and not block_binary
+            and not block_has_hunk
+            and not block_has_file_header
+            and not _names_empty_blob(block_index_line)
+        ):
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a created or deleted file carries no hunk and its index does not name the empty blob; '
+                'the diff is truncated',
+            )
         if not block_has_hunk and not block_marker:
             raise _DiffShapeError(
                 ERROR_DIFF_UNRECOGNIZED,
@@ -389,9 +455,15 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             block_marker = False
             block_has_hunk = False
             block_has_file_header = False
+            block_index_line = None
+            block_creation_marker = False
+            block_binary = False
+            mode_old_seen = False
+            mode_new_seen = False
             header_unreadable = False
             hunk_open = False
             path = _diff_git_path(raw)
+            block_path = path
             if path is None:
                 # Defer the refusal to the block's close, so a rename or copy
                 # block is still reported with its own, more specific refusal.
@@ -419,9 +491,14 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
                     )
                 remaining_old, remaining_new = _hunk_counts(raw)
                 continue
-            if raw.startswith('\\'):
-                # "\ No newline at end of file" is a marker, not a content line.
+            if raw == _NO_NEWLINE_MARKER:
+                # Genuine marker: not a content line, not a malformed line.
                 continue
+            if raw.startswith('\\'):
+                raise _DiffShapeError(
+                    ERROR_DIFF_UNRECOGNIZED,
+                    'a diff hunk carries a backslash line that is not the no-newline marker; the diff cannot be read',
+                )
             if raw.startswith('+'):
                 if remaining_new == 0:
                     raise _DiffShapeError(
@@ -467,18 +544,37 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             )
         if raw.startswith(_NO_HUNK_MARKERS):
             block_marker = True
-            if raw.startswith('Binary files ') and current is not None:
-                current.binary = True
-                if raw.rstrip().endswith(' and /dev/null differ'):
+            if raw.startswith('Binary files '):
+                block_binary = True
+                if current is not None:
+                    current.binary = True
+                    if raw.rstrip().endswith(' and /dev/null differ'):
+                        current.deleted = True
+            elif raw.startswith('deleted file mode'):
+                block_creation_marker = True
+                if current is not None:
                     current.deleted = True
-            elif raw.startswith('deleted file mode') and current is not None:
-                current.deleted = True
+            elif raw.startswith('new file mode'):
+                block_creation_marker = True
+            elif raw.startswith('old mode '):
+                mode_old_seen = True
+            elif raw.startswith('new mode '):
+                mode_new_seen = True
+            continue
+        if raw.startswith('index '):
+            block_index_line = raw
             continue
         if raw.startswith('--- '):
             block_has_file_header = True
             old = raw[4:].strip()
             if old != '/dev/null':
-                current = changes.setdefault(_header_path(old), _FileChange())
+                old_path = _header_path(old)
+                if block_path is not None and old_path != block_path:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        "a diff block's file-header path does not match its diff --git path; the diff cannot be read",
+                    )
+                current = changes.setdefault(old_path, _FileChange())
             continue
         if raw.startswith('+++ '):
             block_has_file_header = True
@@ -487,7 +583,13 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
                 if current is not None:
                     current.deleted = True
             else:
-                current = changes.setdefault(_header_path(target), _FileChange())
+                new_path = _header_path(target)
+                if block_path is not None and new_path != block_path:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        "a diff block's file-header path does not match its diff --git path; the diff cannot be read",
+                    )
+                current = changes.setdefault(new_path, _FileChange())
             continue
         if raw.startswith('@@'):
             hunk_open = True
