@@ -63,8 +63,21 @@ def identity_tokens(text: str) -> frozenset[str]:
     criterion names a step when one of the step's own identity tokens appears in
     it as a token. Tokenising (rather than substring-testing) is what keeps
     ``x-finalize-step-simplify`` from naming ``finalize-step-simplify``.
+
+    A prose colon directly after an identity (``finalize-step-simplify: runs
+    before release``) is punctuation, not part of the id, so each token is also
+    offered with its trailing colons stripped. Internal namespace colons are
+    untouched, because the strip is trailing-only: ``plan-marshall:plan-retrospective``
+    stays one token.
     """
-    return frozenset(token.lower() for token in _IDENTITY_TOKEN_RE.findall(text or ''))
+    tokens: set[str] = set()
+    for token in _IDENTITY_TOKEN_RE.findall(text or ''):
+        lowered = token.lower()
+        tokens.add(lowered)
+        without_colons = lowered.rstrip(':')
+        if without_colons:
+            tokens.add(without_colons)
+    return frozenset(tokens)
 
 
 def criterion_naming_step(criterion: str, identities: tuple[str, ...] | list[str]) -> str | None:
@@ -136,9 +149,15 @@ def plan_criteria(plan_id: str) -> tuple[list[str], str]:
         # the usual ValueError; it is a parse failure like any other and must fail
         # closed here rather than escape compose.
         return [], CRITERIA_UNREADABLE
-    recorded = integrity_record(plan_id).get('snapshot_digest')
-    if isinstance(recorded, str) and hashlib.sha256(data).hexdigest() != recorded:
-        # Checked against the bytes PARSED, not a second read of the same path.
+    integrity = integrity_record(plan_id)
+    recorded = integrity.get('snapshot_digest')
+    frozen = bool(integrity.get(SNAPSHOT_FROZEN_KEY))
+    if frozen and (not isinstance(recorded, str) or hashlib.sha256(data).hexdigest() != recorded):
+        # A freeze with no digest string is not a binding: the record says the
+        # snapshot is frozen but nothing can verify it, so the artifact is refused
+        # rather than trusted as readable — the same answer snapshot_state gives it.
+        # Otherwise the digest is checked against the bytes PARSED, not a second
+        # read of the same path.
         return [], CRITERIA_UNREADABLE
     if not isinstance(parsed, dict) or parsed.get('schema') != SCHEMA:
         return [], CRITERIA_UNREADABLE

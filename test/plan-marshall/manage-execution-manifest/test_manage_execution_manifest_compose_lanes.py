@@ -653,6 +653,54 @@ def test_a_deeply_nested_snapshot_fails_closed_instead_of_raising(plan_context, 
     assert result['lane_dropped'] == []
 
 
+def test_a_trailing_prose_colon_after_the_identity_still_names_the_step(plan_context, monkeypatch):
+    """A prose colon at a clause boundary is punctuation, not part of the id.
+
+    ``finalize-step-security-audit: passes before release`` names the step; a
+    tokeniser that keeps the colon would drop a required gate.
+    """
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-prose-colon'
+    _write_criteria_snapshot(
+        plan_context, plan_id, criteria=('the finalize-step-security-audit: passes before release',)
+    )
+
+    result = _compose_with_posture(plan_context, plan_id, 'minimal')
+
+    assert result['criteria_state'] == 'readable'
+    assert 'finalize-step-security-audit' in read_manifest(plan_id)['phase_6']['steps']
+
+
+def test_a_frozen_record_without_a_digest_is_unreadable(plan_context, monkeypatch):
+    """A freeze that records no digest is not a binding: the artifact is refused.
+
+    ``snapshot_state`` already calls this shape ``tampered``; the reader must agree,
+    or a status record that lost its digest would let the cutoff prune unchecked.
+    """
+    _patch_element_lane(monkeypatch)
+    plan_id = 'required-step-criteria-frozen-no-digest'
+    _write_status_metadata(
+        plan_context,
+        plan_id,
+        {'execution_profile': 'minimal', 'criteria_integrity': {'snapshot_frozen': True}},
+    )
+    _write_criteria_snapshot(plan_context, plan_id, criteria=(NO_STEP_CRITERION,))
+
+    result = cmd_compose(
+        _compose_ns(
+            plan_id=plan_id,
+            change_type='feature',
+            scope_estimate='multi_module',
+            affected_files_count=5,
+            phase_6_steps=','.join(_LANE_STEPS),
+        )
+    )
+
+    assert result is not None and result['status'] == 'success'
+    assert result['criteria_state'] == 'unreadable'
+    assert result['lane_dropped'] == []
+
+
 def test_a_frozen_snapshot_that_does_not_parse_is_unreadable(plan_context, monkeypatch):
     """A digest-matching snapshot this reader cannot parse is ``unreadable``, never ``absent``.
 
