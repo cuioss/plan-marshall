@@ -14,6 +14,7 @@ shapes, and a diff produced through the documented recipe in a repository whose
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -574,6 +575,19 @@ _NOPREFIX_DIFF = 'diff --git src/x.py src/x.py\n--- src/x.py\n+++ src/x.py\n@@ -
 
 _COPY_DIFF = 'diff --git a/src/old.py b/src/new.py\nsimilarity index 100%\ncopy from src/old.py\ncopy to src/new.py\n'
 
+_QUOTED_MNEMONIC_DIFF = (
+    'diff --git "c/caf\\303\\251.py" "w/caf\\303\\251.py"\n'
+    '--- "c/caf\\303\\251.py"\n'
+    '+++ "w/caf\\303\\251.py"\n'
+    '@@ -1,1 +1,1 @@\n'
+    '-old\n'
+    '+new\n'
+)
+
+_DELETION_WITHOUT_HUNK_DIFF = (
+    'diff --git a/src/x.py b/src/x.py\ndeleted file mode 100644\n--- a/src/x.py\n+++ /dev/null\n'
+)
+
 _CUT_BEFORE_HUNK_DIFF = 'diff --git a/src/x.py b/src/x.py\nindex abc..def 100644\n'
 
 _CUT_AFTER_ONE_HUNK_DIFF = (
@@ -606,6 +620,8 @@ _REFUSED_SHAPES = [
     pytest.param(_MNEMONIC_DIFF, 'cannot be split into one a/ b/ path', id='mnemonic-prefix'),
     pytest.param(_NOPREFIX_DIFF, 'cannot be split into one a/ b/ path', id='noprefix'),
     pytest.param(_COPY_DIFF, 'carries a copy', id='copy-block'),
+    pytest.param(_QUOTED_MNEMONIC_DIFF, 'cannot be split into one a/ b/ path', id='quoted-mnemonic-prefix'),
+    pytest.param(_DELETION_WITHOUT_HUNK_DIFF, 'carries file headers but no hunk', id='textual-headers-without-hunk'),
     pytest.param(_CUT_BEFORE_HUNK_DIFF, 'carries no hunk and no marker', id='cut-before-any-hunk'),
     pytest.param(_CUT_AFTER_ONE_HUNK_DIFF, 'declares more lines than it carries', id='cut-after-one-hunk'),
     pytest.param(
@@ -863,9 +879,17 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
     """The pinned-prefix recipe reads a repository whose diff.mnemonicPrefix is on."""
     repo = tmp_path / 'repo'
     repo.mkdir()
+    isolated_env = {
+        **os.environ,
+        'GIT_CONFIG_GLOBAL': os.devnull,
+        'GIT_CONFIG_SYSTEM': os.devnull,
+        'GIT_CONFIG_NOSYSTEM': '1',
+    }
 
     def _git(*arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(['git', *arguments], cwd=repo, check=True, capture_output=True, text=True)
+        return subprocess.run(
+            ['git', *arguments], cwd=repo, check=True, capture_output=True, text=True, env=isolated_env
+        )
 
     _git('init', '-q')
     _git('config', 'user.email', 'test@example.com')

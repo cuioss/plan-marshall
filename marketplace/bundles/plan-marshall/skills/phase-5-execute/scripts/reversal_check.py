@@ -231,16 +231,21 @@ def _header_path(value: str) -> str:
 def _diff_git_path(line: str) -> str | None:
     """Return the new-side path from a ``diff --git a/X b/X`` header, or None.
 
-    Both sides are the same path under ``--no-renames``. A header whose sides
-    are C-quoted is parsed as a quoted pair; otherwise the split is the `` b/``
-    at which the two sides name the SAME path, so a path that itself contains
-    `` b/`` is not mistaken for the separator. ``None`` means no such split
-    exists (an ambiguous non-``--no-renames`` header).
+    Both sides are the same path under ``--no-renames``. A header whose sides are
+    C-quoted is parsed as a quoted pair and must name the same path under the
+    ``a/`` and ``b/`` prefixes; otherwise the split is the `` b/`` at which the
+    two sides name the SAME path, so a path that itself contains `` b/`` is not
+    mistaken for the separator. ``None`` means no such split exists (a mnemonic
+    prefix, ``diff.noprefix``, or an ambiguous non-``--no-renames`` header).
     """
     rest = line[len('diff --git ') :]
     quoted = _QUOTED_PAIR.match(rest)
     if quoted:
-        return _strip_diff_prefix(_decode_c_quoted(quoted.group(2)))
+        old_side = _decode_c_quoted(quoted.group(1))
+        new_side = _decode_c_quoted(quoted.group(2))
+        if old_side.startswith('a/') and new_side.startswith('b/') and old_side[2:] == new_side[2:]:
+            return new_side[2:]
+        return None
     start = 0
     while True:
         separator = rest.find(' b/', start)
@@ -327,7 +332,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             ``rename to``) or a copy (``copy from`` / ``copy to``), when a
             non-empty diff carries no ``diff --git`` header at all, when a
             ``diff --git`` header cannot be split into one path, when a block
-            is truncated before any hunk, when a hunk header does not name its
+            carries file headers but no hunk, when a block is truncated before
+            any hunk, when a hunk header does not name its
             two line ranges, when a second hunk starts before the first one's
             declared counts are consumed, when a hunk line is neither context,
             added, removed nor the no-newline marker, when a hunk carries more
@@ -340,6 +346,7 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
     block_open = False
     block_marker = False
     block_has_hunk = False
+    block_has_file_header = False
     header_unreadable = False
     hunk_open = False
     remaining_old = 0
@@ -362,6 +369,11 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
                 'a diff --git header cannot be split into one a/ b/ path; '
                 'produce it with --no-renames --src-prefix=a/ --dst-prefix=b/',
             )
+        if block_has_file_header and not block_has_hunk:
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff block carries file headers but no hunk; the diff is truncated',
+            )
         if not block_has_hunk and not block_marker:
             raise _DiffShapeError(
                 ERROR_DIFF_UNRECOGNIZED,
@@ -376,6 +388,7 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             block_open = True
             block_marker = False
             block_has_hunk = False
+            block_has_file_header = False
             header_unreadable = False
             hunk_open = False
             path = _diff_git_path(raw)
@@ -462,11 +475,13 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
                 current.deleted = True
             continue
         if raw.startswith('--- '):
+            block_has_file_header = True
             old = raw[4:].strip()
             if old != '/dev/null':
                 current = changes.setdefault(_header_path(old), _FileChange())
             continue
         if raw.startswith('+++ '):
+            block_has_file_header = True
             target = raw[4:].strip()
             if target == '/dev/null':
                 if current is not None:
