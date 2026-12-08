@@ -311,6 +311,56 @@ def _write_fallback_state(state: dict[str, Any]) -> None:
         pass
 
 
+_ROUTING_AUDIT_FILENAME = 'routing-audit.jsonl'
+"""Machine-global append-only record of every build-routing resolution.
+
+The per-build ``[BUILD-SERVER] resolved build`` line reaches stderr always, and a
+plan's work log when the build names a real plan. A PLAN-LESS build — the shape
+every runbook-lane build takes — therefore has no durable record at all, and
+"was the daemon used, or did this build run in-process?" can only be answered by
+watching ``ps`` while it runs. This file closes that gap: one JSON object per
+resolution, plan-less builds included, so the question is answerable after the
+fact.
+"""
+
+_ROUTING_AUDIT_MAX_BYTES = 2 * 1024 * 1024
+"""Size at which the audit file is rotated to a single ``.1`` companion.
+
+One line per build is a few hundred bytes and the file is operator-read, never
+parsed on a hot path, so one retained generation is enough history.
+"""
+
+
+def _routing_audit_path() -> Path:
+    """Return the machine-global routing-audit path."""
+    return home_root() / 'marshalld' / _ROUTING_AUDIT_FILENAME
+
+
+def _append_routing_audit(record: dict[str, Any]) -> None:
+    """Append one routing-resolution record, best-effort and fail-open.
+
+    A single ``O_APPEND`` write of a sub-page line is atomic, so concurrent
+    in-process builds never interleave a record. Any I/O failure is swallowed:
+    the audit is a diagnostic, never a reason to abort a build.
+    """
+    try:
+        path = _routing_audit_path()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            if path.stat().st_size >= _ROUTING_AUDIT_MAX_BYTES:
+                os.replace(path, path.with_name(f'{path.name}.1'))
+        except OSError:
+            pass
+        line = json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n'
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode('utf-8'))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def _update_fallback_streak(resolved: str, reason: str | None, plan_id: str | None) -> tuple[str | None, bool]:
     """Track the plan's consecutive daemon-unreachable fallbacks.
 
@@ -465,6 +515,23 @@ def _record_resolution(
     serialization = _RESOLVED_TO_SERIALIZATION.get(resolved, 'unknown')
     if resolved == 'in_process' and not names_real_plan(plan_id):
         serialization = 'directory-only'
+    # The durable half of the record. The stderr line below is the only sink a
+    # PLAN-LESS build has and an agent harness discards it, while the plan work
+    # log is skipped for that same build by design — so without this append an
+    # in-process build leaves no trace at all once it exits.
+    _append_routing_audit(
+        {
+            'kind': 'routing',
+            'ts': _utc_now_iso(),
+            'requested': requested,
+            'resolved': resolved,
+            'reason': reason,
+            'notation': notation,
+            'plan_id': plan_id or NO_PLAN_SENTINEL,
+            'mechanism': mechanism,
+            'serialization': serialization,
+        }
+    )
     message = (
         f'[BUILD-SERVER] resolved build (requested={requested}, resolved={resolved}, '
         f'reason={reason}, notation={notation}, plan={plan_id}, mechanism={mechanism}, '
@@ -603,7 +670,7 @@ def _launch_fault_extra(fault: Any) -> dict[str, Any]:
 
 
 def _routed_errors_extra(verdict: Any) -> dict[str, Any]:
-    """Carry the INNER wrapper's structured ``errors[]`` onto a routed result.
+    """Carry the INNER wrapper's own verdict facts onto a routed result.
 
     The routing counterpart of ``routed_tests_run``, and the same boundary defect
     one field over. The log a routed run hands back is the daemon job log — the
@@ -613,6 +680,12 @@ def _routed_errors_extra(verdict: Any) -> dict[str, Any]:
     errors were parsed"*. The inner wrapper had already parsed them correctly;
     the routing layer's job is to hand them on, not to re-derive them.
 
+    The child is also the single WRITER for a routed run, so the facts only it
+    knows ride with the rows: ``findings_bound`` (what its auto-store did) and
+    ``qgate_persist_failed`` / ``qgate_persist_failure`` (a producer mismatch its
+    store could not record). Without them the parent reports a bounded, possibly
+    lossy child run as a plain unbounded failure.
+
     An absent verdict or an empty table attaches NO key, so the renderer keeps its
     existing re-parse path unchanged for every build that carries nothing.
 
@@ -620,11 +693,20 @@ def _routed_errors_extra(verdict: Any) -> dict[str, Any]:
         verdict: The :class:`LogVerdict` read back from the job log, or ``None``.
 
     Returns:
-        ``{'routed_errors': [...]}`` when the log carried rows, else ``{}``.
+        The routed keys the verdict carries, or ``{}`` when it carries none.
     """
-    if verdict is None or not verdict.errors:
+    if verdict is None:
         return {}
-    return {'routed_errors': [dict(row) for row in verdict.errors]}
+    extra: dict[str, Any] = {}
+    if verdict.errors:
+        extra['routed_errors'] = [dict(row) for row in verdict.errors]
+    if verdict.findings_bound:
+        extra['findings_bound'] = dict(verdict.findings_bound)
+    if verdict.qgate_persist_failed:
+        extra['qgate_persist_failed'] = True
+        if verdict.qgate_persist_failure is not None:
+            extra['qgate_persist_failure'] = dict(verdict.qgate_persist_failure)
+    return extra
 
 
 def _wire_applied_bound(waited: dict[str, Any]) -> tuple[int | None, str | None]:

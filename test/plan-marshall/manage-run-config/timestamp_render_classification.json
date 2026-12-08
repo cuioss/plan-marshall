@@ -51,6 +51,13 @@
       "reason": "Stamps the created_at field of a journal record written through atomic_write_file. The value is persisted and read back as a record field; it is never formatted for display."
     },
     {
+      "file": "marketplace/bundles/plan-marshall/skills/manage-build-server/scripts/marshalld.py",
+      "classification": "STORE",
+      "reached_via": "now_utc_iso",
+      "stored_as": "timestamp",
+      "reason": "Stamps the timestamp field of a daemon.log line and of a lifecycle-audit line the daemon writes for its own start, signal, exit and uncaught-exception records. Both are persisted record fields a later read orders and correlates on; neither is formatted into text an operator is shown as a wall-clock time."
+    },
+    {
       "file": "marketplace/bundles/plan-marshall/skills/manage-build-server/scripts/manage_build_server.py",
       "classification": "STORE",
       "reached_via": "now_utc_iso",

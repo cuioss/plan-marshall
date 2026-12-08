@@ -5,6 +5,7 @@ from _manage_execution_manifest_manage_execution_manifest_compose_fixtures impor
     _compose_ns,
     _dropped_steps,
     _patch_element_lane,
+    _write_neutral_criteria,
     _write_status_metadata,
     cmd_compose,
     read_manifest,
@@ -16,6 +17,9 @@ def test_compose_minimal_profile_prunes_phase_6_to_floor(plan_context, monkeypat
     _patch_element_lane(monkeypatch)
     plan_id = 'lane-minimal-compose'
     _write_status_metadata(plan_context, plan_id, {'execution_profile': 'minimal'})
+    # A readable criteria set that names no step: the cutoff prunes, while an
+    # absent/unreadable set would fail closed and keep everything.
+    _write_neutral_criteria(plan_context, plan_id)
 
     result = cmd_compose(
         _compose_ns(

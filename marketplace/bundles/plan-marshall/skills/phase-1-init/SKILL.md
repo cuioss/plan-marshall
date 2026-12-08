@@ -976,7 +976,7 @@ Resolve the operator-facing execution-profile posture (`minimal` / `standard` / 
 python3 .plan/execute-script.py plan-marshall:manage-config:manage-config plan phase-1-init get --field lane_selection
 ```
 
-**Resolve the three-posture preview** — call `lanes preview` for ONE TOON carrying every posture's resolved phase-6 step set, per-posture step counts, and summed `cost_size` token estimates. This is the SAME projection the phase-4 `compose` applies, so the dialogue preview cannot diverge from the executed flow:
+**Resolve the three-posture preview** — call `lanes preview` for ONE TOON carrying every posture's resolved phase-6 step set, per-posture step counts, and summed `cost_size` token estimates. This is the SAME projection the phase-4 `compose` applies, so the dialogue preview agrees with the executed flow on the configuration part. One caveat the payload states itself: `criteria_state` names whether the preview could read the plan's criteria. At init it is `absent` (the criteria snapshot is frozen at outline approval, later), and compose then FAILS CLOSED and keeps every step the cutoff would drop — so a previewed drop is an upper bound, never a promise:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-execution-manifest:manage-execution-manifest lanes preview \
@@ -989,7 +989,7 @@ Parse `lanes.{minimal,standard,full}.phase_6_steps`, `phase_6_steps_count`, and 
 
 ```text
 AskUserQuestion:
-  question: "When this plan finishes, its work goes through a series of checks before it ships. More checks catch more, but each one costs time and money. Judging by what you asked for, {projected_posture} is the fit. Take it?"
+  question: "When this plan finishes, its work goes through a series of checks before it ships. More checks catch more, but each one costs time and money. Judging by what you asked for, {projected_posture} is the fit. Take it? (The counts below come from the configuration preview: the plan's success criteria are not frozen yet, so a step a later criterion requires can be kept that the preview shows as dropped — read them as an upper bound.)"
   header: "Thoroughness"
   options:                        # order the {projected_posture} option FIRST and append " (recommended)" to its label
     - label: "full"    description: "{full_count} checks, roughly {full_tokens} tokens — everything below plus a security review and a written look back at how the run went"
@@ -997,6 +997,8 @@ AskUserQuestion:
     - label: "minimal" description: "{minimal_count} checks, roughly {minimal_tokens} tokens — the least that still ships safely; right for documentation and mechanical edits"
   multiSelect: false
 ```
+
+The preview's `criteria_state` decides whether the question carries that upper-bound caveat. At init it is `absent` — the criteria snapshot is frozen at outline approval, after this step — and compose then fails closed, keeping any step a later criterion names; the caveat is what stops the operator from choosing a posture on an understated estimate. Only a `readable` preview (a re-run on a plan whose criteria are already frozen) applies the criteria itself, and there its counts match compose.
 
 Persist the operator's choice in-context, overwriting Step 8b's projection. `{chosen_posture}` is the **canonical posture value** — `full`, `standard` or `minimal` — and not the label the operator clicked: the recommended option's label carries an appended ` (recommended)` display suffix per the ordering instruction above, so for that one option the two differ. Map the selected label back to its posture value before it reaches the setter; writing the label verbatim persists a value `execution_profile` does not accept:
 
@@ -1023,7 +1025,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   --message "(plan-marshall:phase-1-init) Execution-profile posture: {projected_posture} (lane_selection=auto, silent projection — no prompt)"
 ```
 
-**Manifest timing.** The persisted posture is consumed by the phase-4 Step 7b `compose`, which resolves the lane-pruned `execution.toon` with the firm `change_type` / `affected_files` signals — see [`../manage-execution-manifest/standards/decision-rules.md`](../manage-execution-manifest/standards/decision-rules.md) § "Execution-profile lane resolution" (twice-compose timing) and `manage-execution-manifest` Canonical invocations → `compose`. The `lanes preview` projection shown here and that composed manifest share one resolver, so the preview cannot diverge from the executed finalize flow; the posture is fixed here and never re-prompted at phase-4.
+**Manifest timing.** The persisted posture is consumed by the phase-4 Step 7b `compose`, which resolves the lane-pruned `execution.toon` with the firm `change_type` / `affected_files` signals — see [`../manage-execution-manifest/standards/decision-rules.md`](../manage-execution-manifest/standards/decision-rules.md) § "Execution-profile lane resolution" (twice-compose timing) and `manage-execution-manifest` Canonical invocations → `compose`. The `lanes preview` projection shown here and that composed manifest share one resolver, so they agree on the configuration part; a preview whose `criteria_state` is not `readable` shows an upper bound, because compose fails closed there (see [`../manage-execution-manifest/standards/decision-rules.md`](../manage-execution-manifest/standards/decision-rules.md) § "Execution-profile lane resolution"). The posture is fixed here and never re-prompted at phase-4.
 
 ### Step 8e: Build-Server Preflight
 

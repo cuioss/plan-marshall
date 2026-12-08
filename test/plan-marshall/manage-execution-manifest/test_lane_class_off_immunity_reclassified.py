@@ -14,6 +14,7 @@ from _manage_execution_manifest_lane_class_off_immunity_fixtures import (
     _write_execution_profile,
     cmd_compose,
 )
+from _manage_execution_manifest_manage_execution_manifest_compose_fixtures import _write_neutral_criteria
 
 # --- arm (d): the reclassified element drops by BOTH routes ------------------
 
@@ -67,6 +68,10 @@ def test_reclassified_lessons_capture_falls_outside_the_minimal_posture_with_no_
     _seed_marshal(off_steps=[])
     _stub_footprint(_FOOTPRINT)
     _write_execution_profile(plan_context, plan_id, 'minimal')
+    # Readable criteria that name no step: the cutoff prunes this element. An
+    # absent criteria set fails closed and would keep it, which is the opposite of
+    # what this arm pins.
+    _write_neutral_criteria(plan_context, plan_id)
 
     result = cmd_compose(_compose_ns(plan_id))
 
