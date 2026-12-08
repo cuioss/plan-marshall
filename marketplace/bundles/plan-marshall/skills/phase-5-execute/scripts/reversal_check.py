@@ -60,22 +60,30 @@ The diff
 --------
 ``--diff`` names a unified diff of the TASK's changes, including its uncommitted
 working-tree edits — a leaf's edits are not committed until the deliverable's
-chain-tail. Produce it against the task's recorded baseline, without rename
-detection, so a rename shows as a delete plus an add::
+chain-tail. Produce it against the task's recorded baseline, without rename or
+copy detection, so a rename or copy shows as a delete plus an add, and with the
+path prefixes pinned, so a local ``diff.mnemonicPrefix`` or ``diff.noprefix``
+cannot change the header shape::
 
-    git diff --no-renames {task_start_sha} > {diff_file}
+    git diff --no-renames --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
 
 A single-operand diff omits untracked files; stage each new path with
 ``git add -N {path}`` first. When the task carries no ``task_start_sha`` yet (a
 single-step task checked before its closing ``finalize-step``), use ``git diff
---no-renames HEAD`` instead — the leaf's edits are uncommitted, so HEAD is the
-task's start state.
+--no-renames --src-prefix=a/ --dst-prefix=b/ HEAD`` instead — the leaf's edits
+are uncommitted, so HEAD is the task's start state.
 
 Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
 ``diff --git`` header so a ``path_preserved`` decision still sees the deletion.
-A non-empty diff with no ``diff --git`` block, an ambiguous header, a truncated
-block, and a rename-shaped diff are refused rather than read as clean.
+The check refuses, rather than reading as clean, a non-empty diff with no
+``diff --git`` block, a ``diff --git`` header it cannot split into one path (a
+``c/`` / ``w/`` mnemonic prefix, ``diff.noprefix``, or any other prefix the
+check does not strip), a rename-shaped diff, a copy-shaped diff, a block
+truncated before any hunk, and a hunk that declares more lines than it carries.
+A diff is split on newlines only, so a content line carrying another line
+separator (``\x0b``, ``\x0c``, ``\x1c``-``\x1e``, ``\x85``, U+2028, U+2029 or a
+lone ``\r``) cannot fragment into a phantom block.
 
 The check reports and never reverts anything itself.
 """
@@ -108,6 +116,7 @@ ERROR_DIFF_RENAME_SHAPE = 'diff_rename_shape'
 # The alternatives are disjoint ([^"\\] excludes the backslash that \\. needs),
 # so the expression cannot backtrack exponentially on a long header.
 _QUOTED_PAIR = re.compile(r'^"((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"$')
+_HUNK_HEADER = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@')
 _SIMPLE_ESCAPES = {
     'n': 0x0A,
     't': 0x09,
@@ -240,6 +249,42 @@ def _diff_git_path(line: str) -> str | None:
         start = separator + 1
 
 
+_NO_HUNK_MARKERS = (
+    'Binary files ',
+    'new file mode ',
+    'deleted file mode ',
+    'old mode ',
+    'new mode ',
+)
+
+
+def _diff_lines(text: str) -> list[str]:
+    """Split a diff on newlines only, so no other separator fragments a line.
+
+    ``str.splitlines`` also breaks on ``\\x0b``, ``\\x0c``, ``\\x1c``-``\\x1e``,
+    ``\\x85``, U+2028, U+2029 and a lone ``\\r``. A content line carrying one of
+    them would fragment, and a fragment could open a phantom block. A trailing
+    ``\\r`` (a CRLF-produced line ending) is dropped so the header shapes match.
+    """
+    lines = text.split('\n')
+    if lines and lines[-1] == '':
+        lines.pop()
+    return [line[:-1] if line.endswith('\r') else line for line in lines]
+
+
+def _hunk_counts(line: str) -> tuple[int, int]:
+    """Return the old- and new-side line counts an ``@@`` header declares."""
+    match = _HUNK_HEADER.match(line)
+    if match is None:
+        raise _DiffShapeError(
+            ERROR_DIFF_UNRECOGNIZED,
+            'a hunk header does not name its two line ranges; the diff cannot be read',
+        )
+    old_count = int(match.group(2)) if match.group(2) is not None else 1
+    new_count = int(match.group(4)) if match.group(4) is not None else 1
+    return old_count, new_count
+
+
 def _parse_diff(text: str) -> dict[str, _FileChange]:
     """Parse a unified diff into the changed lines of each path.
 
@@ -250,81 +295,158 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
     path deleted; a ``Binary files`` line marks the block binary. Inside a hunk,
     a line is content: its leading ``+`` or ``-`` is the change marker, and a
     removed line whose text itself begins with ``-- `` renders as ``--- ...``
-    without being a file header. The ``in_hunk`` flag keeps the two apart.
+    without being a file header. The parsed hunk state keeps the two apart, and
+    each hunk's declared line counts are consumed as its lines are read.
 
     Header paths are decoded from Git's C-quoting. Hunk headers, index lines and
-    context lines carry no reversal evidence.
+    context lines carry no reversal evidence. The text is split on newlines
+    only, so no other line separator can fragment a content line into a phantom
+    block.
 
     Raises:
         _DiffShapeError: when the block is a rename (``rename from`` /
-            ``rename to``), when a non-empty diff carries no ``diff --git``
-            header at all, when a header cannot be split unambiguously, or when
-            a block is truncated before any metadata or hunk.
+            ``rename to``) or a copy (``copy from`` / ``copy to``), when a
+            non-empty diff carries no ``diff --git`` header at all, when a
+            ``diff --git`` header cannot be split into one path, when a block
+            is truncated before any hunk, and when a hunk declares more lines
+            than it carries.
     """
     changes: dict[str, _FileChange] = {}
     current: _FileChange | None = None
-    in_hunk = False
     saw_header = False
     block_open = False
-    block_content = False
+    block_marker = False
+    block_has_hunk = False
+    header_unreadable = False
+    hunk_open = False
+    remaining_old = 0
+    remaining_new = 0
+
+    def _close_hunk() -> None:
+        if hunk_open and (remaining_old or remaining_new):
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff hunk declares more lines than it carries; the diff is truncated',
+            )
 
     def _close_block() -> None:
-        if block_open and not block_content:
+        if not block_open:
+            return
+        _close_hunk()
+        if header_unreadable:
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff --git header cannot be split into one a/ b/ path; '
+                'produce it with --no-renames --src-prefix=a/ --dst-prefix=b/',
+            )
+        if not block_has_hunk and not block_marker:
             raise _DiffShapeError(
                 ERROR_DIFF_UNRECOGNIZED,
                 'a diff block carries only its header and no metadata or hunk; the diff is truncated',
             )
 
-    for raw in text.splitlines():
+    for raw in _diff_lines(text):
         if raw.startswith('diff --git '):
             _close_block()
             saw_header = True
             block_open = True
-            block_content = False
-            in_hunk = False
+            block_marker = False
+            block_has_hunk = False
+            header_unreadable = False
+            hunk_open = False
             path = _diff_git_path(raw)
-            current = changes.setdefault(path, _FileChange()) if path is not None else None
+            if path is None:
+                # Defer the refusal to the block's close, so a rename or copy
+                # block is still reported with its own, more specific refusal.
+                header_unreadable = True
+                current = None
+            else:
+                current = changes.setdefault(path, _FileChange())
             continue
-        if block_open:
-            block_content = True
-        if not in_hunk:
-            if raw.startswith('rename from ') or raw.startswith('rename to '):
-                raise _DiffShapeError(
-                    ERROR_DIFF_RENAME_SHAPE,
-                    'the diff carries a rename; produce it with --no-renames so the rename shows as a delete plus an add',
-                )
-            if raw.startswith('Binary files '):
-                if current is not None:
-                    current.binary = True
-                    if raw.rstrip().endswith(' and /dev/null differ'):
-                        current.deleted = True
+        if not block_open or raw == '':
+            continue
+        if hunk_open:
+            if raw.startswith('@@'):
+                if remaining_old or remaining_new:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk starts a new hunk before the previous one is complete; the diff is truncated',
+                    )
+                remaining_old, remaining_new = _hunk_counts(raw)
                 continue
-            if raw.startswith('deleted file mode'):
+            if raw.startswith('\\'):
+                # "\ No newline at end of file" is a marker, not a content line.
+                continue
+            if raw.startswith('+'):
+                if remaining_new == 0:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk carries more added lines than its header declares; the diff is malformed',
+                    )
+                remaining_new -= 1
+                if current is not None:
+                    current.added.append(raw[1:])
+                continue
+            if raw.startswith('-'):
+                if remaining_old == 0:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk carries more removed lines than its header declares; the diff is malformed',
+                    )
+                remaining_old -= 1
+                if current is not None:
+                    current.removed.append(raw[1:])
+                continue
+            if raw.startswith(' '):
+                if remaining_old == 0 or remaining_new == 0:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk carries more context lines than its header declares; the diff is malformed',
+                    )
+                remaining_old -= 1
+                remaining_new -= 1
+                continue
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff hunk carries a line that is not a context, added, removed or no-newline line',
+            )
+        if raw.startswith('rename from ') or raw.startswith('rename to '):
+            raise _DiffShapeError(
+                ERROR_DIFF_RENAME_SHAPE,
+                'the diff carries a rename; produce it with --no-renames so the rename shows as a delete plus an add',
+            )
+        if raw.startswith('copy from ') or raw.startswith('copy to '):
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'the diff carries a copy; produce it without -C/--find-copies so the copy shows as an add',
+            )
+        if raw.startswith(_NO_HUNK_MARKERS):
+            block_marker = True
+            if raw.startswith('Binary files ') and current is not None:
+                current.binary = True
+                if raw.rstrip().endswith(' and /dev/null differ'):
+                    current.deleted = True
+            elif raw.startswith('deleted file mode') and current is not None:
+                current.deleted = True
+            continue
+        if raw.startswith('--- '):
+            old = raw[4:].strip()
+            if old != '/dev/null':
+                current = changes.setdefault(_header_path(old), _FileChange())
+            continue
+        if raw.startswith('+++ '):
+            target = raw[4:].strip()
+            if target == '/dev/null':
                 if current is not None:
                     current.deleted = True
-                continue
-            if raw.startswith('--- '):
-                old = raw[4:].strip()
-                if old != '/dev/null':
-                    current = changes.setdefault(_header_path(old), _FileChange())
-                continue
-            if raw.startswith('+++ '):
-                target = raw[4:].strip()
-                if target == '/dev/null':
-                    if current is not None:
-                        current.deleted = True
-                else:
-                    current = changes.setdefault(_header_path(target), _FileChange())
-                continue
-            if raw.startswith('@@'):
-                in_hunk = True
+            else:
+                current = changes.setdefault(_header_path(target), _FileChange())
             continue
-        if raw.startswith('+'):
-            if current is not None:
-                current.added.append(raw[1:])
-        elif raw.startswith('-'):
-            if current is not None:
-                current.removed.append(raw[1:])
+        if raw.startswith('@@'):
+            hunk_open = True
+            block_has_hunk = True
+            remaining_old, remaining_new = _hunk_counts(raw)
+            continue
 
     _close_block()
     if text.strip() and not saw_header:
@@ -374,19 +496,40 @@ def _load_decisions(path: Path) -> list[dict[str, Any]]:
     return decisions
 
 
-def _evaluate(
-    decisions: list[dict[str, Any]], changes: dict[str, _FileChange]
-) -> tuple[list[_Finding], list[str], int]:
+@dataclass
+class _Evaluation:
+    """The comparison's consumer-visible outcome.
+
+    ``checkable_count`` keeps its meaning: the decisions whose recorded form the
+    check could read, whatever the diff did with them. The two edges the count
+    alone cannot show are counted separately: ``untouched_decided_path_count``
+    names the decisions the diff never touched, and
+    ``touched_not_reversed_count`` names the decisions whose path the diff
+    touched without reversing them.
+    """
+
+    findings: list[_Finding] = field(default_factory=list)
+    not_checkable: list[str] = field(default_factory=list)
+    checkable_count: int = 0
+    untouched_decided_path_count: int = 0
+    touched_not_reversed_count: int = 0
+
+
+def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) -> _Evaluation:
     """Compare decisions against the diff.
 
-    Returns ``(findings, not_checkable_ids, checkable_count)``. A decision whose
-    ``check`` this function cannot read — or whose diff the check cannot read
-    (a binary change under a line kind, an ambiguous remove-and-re-add) — is
-    named in ``not_checkable_ids`` and is never counted as a pass.
+    A decision whose ``check`` this function cannot read — or whose diff the
+    check cannot read (a binary change under a line kind, an ambiguous
+    remove-and-re-add) — is named in ``not_checkable`` and is never counted as a
+    pass. Every readable decision is counted in exactly one of
+    ``untouched_decided_path_count``, ``touched_not_reversed_count``,
+    ``reversal_count`` (the findings) or ``not_checkable``.
     """
     findings: list[_Finding] = []
     not_checkable: list[str] = []
     checkable_count = 0
+    untouched = 0
+    touched_not_reversed = 0
 
     for decision in decisions:
         decision_id = str(decision['id'])
@@ -411,14 +554,18 @@ def _evaluate(
         value = str(raw_value) if kind in LINE_KINDS else ''
         change = changes.get(path)
         if change is None:
-            # The diff does not touch the decided path: nothing was reversed.
+            # The diff does not touch the decided path: nothing was reversed,
+            # and the diff carries no evidence either way.
             checkable_count += 1
+            untouched += 1
             continue
 
         if kind == KIND_PATH_PRESERVED:
             checkable_count += 1
             if change.deleted:
                 findings.append(_Finding(decision_id, path, f'deleted the preserved path {path}'))
+            else:
+                touched_not_reversed += 1
             continue
 
         if change.binary:
@@ -438,12 +585,22 @@ def _evaluate(
             checkable_count += 1
             if removed_match:
                 findings.append(_Finding(decision_id, path, f'removed a preserved line from {path}: {value!r}'))
+            else:
+                touched_not_reversed += 1
         else:
             checkable_count += 1
             if any(value in line for line in change.added):
                 findings.append(_Finding(decision_id, path, f'added a forbidden line to {path}: {value!r}'))
+            else:
+                touched_not_reversed += 1
 
-    return findings, not_checkable, checkable_count
+    return _Evaluation(
+        findings=findings,
+        not_checkable=not_checkable,
+        checkable_count=checkable_count,
+        untouched_decided_path_count=untouched,
+        touched_not_reversed_count=touched_not_reversed,
+    )
 
 
 def _emit_error(error: str, detail: str) -> int:
@@ -460,7 +617,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         return _emit_error(exc.code, exc.detail)
 
     try:
-        diff_text = Path(args.diff).read_text(encoding='utf-8')
+        # newline='' keeps a lone \r (and a CRLF pair) intact for the parser,
+        # which splits on newlines only and drops a trailing \r itself.
+        with Path(args.diff).open('r', encoding='utf-8', newline='') as handle:
+            diff_text = handle.read()
     except (OSError, UnicodeDecodeError) as exc:
         return _emit_error(ERROR_DIFF_UNREADABLE, f'the diff file could not be read: {exc}')
 
@@ -469,17 +629,19 @@ def cmd_check(args: argparse.Namespace) -> int:
     except _DiffShapeError as exc:
         return _emit_error(exc.code, exc.detail)
 
-    findings, not_checkable, checkable_count = _evaluate(decisions, changes)
+    evaluation = _evaluate(decisions, changes)
 
     print(
         serialize_toon(
             {
                 'status': 'success',
                 'decisions_count': len(decisions),
-                'checkable_count': checkable_count,
-                'not_checkable': not_checkable,
-                'reversal_count': len(findings),
-                'findings': [finding.fields() for finding in findings],
+                'checkable_count': evaluation.checkable_count,
+                'untouched_decided_path_count': evaluation.untouched_decided_path_count,
+                'touched_not_reversed_count': evaluation.touched_not_reversed_count,
+                'not_checkable': evaluation.not_checkable,
+                'reversal_count': len(evaluation.findings),
+                'findings': [finding.fields() for finding in evaluation.findings],
             }
         )
     )
