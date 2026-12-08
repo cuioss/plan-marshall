@@ -339,6 +339,60 @@ def test_start_refuses_second_daemon(home, monkeypatch):
     assert _lifecycle_lines() == []
 
 
+def test_start_waits_on_a_starting_daemon_without_spawning_a_second(home, monkeypatch):
+    # A daemon is still starting (readiness marker present, live pid). A second
+    # start must neither spawn another daemon nor remove the starting one's socket
+    # or pidfile — it waits for the marker's daemon instead.
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.socket_path().touch()
+    mbs.marshalld.pidfile_path().write_text('12345\n', encoding='utf-8')
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs.marshalld, 'read_starting_pid', lambda: 4242)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait(pid=4242))
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    assert result['pid'] == 4242
+    assert result['already_running'] is False
+    assert spawned == []
+    # The starting daemon's socket and pidfile were left untouched.
+    assert mbs.marshalld.socket_path().exists()
+    assert mbs.marshalld.pidfile_path().exists()
+
+
+def test_start_waits_when_the_start_lock_is_held_without_spawning(home, monkeypatch):
+    # Another control verb holds the start lock: this one waits for readiness but
+    # spawns nothing.
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs.marshalld, 'read_starting_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_acquire_start_lock', lambda: False)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    assert spawned == []
+
+
+def test_wait_for_ready_succeeds_after_initial_silence(monkeypatch):
+    # The "answers after the wait" edge: the first probes fail, a later one is
+    # answered. The poll must return ready, not a prematurely-expired result.
+    monkeypatch.setattr(mbs, '_READINESS_POLL_SECONDS', 0.01)
+    responses = iter([None, None, {'status': 'ok', 'pid': 7, 'version': mbs.marshalld.VERSION}])
+    monkeypatch.setattr(mbs, '_ping', lambda timeout=None: next(responses))
+
+    ready, response, _waited = mbs._wait_for_ready(bound=1.0)
+
+    assert ready is True
+    assert response is not None
+    assert response['pid'] == 7
+
+
 def test_install_is_idempotent_when_running(home, monkeypatch):
     monkeypatch.setattr(mbs, '_running_pid', lambda: 99)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)

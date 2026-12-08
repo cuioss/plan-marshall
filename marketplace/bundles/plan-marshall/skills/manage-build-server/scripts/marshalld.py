@@ -1087,7 +1087,10 @@ class Daemon:
         server = await asyncio.start_unix_server(self._on_client, path=str(socket_path()))
         os.chmod(socket_path(), _SOCKET_MODE)
         write_pid(pidfile_path(), os.getpid())
-        # The socket is bound and the pidfile written — the daemon is READY.
+        # The socket is bound and the pidfile written — the daemon is READY. Clear
+        # the readiness marker NOW (the finally below is only the crash/unwind
+        # safety net), so its presence means exactly "still starting".
+        clear_starting_marker()
         # Start the retention pass OFF the serving path: it streams the (possibly
         # large) interaction audit into a pruned copy in a worker thread, so the
         # bind never waits on it and a readiness ping is answered meanwhile.
@@ -1214,6 +1217,11 @@ def main(argv: list[str] | None = None) -> int:
         if not args.foreground:
             double_fork()
         pid = os.getpid()
+        # Rotate BEFORE writing this run's start line, so the line lands in the
+        # fresh current generation rather than in the one rotate_log renames to
+        # `.1` (the pre-bind rotate in _serve_bound is then a cheap no-op).
+        ensure_daemon_dir()
+        rotate_log(log_path())
         write_daemon_log('started', pid=pid, version=VERSION)
         try:
             daemon = build_daemon()

@@ -205,6 +205,7 @@ class _Runner:
                 'status': 'success',
                 'drain_exited': True,
                 'already_running': False,
+                'running': True,
             }
         )
 
@@ -442,7 +443,7 @@ def test_confirmed_upgrade_still_clears_the_marker(marker):
     # fields DO substantiate success still discharges the debt, so the gate is
     # not simply refusing to clear the marker in every case.
     marker.write_text(json.dumps({'owed': True, 'defer_count': 2}), encoding='utf-8')
-    runner = _Runner({'status': 'success', 'drain_exited': True, 'already_running': False})
+    runner = _Runner({'status': 'success', 'drain_exited': True, 'already_running': False, 'running': True})
     status = _status(running_binary_path=_RUNNING_STALE, binary_diverges=True)
 
     summary = rd.reconcile(status_reader=lambda: status, action_runner=runner, marker=marker, now='T1')
@@ -450,6 +451,35 @@ def test_confirmed_upgrade_still_clears_the_marker(marker):
     assert summary['reconcile_result'] == 'success'
     assert summary['owed_cleared'] is True
     assert not marker.exists()
+
+
+def test_upgrade_that_reports_not_running_is_not_confirmed(marker):
+    # The start half spawned but never got a ping answer: `running: false`
+    # (`readiness: starting`). The daemon is not up, so the reconcile fails and the
+    # owed marker stays — the case a readiness wait introduces.
+    marker.write_text(json.dumps({'owed': True, 'defer_count': 1}), encoding='utf-8')
+    runner = _Runner({'status': 'success', 'drain_exited': True, 'already_running': False, 'running': False})
+    status = _status(running_binary_path=_RUNNING_STALE, binary_diverges=True)
+
+    summary = rd.reconcile(status_reader=lambda: status, action_runner=runner, marker=marker, now='T1')
+
+    assert summary['reconcile_result'] == 'failed'
+    assert summary['failure_reason'] == 'daemon_not_ready'
+    assert marker.exists()
+
+
+def test_upgrade_without_a_running_field_is_not_confirmed(marker):
+    # A result that omits `running` cannot substantiate readiness; the fail-closed
+    # gate refuses it rather than clearing the marker on an unverifiable success.
+    marker.write_text(json.dumps({'owed': True, 'defer_count': 1}), encoding='utf-8')
+    runner = _Runner({'status': 'success', 'drain_exited': True, 'already_running': False})
+    status = _status(running_binary_path=_RUNNING_STALE, binary_diverges=True)
+
+    summary = rd.reconcile(status_reader=lambda: status, action_runner=runner, marker=marker, now='T1')
+
+    assert summary['reconcile_result'] == 'failed'
+    assert summary['failure_reason'] == 'running_absent'
+    assert marker.exists()
 
 
 def test_toon_string_booleans_are_read_as_booleans(marker):

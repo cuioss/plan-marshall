@@ -461,13 +461,19 @@ class InteractionAudit:
         if not self._path.exists():
             return 0
         current = time.time() if now is None else now
-        self._gc_active = True
         temporary = self._path.with_name(self._path.name + '.gc')
         removed = 0
         offset = 0
+        # Flip the flag under the SAME lock the appender takes to decide whether
+        # to rotate. Without that, an append could read `False`, rotate the current
+        # file, and write to a fresh inode just as a lock-free flip let the pass
+        # stream the old one — the swap would then discard the new record.
+        with self._lock:
+            self._gc_active = True
         try:
             self._ensure_dir()
-            with open(self._path, 'rb') as source, open(temporary, 'wb') as target:
+            descriptor = os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, _FILE_MODE)
+            with open(self._path, 'rb') as source, os.fdopen(descriptor, 'wb') as target:
                 for raw in source:
                     offset += len(raw)
                     if not raw.strip():
@@ -492,7 +498,11 @@ class InteractionAudit:
             else:
                 temporary.unlink(missing_ok=True)
         finally:
-            self._gc_active = False
+            # The swap removes the temporary; on any failure it is stale output
+            # that must not be left behind.
+            temporary.unlink(missing_ok=True)
+            with self._lock:
+                self._gc_active = False
         return removed
 
     def _copy_unread_tail(self, temporary: Path, offset: int) -> None:

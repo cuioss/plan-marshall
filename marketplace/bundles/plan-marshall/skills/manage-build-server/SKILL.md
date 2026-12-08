@@ -152,8 +152,9 @@ never `queued`.
 The fate is emitted into this log rather than resolved by a read-time join
 against the journal because the two stores have deliberately different retention:
 terminal journal entries are GC'd after an hour, while audit records are kept for
-seven days. A join could therefore answer the fate question only for the first
-hour of a record's life. No record of either kind ever carries a secret-bearing
+up to seven days (the 8 MiB size rotation can retire older records sooner). A
+join could therefore answer the fate question only for the first hour of a
+record's life. No record of either kind ever carries a secret-bearing
 spec field — a fate record's attribution copies only `project_root` and `plan_id`
 out of the stored spec.
 

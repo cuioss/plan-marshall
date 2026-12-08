@@ -25,7 +25,10 @@ Verbs:
   :mod:`marshalld` co-located with THIS control skill (S5: the daemon runs from
   the same verified plugin-cache/bundle version that owns the control surface,
   never a project-local executor an attacker could tamper with). Refuses to
-  start a second daemon when one is already live.
+  start a second daemon when one is already live. Reports ``running: true`` only
+  once the socket answers a ping: after spawning it waits a bounded interval for
+  a reply, and a bound that passes reports ``readiness: starting`` with
+  ``running: false`` rather than a started daemon.
 * ``stop`` — forced stop: ``SIGTERM`` then ``SIGKILL`` after a grace window, then
   clean up the socket / pidfile.
 * ``drain`` — graceful stop: request the daemon to shut down (``SIGTERM``) and
@@ -1163,9 +1166,11 @@ def run_status(_args: Namespace) -> dict[str, Any]:
     once rendered nineteen versions of drift as a clean status line.
 
     When the daemon is unreachable reports ``running: false`` with a named reason
-    (``no_pidfile`` when nothing claims to run, ``unreachable`` when a pid is
-    recorded but the socket does not answer). Also reports whether the caller's
-    project is registered, so the operator sees enrolment and liveness in one call.
+    (:func:`_down_reason`: ``no_pidfile`` when nothing claims to run, ``dead`` when
+    the pidfile's pid is not alive, ``stale_pid`` when it is a live non-marshalld
+    process, ``unreachable`` when a live daemon pid's socket does not answer). Also
+    reports whether the caller's project is registered, so the operator sees
+    enrolment and liveness in one call.
     """
     _, _, resolved_binary_path = _resolve_daemon_command()
     registry = read_registry()
