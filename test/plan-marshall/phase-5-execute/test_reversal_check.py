@@ -299,6 +299,7 @@ def test_rename_shaped_diff_is_an_error(tmp_path, capsys):
     assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DIFF_RENAME_SHAPE
+    assert 'rename' in payload['detail']
 
 
 def test_missing_diff_file_is_an_error(tmp_path, capsys):
@@ -366,6 +367,7 @@ def test_unrecognized_diff_is_an_error(tmp_path, capsys):
     assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+    assert 'no diff --git header' in payload['detail']
 
 
 # ---------------------------------------------------------------------------
@@ -669,17 +671,18 @@ def _fragmenting_diff(path: str, separator: str) -> str:
 
 
 @pytest.mark.parametrize('separator', _SEPARATORS, ids=[repr(character) for character in _SEPARATORS])
-def test_a_content_line_separator_cannot_open_a_phantom_block(tmp_path, capsys, separator):
-    """Only a newline delimits a line, so no other separator fragments a phantom block."""
+def test_a_content_line_separator_is_refused(tmp_path, capsys, separator):
+    """No separator other than a newline may fragment a line, so a line carrying one is refused."""
     code, payload = _run(tmp_path, _decisions(), _fragmenting_diff('src/sep.py', separator), capsys)
 
     assert code == 0
-    assert payload['status'] == 'success'
-    assert payload['reversal_count'] == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+    assert 'carries a line separator other than a newline' in payload['detail']
 
 
 def test_the_same_content_line_without_a_separator_is_read(tmp_path, capsys):
-    """The control for the separator cases: the same line without a separator parses."""
+    """The matched control: the same line without a separator is read, not refused."""
     code, payload = _run(tmp_path, _decisions(), _fragmenting_diff('src/sep.py', ''), capsys)
 
     assert code == 0
@@ -752,18 +755,92 @@ def test_a_no_newline_marker_does_not_break_its_hunk(tmp_path, capsys):
     assert payload['reversal_count'] == 1
 
 
-def test_a_line_separator_bearing_value_matches_the_intact_line(tmp_path, capsys):
-    """A non-control separator stays in the content line, so a value naming it still matches."""
-    separator = '\u2028'
-    value = f'old{separator}diff --git a/phantom.py b/phantom.py'
-    check = {'kind': 'line_preserved', 'path': 'src/sep.py', 'value': value}
-    code, payload = _run(
-        tmp_path, _decisions(_entry('UA-017', check)), _fragmenting_diff('src/sep.py', separator), capsys
-    )
+def test_a_blank_context_line_consumes_its_declared_lines(tmp_path, capsys):
+    """--suppress-blank-empty writes a blank context line as an empty line, not as a space."""
+    diff = 'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -1,3 +1,3 @@\n a\n\n-old\n+new\n'
+    check = {'kind': 'line_preserved', 'path': 'src/x.py', 'value': 'old'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-018', check)), diff, capsys)
 
     assert code == 0
     assert payload['status'] == 'success'
     assert payload['reversal_count'] == 1
+
+
+_MARKER_ONLY_BLOCKS = [
+    pytest.param(
+        'diff --git a/src/new.py b/src/new.py\nnew file mode 100644\nindex 0000000..e69de29\n',
+        'src/new.py',
+        id='new-empty-file',
+    ),
+    pytest.param(
+        'diff --git a/src/tool.sh b/src/tool.sh\nold mode 100644\nnew mode 100755\n',
+        'src/tool.sh',
+        id='mode-only',
+    ),
+    pytest.param(
+        'diff --git a/src/gone.py b/src/gone.py\ndeleted file mode 100644\nindex e69de29..0000000\n',
+        'src/gone.py',
+        id='deleted-empty-file',
+    ),
+]
+
+
+@pytest.mark.parametrize(('diff', 'path'), _MARKER_ONLY_BLOCKS)
+def test_a_block_with_a_no_hunk_marker_is_read(tmp_path, capsys, diff, path):
+    """A created, mode-only or deleted-empty block carries no hunk and is still readable."""
+    check = {'kind': 'path_preserved', 'path': path}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-019', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['checkable_count'] == 1
+
+
+def test_an_empty_diff_is_a_clean_no_op(tmp_path, capsys):
+    """A task that changed nothing is a clean outcome, not a refusal."""
+    check = {'kind': 'line_preserved', 'path': 'src/x.py', 'value': 'keep'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-020', check)), '', capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['untouched_decided_path_count'] == 1
+
+
+def test_a_crlf_diff_is_read(tmp_path, capsys):
+    """A CRLF line ending is one line ending, so it neither fragments nor is refused."""
+    check = {'kind': 'line_preserved', 'path': 'src/x.py', 'value': 'keep'}
+    diff = _modify('src/x.py', ('keep',), ('gone',)).replace('\n', '\r\n')
+    code, payload = _run(tmp_path, _decisions(_entry('UA-021', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['reversal_count'] == 1
+
+
+def test_a_hunk_header_without_counts_declares_one_line_each(tmp_path, capsys):
+    """A bare ``@@ -1 +1 @@`` range declares one line on each side."""
+    diff = 'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -1 +1 @@\n-old\n+new\n'
+    check = {'kind': 'line_preserved', 'path': 'src/x.py', 'value': 'old'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-022', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['reversal_count'] == 1
+
+
+def test_invalid_utf8_diff_is_a_structured_error(tmp_path, capsys):
+    """Non-UTF-8 diff bytes yield the structured unreadable error, not a traceback."""
+    decisions_path = tmp_path / 'decisions.json'
+    decisions_path.write_text(json.dumps(_decisions()), encoding='utf-8')
+    diff_path = tmp_path / 'changes.patch'
+    diff_path.write_bytes(b'diff --git a/x b/x\n\xff\xfe\n')
+
+    code = rc.main(['check', '--decisions', str(decisions_path), '--diff', str(diff_path)])
+    payload = parse_toon(capsys.readouterr().out)
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_UNREADABLE
 
 
 # ---------------------------------------------------------------------------

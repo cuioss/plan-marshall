@@ -83,10 +83,11 @@ check does not strip), a rename-shaped diff, a copy-shaped diff, a block
 truncated before any hunk, a malformed hunk header, a hunk whose lines do not
 match its declared counts (too few or too many, or a second hunk starting
 before the first completes), and a hunk line that is neither context, added,
-removed nor the no-newline marker. A diff is split on newlines only (and read
-without newline translation), so a content line carrying another line separator
-(``\x0b``, ``\x0c``, ``\x1c``-``\x1e``, ``\x85``, U+2028, U+2029 or a lone
-``\r``) stays one content line and cannot fragment into a phantom block.
+removed nor the no-newline marker. A diff is split on newlines only: a trailing
+``\r`` of a CRLF pair is dropped, but a content line carrying any other line
+separator (``\x0b``, ``\x0c``, ``\x1c``-``\x1e``, ``\x85``, U+2028, U+2029 or a
+lone ``\r``) is refused, because a lenient splitter would fragment it and a
+fragment could open a phantom block.
 
 The check reports and never reverts anything itself.
 """
@@ -261,18 +262,33 @@ _NO_HUNK_MARKERS = (
 )
 
 
-def _diff_lines(text: str) -> list[str]:
-    """Split a diff on newlines only, so no other separator fragments a line.
+# The separators str.splitlines honours beyond a newline. A diff is newline
+# delimited, so a line carrying one of these is a shape the parser cannot trust:
+# a lenient splitter would fragment it, and a fragment could open a phantom block.
+_SEPARATORS = ('\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029')
 
-    ``str.splitlines`` also breaks on ``\\x0b``, ``\\x0c``, ``\\x1c``-``\\x1e``,
-    ``\\x85``, U+2028, U+2029 and a lone ``\\r``. A content line carrying one of
-    them would fragment, and a fragment could open a phantom block. A trailing
-    ``\\r`` (a CRLF-produced line ending) is dropped so the header shapes match.
+
+def _diff_lines(text: str) -> list[str]:
+    """Split a diff on newlines only, and refuse a line carrying another separator.
+
+    A CRLF pair is one line ending, so a single trailing ``\\r`` is dropped. Any
+    other separator ``str.splitlines`` honours (``\\x0b``, ``\\x0c``,
+    ``\\x1c``-``\\x1e``, ``\\x85``, U+2028, U+2029, or a ``\\r`` that is not part
+    of a CRLF pair) is refused: a lenient splitter would fragment that line, and
+    a fragment could open a phantom block.
     """
     lines = text.split('\n')
     if lines and lines[-1] == '':
         lines.pop()
-    return [line[:-1] if line.endswith('\r') else line for line in lines]
+    stripped = [line[:-1] if line.endswith('\r') else line for line in lines]
+    for line in stripped:
+        if '\r' in line or any(separator in line for separator in _SEPARATORS):
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff line carries a line separator other than a newline, so a content line could '
+                'fragment into a phantom block; the diff cannot be read',
+            )
+    return stripped
 
 
 def _hunk_counts(line: str) -> tuple[int, int]:
@@ -314,8 +330,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             is truncated before any hunk, when a hunk header does not name its
             two line ranges, when a second hunk starts before the first one's
             declared counts are consumed, when a hunk line is neither context,
-            added, removed nor the no-newline marker, and when a hunk carries
-            more lines than it declares.
+            added, removed nor the no-newline marker, and when a hunk is still
+            short of its declared counts when its block ends.
     """
     changes: dict[str, _FileChange] = {}
     current: _FileChange | None = None
@@ -370,9 +386,19 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             else:
                 current = changes.setdefault(path, _FileChange())
             continue
-        if not block_open or raw == '':
+        if not block_open:
             continue
         if hunk_open:
+            if raw == '':
+                # --suppress-blank-empty writes an empty context line as ''.
+                if remaining_old == 0 or remaining_new == 0:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk carries more context lines than its header declares; the diff is malformed',
+                    )
+                remaining_old -= 1
+                remaining_new -= 1
+                continue
             if raw.startswith('@@'):
                 if remaining_old or remaining_new:
                     raise _DiffShapeError(
