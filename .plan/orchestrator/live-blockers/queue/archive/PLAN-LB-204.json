@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-204",
+  "slug": "accepted-unrequested-change-carries-forward",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-204-accepted-unrequested-change-carries-forward",
+  "pr": "2120",
+  "landing": "landings/PLAN-LB-204.md",
+  "seq": 204
+}

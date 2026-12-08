@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-202",
+  "slug": "approved-outline-decision-binds-execute",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-202-approved-outline-decision-binds-execute",
+  "pr": "2112",
+  "landing": "landings/PLAN-LB-202.md",
+  "seq": 202
+}
