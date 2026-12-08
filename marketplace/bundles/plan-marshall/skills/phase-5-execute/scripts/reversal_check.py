@@ -65,13 +65,15 @@ detection and without ``-C`` / ``--find-copies``, so a rename or copy shows as a
 delete plus an add, and with the path prefixes pinned, so a local
 ``diff.mnemonicPrefix`` or ``diff.noprefix`` cannot change the header shape::
 
-    git diff --no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
+    git diff --no-renames --no-ext-diff --no-textconv --full-index --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
 
 A single-operand diff omits untracked files; stage each new path with
 ``git add -N -- {path}`` first. When the task carries no ``task_start_sha`` yet
 (a single-step task checked before its closing ``finalize-step``), use ``git diff
---no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD``
-instead — the leaf's edits are uncommitted, so HEAD is the task's start state.
+--no-renames --no-ext-diff --no-textconv --full-index --src-prefix=a/
+--dst-prefix=b/ HEAD`` instead — the leaf's edits are uncommitted, so HEAD is
+the task's start state. ``--full-index`` makes every index side a full object
+name, which is what lets a created or deleted empty file be identified exactly.
 
 Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
@@ -301,16 +303,16 @@ def _is_null_hash(value: str) -> bool:
 
 
 def _names_empty_blob(index_line: str | None) -> bool:
-    """Return True when an ``index`` line names the empty blob on one side."""
+    """Return True when an ``index`` line names the empty blob exactly on one side.
+
+    The documented recipe carries ``--full-index``, so the sides are full object
+    names; an abbreviated side is not compared by prefix, because a short
+    abbreviation can prefix the other hash algorithm's empty-blob name.
+    """
     hashes = _index_hashes(index_line)
     if hashes is None:
         return False
-    for side in hashes:
-        if _is_null_hash(side):
-            continue
-        if any(blob.startswith(side) for blob in _EMPTY_BLOBS):
-            return True
-    return False
+    return any(side in _EMPTY_BLOBS for side in hashes)
 
 
 def _diff_lines(text: str) -> list[str]:

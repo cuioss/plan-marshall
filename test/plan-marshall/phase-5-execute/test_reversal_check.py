@@ -407,7 +407,10 @@ def test_binary_deletion_is_recorded_from_the_git_header(tmp_path, capsys):
 
 def test_deleted_empty_file_is_recorded_from_the_git_header(tmp_path, capsys):
     """A deleted empty file has no ---/+++ header; its diff --git header still names it."""
-    diff = 'diff --git a/src/empty.txt b/src/empty.txt\ndeleted file mode 100644\nindex e69de29..0000000\n'
+    diff = (
+        'diff --git a/src/empty.txt b/src/empty.txt\ndeleted file mode 100644\n'
+        'index e69de29bb2d1d6434b8b29ae775ad8c2e48c5391..0000000000000000000000000000000000000000\n'
+    )
     check = {'kind': 'path_preserved', 'path': 'src/empty.txt'}
     code, payload = _run(tmp_path, _decisions(_entry('UA-010', check)), diff, capsys)
 
@@ -602,6 +605,8 @@ _MODE_AND_CONTENT_WITHOUT_HUNK_DIFF = (
     'diff --git a/src/tool.sh b/src/tool.sh\nold mode 100644\nnew mode 100755\nindex 1111111..2222222\n'
 )
 
+_ABBREVIATED_CREATION_DIFF = 'diff --git a/src/new.py b/src/new.py\nnew file mode 100644\nindex 0000..473a\n'
+
 _MALFORMED_BACKSLASH_DIFF = (
     'diff --git a/src/x.py b/src/x.py\n'
     '--- a/src/x.py\n'
@@ -663,6 +668,7 @@ _REFUSED_SHAPES = [
         'index for different content but no hunk',
         id='mode-and-content-without-hunk',
     ),
+    pytest.param(_ABBREVIATED_CREATION_DIFF, 'does not name the empty blob', id='abbreviated-creation-index'),
     pytest.param(
         _MALFORMED_BACKSLASH_DIFF, 'backslash line that is not the no-newline marker', id='malformed-backslash'
     ),
@@ -842,7 +848,9 @@ def test_a_trailing_blank_line_after_a_complete_hunk_is_tolerated(tmp_path, caps
 
 _MARKER_ONLY_BLOCKS = [
     pytest.param(
-        'diff --git a/src/new.py b/src/new.py\nnew file mode 100644\nindex 0000000..e69de29\n',
+        'diff --git a/src/new.py b/src/new.py\n'
+        'new file mode 100644\n'
+        'index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n',
         'src/new.py',
         0,
         id='new-empty-file',
@@ -854,7 +862,9 @@ _MARKER_ONLY_BLOCKS = [
         id='mode-only',
     ),
     pytest.param(
-        'diff --git a/src/gone.py b/src/gone.py\ndeleted file mode 100644\nindex e69de29..0000000\n',
+        'diff --git a/src/gone.py b/src/gone.py\n'
+        'deleted file mode 100644\n'
+        'index e69de29bb2d1d6434b8b29ae775ad8c2e48c5391..0000000000000000000000000000000000000000\n',
         'src/gone.py',
         1,
         id='deleted-empty-file',
@@ -955,7 +965,14 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
 
     mnemonic = _git('diff', '--no-renames', 'HEAD').stdout
     pinned = _git(
-        'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD'
+        'diff',
+        '--no-renames',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--full-index',
+        '--src-prefix=a/',
+        '--dst-prefix=b/',
+        'HEAD',
     ).stdout
 
     assert mnemonic.startswith('diff --git c/parser.py w/parser.py\n')
