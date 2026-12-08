@@ -42,6 +42,7 @@ import asyncio
 import contextlib
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -77,6 +78,7 @@ from _marshalld_supervisor import (
     run_job,
 )
 from _marshalld_verifier import git_common_dir_resolver, verify_submit
+from file_ops import now_utc_iso
 from marketplace_paths import ensure_home_root, home_root
 
 VERSION = '1'
@@ -117,6 +119,14 @@ one, do not unlink its socket or pidfile) from "no daemon and nothing coming up"
 (a genuinely stale socket / pidfile). The marker holds the starting daemon's pid
 and is removed once the socket is bound and the pidfile is written, so its
 presence means the daemon has not yet answered a readiness probe.
+"""
+
+LIFECYCLE_AUDIT_FILENAME = 'lifecycle-audit.log'
+"""Append-only lifecycle audit shared by the daemon and the control verbs.
+
+The control script imports this name, so the daemon's own start/exit lines and
+the control verbs' start/stop/drain lines land in ONE store rather than two
+copies of the filename drifting apart.
 """
 
 
@@ -212,6 +222,48 @@ def write_starting_marker(pid: int) -> None:
 def clear_starting_marker() -> None:
     """Remove the readiness marker (idempotent)."""
     starting_marker_path().unlink(missing_ok=True)
+
+
+# =============================================================================
+# Lifecycle / daemon-log writers
+# =============================================================================
+
+
+def _append_json_line(filename: str, entry: dict[str, Any]) -> None:
+    """Append one timestamped JSON line to ``filename`` under the state dir.
+
+    Best-effort by contract: the daemon's own logging must never abort its work,
+    so a disk failure is swallowed. ``timestamp`` is stamped by the writer and the
+    caller's keys ride beside it.
+    """
+    try:
+        ensure_daemon_dir()
+        path = daemon_dir() / filename
+        created = not path.exists()
+        stamped = {'timestamp': now_utc_iso(), **entry}
+        with open(path, 'a', encoding='utf-8') as handle:
+            handle.write(json.dumps(stamped, ensure_ascii=False) + '\n')
+        if created:
+            os.chmod(path, _FILE_MODE)
+    except OSError:
+        pass
+
+
+def write_lifecycle_audit(action: str, **detail: Any) -> None:
+    """Append one lifecycle line (the daemon's own exit / exception record)."""
+    _append_json_line(LIFECYCLE_AUDIT_FILENAME, {'action': action, **detail})
+
+
+def write_daemon_log(event: str, **detail: Any) -> None:
+    """Append one JSON line to ``daemon.log`` — the daemon's own trace.
+
+    The double fork sends the daemon's stdio to ``/dev/null``, so without this
+    writer an uncaught exception or a clean exit left nothing on disk. The line
+    shape is ``{"timestamp", "event", ...}``; events are ``started``, ``signal``,
+    ``exit``, ``uncaught_exception`` and ``start_refused``. The file is rotated to
+    ``daemon.log.1`` by :func:`rotate_log` at each start.
+    """
+    _append_json_line(log_path().name, {'event': event, **detail})
 
 
 def ensure_daemon_dir() -> Path:
@@ -985,6 +1037,25 @@ class Daemon:
         path — a raised ``DaemonAlreadyRunning``, a bind failure, or cancellation
         — without duplicating the cleanup.
         """
+        # Install shutdown handlers BEFORE the pre-bind work, so a SIGTERM that
+        # arrives during start-up is observed (logged) rather than taking the
+        # process default and leaving no trace.
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        installed_signals: list[int] = []
+
+        def _on_signal(signum: int) -> None:
+            write_daemon_log('signal', pid=os.getpid(), signum=int(signum))
+            stop_event.set()
+
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(signum, _on_signal, signum)
+                installed_signals.append(signum)
+            except (NotImplementedError, RuntimeError):
+                # A loop that cannot install a handler falls back to serve_forever;
+                # the process default (terminate) still applies.
+                pass
         rotate_log(log_path())
         stale_socket_takeover(socket_path(), pidfile_path())
         try:
@@ -1022,7 +1093,10 @@ class Daemon:
         # bind never waits on it and a readiness ping is answered meanwhile.
         self._schedule_retention()
         async with server:
-            await server.serve_forever()
+            if installed_signals:
+                await stop_event.wait()
+            else:
+                await server.serve_forever()
 
     def _schedule_retention(self) -> None:
         """Start the interaction-audit retention pass without blocking the bind.
@@ -1126,17 +1200,41 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point: ``run`` starts the daemon."""
+    """CLI entry point: ``run`` starts the daemon.
+
+    Every exit the daemon can observe leaves a trace in TWO places: a
+    ``daemon.log`` line (the double fork's stdio goes to ``/dev/null``, so this is
+    the only destination) and a lifecycle-audit action, so a clean SIGTERM exit,
+    a refusal to start a second daemon, and an uncaught exception are each
+    distinguishable from an external SIGKILL — which no handler can observe — in
+    the same store the control verbs write to.
+    """
     args = _build_arg_parser().parse_args(argv)
     if args.command == 'run':
         if not args.foreground:
             double_fork()
-        daemon = build_daemon()
+        pid = os.getpid()
+        write_daemon_log('started', pid=pid, version=VERSION)
         try:
+            daemon = build_daemon()
             asyncio.run(daemon.serve())
         except DaemonAlreadyRunning as exc:
+            write_daemon_log('start_refused', pid=pid, reason=str(exc))
+            write_lifecycle_audit('daemon_start_refused', pid=pid, reason=str(exc))
             print(f'marshalld: {exc}', file=sys.stderr)
             return 1
+        except KeyboardInterrupt:
+            write_daemon_log('exit', pid=pid, reason='keyboard_interrupt')
+            write_lifecycle_audit('daemon_exit', pid=pid, reason='keyboard_interrupt')
+            return 0
+        except BaseException as exc:
+            error = f'{type(exc).__name__}: {exc}'
+            write_daemon_log('uncaught_exception', pid=pid, error=error)
+            write_lifecycle_audit('daemon_uncaught_exception', pid=pid, error=error)
+            raise
+        else:
+            write_daemon_log('exit', pid=pid, reason='signal')
+            write_lifecycle_audit('daemon_exit', pid=pid, reason='signal')
     return 0
 
 

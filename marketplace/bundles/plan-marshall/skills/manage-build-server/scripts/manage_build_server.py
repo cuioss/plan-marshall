@@ -128,8 +128,10 @@ from file_ops import get_marshal_path, now_utc_iso
 from marketplace_paths import main_checkout_root
 from triage_helpers import ErrorCode, make_error, print_toon, safe_main
 
-_LIFECYCLE_AUDIT_FILENAME = 'lifecycle-audit.log'
+_LIFECYCLE_AUDIT_FILENAME = marshalld.LIFECYCLE_AUDIT_FILENAME
 _FILE_MODE = 0o600
+_DAEMON_LOG_TAIL_BYTES = 64 * 1024
+"""Bound on the ``daemon.log`` tail read when checking for a recorded exit."""
 
 _STOP_GRACE_SECONDS = 10.0
 _DRAIN_GRACE_SECONDS = 30.0
@@ -466,10 +468,86 @@ def _running_pid() -> int | None:
     return None
 
 
-def _cleanup_stale_state() -> None:
-    """Remove the socket and pidfile after the daemon has exited."""
-    marshalld.socket_path().unlink(missing_ok=True)
-    marshalld.pidfile_path().unlink(missing_ok=True)
+def _has_daemon_exit_record() -> bool:
+    """Return whether ``daemon.log``'s newest lifecycle line records an exit.
+
+    A daemon that exits cleanly, or that dies from an uncaught exception, writes
+    an ``exit`` / ``uncaught_exception`` line itself. When the newest lifecycle
+    line is instead ``started`` or ``signal`` (or the file is absent), the death
+    was one no handler could observe — an external SIGKILL — and the control verb
+    cleaning up its state records that it went unrecorded.
+
+    Only a bounded tail is read, so a large daemon.log is never loaded whole.
+    """
+    path = marshalld.log_path()
+    try:
+        size = path.stat().st_size
+        with open(path, 'rb') as handle:
+            handle.seek(max(0, size - _DAEMON_LOG_TAIL_BYTES))
+            tail = handle.read().decode('utf-8', 'replace')
+    except OSError:
+        return False
+    newest_event: str | None = None
+    for line in tail.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            entry = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(entry, dict) and 'event' in entry:
+            newest_event = str(entry.get('event'))
+    return newest_event in ('exit', 'uncaught_exception')
+
+
+def _down_reason() -> str:
+    """Name why ``status`` reports the daemon as not reachable.
+
+    * ``no_pidfile`` — nothing claims to be running.
+    * ``dead`` — the pidfile names a pid that is no longer alive; the daemon died
+      and left stale state behind.
+    * ``stale_pid`` — the pidfile's pid is alive but positively NOT a marshalld
+      process (a reused pid), so it is not the daemon.
+    * ``unreachable`` — a live (or unidentifiable) daemon pid whose socket does not
+      answer.
+    """
+    running_pid = _running_pid()
+    if running_pid is None:
+        recorded_pid = marshalld.read_pid(marshalld.pidfile_path())
+        return 'dead' if recorded_pid is not None else 'no_pidfile'
+    if _is_foreign_pid(running_pid):
+        return 'stale_pid'
+    return 'unreachable'
+
+
+def _cleanup_stale_state(*, record_death: bool = True) -> list[str]:
+    """Remove the socket and pidfile after the daemon has exited.
+
+    When state is actually removed and the daemon left no exit record, a
+    ``stale_state_cleaned`` lifecycle line is appended naming what was cleaned up
+    and that the death went unrecorded — the control verb is the only witness a
+    SIGKILL'ed daemon's death gets. ``record_death=False`` is used by a caller
+    that is cleaning for a reason other than a death.
+
+    Returns:
+        The state-file names removed (``socket`` and/or ``pidfile``).
+    """
+    removed: list[str] = []
+    if marshalld.socket_path().exists():
+        marshalld.socket_path().unlink(missing_ok=True)
+        removed.append('socket')
+    if marshalld.pidfile_path().exists():
+        marshalld.pidfile_path().unlink(missing_ok=True)
+        removed.append('pidfile')
+    if removed and record_death and not _has_daemon_exit_record():
+        _append_lifecycle_audit(
+            'stale_state_cleaned',
+            removed=removed,
+            death_recorded=False,
+            detail='the daemon was down with no exit record; the death went unrecorded',
+        )
+    return removed
 
 
 def _read_process_argv(pid: int) -> list[str] | None:
@@ -1135,12 +1213,11 @@ def run_status(_args: Namespace) -> dict[str, Any]:
             )
         return result
 
-    reason = 'no_pidfile' if _running_pid() is None else 'unreachable'
     return {
         'status': 'success',
         'action': 'status',
         'running': False,
-        'reason': reason,
+        'reason': _down_reason(),
         # No running process to read provenance from — report only the resolve-now
         # path, explicitly named so it is never misread as the running binary.
         'resolved_binary_path': resolved_binary_path,

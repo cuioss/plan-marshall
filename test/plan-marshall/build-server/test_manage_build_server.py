@@ -241,6 +241,48 @@ def test_start_reports_starting_when_the_bound_passes_without_a_ping(home, monke
     assert spawned
 
 
+_DEAD_PID = 2**22 - 1  # above any plausibly allocated pid
+
+
+def _seed_stale_state() -> None:
+    """Leave a dead daemon's pidfile and socket behind, with no exit record."""
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.pidfile_path().write_text(f'{_DEAD_PID}\n', encoding='utf-8')
+    mbs.marshalld.socket_path().touch()
+
+
+def test_start_records_an_unrecorded_death_for_a_dead_daemon(home, monkeypatch):
+    # SIGKILL leaves no exit record (no handler can observe it), so the control
+    # verb that cleans the dead daemon's state is the only witness. It names what
+    # it removed and that the death went unrecorded.
+    _seed_stale_state()
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    cleaned = [line for line in _lifecycle_lines() if line['action'] == 'stale_state_cleaned']
+    assert len(cleaned) == 1
+    assert cleaned[0]['death_recorded'] is False
+    assert set(cleaned[0]['removed']) == {'socket', 'pidfile'}
+    assert not mbs.marshalld.pidfile_path().exists()
+    assert _lifecycle_lines()[-1]['action'] == 'start'
+
+
+def test_start_does_not_mark_an_unrecorded_death_when_an_exit_record_exists(home, monkeypatch):
+    _seed_stale_state()
+    # The daemon recorded its own clean exit before dying: no "unrecorded" claim.
+    mbs.marshalld.write_daemon_log('started', pid=_DEAD_PID)
+    mbs.marshalld.write_daemon_log('exit', pid=_DEAD_PID, reason='signal')
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+
+    mbs.run_start(_START_ARGS)
+
+    assert [line['action'] for line in _lifecycle_lines()] == ['start']
+
+
 def test_start_refuses_second_daemon(home, monkeypatch):
     spawned: list[list[str]] = []
     monkeypatch.setattr(mbs, '_running_pid', lambda: 4321)
@@ -798,14 +840,43 @@ def test_status_down_reports_reason(home, monkeypatch):
 
 
 def test_status_down_unreachable_when_pid_present(home, monkeypatch):
-    # A recorded live pid but a socket that does not answer → unreachable.
+    # A recorded live daemon pid but a socket that does not answer → unreachable.
     monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None)
     monkeypatch.setattr(mbs, '_running_pid', lambda: 1234)
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: False)
 
     result = mbs.run_status(_STATUS_ARGS)
 
     assert result['running'] is False
     assert result['reason'] == 'unreachable'
+
+
+def test_status_reports_dead_for_a_pidfile_whose_pid_is_gone(home, monkeypatch):
+    # A pidfile naming a pid that is no longer alive is a DEAD daemon, not "no
+    # pidfile": the distinction is what lets an operator see stale state was left.
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.pidfile_path().write_text(f'{_DEAD_PID}\n', encoding='utf-8')
+    monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None)
+
+    result = mbs.run_status(_STATUS_ARGS)
+
+    assert result['running'] is False
+    assert result['reason'] == 'dead'
+
+
+def test_status_reports_stale_pid_for_a_live_foreign_process(home, monkeypatch):
+    # A pidfile whose pid is alive but is positively NOT a marshalld process is a
+    # reused pid — the daemon is dead, and the live unrelated process is never
+    # presented as it.
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.pidfile_path().write_text(f'{os.getpid()}\n', encoding='utf-8')
+    monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None)
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: True)
+
+    result = mbs.run_status(_STATUS_ARGS)
+
+    assert result['running'] is False
+    assert result['reason'] == 'stale_pid'
 
 
 def test_status_reports_registration(home, monkeypatch):
