@@ -78,7 +78,7 @@ def _delete(path: str, removed: tuple[str, ...]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# The four named edges
+# The counted edges
 # ---------------------------------------------------------------------------
 
 
@@ -507,6 +507,18 @@ _EDGE_CASES = [
         id='touched-not-reversed',
     ),
     pytest.param(
+        _decisions(_entry('UA-003', {'kind': 'line_absent', 'path': 'src/config.py', 'value': 'legacy_flag'})),
+        _modify('src/config.py', ('other = 1',), ('other = 2',)),
+        (1, 0, 1, 0),
+        id='touched-not-reversed-line-absent',
+    ),
+    pytest.param(
+        _decisions(_entry('UA-004', {'kind': 'path_preserved', 'path': 'src/keep.py'})),
+        _modify('src/keep.py', ('KEEP = 1',), ('KEEP = 2',)),
+        (1, 0, 1, 0),
+        id='touched-not-reversed-path-preserved',
+    ),
+    pytest.param(
         _decisions(_entry('UA-002', _KEPT)),
         _modify('src/parser.py', ('    def parse_legacy(self, text):',), ()),
         (1, 0, 0, 1),
@@ -589,43 +601,55 @@ _WELL_FORMED_TWO_HUNKS = (
 )
 
 _REFUSED_SHAPES = [
-    pytest.param(_MNEMONIC_DIFF, id='mnemonic-prefix'),
-    pytest.param(_NOPREFIX_DIFF, id='noprefix'),
-    pytest.param(_COPY_DIFF, id='copy-block'),
-    pytest.param(_CUT_BEFORE_HUNK_DIFF, id='cut-before-any-hunk'),
-    pytest.param(_CUT_AFTER_ONE_HUNK_DIFF, id='cut-after-one-hunk'),
+    pytest.param(_MNEMONIC_DIFF, 'cannot be split into one a/ b/ path', id='mnemonic-prefix'),
+    pytest.param(_NOPREFIX_DIFF, 'cannot be split into one a/ b/ path', id='noprefix'),
+    pytest.param(_COPY_DIFF, 'carries a copy', id='copy-block'),
+    pytest.param(_CUT_BEFORE_HUNK_DIFF, 'carries no hunk and no marker', id='cut-before-any-hunk'),
+    pytest.param(_CUT_AFTER_ONE_HUNK_DIFF, 'declares more lines than it carries', id='cut-after-one-hunk'),
     pytest.param(
-        _WELL_FORMED_BLOCK + 'diff --git c/src/second.py w/src/second.py\n' + _WELL_FORMED_BLOCK.split('\n', 1)[1],
+        _WELL_FORMED_BLOCK + _MNEMONIC_DIFF,
+        'cannot be split into one a/ b/ path',
         id='unsplittable-after-a-valid-block',
     ),
 ]
 
 
-@pytest.mark.parametrize('diff', _REFUSED_SHAPES)
-def test_a_diff_the_parser_cannot_read_is_refused(tmp_path, capsys, diff):
+@pytest.mark.parametrize(('diff', 'detail_fragment'), _REFUSED_SHAPES)
+def test_a_diff_the_parser_cannot_read_is_refused(tmp_path, capsys, diff, detail_fragment):
     """Each unreadable shape is the unrecognised-diff error, never a clean verdict."""
     code, payload = _run(tmp_path, _decisions(_entry('UA-002', _KEPT)), diff, capsys)
 
     assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+    assert detail_fragment in payload['detail']
 
 
 @pytest.mark.parametrize(
-    'diff',
+    ('diff', 'decision_path', 'untouched', 'touched_not_reversed'),
     [
-        pytest.param(_WELL_FORMED_BLOCK, id='one-block'),
-        pytest.param(_WELL_FORMED_TWO_HUNKS, id='two-hunks'),
-        pytest.param(_WELL_FORMED_BLOCK + _WELL_FORMED_BLOCK.replace('src/x.py', 'src/y.py'), id='two-blocks'),
+        pytest.param(_WELL_FORMED_BLOCK, 'src/parser.py', 1, 0, id='one-block'),
+        pytest.param(_WELL_FORMED_TWO_HUNKS, 'src/parser.py', 1, 0, id='two-hunks'),
+        pytest.param(
+            _WELL_FORMED_BLOCK + _WELL_FORMED_BLOCK.replace('src/x.py', 'src/y.py'),
+            'src/y.py',
+            0,
+            1,
+            id='two-blocks',
+        ),
     ],
 )
-def test_the_same_shapes_are_read_when_the_unreadable_part_is_absent(tmp_path, capsys, diff):
+def test_the_same_shapes_are_read_when_the_unreadable_part_is_absent(
+    tmp_path, capsys, diff, decision_path, untouched, touched_not_reversed
+):
     """The refusal is the unreadable shape's, not every diff's: the control parses."""
-    code, payload = _run(tmp_path, _decisions(_entry('UA-002', _KEPT)), diff, capsys)
+    check = {'kind': 'line_preserved', 'path': decision_path, 'value': _KEPT['value']}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-002', check)), diff, capsys)
 
     assert code == 0
     assert payload['status'] == 'success'
-    assert payload['untouched_decided_path_count'] == 1
+    assert payload['untouched_decided_path_count'] == untouched
+    assert payload['touched_not_reversed_count'] == touched_not_reversed
 
 
 _SEPARATORS = ['\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029', '\r']
@@ -663,13 +687,83 @@ def test_the_same_content_line_without_a_separator_is_read(tmp_path, capsys):
     assert payload['reversal_count'] == 0
 
 
-def test_a_copy_block_is_refused_before_its_header_is_read(tmp_path, capsys):
-    """A copy header cannot name one path, so the copy is refused, never read as clean."""
-    code, payload = _run(tmp_path, _decisions(_entry('UA-002', _KEPT)), _COPY_DIFF, capsys)
+_SPLITTABLE_COPY_DIFF = (
+    'diff --git a/src/x.py b/src/x.py\nsimilarity index 100%\ncopy from src/x.py\ncopy to src/x.py\n'
+)
+
+
+def test_a_copy_line_in_a_splittable_block_is_refused(tmp_path, capsys):
+    """The copy branch refuses a copy line even where the header itself would split."""
+    code, payload = _run(tmp_path, _decisions(_entry('UA-002', _KEPT)), _SPLITTABLE_COPY_DIFF, capsys)
 
     assert code == 0
     assert payload['status'] == 'error'
     assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+    assert 'carries a copy' in payload['detail']
+
+
+_INVALID_HUNK_SHAPES = [
+    pytest.param(
+        '@@ -1,3 +1,3 @@\n a\n@@ -9,1 +9,1 @@\n b\n',
+        'starts a new hunk before the previous one is complete',
+        id='premature-second-hunk',
+    ),
+    pytest.param('@@ -1,1 +1,1 @@\n+a\n+b\n', 'more added lines', id='over-declared-added'),
+    pytest.param('@@ -1,1 +1,1 @@\n-a\n-b\n', 'more removed lines', id='over-declared-removed'),
+    pytest.param('@@ -1,1 +1,1 @@\n a\n b\n', 'more context lines', id='over-declared-context'),
+    pytest.param(
+        '@@ -1,2 +1,2 @@\n a\n?bad\n',
+        'not a context, added, removed or no-newline line',
+        id='unrecognised-hunk-line',
+    ),
+    pytest.param('@@ not two ranges @@\n', 'does not name its two line ranges', id='malformed-hunk-header'),
+]
+
+
+@pytest.mark.parametrize(('body', 'detail_fragment'), _INVALID_HUNK_SHAPES)
+def test_an_invalid_hunk_is_refused(tmp_path, capsys, body, detail_fragment):
+    """Every malformed hunk shape is the unrecognised-diff error with its own detail."""
+    diff = 'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n' + body
+    code, payload = _run(tmp_path, _decisions(), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+    assert detail_fragment in payload['detail']
+
+
+def test_a_no_newline_marker_does_not_break_its_hunk(tmp_path, capsys):
+    """A '\\ No newline at end of file' marker consumes no declared line."""
+    diff = (
+        'diff --git a/src/x.py b/src/x.py\n'
+        '--- a/src/x.py\n'
+        '+++ b/src/x.py\n'
+        '@@ -1,1 +1,1 @@\n'
+        '-old\n'
+        '\\ No newline at end of file\n'
+        '+new\n'
+        '\\ No newline at end of file\n'
+    )
+    check = {'kind': 'line_preserved', 'path': 'src/x.py', 'value': 'old'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-016', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['reversal_count'] == 1
+
+
+def test_a_line_separator_bearing_value_matches_the_intact_line(tmp_path, capsys):
+    """A non-control separator stays in the content line, so a value naming it still matches."""
+    separator = '\u2028'
+    value = f'old{separator}diff --git a/phantom.py b/phantom.py'
+    check = {'kind': 'line_preserved', 'path': 'src/sep.py', 'value': value}
+    code, payload = _run(
+        tmp_path, _decisions(_entry('UA-017', check)), _fragmenting_diff('src/sep.py', separator), capsys
+    )
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['reversal_count'] == 1
 
 
 # ---------------------------------------------------------------------------

@@ -60,10 +60,10 @@ The diff
 --------
 ``--diff`` names a unified diff of the TASK's changes, including its uncommitted
 working-tree edits — a leaf's edits are not committed until the deliverable's
-chain-tail. Produce it against the task's recorded baseline, without rename or
-copy detection, so a rename or copy shows as a delete plus an add, and with the
-path prefixes pinned, so a local ``diff.mnemonicPrefix`` or ``diff.noprefix``
-cannot change the header shape::
+chain-tail. Produce it against the task's recorded baseline, without rename
+detection and without ``-C`` / ``--find-copies``, so a rename or copy shows as a
+delete plus an add, and with the path prefixes pinned, so a local
+``diff.mnemonicPrefix`` or ``diff.noprefix`` cannot change the header shape::
 
     git diff --no-renames --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
 
@@ -80,10 +80,13 @@ The check refuses, rather than reading as clean, a non-empty diff with no
 ``diff --git`` block, a ``diff --git`` header it cannot split into one path (a
 ``c/`` / ``w/`` mnemonic prefix, ``diff.noprefix``, or any other prefix the
 check does not strip), a rename-shaped diff, a copy-shaped diff, a block
-truncated before any hunk, and a hunk that declares more lines than it carries.
-A diff is split on newlines only, so a content line carrying another line
-separator (``\x0b``, ``\x0c``, ``\x1c``-``\x1e``, ``\x85``, U+2028, U+2029 or a
-lone ``\r``) cannot fragment into a phantom block.
+truncated before any hunk, a malformed hunk header, a hunk whose lines do not
+match its declared counts (too few or too many, or a second hunk starting
+before the first completes), and a hunk line that is neither context, added,
+removed nor the no-newline marker. A diff is split on newlines only (and read
+without newline translation), so a content line carrying another line separator
+(``\x0b``, ``\x0c``, ``\x1c``-``\x1e``, ``\x85``, U+2028, U+2029 or a lone
+``\r``) stays one content line and cannot fragment into a phantom block.
 
 The check reports and never reverts anything itself.
 """
@@ -308,8 +311,11 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             ``rename to``) or a copy (``copy from`` / ``copy to``), when a
             non-empty diff carries no ``diff --git`` header at all, when a
             ``diff --git`` header cannot be split into one path, when a block
-            is truncated before any hunk, and when a hunk declares more lines
-            than it carries.
+            is truncated before any hunk, when a hunk header does not name its
+            two line ranges, when a second hunk starts before the first one's
+            declared counts are consumed, when a hunk line is neither context,
+            added, removed nor the no-newline marker, and when a hunk carries
+            more lines than it declares.
     """
     changes: dict[str, _FileChange] = {}
     current: _FileChange | None = None
@@ -342,7 +348,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
         if not block_has_hunk and not block_marker:
             raise _DiffShapeError(
                 ERROR_DIFF_UNRECOGNIZED,
-                'a diff block carries only its header and no metadata or hunk; the diff is truncated',
+                'a diff block carries no hunk and no marker that stands in for one '
+                '(a binary change, a mode change, a created or deleted file); the diff is truncated',
             )
 
     for raw in _diff_lines(text):
@@ -503,9 +510,9 @@ class _Evaluation:
     ``checkable_count`` keeps its meaning: the decisions whose recorded form the
     check could read, whatever the diff did with them. The two edges the count
     alone cannot show are counted separately: ``untouched_decided_path_count``
-    names the decisions the diff never touched, and
-    ``touched_not_reversed_count`` names the decisions whose path the diff
-    touched without reversing them.
+    names the decisions whose decided path the diff never touched, and
+    ``touched_not_reversed_count`` names the decisions whose decided path the
+    diff touched without reversing them.
     """
 
     findings: list[_Finding] = field(default_factory=list)
@@ -521,9 +528,10 @@ def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) 
     A decision whose ``check`` this function cannot read — or whose diff the
     check cannot read (a binary change under a line kind, an ambiguous
     remove-and-re-add) — is named in ``not_checkable`` and is never counted as a
-    pass. Every readable decision is counted in exactly one of
-    ``untouched_decided_path_count``, ``touched_not_reversed_count``,
-    ``reversal_count`` (the findings) or ``not_checkable``.
+    pass. Every decision is counted in exactly one of ``not_checkable``,
+    ``untouched_decided_path_count``, ``touched_not_reversed_count`` or
+    ``reversal_count`` (the findings), and ``checkable_count`` is the sum of the
+    last three.
     """
     findings: list[_Finding] = []
     not_checkable: list[str] = []

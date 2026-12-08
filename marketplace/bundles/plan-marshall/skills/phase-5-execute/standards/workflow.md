@@ -71,19 +71,19 @@ An operator-approved outline decision is binding through execute. The binding ru
 
 `phase-5-execute/scripts/reversal_check.py` reports a task diff that undoes an approved decision. It is a deterministic script: the same decisions and the same diff always yield the same verdict. Its invocation and argument surface are the `reversal_check — check` entry in [`phase-5-execute/SKILL.md`](../SKILL.md) § Canonical invocations.
 
-Which approved decisions the leaf enumerates, where each of the three sources is read from, the hand-back disposition on a reported reversal, and the reading a `not_checkable` decision requires are stated once in [`execute-task/SKILL.md`](../../execute-task/SKILL.md) § "Approved-Decision Binding Contract"; they are not restated here.
+Which approved decisions the leaf enumerates, the coverage the document must reach, where each of the three sources is read from, the hand-back disposition on a reported reversal, and the reading a `not_checkable` decision requires are stated once in [`execute-task/SKILL.md`](../../execute-task/SKILL.md) § "Approved-Decision Binding Contract"; they are not restated here.
 
 The leaf produces the diff at the moment it runs the check, with the path prefixes pinned so a local `diff.mnemonicPrefix` or `diff.noprefix` cannot change the header shape:
 
 ```bash
-git diff --no-renames --src-prefix=a/ --dst-prefix=b/ {task_start_sha}
+git diff --no-renames --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
 ```
 
 Read `task_start_sha` from the task record with `manage-files read --plan-id {plan_id} --file tasks/TASK-{n}.json`; that call returns the file's raw JSON, not a `status:` TOON, so read the field from the raw content rather than applying the exit-code convention to it. The baseline is captured on the task's first transition to `in_progress`, and `manage-tasks next` returns a pending task without changing its status — so if the task is still pending, move it to `in_progress` before your first edit, or the first `finalize-step` captures the baseline after the edit and the diff omits it. When the task carries no baseline yet, use `git diff --no-renames --src-prefix=a/ --dst-prefix=b/ HEAD` instead — the leaf's edits are uncommitted, so HEAD is the task's start state. A single-operand diff omits untracked files, so stage each new path with `git add -N <path>` first.
 
 The `--decisions` document is `{"decisions": [...]}`: each entry carries an `id`, a prose `statement`, and an optional `check` of `{"kind": ..., "path": ..., "value": ...}`. `kind` is `line_preserved` (removing a line containing `value` from `path`), `line_absent` (adding such a line) or `path_preserved` (deleting `path`); `value` applies to the two line kinds. A decision `path` is the repository-relative path as Git writes it; a leading `./` is normalized away, but any other spelling the diff does not use leaves the decision unmatched.
 
-The script refuses a diff it cannot read — an unsplittable `diff --git` header, a copy or rename shape, a block or hunk cut short — and prints `status: error` on stdout, exiting 0 (the exit-code convention's exit-0 error path), so preserve that stdout envelope and never branch on the exit code. Its success output counts every edge it reports: `decisions_count`, `checkable_count`, `untouched_decided_path_count` (a decided path the diff does not touch), `touched_not_reversed_count` (a decided path the diff changes without reversing), `not_checkable`, `reversal_count` and the `findings`. The check reports and never reverts anything itself.
+The script refuses a diff it cannot read — an unsplittable `diff --git` header, a copy or rename shape, a block or hunk cut short, a hunk whose lines do not match its declared counts — and prints `status: error` on stdout, exiting 0 (the exit-code convention's exit-0 error path), so preserve that stdout envelope and never branch on the exit code. Its success output counts every edge it reports: `decisions_count`, `checkable_count`, `untouched_decided_path_count` (the decisions whose decided path the diff does not touch), `touched_not_reversed_count` (the decisions whose decided path the diff changes without reversing), `not_checkable`, `reversal_count` and the `findings`. The check reports and never reverts anything itself.
 
 ### Progress Update
 
