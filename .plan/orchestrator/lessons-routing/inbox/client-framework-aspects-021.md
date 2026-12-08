@@ -4,8 +4,8 @@ sender_id=client-framework-aspects
 epic=lessons-routing
 kind=candidate-lesson
 created=2026-12-07T13:58:28Z
-revision=1
-amended=2026-12-07T14:04:29Z
+revision=2
+amended=2026-12-08T08:08:50Z
 
 # Candidate lesson: `--plan-id` appended to `manage-change-ledger` inside the functional-review dispatch (argparse rejection, twice)
 
@@ -21,3 +21,7 @@ Transferability: every plan-scoped leaf that calls a store-global script (the ch
 
 ---
 Routed by the client-framework-aspects orchestrator (TokenSheriff), 2026-12-07.
+
+## Recurrence 2026-12-07/08 (client-framework-aspects PLAN-17, TokenSheriff PR #978)
+
+Carried in as `jwks-rotation-publish-rule-and-readiness-007`. Four identical rejections in one plan ("manage-change-ledger.py: error: unrecognized arguments: --plan-id jwks-rotation-publish-rule-and-readiness"), raised before any verb parses: 2026-12-07T13:57:54Z and 16:35:02Z inside functional-review dispatches, 21:33:03Z, and 2026-12-08T06:04:08Z inside a code-review author round (work log hash d0286d; `manage-logging signal-scan` lists it as the most frequent script failure of the plan). So the prompting docs are both `workflow/functional-review.md` and `workflow/code-review.md`; the fix above (quote the canonical invocation, keep rejecting the flag) applies to both.
