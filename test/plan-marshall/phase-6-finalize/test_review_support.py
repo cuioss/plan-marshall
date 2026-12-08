@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import _criteria_snapshot as _snap
 import _review_support_attribution as _attr
 import _review_support_validate as _val
 import _status_core
@@ -115,6 +116,11 @@ class Env:
         steps = {} if head is None else {STEP: {'outcome': 'done', 'display_detail': 'ok', 'head_at_completion': head}}
         status = {'title': 'fixture', 'metadata': {'phase_steps': {'6-finalize': steps}}}
         self.monkeypatch.setattr(_status_core, 'read_status', lambda _plan_id: status)
+
+    def status(self, **metadata: Any) -> None:
+        """Write the plan's status record — the store the accepted-scope set lives in."""
+        path = self.plan_context.plan_dir_for(PLAN_ID) / _snap.STATUS_FILE
+        path.write_text(json.dumps({'title': 'fixture', 'phases': [], 'metadata': metadata}), encoding='utf-8')
 
     def write(self, name: str, payload: dict[str, Any]) -> str:
         path = self.tmp_path / name
@@ -612,3 +618,227 @@ def test_cli_validate_emits_toon_and_exits_zero(env: Env, monkeypatch, capsys) -
     assert exit_code == 0
     assert (parsed['status'], parsed['valid'], parsed['may_close']) == ('success', True, True)
     assert parsed['facts']['deliverables_met'] == 2
+
+
+# --- PLAN-LB-204 D1: an accepted-scope set for unrequested changes -------------------------
+
+
+def _unrequested(path: str, consequential: bool = True) -> dict[str, Any]:
+    return {
+        'path': path,
+        'consequential': consequential,
+        'reason': 'the operator asked for it',
+        'fix_kind': 'correction',
+    }
+
+
+def _unrequested_findings(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    return [finding for finding in payload['findings'] if finding['kind'] == 'unrequested_change']
+
+
+def test_an_operator_acceptance_records_the_path_and_content_hash_and_validate_lists_it(env: Env) -> None:
+    """The accepted set names the path AND the content; validate lists it and files no finding."""
+    env.plan()
+    env.repo()
+    env.commit({'scripts/extra.sh': 'echo hi\n'})
+    env.status()
+
+    recorded = review_support.run_accept_scope(PLAN_ID, ['scripts/extra.sh'])
+
+    assert recorded['status'] == 'success', recorded
+    assert [(entry['path'], len(entry['content_hash'])) for entry in recorded['accepted']] == [('scripts/extra.sh', 64)]
+    assert _snap.accepted_unrequested_changes(PLAN_ID) == recorded['accepted']
+
+    payload = _validate(env, _functional(unrequested_changes=[_unrequested('scripts/extra.sh')]), verifier=ACCEPT)
+
+    assert _unrequested_findings(payload) == []
+    assert payload['accepted_unrequested_changes'] == recorded['accepted']
+    assert payload['may_close'] is True
+
+
+def test_a_changed_accepted_file_is_raised_again(env: Env) -> None:
+    """No acceptance is path-only: a moved content hash makes the file a candidate once more."""
+    env.plan()
+    env.repo()
+    env.commit({'scripts/extra.sh': 'echo hi\n'})
+    env.status()
+    assert review_support.run_accept_scope(PLAN_ID, ['scripts/extra.sh'])['status'] == 'success'
+    env.commit({'scripts/extra.sh': 'echo bye\n'})
+
+    payload = _validate(env, _functional(unrequested_changes=[_unrequested('scripts/extra.sh')]), verifier=ACCEPT)
+
+    assert [(f['ref'], f['severity']) for f in _unrequested_findings(payload)] == [('scripts/extra.sh', 'blocking')]
+    assert payload['accepted_unrequested_changes'] == []
+    assert payload['may_close'] is False
+
+
+def test_a_renamed_accepted_file_is_raised_under_its_new_path(env: Env) -> None:
+    """A rename is a new path: the acceptance names where the content was, not where it is."""
+    env.plan()
+    env.repo()
+    env.commit({'scripts/extra.sh': 'echo hi\n'})
+    env.status()
+    assert review_support.run_accept_scope(PLAN_ID, ['scripts/extra.sh'])['status'] == 'success'
+    _git(env.worktree, 'mv', 'scripts/extra.sh', 'scripts/extra-renamed.sh')
+    _git(env.worktree, 'commit', '--quiet', '-m', 'rename')
+
+    payload = _validate(
+        env, _functional(unrequested_changes=[_unrequested('scripts/extra-renamed.sh')]), verifier=ACCEPT
+    )
+
+    assert [f['ref'] for f in _unrequested_findings(payload)] == ['scripts/extra-renamed.sh']
+    assert payload['accepted_unrequested_changes'] == []
+
+
+def test_a_deleted_accepted_file_is_raised_because_its_hash_cannot_be_computed(env: Env) -> None:
+    """A file whose hash cannot be computed is raised, not accepted."""
+    env.plan()
+    env.repo()
+    env.commit({'scripts/extra.sh': 'echo hi\n'})
+    env.status()
+    assert review_support.run_accept_scope(PLAN_ID, ['scripts/extra.sh'])['status'] == 'success'
+    _git(env.worktree, 'rm', 'scripts/extra.sh')
+    _git(env.worktree, 'commit', '--quiet', '-m', 'delete')
+
+    assert _snap.file_content_hash(env.worktree, 'scripts/extra.sh') is None
+    payload = _validate(env, _functional(unrequested_changes=[_unrequested('scripts/extra.sh')]), verifier=ACCEPT)
+
+    assert [(f['ref'], f['severity']) for f in _unrequested_findings(payload)] == [('scripts/extra.sh', 'blocking')]
+    assert payload['accepted_unrequested_changes'] == []
+
+
+def test_an_acceptance_recorded_at_one_head_is_read_at_a_later_head(env: Env) -> None:
+    """An unchanged accepted file is not asked about at another head."""
+    env.plan()
+    env.repo()
+    env.commit({'scripts/extra.sh': 'echo hi\n'})
+    env.status()
+    recorded = review_support.run_accept_scope(PLAN_ID, ['scripts/extra.sh'])
+    env.commit({'doc/parser.md': 'd\n'})
+
+    payload = _validate(env, _functional(unrequested_changes=[_unrequested('scripts/extra.sh')]), verifier=ACCEPT)
+
+    assert _unrequested_findings(payload) == []
+    assert payload['accepted_unrequested_changes'] == recorded['accepted']
+
+
+def test_accept_scope_reports_a_file_whose_content_hash_cannot_be_computed(env: Env) -> None:
+    """The writer records only what it can hash and names what it refused."""
+    env.plan()
+    env.repo()
+    env.commit({'scripts/extra.sh': 'echo hi\n'})
+    env.status()
+
+    recorded = review_support.run_accept_scope(PLAN_ID, ['scripts/missing.sh', 'scripts/extra.sh'])
+
+    assert recorded['status'] == 'success', recorded
+    assert [entry['path'] for entry in recorded['accepted']] == ['scripts/extra.sh']
+    assert recorded['rejected'] == [{'path': 'scripts/missing.sh', 'reason': 'content_hash_uncomputable'}]
+
+
+def test_a_symlink_loop_is_not_a_computable_hash(env: Env) -> None:
+    """A path whose hash cannot be computed is refused, never raised as a crash."""
+    root = env.tmp_path / 'loop'
+    root.mkdir()
+    (root / 'a').symlink_to(root / 'b')
+    (root / 'b').symlink_to(root / 'a')
+
+    assert _snap.file_content_hash(root, 'a') is None
+
+
+def test_the_scope_set_and_the_removal_set_are_distinct_entries(env: Env) -> None:
+    """The two sets share the store and the guard, never an entry."""
+    env.plan()
+    env.repo()
+    env.commit({'scripts/extra.sh': 'echo hi\n'})
+    env.status()
+    assert _snap.record_accepted_removals(PLAN_ID, [{'identity': 'test_a', 'assertions_removed': 1}]) is True
+    assert review_support.run_accept_scope(PLAN_ID, ['scripts/extra.sh'])['status'] == 'success'
+
+    status = json.loads((env.plan_context.plan_dir_for(PLAN_ID) / _snap.STATUS_FILE).read_text(encoding='utf-8'))
+
+    assert [entry['path'] for entry in status['metadata'][_snap.ACCEPTED_UNREQUESTED_CHANGES_KEY]] == [
+        'scripts/extra.sh'
+    ]
+    assert [entry['identity'] for entry in status['metadata'][_snap.ACCEPTED_TEST_REMOVALS_KEY]] == ['test_a']
+    assert _snap.accepted_test_removals(PLAN_ID) == [{'identity': 'test_a', 'assertions_removed': 1}]
+
+
+# --- PLAN-LB-204 D2: the delta round consults the set --------------------------------------
+
+
+def _delta_with_extra_file(env: Env) -> str:
+    """Commit ``scripts/extra.sh`` as the delta anchor, accept it, then move one owned file."""
+    env.plan()
+    env.repo()
+    anchor = env.commit({'scripts/extra.sh': 'echo hi\n'})
+    env.status()
+    assert review_support.run_accept_scope(PLAN_ID, ['scripts/extra.sh'])['status'] == 'success'
+    env.commit({'doc/parser.md': 'd2\n'})
+    env.anchor(anchor)
+    return anchor
+
+
+def test_a_delta_round_carries_an_accepted_narrowed_out_candidate_forward(env: Env) -> None:
+    """A candidate the delta rule narrows out is carried forward WITH its acceptance."""
+    _delta_with_extra_file(env)
+
+    payload = _attr.compute_attribution(PLAN_ID, STEP)
+
+    assert payload['round_kind'] == _attr.ROUND_DELTA
+    assert payload['unrequested_candidates'] == []
+    assert payload['carried_forward_accepted'] == [
+        {'path': 'scripts/extra.sh', 'content_hash': _snap.file_content_hash(env.worktree, 'scripts/extra.sh')}
+    ]
+
+
+def test_a_delta_round_raises_a_narrowed_out_candidate_whose_accepted_content_moved(env: Env) -> None:
+    """A narrowed-out path whose content no longer matches its acceptance is not carried forward."""
+    env.plan()
+    env.repo()
+    env.commit({'scripts/extra.sh': 'v1\n'})
+    env.status()
+    assert review_support.run_accept_scope(PLAN_ID, ['scripts/extra.sh'])['status'] == 'success'
+    head = env.commit({'scripts/extra.sh': 'v2\n'})
+    env.anchor(head)
+
+    payload = _attr.compute_attribution(PLAN_ID, STEP)
+
+    assert payload['round_kind'] == _attr.ROUND_DELTA
+    assert payload['unrequested_candidates'] == ['scripts/extra.sh']
+    assert 'carried_forward_accepted' not in payload
+
+
+def test_a_previous_blocking_entry_for_an_accepted_unchanged_path_is_not_raised(env: Env) -> None:
+    """A verdict entry copied from an earlier round does not re-file a blocking finding."""
+    env.plan()
+    env.repo()
+    env.commit({'scripts/extra.sh': 'echo hi\n'})
+    env.status()
+    assert review_support.run_accept_scope(PLAN_ID, ['scripts/extra.sh'])['status'] == 'success'
+
+    payload = _validate(env, _functional(unrequested_changes=[_unrequested('scripts/extra.sh')]))
+
+    assert payload['findings'] == []
+    assert payload['facts']['unrequested_changes'] == 1
+
+
+def test_an_unresolvable_scope_tree_omits_the_accepted_list(env: Env) -> None:
+    """A scope check that never ran is omitted, not reported as an empty accepted set."""
+    env.plan()
+    env.worktree = env.tmp_path / 'gone'
+
+    payload = _validate(env, _functional(unrequested_changes=[_unrequested('scripts/extra.sh')]))
+
+    assert 'accepted_unrequested_changes' not in payload
+    assert [f['ref'] for f in _unrequested_findings(payload)] == ['scripts/extra.sh']
+
+
+def test_the_acceptance_root_refuses_a_worktree_bound_plan_with_no_worktree(env: Env, monkeypatch) -> None:
+    """The matching tree follows the verdict grader's contract, never a cwd fallback."""
+    env.plan()
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: None)
+    monkeypatch.setattr(_attr, 'plan_uses_worktree', lambda _plan_id: True)
+    assert _attr._acceptance_root(PLAN_ID) is None
+    monkeypatch.setattr(_attr, 'plan_uses_worktree', lambda _plan_id: False)
+    assert _attr._acceptance_root(PLAN_ID) == Path.cwd()
