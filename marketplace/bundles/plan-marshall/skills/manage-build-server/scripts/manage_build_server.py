@@ -691,14 +691,21 @@ def _is_foreign_pid(pid: int) -> bool:
     return all(Path(token).name != target_name for token in argv if token)
 
 
-def _wait_for_ready(bound: float = _READINESS_WAIT_SECONDS) -> tuple[bool, dict[str, Any] | None, float]:
+def _wait_for_ready(bound: float | None = None) -> tuple[bool, dict[str, Any] | None, float]:
     """Poll the socket until it answers a ping or ``bound`` seconds elapse.
+
+    Args:
+        bound: Seconds to wait. ``None`` (the default) resolves the CURRENT
+            module-level :data:`_READINESS_WAIT_SECONDS`, so the production value
+            is the default while a caller (or test) can shrink it explicitly.
 
     Returns:
         ``(ready, response, waited_seconds)``. ``ready`` is true only when a
         ``status: ok`` ping was decoded; a bound that passed returns ``False``
         with ``response`` ``None`` — never a fabricated success.
     """
+    if bound is None:
+        bound = _READINESS_WAIT_SECONDS
     started = time.monotonic()
     deadline = started + bound
     while True:
@@ -723,7 +730,7 @@ def _readiness_payload(
     already_running: bool,
     pid: int | None = None,
     binary_path: str | None = None,
-    bound: float = _READINESS_WAIT_SECONDS,
+    bound: float | None = None,
 ) -> dict[str, Any]:
     """Build the start / install / upgrade readiness payload.
 
@@ -731,8 +738,10 @@ def _readiness_payload(
     elapsed is reported as ``readiness: starting`` with ``running: false`` — a
     started daemon is never claimed from a spawn that has not been probed. The
     bound itself rides on ``readiness_wait_seconds`` so the caller sees how long
-    the verb waited.
+    the verb waited; ``None`` resolves the CURRENT module-level bound.
     """
+    if bound is None:
+        bound = _READINESS_WAIT_SECONDS
     reported_pid = response.get('pid') if isinstance(response, dict) else None
     if isinstance(reported_pid, int):
         resolved_pid: int | str = reported_pid

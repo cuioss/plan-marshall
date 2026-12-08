@@ -241,6 +241,41 @@ def test_start_reports_starting_when_the_bound_passes_without_a_ping(home, monke
     assert spawned
 
 
+def test_start_with_a_large_audit_log_reports_starting_until_the_socket_answers(home, monkeypatch):
+    # The runaway audit log that motivated this plan is the pathological case: the
+    # old start reported `running: true` the moment it spawned, before the daemon
+    # had even bound its socket. Seed a large log; the readiness verdict must still
+    # come from the SOCKET, never from the spawn.
+    audit = mbs.InteractionAudit()
+    audit.path.parent.mkdir(parents=True, exist_ok=True)
+    audit.path.write_text('{"kind": "interaction", "op": "ping"}\n' * 40_000, encoding='utf-8')
+    assert audit.path.stat().st_size > 1_000_000
+
+    monkeypatch.setattr(mbs, '_READINESS_WAIT_SECONDS', 0.3)
+    monkeypatch.setattr(mbs, '_READINESS_POLL_SECONDS', 0.02)
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: None)
+
+    # Nothing answers yet: the bound passes and the verb reports `starting`, never
+    # `running: true` on a socket nothing probed.
+    monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None)
+    not_ready = mbs.run_start(_START_ARGS)
+    assert not_ready['running'] is False
+    assert not_ready['readiness'] == 'starting'
+    assert not_ready['readiness_wait_seconds'] == 0.3
+
+    # The same verb reports `running: true` once the socket answers.
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 4242, 'version': mbs.marshalld.VERSION},
+    )
+    ready = mbs.run_start(_START_ARGS)
+    assert ready['running'] is True
+    assert ready['readiness'] == 'ready'
+    assert ready['pid'] == 4242
+
+
 _DEAD_PID = 2**22 - 1  # above any plausibly allocated pid
 
 

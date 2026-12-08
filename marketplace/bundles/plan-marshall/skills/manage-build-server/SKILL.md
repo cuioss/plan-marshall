@@ -107,12 +107,14 @@ All daemon state lives under the machine-global home root
 |------|----------|
 | `socket` | Unix domain socket (`0600`, owner-only) |
 | `daemon.pid` | Running daemon pid |
-| `daemon.log` | Daemon log (rotated to `daemon.log.1` past a size cap) |
+| `daemon.starting` | Readiness marker: the starting daemon's pid, present only until the socket is bound and the pidfile written |
+| `daemon.log` | The daemon's own log (`0600`): `started` / `signal` / `exit` / `uncaught_exception` / `start_refused` JSON lines. Rotated to `daemon.log.1` past an 8 MiB cap |
 | `registry.json` | Machine-global project registry (`0600`) |
 | `machine-config.json` | Machine-global build configuration — the build-slot cap's single home (`0600`); written only by `config set` / `config migrate`, serialized on a `machine-config.json.lock` guard |
 | `registry-audit.log` | Append-only registration audit |
-| `lifecycle-audit.log` | Append-only start/stop/drain/install/upgrade audit |
-| `interaction-audit.log` | Append-only per-request interaction audit (`0600`) |
+| `lifecycle-audit.log` | Append-only start/stop/drain/install/upgrade audit, plus the daemon's own `daemon_exit` / `daemon_uncaught_exception` / `daemon_start_refused` lines and the control verbs' `stale_state_cleaned` lines |
+| `interaction-audit.log` | Append-only per-request interaction audit (`0600`); bounded at runtime — rotated to `interaction-audit.log.1` past an 8 MiB cap and pruned by the seven-day retention pass |
+| `interaction-audit.log.1` | The single retained rotated interaction-audit generation (`0600`) |
 | `journal/` | Durable job specs, results, and ETA history |
 
 Per-job build logs are **not** machine-global: each routed job's log is written
@@ -150,18 +152,36 @@ never `queued`.
 The fate is emitted into this log rather than resolved by a read-time join
 against the journal because the two stores have deliberately different retention:
 terminal journal entries are GC'd after an hour, while audit records are kept for
-days. A join could therefore answer the fate question only for the first hour of
-a record's life. No record of either kind ever carries a secret-bearing spec
-field — a fate record's attribution copies only `project_root` and `plan_id` out
-of the stored spec. Retention is bounded and GC'd on every daemon start, parallel
-to the journal's bounded-retention model.
+seven days. A join could therefore answer the fate question only for the first
+hour of a record's life. No record of either kind ever carries a secret-bearing
+spec field — a fate record's attribution copies only `project_root` and `plan_id`
+out of the stored spec.
+
+The log is bounded twice over. **At append time** it rotates to the single
+retained generation `interaction-audit.log.1` once the current generation passes
+an **8 MiB** cap, exactly as `daemon.log` rotates to `daemon.log.1`. **At daemon
+start** a retention pass streams records older than the **seven-day** window out
+of the current generation; it runs OFF the bind path (as a background task after
+the socket is bound and the pidfile written), so a large log never delays the
+daemon coming up. Both passes stream line by line rather than loading the whole
+file, and the retention pass and the appender share a lock so neither loses nor
+interleaves records while both run. The `logs` verb reads the CURRENT generation
+and reports `older_generations_exist: true` when `interaction-audit.log.1` is
+present, so an empty or short current tail is never read as "nothing older
+happened".
 
 ## Lifecycle operations
 
 - **start** — launch the daemon detached, **version-pinned** to the copy of
   `marshalld` co-located with this control skill (the verified bundle / plugin-cache
   version, never a project-local executor an attacker could tamper with — S5).
-  Refuses to launch a second daemon when one is already live (idempotent).
+  Refuses to launch a second daemon when one is already live (idempotent). It
+  reports `running: true` **only once the socket answers a `ping`**: after spawning
+  it waits up to a stated bound (`readiness_wait_seconds`) for a reply, and when
+  the bound passes it returns `readiness: starting` with `running: false` — never
+  `running: true` on a socket nothing probed. A second `start` issued while a
+  daemon is still starting neither spawns a second daemon nor removes the
+  starting daemon's socket or pidfile; it waits on the `daemon.starting` marker.
 - **stop** (forced kill) — send `SIGTERM`, then escalate to `SIGKILL` after a grace
   window, then remove the socket and pidfile. Use `stop` when the daemon is wedged.
 - **drain** (graceful) — request a graceful shutdown (`SIGTERM`) and wait for the
@@ -184,8 +204,11 @@ to the journal's bounded-retention model.
   cap-reporting extension sends neither cap field, so both render `unknown`, and a
   degraded source (`invalid` / `unreadable`) additionally gets a
   `max_slots_warning` line naming the fallback being admitted against. Reports
-  `down` with a named reason when unreachable. Also reports whether the caller's
-  project is registered.
+  `down` with a named `reason` when unreachable: `no_pidfile` (nothing claims to
+  be running), `dead` (the pidfile's pid is not alive), `stale_pid` (the
+  pidfile's pid is alive but is not a `marshalld` process — a reused pid), or
+  `unreachable` (a live daemon pid whose socket does not answer). Also reports
+  whether the caller's project is registered.
 - **install** — idempotent version-pinned start (a no-op when already running).
 - **upgrade** — drain the running daemon, then start the verified version (S7).
   Reports the two fields that can carry a **failed** upgrade: `drain_exited`
@@ -201,14 +224,30 @@ to the journal's bounded-retention model.
   because `reconcile_daemon` reads it. `error` and `reason` always carry the same
   value, drawn from the closed set `drain_did_not_exit` (the old daemon outlived
   the drain grace window) and `already_running_after_drain` (the drain reported a
-  clean exit, yet the start half still found a daemon up).
+  clean exit, yet the start half still found a daemon up). Its `running` is the
+  start half's readiness verdict — true only once the new daemon answered a ping —
+  with `readiness` and `readiness_wait_seconds` beside it. That makes `upgrade` the
+  restart path when the daemon is down: a drain of a down daemon is a no-op and the
+  start half runs.
 
 **Crash recovery.** A crashed daemon leaves a stale socket and pidfile; the next
 `start` liveness-probes the recorded pid and, finding it dead, cleans the stale
 state and binds fresh. A daemon restart replays the journal: terminal results
 survive, and any job that was in flight when the daemon died is marked `killed`
 (never silently resumed). **Log rotation** is automatic — `daemon.log` rotates to
-`daemon.log.1` once it passes its size cap, so daemon logging never grows unbounded.
+`daemon.log.1` once it passes its 8 MiB cap, so daemon logging never grows
+unbounded.
+
+**Death records.** The double fork sends the daemon's stdio to the null device, so
+the daemon writes its own trace to `daemon.log` — JSON lines
+`{"timestamp", "event", ...}` for `started`, `signal`, `exit`,
+`uncaught_exception` and `start_refused` — and a matching lifecycle-audit action
+(`daemon_exit`, `daemon_uncaught_exception`, `daemon_start_refused`). A clean
+`SIGTERM` leaves a `signal` line then an `exit` line; an uncaught exception leaves
+an `uncaught_exception` line. An external `SIGKILL` is a death no handler can
+observe, so the control verb that later finds the dead daemon's pidfile or socket
+with no exit record writes a `stale_state_cleaned` lifecycle line naming what it
+removed (`removed`) and that `death_recorded` is `false`.
 
 ## What the daemon runs at once, and where
 
@@ -368,7 +407,7 @@ for the queue-side result fields and the separate cap-disagreement report.
 |------|---------|
 | `register` | Enrol a project in the machine-global registry (the enable signal) |
 | `unregister` | Drop a project from the registry |
-| `start` | Start the daemon detached, version-pinned |
+| `start` | Start the daemon detached, version-pinned. Reports `running: true` only once the socket answers a ping; a bound the daemon misses reports `readiness: starting` with `running: false` |
 | `stop` | Force-stop the daemon (`SIGTERM` then `SIGKILL`) |
 | `drain` | Gracefully stop the daemon (no `SIGKILL`) |
 | `status` | Report running version, in-flight/queued counts (`unknown` when the daemon did not send them — never `0`), the applied build-slot cap with its source (`unknown` for a daemon predating the fields; a degraded source gets a `max_slots_warning`), and running vs resolved binary provenance (divergence flagged; `unknown` never the resolved path) |
@@ -429,9 +468,12 @@ Read-only inspection of the daemon's central `interaction-audit.log`, filtered t
 the caller project (the derived project-scoped view) — it never mutates the log.
 `--root` defaults to the caller's main checkout; `--limit` returns the N most
 recent records (default `50`), ordered oldest-first within the returned window
-(so `records[0]` is the oldest of the window, not the newest). When the log is
-absent or unreadable the verb returns an explicit empty `records` list with a
-named `reason` (`log_absent` / `log_unreadable`; fails closed).
+(so `records[0]` is the oldest of the window, not the newest). It reads the
+CURRENT generation and reports `older_generations_exist: true` when a retained
+`interaction-audit.log.1` is present, so a short current tail is never read as
+"nothing older happened". When the log is absent or unreadable the verb returns an
+explicit empty `records` list with a named `reason` (`log_absent` /
+`log_unreadable`; fails closed).
 
 Each returned record is **rendered**, not echoed verbatim, so a per-request row
 can never be misread as a job record. Every row leads with its `kind`; an
@@ -444,14 +486,6 @@ from the job-fate rows in the same log. A job with no fate record yet — and an
 row written by an older daemon that predates these field names — renders an
 explicit `unknown` rather than a silently missing field, the same fail-closed
 discipline as `log_absent` / `log_unreadable`.
-
-### config — not exposed
-
-This script exposes no `config` verb. The accepted verbs are exactly
-`register`, `unregister`, `start`, `stop`, `drain`, `status`, `install`,
-`upgrade`, `logs` (see `--help`). Machine-global configuration is read by
-consumers from their own resolution paths; it is not written through this
-script.
 
 ## Related
 
