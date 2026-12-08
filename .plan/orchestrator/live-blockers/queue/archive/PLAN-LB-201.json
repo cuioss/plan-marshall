@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-201",
+  "slug": "required-step-survives-posture-cutoff",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-201-required-step-survives-posture-cutoff",
+  "pr": "#2117",
+  "landing": "landings/PLAN-LB-201.md",
+  "seq": 201
+}
