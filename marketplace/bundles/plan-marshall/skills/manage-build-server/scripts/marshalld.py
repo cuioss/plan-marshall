@@ -121,6 +121,16 @@ and is removed once the socket is bound and the pidfile is written, so its
 presence means the daemon has not yet answered a readiness probe.
 """
 
+_STARTING_MARKER_MAX_AGE_SECONDS = 600
+"""Age past which a readiness marker is stale regardless of its pid's liveness.
+
+A daemon publishes the marker only for the seconds before it binds, so a marker
+older than this was left by a daemon that died during start-up. Ignoring it keeps
+that marker from wedging ``start`` forever if the pid it names is later reused by
+an unrelated process. The control verb additionally checks the pid's process
+identity, which covers a reuse inside the window.
+"""
+
 LIFECYCLE_AUDIT_FILENAME = 'lifecycle-audit.log'
 """Append-only lifecycle audit shared by the daemon and the control verbs.
 
@@ -189,19 +199,28 @@ def starting_marker_path() -> Path:
 def read_starting_pid() -> int | None:
     """Return the pid of a daemon that is currently starting, or ``None``.
 
-    A marker is only reported when the pid it names is alive; a marker whose
-    process has exited is a stale leftover and reads as "nothing is starting",
-    so the caller is free to clean it up and spawn.
+    A marker is reported only when the pid it names is alive AND the marker is
+    younger than :data:`_STARTING_MARKER_MAX_AGE_SECONDS`. A marker whose process
+    has exited, or that is older than that bound, is a stale leftover and reads as
+    "nothing is starting", so the caller is free to clean it up and spawn. The
+    age bound also keeps a SIGKILL'ed daemon's marker from wedging starts forever
+    when its pid is later reused.
     """
+    path = starting_marker_path()
     try:
-        text = starting_marker_path().read_text(encoding='utf-8').strip()
+        text = path.read_text(encoding='utf-8').strip()
+        modified = path.stat().st_mtime
     except OSError:
         return None
     try:
         pid = int(text)
     except ValueError:
         return None
-    return pid if pid_alive(pid) else None
+    if not pid_alive(pid):
+        return None
+    if (time.time() - modified) > _STARTING_MARKER_MAX_AGE_SECONDS:
+        return None
+    return pid
 
 
 def write_starting_marker(pid: int) -> None:

@@ -349,6 +349,7 @@ def test_start_waits_on_a_starting_daemon_without_spawning_a_second(home, monkey
     spawned: list[list[str]] = []
     monkeypatch.setattr(mbs, '_running_pid', lambda: None)
     monkeypatch.setattr(mbs.marshalld, 'read_starting_pid', lambda: 4242)
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: False)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
     monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait(pid=4242))
 
@@ -377,6 +378,24 @@ def test_start_waits_when_the_start_lock_is_held_without_spawning(home, monkeypa
 
     assert result['running'] is True
     assert spawned == []
+
+
+def test_start_ignores_a_starting_marker_whose_pid_was_reused(home, monkeypatch):
+    # A daemon SIGKILL'ed before readiness left `daemon.starting`; its pid was then
+    # reused by an unrelated process. The marker must not be waited on — that would
+    # leave start/install/upgrade unresolved — so it is cleared and a real start runs.
+    mbs.marshalld.ensure_daemon_dir()
+    mbs.marshalld.starting_marker_path().write_text(f'{os.getpid()}\n', encoding='utf-8')
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: True)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    assert spawned  # it did not wait on the stale marker
 
 
 def test_start_rechecks_for_a_daemon_that_started_before_the_lock(home, monkeypatch):

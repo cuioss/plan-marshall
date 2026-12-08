@@ -342,8 +342,10 @@ def test_copy_unread_tail_copies_bytes_written_after_the_read_point(home):
     audit._copy_unread_tail(temporary, offset)
     copied = temporary.read_text(encoding='utf-8')
 
-    assert 'AFTER' in copied
-    assert 'BEFORE' not in copied
+    # Parse the copy: a seek one byte off would drop the opening brace yet still
+    # contain 'AFTER', so a substring check would miss that corruption.
+    records = [json.loads(line) for line in copied.splitlines() if line]
+    assert [record['job_id'] for record in records] == ['AFTER']
 
 
 # =============================================================================

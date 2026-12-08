@@ -682,6 +682,23 @@ def _is_foreign_pid(pid: int) -> bool:
     return all(Path(token).name != target_name for token in argv if token)
 
 
+def _live_starting_pid() -> int | None:
+    """Return a genuinely-starting daemon's pid, clearing a reused-pid marker.
+
+    :func:`marshalld.read_starting_pid` already rejects a dead or expired marker.
+    This adds the identity check: a live pid behind the marker that is positively
+    NOT a marshalld process is a reused pid, so the marker is stale and is cleared
+    rather than waited on — waiting would leave start/install/upgrade unresolved.
+    """
+    pid = marshalld.read_starting_pid()
+    if pid is None:
+        return None
+    if _is_foreign_pid(pid):
+        marshalld.clear_starting_marker()
+        return None
+    return pid
+
+
 def _wait_for_ready(bound: float | None = None) -> tuple[bool, dict[str, Any] | None, float]:
     """Poll the socket until it answers a ping or ``bound`` seconds elapse.
 
@@ -923,7 +940,7 @@ def _start_daemon() -> dict[str, Any]:
             )
         # A positively-foreign live pid is cleaned under the lock below.
 
-    starting_pid = marshalld.read_starting_pid()
+    starting_pid = _live_starting_pid()
     if starting_pid is not None:
         ready, response, waited = _wait_for_ready()
         return _readiness_payload(
@@ -976,7 +993,7 @@ def _start_daemon() -> dict[str, Any]:
                 )
             # `current` is a reused pid: clean it and start.
         else:
-            starting_pid = marshalld.read_starting_pid()
+            starting_pid = _live_starting_pid()
             if starting_pid is not None:
                 ready, response, waited = _wait_for_ready()
                 return _readiness_payload(
