@@ -4,15 +4,17 @@
 
 Drive the script through its own argparse entry point. Each test writes a
 decisions document and a unified diff under ``tmp_path`` and reads the TOON
-verdict back. The cases cover the four edges the deliverable names — no
-approved decisions, a decision with no checkable form, a diff that touches a
-decided path without reversing it, and a diff that reverses one — plus the three
-readable check forms and the fail-closed error paths.
+verdict back. The cases cover the five counted edges — no approved decisions,
+a decision with no checkable form, an untouched decided path, a touched but not
+reversed path, and a reversal — the three readable check forms, the refused diff
+shapes, and a diff produced through the documented recipe in a repository whose
+``diff.mnemonicPrefix`` setting is on.
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 import reversal_check as rc
@@ -481,3 +483,228 @@ def test_dot_slash_path_is_normalized(tmp_path, capsys):
     assert code == 0
     assert payload['reversal_count'] == 1
     assert payload['findings'][0]['path'] == 'src/parser.py'
+
+
+# ---------------------------------------------------------------------------
+# The counted edges deliverable 2 makes readable
+# ---------------------------------------------------------------------------
+
+_KEPT = {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'def parse_legacy('}
+
+_EDGE_CASES = [
+    pytest.param(_decisions(), _modify('src/x.py', ('a',), ()), (0, 0, 0, 0), id='no-decisions'),
+    pytest.param(_decisions(_entry('UA-001')), _modify('src/x.py', ('a',), ()), (0, 0, 0, 0), id='prose-only'),
+    pytest.param(
+        _decisions(_entry('UA-002', _KEPT)),
+        _modify('src/other.py', ('a',), ('b',)),
+        (1, 1, 0, 0),
+        id='untouched-decided-path',
+    ),
+    pytest.param(
+        _decisions(_entry('UA-002', _KEPT)),
+        _modify('src/parser.py', ('unrelated',), ('other',)),
+        (1, 0, 1, 0),
+        id='touched-not-reversed',
+    ),
+    pytest.param(
+        _decisions(_entry('UA-002', _KEPT)),
+        _modify('src/parser.py', ('    def parse_legacy(self, text):',), ()),
+        (1, 0, 0, 1),
+        id='reversal',
+    ),
+]
+
+
+@pytest.mark.parametrize(('decisions', 'diff', 'counts'), _EDGE_CASES)
+def test_each_edge_has_its_own_count(tmp_path, capsys, decisions, diff, counts):
+    """Every named edge is readable from the counts, with one count per edge."""
+    checkable, untouched, touched_not_reversed, reversals = counts
+
+    code, payload = _run(tmp_path, decisions, diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['checkable_count'] == checkable
+    assert payload['untouched_decided_path_count'] == untouched
+    assert payload['touched_not_reversed_count'] == touched_not_reversed
+    assert payload['reversal_count'] == reversals
+
+
+def test_the_counts_partition_every_decision(tmp_path, capsys):
+    """Every decision lands in exactly one edge count, so none is silently folded."""
+    decisions = _decisions(
+        _entry('UA-001'),
+        _entry('UA-002', _KEPT),
+        _entry('UA-003', {'kind': 'line_absent', 'path': 'src/config.py', 'value': 'legacy_flag'}),
+        _entry('UA-004', {'kind': 'path_preserved', 'path': 'src/keep.py'}),
+    )
+    diff = _modify('src/parser.py', ('    def parse_legacy(self, text):',), ())
+
+    _code, payload = _run(tmp_path, decisions, diff, capsys)
+
+    assert payload['checkable_count'] == 3
+    assert payload['untouched_decided_path_count'] == 2
+    assert payload['touched_not_reversed_count'] == 0
+    assert payload['reversal_count'] == 1
+    assert len(payload['not_checkable']) == 1
+    assert payload['checkable_count'] + len(payload['not_checkable']) == payload['decisions_count']
+
+
+# ---------------------------------------------------------------------------
+# Refused diff shapes (deliverable 1), each beside its well-formed control
+# ---------------------------------------------------------------------------
+
+_MNEMONIC_DIFF = 'diff --git c/src/x.py w/src/x.py\n--- c/src/x.py\n+++ w/src/x.py\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+
+_NOPREFIX_DIFF = 'diff --git src/x.py src/x.py\n--- src/x.py\n+++ src/x.py\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+
+_COPY_DIFF = 'diff --git a/src/old.py b/src/new.py\nsimilarity index 100%\ncopy from src/old.py\ncopy to src/new.py\n'
+
+_CUT_BEFORE_HUNK_DIFF = 'diff --git a/src/x.py b/src/x.py\nindex abc..def 100644\n'
+
+_CUT_AFTER_ONE_HUNK_DIFF = (
+    'diff --git a/src/x.py b/src/x.py\n'
+    '--- a/src/x.py\n'
+    '+++ b/src/x.py\n'
+    '@@ -1,1 +1,1 @@\n'
+    '-old\n'
+    '+new\n'
+    '@@ -5,3 +5,3 @@\n'
+    '-first\n'
+    '+second\n'
+)
+
+_WELL_FORMED_BLOCK = _modify('src/x.py', ('old',), ('new',))
+
+_WELL_FORMED_TWO_HUNKS = (
+    'diff --git a/src/x.py b/src/x.py\n'
+    '--- a/src/x.py\n'
+    '+++ b/src/x.py\n'
+    '@@ -1,1 +1,1 @@\n'
+    '-old\n'
+    '+new\n'
+    '@@ -5,1 +5,1 @@\n'
+    '-first\n'
+    '+second\n'
+)
+
+_REFUSED_SHAPES = [
+    pytest.param(_MNEMONIC_DIFF, id='mnemonic-prefix'),
+    pytest.param(_NOPREFIX_DIFF, id='noprefix'),
+    pytest.param(_COPY_DIFF, id='copy-block'),
+    pytest.param(_CUT_BEFORE_HUNK_DIFF, id='cut-before-any-hunk'),
+    pytest.param(_CUT_AFTER_ONE_HUNK_DIFF, id='cut-after-one-hunk'),
+    pytest.param(
+        _WELL_FORMED_BLOCK + 'diff --git c/src/second.py w/src/second.py\n' + _WELL_FORMED_BLOCK.split('\n', 1)[1],
+        id='unsplittable-after-a-valid-block',
+    ),
+]
+
+
+@pytest.mark.parametrize('diff', _REFUSED_SHAPES)
+def test_a_diff_the_parser_cannot_read_is_refused(tmp_path, capsys, diff):
+    """Each unreadable shape is the unrecognised-diff error, never a clean verdict."""
+    code, payload = _run(tmp_path, _decisions(_entry('UA-002', _KEPT)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+
+
+@pytest.mark.parametrize(
+    'diff',
+    [
+        pytest.param(_WELL_FORMED_BLOCK, id='one-block'),
+        pytest.param(_WELL_FORMED_TWO_HUNKS, id='two-hunks'),
+        pytest.param(_WELL_FORMED_BLOCK + _WELL_FORMED_BLOCK.replace('src/x.py', 'src/y.py'), id='two-blocks'),
+    ],
+)
+def test_the_same_shapes_are_read_when_the_unreadable_part_is_absent(tmp_path, capsys, diff):
+    """The refusal is the unreadable shape's, not every diff's: the control parses."""
+    code, payload = _run(tmp_path, _decisions(_entry('UA-002', _KEPT)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['untouched_decided_path_count'] == 1
+
+
+_SEPARATORS = ['\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029', '\r']
+
+
+def _fragmenting_diff(path: str, separator: str) -> str:
+    """Build a one-file diff whose content line carries ``separator`` then a header."""
+    return (
+        f'diff --git a/{path} b/{path}\n'
+        f'--- a/{path}\n'
+        f'+++ b/{path}\n'
+        '@@ -1,2 +1,2 @@\n'
+        ' context\n'
+        '+new\n'
+        f'-old{separator}diff --git a/phantom.py b/phantom.py\n'
+    )
+
+
+@pytest.mark.parametrize('separator', _SEPARATORS, ids=[repr(character) for character in _SEPARATORS])
+def test_a_content_line_separator_cannot_open_a_phantom_block(tmp_path, capsys, separator):
+    """Only a newline delimits a line, so no other separator fragments a phantom block."""
+    code, payload = _run(tmp_path, _decisions(), _fragmenting_diff('src/sep.py', separator), capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['reversal_count'] == 0
+
+
+def test_the_same_content_line_without_a_separator_is_read(tmp_path, capsys):
+    """The control for the separator cases: the same line without a separator parses."""
+    code, payload = _run(tmp_path, _decisions(), _fragmenting_diff('src/sep.py', ''), capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['reversal_count'] == 0
+
+
+def test_a_copy_block_is_refused_before_its_header_is_read(tmp_path, capsys):
+    """A copy header cannot name one path, so the copy is refused, never read as clean."""
+    code, payload = _run(tmp_path, _decisions(_entry('UA-002', _KEPT)), _COPY_DIFF, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+
+
+# ---------------------------------------------------------------------------
+# The documented producer recipe
+# ---------------------------------------------------------------------------
+
+
+def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
+    """The pinned-prefix recipe reads a repository whose diff.mnemonicPrefix is on."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+
+    def _git(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(['git', *arguments], cwd=repo, check=True, capture_output=True, text=True)
+
+    _git('init', '-q')
+    _git('config', 'user.email', 'test@example.com')
+    _git('config', 'user.name', 'Test')
+    _git('config', 'diff.mnemonicPrefix', 'true')
+    target = repo / 'parser.py'
+    target.write_text('def parse_legacy(self):\n', encoding='utf-8')
+    _git('add', 'parser.py')
+    _git('commit', '-q', '-m', 'init')
+    target.write_text('def parse(self):\n', encoding='utf-8')
+
+    mnemonic = _git('diff', '--no-renames', 'HEAD').stdout
+    pinned = _git('diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD').stdout
+
+    assert mnemonic.startswith('diff --git c/parser.py w/parser.py\n')
+    assert pinned.startswith('diff --git a/parser.py b/parser.py\n')
+
+    check = {'kind': 'line_preserved', 'path': 'parser.py', 'value': 'def parse_legacy('}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-015', check)), pinned, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['reversal_count'] == 1
+    assert payload['findings'][0]['path'] == 'parser.py'
