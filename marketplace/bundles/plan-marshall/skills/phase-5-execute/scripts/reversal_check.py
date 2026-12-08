@@ -330,8 +330,9 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             is truncated before any hunk, when a hunk header does not name its
             two line ranges, when a second hunk starts before the first one's
             declared counts are consumed, when a hunk line is neither context,
-            added, removed nor the no-newline marker, and when a hunk is still
-            short of its declared counts when its block ends.
+            added, removed nor the no-newline marker, when a hunk carries more
+            lines than it declares, and when a hunk is still short of its
+            declared counts when its block ends.
     """
     changes: dict[str, _FileChange] = {}
     current: _FileChange | None = None
@@ -390,14 +391,12 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             continue
         if hunk_open:
             if raw == '':
-                # --suppress-blank-empty writes an empty context line as ''.
-                if remaining_old == 0 or remaining_new == 0:
-                    raise _DiffShapeError(
-                        ERROR_DIFF_UNRECOGNIZED,
-                        'a diff hunk carries more context lines than its header declares; the diff is malformed',
-                    )
-                remaining_old -= 1
-                remaining_new -= 1
+                # diff.suppressBlankEmpty writes an empty context line as ''.
+                # A blank line after a complete hunk (an editor-added final
+                # blank, a concatenated patch) is tolerated, not metered.
+                if remaining_old and remaining_new:
+                    remaining_old -= 1
+                    remaining_new -= 1
                 continue
             if raw.startswith('@@'):
                 if remaining_old or remaining_new:

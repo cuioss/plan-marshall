@@ -756,10 +756,21 @@ def test_a_no_newline_marker_does_not_break_its_hunk(tmp_path, capsys):
 
 
 def test_a_blank_context_line_consumes_its_declared_lines(tmp_path, capsys):
-    """--suppress-blank-empty writes a blank context line as an empty line, not as a space."""
+    """diff.suppressBlankEmpty writes a blank context line as an empty line, not as a space."""
     diff = 'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -1,3 +1,3 @@\n a\n\n-old\n+new\n'
     check = {'kind': 'line_preserved', 'path': 'src/x.py', 'value': 'old'}
     code, payload = _run(tmp_path, _decisions(_entry('UA-018', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['reversal_count'] == 1
+
+
+def test_a_trailing_blank_line_after_a_complete_hunk_is_tolerated(tmp_path, capsys):
+    """A benign blank line after a complete hunk is not a malformed hunk."""
+    diff = _modify('src/x.py', ('keep',), ('gone',)) + '\n'
+    check = {'kind': 'line_preserved', 'path': 'src/x.py', 'value': 'keep'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-023', check)), diff, capsys)
 
     assert code == 0
     assert payload['status'] == 'success'
