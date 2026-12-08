@@ -685,6 +685,30 @@ def compute_test_integrity(plan_id: str, base_ref: str | None = None, head_ref: 
         return _error(plan_id, 'test_integrity_not_run', str(exc))
 
 
+def dirty_paths(root: Path, paths: list[str]) -> list[str]:
+    """The subset of ``paths`` that carries uncommitted changes in ``root``.
+
+    A refused read raises :class:`_GitFailure`; a caller must never read a failed
+    ``git status`` as a clean tree. Rename records are reduced to their
+    destination, which is the path the caller asked about.
+    """
+    wanted = [path for path in paths if path]
+    if not wanted:
+        return []
+    proc = _git(root, ['status', '--porcelain', '--', *wanted])
+    if proc.returncode != 0:
+        raise _GitFailure('git status failed')
+    dirty: list[str] = []
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        tail = line[3:].strip()
+        if ' -> ' in tail:
+            tail = tail.split(' -> ', 1)[1]
+        dirty.append(tail.strip('"'))
+    return dirty
+
+
 def _grade_test_integrity(
     plan_id: str, root: Path, evidence_kind: str | None, base_ref: str | None, head_ref: str | None = None
 ) -> dict[str, Any]:
@@ -1120,6 +1144,7 @@ __all__ = [
     'changed_files',
     'changed_statuses',
     'compute_test_integrity',
+    'dirty_paths',
     'is_test_path',
     'main_checkout_root',
     'merge_base',

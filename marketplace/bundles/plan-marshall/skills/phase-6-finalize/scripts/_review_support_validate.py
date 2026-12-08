@@ -39,6 +39,7 @@ from _criteria_snapshot import (
     SPEC_MISSING,
     SUCCESSOR_SUPERSEDED,
     SUPERSEDED,
+    accepted_scope_match,
     authorship_problem,
     canonical_digest,
     deliverable_reference_rejection,
@@ -692,14 +693,31 @@ def report_unmatched_rows(
     return reported
 
 
+def _unrequested_scope_acceptance(
+    path: str, scope_root: Path | None, accepted: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The accepted entry covering ``path`` at the graded tree, or ``None``.
+
+    No acceptance is path-only: the entry must name the same path AND the file's
+    CURRENT content hash. A file whose hash cannot be computed — deleted,
+    unreadable, outside the graded tree — is not covered, which raises it again;
+    that is the fail-closed direction the standing constraint names.
+    """
+    if scope_root is None or not accepted:
+        return None
+    return accepted_scope_match(scope_root, path, accepted)
+
+
 def validate_functional(
     verdict: dict[str, Any],
     deliverables: list[dict[str, Any]],
     grading: Grading,
     plan_id: str,
     evidence_root: Path | None = None,
-) -> dict[str, int]:
-    """Grade a functional verdict against the outline; return its facts (meaningful only when valid).
+    scope_root: Path | None = None,
+    accepted_scope: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, int], list[dict[str, Any]] | None]:
+    """Grade a functional verdict against the outline; return its facts and accepted scope.
 
     Requires exactly one row per outline deliverable. Each ``deliverables``
     entry of ``deliverables`` carries ``number``, ``title`` and
@@ -714,6 +732,13 @@ def validate_functional(
     When ``evidence_root`` is given, every path and test name a ``met`` criterion
     cites is checked against the tree at the graded head; ``plan_id`` names the
     plan whose own ``build-results`` tree a ``.plan/`` citation is confined to.
+
+    An unrequested change whose path and content hash match the accepted-scope set
+    (``accepted_scope``, read against ``scope_root``) files no finding and is
+    returned as the accepted list the caller publishes; a changed hash, a rename,
+    a deletion and an uncomputable hash are graded by consequence as before. When
+    ``scope_root`` cannot be resolved, that list is ``None`` — a check that never
+    ran is not reported as an empty accepted set.
     """
     facts = dict.fromkeys(FUNCTIONAL_FACT_KEYS, 0)
     by_number: dict[int, dict[str, Any]] = {}
@@ -734,11 +759,24 @@ def validate_functional(
             grading, by_number[number], expected[number], facts, plan_id, outline_numbers, by_number, evidence_root
         )
 
+    accepted_unrequested: list[dict[str, Any]] | None = [] if scope_root is not None else None
     for index, change in enumerate(_list_field(verdict, 'unrequested_changes', grading, False), start=1):
         path = str(change.get('path') or '').strip() if isinstance(change, dict) else ''
         if not path:
             grading.errors.append(f'unrequested change {index}: path is required')
-        elif _grade_consequential(grading, change, 'unrequested_change', path, 'consequential', f'unrequested {path}'):
+            continue
+        if not isinstance(change.get('consequential'), bool):
+            grading.errors.append(f'unrequested {path}: consequential must be true or false')
+            continue
+        acceptance = _unrequested_scope_acceptance(path, scope_root, accepted_scope or [])
+        if acceptance is not None:
+            # The operator accepted this file at exactly this content; it is listed
+            # with the accepted entries and raises no blocking finding.
+            if accepted_unrequested is not None:
+                accepted_unrequested.append(acceptance)
+            facts['unrequested_changes'] += 1
+            continue
+        if _grade_consequential(grading, change, 'unrequested_change', path, 'consequential', f'unrequested {path}'):
             facts['unrequested_changes'] += 1
     for index, report in enumerate(_list_field(verdict, 'self_reports', grading, False), start=1):
         where = f'self report {index}'
@@ -751,7 +789,7 @@ def validate_functional(
         if _grade_consequential(grading, report, 'false_self_report', source, 'reader_acts_on', where):
             facts['false_self_reports'] += 1
     facts['files_read'] = len(_str_list(_list_field(verdict, 'files_read', grading)))
-    return facts
+    return facts, accepted_unrequested
 
 
 def validate_code(verdict: dict[str, Any], grading: Grading) -> dict[str, int]:
