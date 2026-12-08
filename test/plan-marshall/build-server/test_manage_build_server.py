@@ -369,13 +369,41 @@ def test_start_waits_when_the_start_lock_is_held_without_spawning(home, monkeypa
     spawned: list[list[str]] = []
     monkeypatch.setattr(mbs, '_running_pid', lambda: None)
     monkeypatch.setattr(mbs.marshalld, 'read_starting_pid', lambda: None)
-    monkeypatch.setattr(mbs, '_acquire_start_lock', lambda: False)
+    monkeypatch.setattr(mbs, '_acquire_start_lock', lambda: None)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
     monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
 
     result = mbs.run_start(_START_ARGS)
 
     assert result['running'] is True
+    assert spawned == []
+
+
+def test_start_rechecks_for_a_daemon_that_started_before_the_lock(home, monkeypatch):
+    # The marker is absent and no pid is recorded at the initial check, but a
+    # daemon is live by the time the lock is held. The re-check under the lock must
+    # return that ready daemon, never clean its state and spawn a second one.
+    pid_calls = {'n': 0}
+
+    def _running_pid() -> int | None:
+        pid_calls['n'] += 1
+        return None if pid_calls['n'] == 1 else 555
+
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(mbs, '_running_pid', _running_pid)
+    monkeypatch.setattr(mbs.marshalld, 'read_starting_pid', lambda: None)
+    monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: spawned.append(command))
+    monkeypatch.setattr(
+        mbs,
+        '_ping',
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 555, 'version': mbs.marshalld.VERSION},
+    )
+
+    result = mbs.run_start(_START_ARGS)
+
+    assert result['running'] is True
+    assert result['already_running'] is True
+    assert result['pid'] == 555
     assert spawned == []
 
 

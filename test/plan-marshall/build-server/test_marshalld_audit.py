@@ -294,8 +294,10 @@ def test_gc_copies_records_appended_while_it_streams(home, monkeypatch):
     """A record appended during the retention pass survives the rewrite.
 
     This is the "append crosses the bound while retention is running" edge made
-    deterministic: the pass's own per-line hook appends a fresh record mid-stream,
-    exercising the tail-merge that stops the swap from dropping it.
+    deterministic: the pass's own per-line hook appends a fresh record mid-stream.
+    Whether the iterator consumes it or the locked tail copy catches it, the swap
+    must not drop it; ``test_copy_unread_tail_copies_bytes_written_after_the_read_point``
+    pins the copy itself.
     """
     audit = audit_mod.InteractionAudit(retention_seconds=100)
     monkeypatch.setattr(audit_mod, 'now_utc_iso', lambda: '2000-01-01T00:00:00Z')
@@ -320,6 +322,28 @@ def test_gc_copies_records_appended_while_it_streams(home, monkeypatch):
     job_ids = [record['job_id'] for record in audit.read_all()]
     assert 'OLD-1' not in job_ids
     assert 'NEW-DURING-GC' in job_ids
+
+
+def test_copy_unread_tail_copies_bytes_written_after_the_read_point(home):
+    """The locked merge copies records appended after the streaming read point.
+
+    Pinned directly: the streaming test's hook appends before the source iterator
+    reaches EOF, so the iterator can consume the new line itself and leave
+    ``_copy_unread_tail`` with nothing to do. This test exercises the merge alone,
+    so dropping the tail copy fails here even while the streaming test passes.
+    """
+    audit = audit_mod.InteractionAudit()
+    audit.record('ping', '', '', 'BEFORE', 'ok')
+    offset = audit.path.stat().st_size
+    audit.record('submit', '/proj', 'p1', 'AFTER', 'queued')
+
+    temporary = audit.path.with_name(audit.path.name + '.copy-test')
+    temporary.write_bytes(b'')
+    audit._copy_unread_tail(temporary, offset)
+    copied = temporary.read_text(encoding='utf-8')
+
+    assert 'AFTER' in copied
+    assert 'BEFORE' not in copied
 
 
 # =============================================================================

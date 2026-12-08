@@ -260,9 +260,11 @@ def write_daemon_log(event: str, **detail: Any) -> None:
     The double fork sends the daemon's stdio to ``/dev/null``, so without this
     writer an uncaught exception or a clean exit left nothing on disk. The line
     shape is ``{"timestamp", "event", ...}``; events are ``started``, ``signal``,
-    ``exit``, ``uncaught_exception`` and ``start_refused``. The file is rotated to
-    ``daemon.log.1`` by :func:`rotate_log` at each start.
+    ``exit``, ``uncaught_exception`` and ``start_refused``. :func:`rotate_log` runs
+    before every write, so ``daemon.log`` rotates to ``daemon.log.1`` at append time
+    once it passes the cap and never grows unbounded between restarts.
     """
+    rotate_log(log_path())
     _append_json_line(log_path().name, {'event': event, **detail})
 
 
@@ -1217,11 +1219,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.foreground:
             double_fork()
         pid = os.getpid()
-        # Rotate BEFORE writing this run's start line, so the line lands in the
-        # fresh current generation rather than in the one rotate_log renames to
-        # `.1` (the pre-bind rotate in _serve_bound is then a cheap no-op).
-        ensure_daemon_dir()
-        rotate_log(log_path())
+        # write_daemon_log rotates first, so this run's start line lands in the
+        # fresh current generation rather than the one it renames to `.1`.
         write_daemon_log('started', pid=pid, version=VERSION)
         try:
             daemon = build_daemon()

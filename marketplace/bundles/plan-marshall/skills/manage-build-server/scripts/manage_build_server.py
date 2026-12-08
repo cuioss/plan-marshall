@@ -86,6 +86,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import signal
@@ -163,8 +164,11 @@ _START_LOCK_FILENAME = 'daemon.start.lock'
 
 The daemon publishes its own readiness marker (:func:`marshalld.write_starting_marker`)
 but only once its process is up; this lock covers the window between the control
-verb's stale-state cleanup and that marker's appearance. A second ``start`` that
-cannot take the lock neither spawns a daemon nor unlinks the first one's state."""
+verb's stale-state cleanup and that marker's appearance. It is held with
+``flock`` (kernel-held, released automatically if the holder dies), so an
+acquisition that has not yet written anything can never be mistaken for a dead
+one. A second ``start`` that cannot take the lock neither spawns a daemon nor
+unlinks the first one's state."""
 
 _UNKNOWN_PROVENANCE = 'unknown'
 """Sentinel ``status`` reports when the RUNNING daemon's binary cannot be
@@ -629,54 +633,38 @@ def _running_binary_path(pid: int) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _read_pid_file(path: Path) -> int | None:
-    """Read an integer pid from a marker file, or ``None`` when absent/malformed."""
-    try:
-        text = path.read_text(encoding='utf-8').strip()
-    except OSError:
-        return None
-    try:
-        return int(text)
-    except ValueError:
-        return None
-
-
 def _start_lock_path() -> Path:
     """Return the control-side start-admission lock path."""
     return marshalld.daemon_dir() / _START_LOCK_FILENAME
 
 
-def _acquire_start_lock() -> bool:
-    """Take the cross-process start lock, or report that another verb holds it.
+def _acquire_start_lock() -> int | None:
+    """Take the cross-process start lock, returning its fd or ``None`` when busy.
 
-    ``O_EXCL`` creation is the atomic primitive: exactly one concurrent ``start``
-    wins it. A lock left by a dead process is reclaimed (its pid no longer runs),
-    so a crashed start never wedges later ones.
+    The lock is a kernel-held ``flock`` rather than a pidfile. Contention is
+    reported atomically by the kernel, and the lock is released when the holder's
+    file descriptor closes — including on process death — so a holder that has not
+    yet written anything can never be mistaken for a dead one (the window an
+    ``O_EXCL`` + pid protocol leaves open).
     """
     marshalld.ensure_daemon_dir()
-    path = _start_lock_path()
-    for _attempt in range(2):
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, _FILE_MODE)
-        except FileExistsError:
-            holder = _read_pid_file(path)
-            if holder is not None and marshalld.pid_alive(holder):
-                return False
-            path.unlink(missing_ok=True)
-            continue
-        try:
-            os.write(fd, f'{os.getpid()}\n'.encode('ascii'))
-        finally:
-            os.close(fd)
-        return True
-    return False
+    descriptor = os.open(_start_lock_path(), os.O_CREAT | os.O_RDWR, _FILE_MODE)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        return None
+    return descriptor
 
 
-def _release_start_lock() -> None:
-    """Release the start lock, but only when this process still owns it."""
-    path = _start_lock_path()
-    if _read_pid_file(path) == os.getpid():
-        path.unlink(missing_ok=True)
+def _release_start_lock(descriptor: int | None) -> None:
+    """Release the start lock held on ``descriptor`` (idempotent on ``None``)."""
+    if descriptor is None:
+        return
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
 
 
 def _is_foreign_pid(pid: int) -> bool:
@@ -921,11 +909,9 @@ def _start_daemon() -> dict[str, Any]:
                 pid=existing,
                 bound=0.0,
             )
-        if _is_foreign_pid(existing):
-            _cleanup_stale_state()
-        else:
-            # Alive but not answering: it may be (re)starting. Wait for it rather
-            # than unlinking state out from under a live process.
+        if not _is_foreign_pid(existing):
+            # Alive but not answering and not a reused pid: it may be (re)starting.
+            # Wait for it rather than unlinking state under a live process.
             ready, response, waited = _wait_for_ready()
             return _readiness_payload(
                 action='start',
@@ -935,6 +921,7 @@ def _start_daemon() -> dict[str, Any]:
                 already_running=True,
                 pid=existing,
             )
+        # A positively-foreign live pid is cleaned under the lock below.
 
     starting_pid = marshalld.read_starting_pid()
     if starting_pid is not None:
@@ -948,7 +935,8 @@ def _start_daemon() -> dict[str, Any]:
             pid=starting_pid,
         )
 
-    if not _acquire_start_lock():
+    lock_fd = _acquire_start_lock()
+    if lock_fd is None:
         # Another control verb is spawning or waiting on a daemon. Wait for it.
         ready, response, waited = _wait_for_ready()
         return _readiness_payload(
@@ -959,17 +947,46 @@ def _start_daemon() -> dict[str, Any]:
             already_running=False,
         )
     try:
-        starting_pid = marshalld.read_starting_pid()
-        if starting_pid is not None:
-            ready, response, waited = _wait_for_ready()
-            return _readiness_payload(
-                action='start',
-                ready=ready,
-                response=response,
-                waited=waited,
-                already_running=False,
-                pid=starting_pid,
-            )
+        # Re-read EVERYTHING under the lock. A concurrent start may have completed
+        # between the checks above and this acquisition, so an absent marker (or a
+        # stale foreign pid) alone does not establish that no daemon is running —
+        # cleaning on that assumption would remove a live daemon's state.
+        current = _running_pid()
+        if current is not None:
+            response = _ping()
+            if response is not None and response.get('status') == 'ok':
+                return _readiness_payload(
+                    action='start',
+                    ready=True,
+                    response=response,
+                    waited=0.0,
+                    already_running=True,
+                    pid=current,
+                    bound=0.0,
+                )
+            if not _is_foreign_pid(current):
+                ready, response, waited = _wait_for_ready()
+                return _readiness_payload(
+                    action='start',
+                    ready=ready,
+                    response=response,
+                    waited=waited,
+                    already_running=True,
+                    pid=current,
+                )
+            # `current` is a reused pid: clean it and start.
+        else:
+            starting_pid = marshalld.read_starting_pid()
+            if starting_pid is not None:
+                ready, response, waited = _wait_for_ready()
+                return _readiness_payload(
+                    action='start',
+                    ready=ready,
+                    response=response,
+                    waited=waited,
+                    already_running=False,
+                    pid=starting_pid,
+                )
         marshalld.clear_starting_marker()
         _cleanup_stale_state()
         command, env, binary_path = _resolve_daemon_command()
@@ -985,7 +1002,7 @@ def _start_daemon() -> dict[str, Any]:
             binary_path=binary_path,
         )
     finally:
-        _release_start_lock()
+        _release_start_lock(lock_fd)
 
 
 def run_start(_args: Namespace) -> dict[str, Any]:
