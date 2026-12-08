@@ -1218,6 +1218,11 @@ def run_logs(args: Namespace) -> dict[str, Any]:
     ``log_unreadable``), never a fabricated success that hides a read failure. A
     present log with no matching records is a legitimate empty view (no reason).
 
+    The verb reads the CURRENT generation. When the log has rotated past its size
+    bound, ``older_generations_exist`` is true: the retained
+    ``interaction-audit.log.1`` still holds older records, so an empty or short
+    current tail is not read as "nothing older happened".
+
     Args:
         args: Parsed args carrying ``--root`` and ``--limit``.
 
@@ -1231,6 +1236,10 @@ def run_logs(args: Namespace) -> dict[str, Any]:
 
     limit = args.limit if args.limit is not None else _DEFAULT_LOGS_LIMIT
     audit = InteractionAudit()
+    # The verb reads the CURRENT generation. When the log has rotated past its
+    # size bound, the retained generation still holds older records; saying so
+    # stops a caller from reading an empty tail as "nothing ever happened".
+    older_generations_exist = audit.rotated_path.exists()
 
     if not audit.path.exists():
         return {
@@ -1240,6 +1249,7 @@ def run_logs(args: Namespace) -> dict[str, Any]:
             'count': 0,
             'records': [],
             'reason': 'log_absent',
+            'older_generations_exist': older_generations_exist,
         }
     # read_records_or_none() is the single read+parse choke point: it returns None
     # when the log is present but unreadable/corrupt (OSError OR UnicodeDecodeError,
@@ -1257,6 +1267,7 @@ def run_logs(args: Namespace) -> dict[str, Any]:
             'count': 0,
             'records': [],
             'reason': 'log_unreadable',
+            'older_generations_exist': older_generations_exist,
         }
 
     scoped = [record for record in all_records if record.get('project_root') == root]
@@ -1276,6 +1287,7 @@ def run_logs(args: Namespace) -> dict[str, Any]:
         'count': len(tail),
         'total_matched': len(scoped),
         'records': [_render_audit_record(record, fates) for record in tail],
+        'older_generations_exist': older_generations_exist,
     }
 
 

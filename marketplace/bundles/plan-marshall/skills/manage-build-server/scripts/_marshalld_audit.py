@@ -36,8 +36,11 @@ only the first hour of a row's seven-day life. Emission keeps the answer
 available for the whole audit window.
 
 The ``project_root`` field is the per-project attribution the operator ``logs``
-read verb filters on to derive a project-scoped view. Retention is bounded and
-GC'd on every daemon start, mirroring the journal's S6 model.
+read verb filters on to derive a project-scoped view. The log is bounded twice
+over: a size-bound rotation at append time retains exactly one rotated generation
+(``interaction-audit.log.1``), and a retention pass streams records older than the
+window out of the current generation when the daemon starts — off the bind path,
+so a large log never delays the socket coming up.
 
 Secrets discipline: a record NEVER carries ``spec.command`` (the raw argv), the
 process env, exec/project paths beyond the canonical ``project_root``, or any
@@ -62,13 +65,15 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from _build_server_protocol import TERMINAL_STATUSES
-from file_ops import atomic_write_file, now_utc_iso
+from file_ops import now_utc_iso
 from marketplace_paths import ensure_home_root, home_root
 
 _AUDIT_FILENAME = 'interaction-audit.log'
@@ -122,6 +127,19 @@ longer than the journal's terminal-result window because it is an
 accountability record, not live job state.
 """
 
+DEFAULT_AUDIT_MAX_BYTES = 8 * 1024 * 1024
+"""Runtime size bound for the interaction-audit log, in bytes (8 MiB).
+
+Mirrors :data:`marshalld._LOG_MAX_BYTES` for ``daemon.log``: when the current
+generation exceeds this, :class:`InteractionAudit` rotates it to
+``interaction-audit.log.1`` at append time. ONE generation is retained — the
+same single-generation policy ``rotate_log`` applies to ``daemon.log`` — so the
+log is bounded at runtime instead of growing without limit between restarts.
+"""
+
+ROTATED_SUFFIX = '.1'
+"""Suffix of the single retained generation (``interaction-audit.log.1``)."""
+
 # The ISO-8601 UTC form produced by ``now_utc_iso`` (no fractional seconds), used
 # to parse a record's ``timestamp`` back to epoch for the GC age comparison.
 _TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
@@ -154,20 +172,38 @@ class InteractionAudit:
     by pointing that env var at a tmp dir before constructing.
     """
 
-    def __init__(self, retention_seconds: int = DEFAULT_AUDIT_RETENTION_SECONDS) -> None:
+    def __init__(
+        self,
+        retention_seconds: int = DEFAULT_AUDIT_RETENTION_SECONDS,
+        max_bytes: int = DEFAULT_AUDIT_MAX_BYTES,
+    ) -> None:
         """Initialise the interaction audit.
 
         Args:
             retention_seconds: Retention window in seconds; records older than
                 this are pruned by :meth:`gc`.
+            max_bytes: Runtime size bound; the current generation is rotated to
+                ``interaction-audit.log.1`` once it grows past this.
         """
         self._retention_seconds = retention_seconds
+        self._max_bytes = max_bytes
         self._path = home_root() / 'marshalld' / _AUDIT_FILENAME
+        # Serialises an append (with its rotation) against the retention pass's
+        # short merge step, so neither can lose or interleave the other's bytes.
+        self._lock = threading.Lock()
+        # True while a retention pass is streaming: appends then skip rotation so
+        # a rotation cannot rename the file out from under the streaming read.
+        self._gc_active = False
 
     @property
     def path(self) -> Path:
         """Return the interaction-audit log path."""
         return self._path
+
+    @property
+    def rotated_path(self) -> Path:
+        """Return the single retained rotated generation's path."""
+        return self._path.with_name(self._path.name + ROTATED_SUFFIX)
 
     # -- directory / file mode --------------------------------------------
 
@@ -207,15 +243,46 @@ class InteractionAudit:
                 '— the audit trail never carries spec/command/env fields'
             )
 
+    def _rotate_if_needed(self) -> None:
+        """Rotate the current generation to ``.1`` once it passes the size bound.
+
+        Called under :attr:`_lock`, immediately before an append. Rotation is
+        best-effort, exactly like :func:`marshalld.rotate_log`: a failure must not
+        drop the record being appended, so it is swallowed and the append
+        proceeds against the current file. ``os.replace`` is atomic, so a reader
+        opening the current generation sees either the old or the new file.
+        """
+        try:
+            if not self._path.exists() or self._path.stat().st_size <= self._max_bytes:
+                return
+            rotated = self.rotated_path
+            rotated.unlink(missing_ok=True)
+            os.replace(self._path, rotated)
+            os.chmod(rotated, _FILE_MODE)
+        except OSError:
+            # A rotation failure must not lose the record this append carries.
+            pass
+
     def _append(self, record: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
-        """Merge non-``None`` extras into ``record`` and append it as one JSON line."""
+        """Merge non-``None`` extras into ``record`` and append it as one JSON line.
+
+        The size bound is enforced here, at append time: once the current
+        generation exceeds :data:`DEFAULT_AUDIT_MAX_BYTES` it is rotated to the
+        single retained generation before the new record is written. The append
+        is taken under the same lock the retention pass's merge step uses, so the
+        two never lose or interleave each other's bytes.
+        """
         self._ensure_dir()
         for key, value in extra.items():
             if value is not None:
                 record[key] = value
-        with open(self._path, 'a', encoding='utf-8') as handle:
-            handle.write(json.dumps(record) + '\n')
-        self._chmod_file()
+        line = json.dumps(record) + '\n'
+        with self._lock:
+            if not self._gc_active:
+                self._rotate_if_needed()
+            with open(self._path, 'a', encoding='utf-8') as handle:
+                handle.write(line)
+            self._chmod_file()
         return record
 
     def record(
@@ -371,10 +438,19 @@ class InteractionAudit:
         return records
 
     def gc(self, now: float | None = None) -> int:
-        """Prune records older than the retention window, rewriting atomically.
+        """Prune records older than the retention window, streaming line by line.
 
-        A record whose ``timestamp`` cannot be parsed is kept (never silently
-        dropped). The log is only rewritten when at least one record is pruned.
+        The current generation is copied to a sibling temporary file ONE LINE AT
+        A TIME, keeping every record inside the window plus every unparseable line
+        (a line that cannot be dated is never silently dropped). Only when at
+        least one record was pruned is the temporary file swapped in with
+        ``os.replace``.
+
+        Streaming keeps the pass from loading the whole file into memory. Records
+        APPENDED while the pass streams are not lost: the bytes written past the
+        read point are copied onto the temporary file's tail under
+        :attr:`_lock` before the swap, so the pass and the appender neither lose
+        nor interleave each other's records.
 
         Args:
             now: Current epoch seconds; defaults to :func:`time.time`.
@@ -385,15 +461,56 @@ class InteractionAudit:
         if not self._path.exists():
             return 0
         current = time.time() if now is None else now
-        records = self.read_all()
-        kept = [record for record in records if not self._is_expired(record, current)]
-        removed = len(records) - len(kept)
-        if removed:
+        self._gc_active = True
+        temporary = self._path.with_name(self._path.name + '.gc')
+        removed = 0
+        offset = 0
+        try:
             self._ensure_dir()
-            payload = ''.join(json.dumps(record) + '\n' for record in kept)
-            atomic_write_file(self._path, payload)
-            self._chmod_file()
+            with open(self._path, 'rb') as source, open(temporary, 'wb') as target:
+                for raw in source:
+                    offset += len(raw)
+                    if not raw.strip():
+                        target.write(raw)
+                        continue
+                    try:
+                        record = json.loads(raw)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        # An unparseable line cannot be dated; keep it so the pass
+                        # never deletes bytes it could not classify.
+                        target.write(raw)
+                        continue
+                    if isinstance(record, dict) and self._is_expired(record, current):
+                        removed += 1
+                        continue
+                    target.write(raw)
+            if removed:
+                with self._lock:
+                    self._copy_unread_tail(temporary, offset)
+                    os.chmod(temporary, _FILE_MODE)
+                    os.replace(temporary, self._path)
+            else:
+                temporary.unlink(missing_ok=True)
+        finally:
+            self._gc_active = False
         return removed
+
+    def _copy_unread_tail(self, temporary: Path, offset: int) -> None:
+        """Append bytes written after ``offset`` onto the streamed temporary file.
+
+        Called under :attr:`_lock`` immediately before the atomic swap, so a
+        record appended while the pass was streaming the earlier bytes survives
+        the rewrite instead of being lost with the replaced file. The copy is
+        streamed in chunks, never loaded whole.
+        """
+        try:
+            if self._path.stat().st_size <= offset:
+                return
+        except OSError:
+            return
+        with open(self._path, 'rb') as source, open(temporary, 'ab') as target:
+            source.seek(offset)
+            shutil.copyfileobj(source, target)
 
     def _is_expired(self, record: dict[str, Any], current: float) -> bool:
         """Return whether ``record`` is past the retention window at ``current``."""

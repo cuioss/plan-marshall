@@ -901,6 +901,40 @@ def test_logs_limit_bounds_the_newest_tail(home):
     assert all(record['kind'] == 'interaction' for record in result['records'])
 
 
+def test_logs_reports_older_generations_when_the_log_has_rotated(home):
+    # The verb reads the CURRENT generation. When a rotation has retained older
+    # records in `interaction-audit.log.1`, it must SAY so rather than let an
+    # empty current tail read as "nothing older happened".
+    root = home / 'proj'
+    root.mkdir()
+    caller = mbs.canonicalize_root(str(root))
+    audit = mbs.InteractionAudit()
+    audit.record('submit', caller, 'p1', 'JOB-OLD', 'queued')
+    # Simulate a size rotation: the current generation becomes `.1`, and a fresh
+    # (empty) current generation starts.
+    audit.rotated_path.write_bytes(audit.path.read_bytes())
+    audit.path.write_text('', encoding='utf-8')
+
+    result = mbs.run_logs(_variant(_LOGS_ARGS, root=str(root)))
+
+    assert result['older_generations_exist'] is True
+    assert result['count'] == 0
+
+
+def test_logs_reports_no_older_generations_without_a_rotation(home):
+    # The matched negative control: with no retained generation the flag is false,
+    # so it marks a real rotation rather than being a constant.
+    root = home / 'proj'
+    root.mkdir()
+    caller = mbs.canonicalize_root(str(root))
+    audit = mbs.InteractionAudit()
+    audit.record('submit', caller, 'p1', 'JOB-NEW', 'queued')
+
+    result = mbs.run_logs(_variant(_LOGS_ARGS, root=str(root)))
+
+    assert result['older_generations_exist'] is False
+
+
 def test_logs_performs_no_mutation(home):
     root = home / 'proj'
     root.mkdir()

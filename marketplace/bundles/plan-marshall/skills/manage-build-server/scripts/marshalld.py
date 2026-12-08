@@ -411,6 +411,9 @@ class Daemon:
         self._poll_interval = poll_interval
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._progress: dict[str, JobProgress] = {}
+        # Reference to the off-bind-path retention task, so it is neither garbage
+        # collected mid-run nor duplicated on a second serve() call.
+        self._retention_task: asyncio.Task[None] | None = None
 
     # -- request dispatch --------------------------------------------------
 
@@ -1010,20 +1013,46 @@ class Daemon:
             # like the replay and GC guards around it, a failure here must never
             # abort daemon startup.
             pass
-        try:
-            self._interaction_audit.gc()
-        except OSError:
-            # Retention GC is best-effort — its prune path rewrites the log via
-            # atomic_write_file()/chmod(), either of which can raise OSError. A
-            # cleanup failure must never abort daemon startup; the stale records
-            # are simply carried to the next start's GC.
-            pass
-
         server = await asyncio.start_unix_server(self._on_client, path=str(socket_path()))
         os.chmod(socket_path(), _SOCKET_MODE)
         write_pid(pidfile_path(), os.getpid())
+        # The socket is bound and the pidfile written — the daemon is READY.
+        # Start the retention pass OFF the serving path: it streams the (possibly
+        # large) interaction audit into a pruned copy in a worker thread, so the
+        # bind never waits on it and a readiness ping is answered meanwhile.
+        self._schedule_retention()
         async with server:
             await server.serve_forever()
+
+    def _schedule_retention(self) -> None:
+        """Start the interaction-audit retention pass without blocking the bind.
+
+        The pass runs as a background task on the already-running loop and does
+        its work in a worker thread (:func:`asyncio.to_thread`), so the Unix
+        socket accepts and answers requests while it streams. Best-effort by
+        contract, exactly as the previous in-line call was: a retention failure
+        must never abort startup or serving.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - serve() always runs in a loop
+            self._run_retention_blocking()
+            return
+        self._retention_task = loop.create_task(self._run_retention())
+
+    async def _run_retention(self) -> None:
+        """Run :meth:`InteractionAudit.gc` in a worker thread, swallowing failures."""
+        try:
+            await asyncio.to_thread(self._interaction_audit.gc)
+        except Exception:  # retention is best-effort; never abort serving
+            pass
+
+    def _run_retention_blocking(self) -> None:
+        """Run the retention pass synchronously when no loop is running."""
+        try:
+            self._interaction_audit.gc()
+        except Exception:  # retention is best-effort; never abort startup
+            pass
 
     async def _on_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
