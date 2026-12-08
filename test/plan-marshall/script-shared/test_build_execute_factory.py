@@ -1181,6 +1181,60 @@ class TestRecordResolutionSentinelSuppressesWorkLog:
         assert written[0][1] == 'a-real-plan'
 
 
+class TestRoutingAuditRecord:
+    """``_record_resolution`` persists every resolution, plan-less included.
+
+    The work-log carve-out above leaves a plan-less build with no durable record
+    at all, which is the gap the machine-global audit closes. These cases hold
+    the audit to that: it must fire for the sentinel, it must fire for a routed
+    build, and its own I/O failure must never abort the build.
+    """
+
+    def _records(self) -> list[dict]:
+        path = factory._routing_audit_path()
+        assert path.exists(), 'the routing audit was never written'
+        return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line]
+
+    @pytest.mark.parametrize('plan_id', _PLAN_LESS_PLAN_IDS, ids=_PLAN_LESS_PLAN_ID_IDS)
+    def test_plan_less_in_process_resolution_is_persisted(self, plan_id, capsys):
+        factory._record_resolution('auto', 'in_process', 'disabled', 'n', plan_id)
+        capsys.readouterr()
+
+        [record] = self._records()
+
+        assert record['resolved'] == 'in_process', f'wrong resolution recorded: {record!r}'
+        assert record['reason'] == 'disabled', f'the reason was dropped: {record!r}'
+        assert record['plan_id'] == factory.NO_PLAN_SENTINEL, (
+            f'a plan-less build must record the sentinel, got {record["plan_id"]!r}'
+        )
+        assert record['serialization'] == 'directory-only', (
+            f'a plan-less in-process build serializes per directory, got {record["serialization"]!r}'
+        )
+
+    def test_routed_resolution_is_persisted(self, capsys):
+        factory._record_resolution('auto', 'routed', None, 'n', 'a-real-plan')
+        capsys.readouterr()
+
+        [record] = self._records()
+
+        assert record['resolved'] == 'routed', f'a routed build must be recorded too: {record!r}'
+        assert record['plan_id'] == 'a-real-plan', f'the plan id was lost: {record!r}'
+        assert record['serialization'] == 'daemon-scheduled', (
+            f'a routed build is daemon-scheduled, got {record["serialization"]!r}'
+        )
+
+    def test_audit_failure_never_aborts_the_build(self, monkeypatch, capsys):
+        def _boom(*_args, **_kwargs):
+            raise OSError('disk full')
+
+        monkeypatch.setattr(factory.os, 'open', _boom)
+
+        factory._record_resolution('auto', 'in_process', 'socket_absent', 'n', 'a-real-plan')
+
+        err = capsys.readouterr().err
+        assert '[BUILD-SERVER] resolved build' in err, 'a failing audit write must not suppress the stderr parity line'
+
+
 class TestRouteToDaemonForwardsTheSentinel:
     """``_route_to_daemon``: the sentinel IS the routing value, not an empty string."""
 
