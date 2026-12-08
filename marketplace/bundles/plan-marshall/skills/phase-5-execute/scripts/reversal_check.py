@@ -82,7 +82,8 @@ The check refuses, rather than reading as clean, a non-empty diff with no
 check does not strip), a rename-shaped diff, a copy-shaped diff, a block whose
 ``---`` / ``+++`` paths disagree with its ``diff --git`` path, a block truncated
 before any hunk, a created or deleted file that carries neither a hunk nor the
-empty blob's index, half of a mode change, a malformed hunk header, a hunk whose
+empty blob's index, a block whose index names different content but carries no
+hunk, half of a mode change, a malformed hunk header, a hunk whose
 lines do not match its declared counts (too few or too many, or a second hunk
 starting before the first completes), and a hunk line that is neither context,
 added, removed nor the exact no-newline marker. A diff is split on newlines
@@ -283,16 +284,29 @@ _EMPTY_BLOBS = (
 )
 
 
-def _names_empty_blob(index_line: str | None) -> bool:
-    """Return True when an ``index`` line names the empty blob on one side."""
+def _index_hashes(index_line: str | None) -> tuple[str, str] | None:
+    """Return the two object names an ``index`` line carries, or None."""
     if index_line is None:
-        return False
+        return None
     parts = index_line[len('index ') :].split()
     sides = parts[0].split('..') if parts else []
-    if len(sides) != 2:
+    if len(sides) != 2 or not all(sides):
+        return None
+    return sides[0], sides[1]
+
+
+def _is_null_hash(value: str) -> bool:
+    """Return True when an index side is the all-zero object name."""
+    return bool(value) and all(character == '0' for character in value)
+
+
+def _names_empty_blob(index_line: str | None) -> bool:
+    """Return True when an ``index`` line names the empty blob on one side."""
+    hashes = _index_hashes(index_line)
+    if hashes is None:
         return False
-    for side in sides:
-        if not side or all(character == '0' for character in side):
+    for side in hashes:
+        if _is_null_hash(side):
             continue
         if any(blob.startswith(side) for blob in _EMPTY_BLOBS):
             return True
@@ -375,7 +389,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             file headers name a different path than its ``diff --git`` header,
             when a block carries file headers but no hunk, when a block is
             truncated before any hunk, when a created or deleted file carries
-            neither a hunk nor the empty-blob index, when only one half of a
+            neither a hunk nor the empty-blob index, when a block's index names
+            different content but no hunk follows, when only one half of a
             mode change is present, when a hunk header does not name its two
             line ranges, when a second hunk starts before the first one's
             declared counts are consumed, when a hunk line is neither context,
@@ -440,6 +455,13 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
                 'a created or deleted file carries no hunk and its index does not name the empty blob; '
                 'the diff is truncated',
             )
+        if not block_binary and not block_has_hunk:
+            hashes = _index_hashes(block_index_line)
+            if hashes is not None and not any(_is_null_hash(side) for side in hashes) and hashes[0] != hashes[1]:
+                raise _DiffShapeError(
+                    ERROR_DIFF_UNRECOGNIZED,
+                    'a diff block carries an index for different content but no hunk; the diff is truncated',
+                )
         if not block_has_hunk and not block_marker:
             raise _DiffShapeError(
                 ERROR_DIFF_UNRECOGNIZED,

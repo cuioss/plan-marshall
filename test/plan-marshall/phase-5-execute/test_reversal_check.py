@@ -598,6 +598,10 @@ _NON_EMPTY_CREATION_WITHOUT_HUNK_DIFF = (
     'diff --git a/src/new.py b/src/new.py\nnew file mode 100644\nindex 0000000..1234567\n'
 )
 
+_MODE_AND_CONTENT_WITHOUT_HUNK_DIFF = (
+    'diff --git a/src/tool.sh b/src/tool.sh\nold mode 100644\nnew mode 100755\nindex 1111111..2222222\n'
+)
+
 _MALFORMED_BACKSLASH_DIFF = (
     'diff --git a/src/x.py b/src/x.py\n'
     '--- a/src/x.py\n'
@@ -615,7 +619,7 @@ _OVERLONG_HUNK_COUNT_DIFF = (
     'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@ -1,' + '9' * 5000 + ' +1,1 @@\n-old\n+new\n'
 )
 
-_CUT_BEFORE_HUNK_DIFF = 'diff --git a/src/x.py b/src/x.py\nindex abc..def 100644\n'
+_CUT_BEFORE_HUNK_DIFF = 'diff --git a/src/x.py b/src/x.py\nsimilarity index 100%\n'
 
 _CUT_AFTER_ONE_HUNK_DIFF = (
     'diff --git a/src/x.py b/src/x.py\n'
@@ -653,6 +657,11 @@ _REFUSED_SHAPES = [
     pytest.param(_HALF_MODE_DIFF, 'mode change is missing one of its two halves', id='half-mode-change'),
     pytest.param(
         _NON_EMPTY_CREATION_WITHOUT_HUNK_DIFF, 'does not name the empty blob', id='non-empty-creation-without-hunk'
+    ),
+    pytest.param(
+        _MODE_AND_CONTENT_WITHOUT_HUNK_DIFF,
+        'index for different content but no hunk',
+        id='mode-and-content-without-hunk',
     ),
     pytest.param(
         _MALFORMED_BACKSLASH_DIFF, 'backslash line that is not the no-newline marker', id='malformed-backslash'
