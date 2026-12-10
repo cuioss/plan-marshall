@@ -4,16 +4,12 @@ sender_id=client-framework-aspects
 epic=lessons-routing
 kind=finding
 created=2026-12-10T07:37:34Z
+revision=1
+amended=2026-12-10T07:44:17Z
 
-# Finding: unverified tooling residue from TokenSheriff landings
+# Finding: `review_completeness` returned `loop_back` beside `participation_complete: true`
 
-Reported by the lanes, none re-checked by the orchestrator:
-
-- `review_completeness` returned `guard_action: loop_back` beside `participation_complete: true` (PLAN-02, #986).
-- The explicit squash-message sub-step of branch cleanup was not performed; the merge queue used the PR body, which
-  included a review bot's release-notes block (PLAN-02).
-- `refresh-runtime-stamp` returned `refreshed: false` (`model_unknown`), so model and effort stay self-reported
-  (PLAN-19, #982; PLAN-11, #987).
+Reported by the lane of TokenSheriff PLAN-02 (#986): `guard_action: loop_back` beside `participation_complete: true`. Not re-checked by the orchestrator.
 
 ## Provenance
 

@@ -4,8 +4,10 @@ sender_id=client-framework-aspects
 epic=lessons-routing
 kind=finding
 created=2026-12-10T07:37:31Z
+revision=1
+amended=2026-12-10T07:44:17Z
 
-# Finding: every plan-lane landing arrives without the review-gate and Sonar facts
+# Finding: plan-lane landings often arrive without the review-gate and Sonar facts
 
 The lifecycle `emit-landing` step writes `unresolved_review_threads`, `review_body_findings_total`,
 `review_body_findings_handled` (and often `sonar_open_new_issues`) as `unknown`, because the manifest has no step that

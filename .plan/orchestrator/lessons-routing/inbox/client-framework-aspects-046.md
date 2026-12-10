@@ -4,6 +4,8 @@ sender_id=client-framework-aspects
 epic=lessons-routing
 kind=candidate-lesson
 created=2026-12-10T07:37:22Z
+revision=1
+amended=2026-12-10T07:44:16Z
 
 component=plan-marshall:phase-6-finalize
 category=bug
@@ -48,3 +50,7 @@ In plan discovery-cache-verifier-hardening (PR #912), `CachingDiscoveryResolverT
 
 Routed 2026-12-10 from the TokenSheriff repository, epic `client-framework-aspects`. TokenSheriff lesson `2026-11-17-06-001` (created 2026-11-17, status active); removed there once this message is on main.
 Possibly related, for dedup: client-framework-aspects-022 (test-integrity); recurred on plan sanitiser-hardening-and-json-escaping (a test-class rename).
+
+## Review note
+
+Sourcery on PR #2127: the fallback rule above is too weak as written. An equal call-site count does not prove an equal test, because a test body can change its assertion semantics. Carry an acceptance forward only while the accepted lost-assertion evidence is unchanged, and require a new review when the test body changes.
