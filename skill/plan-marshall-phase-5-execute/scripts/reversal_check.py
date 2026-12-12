@@ -1,0 +1,892 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Approved-decision reversal check for phase-5-execute.
+
+Flags a task diff that undoes an operator-approved outline decision, and reports
+a decision whose recorded form this check cannot read as ``not_checkable``
+rather than passing it.
+
+Usage:
+    python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check check \
+        --decisions <json> --diff <file>
+
+Subcommands:
+    check  Compare a unified diff against a list of approved decisions.
+
+Exit contract: a comparison that ran prints ``status: success``; an input the
+check cannot read prints ``status: error`` and exits 0 (the canonical
+operation-failure path — read ``status``, never the exit code).
+
+Decision document shape
+-----------------------
+``--decisions`` names a JSON document::
+
+    {"decisions": [
+        {"id": "UA-002",
+         "statement": "Keep the legacy parser entry point.",
+         "check": {"kind": "line_preserved",
+                   "path": "src/parser.py",
+                   "value": "def parse_legacy("}}
+    ]}
+
+``id`` names the decision and is required, unique and free of control
+characters. ``check`` is optional: a decision recorded in prose only carries no
+``check`` (or a form this check cannot read), and is reported in
+``not_checkable`` — never counted as a pass.
+
+A ``check`` names one of three readable forms:
+
+``line_preserved``
+    The decision preserves the content of ``path``. A diff that removes a line
+    containing ``value`` from ``path`` — and does not re-add it — reverses it.
+    When the marker is removed AND re-added, the diff alone cannot tell an
+    edited line from a decoy, so the decision is ``not_checkable``.
+``line_absent``
+    The decision keeps ``value`` out of ``path``. A diff that adds a line
+    containing ``value`` to ``path`` reverses it.
+``path_preserved``
+    The decision keeps ``path`` in the tree. A diff that deletes ``path``
+    reverses it.
+
+``path`` is the repository-relative path exactly as Git writes it (a leading
+``./`` is normalized away) and, for the two line kinds, ``value`` is required
+beside ``kind``. A multiline ``value`` cannot be matched against a line and is
+``not_checkable``. A line check on a path whose diff is binary is
+``not_checkable``: a binary change carries no lines the check can compare. A
+``check`` that does not carry a readable kind and its fields is
+``not_checkable``, never a pass.
+
+The diff
+--------
+``--diff`` names a unified diff of the TASK's changes, including its uncommitted
+working-tree edits — a leaf's edits are not committed until the deliverable's
+chain-tail. Produce it against the task's recorded baseline, without rename
+detection and without ``-C`` / ``--find-copies``, so a rename or copy shows as a
+delete plus an add, and with the path prefixes pinned, so a local
+``diff.mnemonicPrefix`` or ``diff.noprefix`` cannot change the header shape::
+
+    git diff --no-renames --no-ext-diff --no-textconv --full-index --submodule=short --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
+
+A single-operand diff omits untracked files; stage each new path with
+``git add -N -- {path}`` first. When the task carries no ``task_start_sha`` yet
+(a single-step task checked before its closing ``finalize-step``), use ``git diff
+--no-renames --no-ext-diff --no-textconv --full-index --submodule=short
+--src-prefix=a/ --dst-prefix=b/ HEAD`` instead — the leaf's edits are
+uncommitted, so HEAD is the task's start state. ``--full-index`` makes every
+index side a full object name, which is what lets a created or deleted empty
+file be identified exactly; ``--submodule=short`` keeps a deleted submodule a
+normal block.
+
+Git's C-quoted path form in diff headers is decoded, and a binary or deleted
+empty file — which carries no ``---`` / ``+++`` header — is recorded from its
+``diff --git`` header so a ``path_preserved`` decision still sees the deletion.
+The check refuses, rather than reading as clean, a non-empty diff with no
+``diff --git`` block, a ``diff --git`` header it cannot split into one path (a
+``c/`` / ``w/`` mnemonic prefix, ``diff.noprefix``, or any other prefix the
+check does not strip), a rename-shaped diff, a copy-shaped diff, a block whose
+``---`` / ``+++`` paths disagree with its ``diff --git`` path, a block truncated
+before any hunk, a created or deleted file that carries neither a hunk nor the
+empty blob's index, a block whose index names different content but carries no
+hunk, half of a mode change, a malformed hunk header, a hunk that declares zero
+lines on both sides, a hunk whose lines do not match its declared counts (too few
+or too many, or a second hunk starting before the first completes), a hunk that
+starts without both file headers, an incomplete ``Binary files`` marker, and a
+hunk line that is neither context, added, removed nor the exact no-newline
+marker. A non-empty diff that does not end with a newline is truncated. A diff
+is split on newlines only: a trailing ``\r`` of a CRLF pair is dropped, but a
+content line carrying any other line separator (``\x0b``, ``\x0c``,
+``\x1c``-``\x1e``, ``\x85``, U+2028, U+2029 or a lone ``\r``) is refused, because
+a lenient splitter would fragment it and a fragment could open a phantom block.
+
+The check reports and never reverts anything itself.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from toon_parser import serialize_toon
+
+KIND_LINE_PRESERVED = 'line_preserved'
+KIND_LINE_ABSENT = 'line_absent'
+KIND_PATH_PRESERVED = 'path_preserved'
+
+LINE_KINDS = (KIND_LINE_PRESERVED, KIND_LINE_ABSENT)
+CHECKABLE_KINDS = (KIND_LINE_PRESERVED, KIND_LINE_ABSENT, KIND_PATH_PRESERVED)
+
+ERROR_DECISIONS_UNREADABLE = 'decisions_unreadable'
+ERROR_DECISIONS_INVALID = 'decisions_invalid'
+ERROR_DIFF_UNREADABLE = 'diff_unreadable'
+ERROR_DIFF_UNRECOGNIZED = 'diff_unrecognized'
+ERROR_DIFF_RENAME_SHAPE = 'diff_rename_shape'
+
+# The alternatives are disjoint ([^"\\] excludes the backslash that \\. needs),
+# so the expression cannot backtrack exponentially on a long header.
+_QUOTED_PAIR = re.compile(r'^"((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"$')
+_HUNK_HEADER = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@')
+_SIMPLE_ESCAPES = {
+    'n': 0x0A,
+    't': 0x09,
+    'r': 0x0D,
+    '"': 0x22,
+    '\\': 0x5C,
+    'a': 0x07,
+    'b': 0x08,
+    'f': 0x0C,
+    'v': 0x0B,
+}
+
+
+@dataclass
+class _FileChange:
+    """The added and removed lines of one path in a unified diff."""
+
+    added: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    deleted: bool = False
+    binary: bool = False
+
+
+@dataclass(frozen=True)
+class _Finding:
+    """One reversal: the decision it undoes and the path it was undone on."""
+
+    decision: str
+    path: str
+    detail: str
+
+    def fields(self) -> dict[str, str]:
+        """Return the finding's consumer-visible fields."""
+        return {'decision': self.decision, 'path': self.path, 'detail': self.detail}
+
+
+class _DecisionsError(Exception):
+    """A decisions-input problem, carrying the error code to report."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+class _DiffShapeError(Exception):
+    """The diff carries a shape this check cannot read, with its error code."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+def _has_control(value: str) -> bool:
+    """Return True when ``value`` carries a C0 control character or DEL."""
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+
+
+def _decode_c_quoted(inner: str) -> str:
+    """Decode Git's C-quoted path body into its UTF-8 path.
+
+    Git emits a non-ASCII or special path as a double-quoted string whose bytes
+    it cannot print are octal escapes (``\\303\\251`` for ``é``). Literal
+    characters are their UTF-8 bytes, so the whole buffer is decoded as UTF-8
+    once every escape has been turned back into a byte.
+    """
+    buf = bytearray()
+    index = 0
+    while index < len(inner):
+        char = inner[index]
+        if char != '\\':
+            buf.extend(char.encode('utf-8'))
+            index += 1
+            continue
+        index += 1
+        if index >= len(inner):
+            buf.append(0x5C)
+            break
+        escape = inner[index]
+        index += 1
+        if escape in _SIMPLE_ESCAPES:
+            buf.append(_SIMPLE_ESCAPES[escape])
+        elif escape in '01234567':
+            digits = escape
+            while index < len(inner) and len(digits) < 3 and inner[index] in '01234567':
+                digits += inner[index]
+                index += 1
+            buf.append(int(digits, 8) & 0xFF)
+        else:
+            buf.extend(escape.encode('utf-8'))
+    return buf.decode('utf-8', 'surrogateescape')
+
+
+def _strip_diff_prefix(path: str) -> str:
+    """Drop the ``a/`` or ``b/`` side prefix Git writes in a diff header."""
+    return path[2:] if path.startswith(('a/', 'b/')) else path
+
+
+def _file_header_value(raw: str) -> str:
+    """Return a ``---`` / ``+++`` value with only Git's trailing tab removed.
+
+    Git separates the path from any trailing metadata with one tab; the path
+    itself is preserved verbatim, so a path whose final character is a space is
+    not confused with a different path.
+    """
+    value = raw[4:]
+    return value[:-1] if value.endswith('\t') else value
+
+
+def _header_path(value: str) -> str:
+    """Return the repository-relative path named by a ``---`` / ``+++`` value."""
+    if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+        return _strip_diff_prefix(_decode_c_quoted(value[1:-1]))
+    return _strip_diff_prefix(value)
+
+
+def _diff_git_path(line: str) -> str | None:
+    """Return the new-side path from a ``diff --git a/X b/X`` header, or None.
+
+    Both sides are the same path under ``--no-renames``. A header whose sides are
+    C-quoted is parsed as a quoted pair and must name the same path under the
+    ``a/`` and ``b/`` prefixes; otherwise the split is the `` b/`` at which the
+    two sides name the SAME path, so a path that itself contains `` b/`` is not
+    mistaken for the separator. ``None`` means no such split exists (a mnemonic
+    prefix, ``diff.noprefix``, or an ambiguous non-``--no-renames`` header).
+    """
+    rest = line[len('diff --git ') :]
+    quoted = _QUOTED_PAIR.match(rest)
+    if quoted:
+        old_side = _decode_c_quoted(quoted.group(1))
+        new_side = _decode_c_quoted(quoted.group(2))
+        if old_side.startswith('a/') and new_side.startswith('b/') and old_side[2:] == new_side[2:]:
+            return new_side[2:]
+        return None
+    start = 0
+    while True:
+        separator = rest.find(' b/', start)
+        if separator == -1:
+            return None
+        left = rest[:separator]
+        right = rest[separator + 3 :]
+        if left.startswith('a/') and left[2:] == right:
+            return right
+        start = separator + 1
+
+
+# The separators str.splitlines honours beyond a newline. A diff is newline
+# delimited, so a line carrying one of these is a shape the parser cannot trust:
+# a lenient splitter would fragment it, and a fragment could open a phantom block.
+_SEPARATORS = ('\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029')
+
+_NO_NEWLINE_MARKER = '\\ No newline at end of file'
+
+# The empty blob's object name, per hash algorithm the project's Git may use.
+_EMPTY_BLOBS = (
+    'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391',
+    '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813',
+)
+
+
+def _index_hashes(index_line: str | None) -> tuple[str, str] | None:
+    """Return the two object names an ``index`` line carries, or None."""
+    if index_line is None:
+        return None
+    parts = index_line[len('index ') :].split()
+    sides = parts[0].split('..') if parts else []
+    if len(sides) != 2 or not all(sides):
+        return None
+    return sides[0], sides[1]
+
+
+def _is_null_hash(value: str) -> bool:
+    """Return True when an index side is the all-zero object name."""
+    return bool(value) and all(character == '0' for character in value)
+
+
+def _names_empty_blob(index_line: str | None) -> bool:
+    """Return True when an ``index`` line names the empty blob exactly on one side.
+
+    The documented recipe carries ``--full-index``, so the sides are full object
+    names; an abbreviated side is not compared by prefix, because a short
+    abbreviation can prefix the other hash algorithm's empty-blob name.
+    """
+    hashes = _index_hashes(index_line)
+    if hashes is None:
+        return False
+    return any(side in _EMPTY_BLOBS for side in hashes)
+
+
+def _diff_lines(text: str) -> list[str]:
+    """Split a diff on newlines only, and refuse a line carrying another separator.
+
+    A CRLF pair is one line ending, so its trailing ``\\r`` is dropped; a ``\\r``
+    on a line the text did not terminate with a newline is a lone separator and
+    is refused. Any other separator ``str.splitlines`` honours (``\\x0b``,
+    ``\\x0c``, ``\\x1c``-``\\x1e``, ``\\x85``, U+2028, U+2029) is refused too: a
+    lenient splitter would fragment that line, and a fragment could open a
+    phantom block.
+    """
+    ends_with_newline = text.endswith('\n')
+    lines = text.split('\n')
+    if ends_with_newline and lines and lines[-1] == '':
+        lines.pop()
+    stripped = [
+        line[:-1] if line.endswith('\r') and (index < len(lines) - 1 or ends_with_newline) else line
+        for index, line in enumerate(lines)
+    ]
+    for line in stripped:
+        if '\r' in line or any(separator in line for separator in _SEPARATORS):
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff line carries a line separator other than a newline, so a content line could '
+                'fragment into a phantom block; the diff cannot be read',
+            )
+    if text and not ends_with_newline:
+        # A non-empty patch is newline-terminated; an unterminated last line is a
+        # cut-off record, and the hunk counts alone cannot detect it.
+        raise _DiffShapeError(
+            ERROR_DIFF_UNRECOGNIZED,
+            'the diff does not end with a newline, so its last line may be cut off; the diff is truncated',
+        )
+    return stripped
+
+
+def _hunk_counts(line: str) -> tuple[int, int]:
+    """Return the old- and new-side line counts an ``@@`` header declares."""
+    match = _HUNK_HEADER.match(line)
+    if match is None:
+        raise _DiffShapeError(
+            ERROR_DIFF_UNRECOGNIZED,
+            'a hunk header does not name its two line ranges; the diff cannot be read',
+        )
+    try:
+        old_count = int(match.group(2)) if match.group(2) is not None else 1
+        new_count = int(match.group(4)) if match.group(4) is not None else 1
+    except ValueError as exc:
+        # int() refuses a count beyond the interpreter's digit limit; that is an
+        # unreadable header, not a traceback.
+        raise _DiffShapeError(
+            ERROR_DIFF_UNRECOGNIZED,
+            'a hunk header carries a line count the check cannot read; the diff cannot be read',
+        ) from exc
+    if old_count == 0 and new_count == 0:
+        raise _DiffShapeError(
+            ERROR_DIFF_UNRECOGNIZED,
+            'a hunk header declares zero lines on both sides, so it can carry no change; the diff cannot be read',
+        )
+    return old_count, new_count
+
+
+def _parse_diff(text: str) -> dict[str, _FileChange]:
+    """Parse a unified diff into the changed lines of each path.
+
+    A path's block begins at a ``diff --git`` header, which also supplies the
+    path for a binary change or a deleted empty file that carries no ``---`` /
+    ``+++`` header. Before its first ``@@`` hunk header, the block's ``---`` /
+    ``+++`` lines name the old and new paths and a ``+++ /dev/null`` marks the
+    path deleted; a ``Binary files`` line marks the block binary. Inside a hunk,
+    a line is content: its leading ``+`` or ``-`` is the change marker, and a
+    removed line whose text itself begins with ``-- `` renders as ``--- ...``
+    without being a file header. The parsed hunk state keeps the two apart, and
+    each hunk's declared line counts are consumed as its lines are read.
+
+    Header paths are decoded from Git's C-quoting, and a block's ``---`` / ``+++``
+    paths must agree with its ``diff --git`` path. Hunk headers, index lines and
+    context lines carry no reversal evidence. The text is split on newlines
+    only, so no other line separator can fragment a content line into a phantom
+    block.
+
+    Raises:
+        _DiffShapeError: when the block is a rename (``rename from`` /
+            ``rename to``) or a copy (``copy from`` / ``copy to``), when a
+            non-empty diff carries no ``diff --git`` header at all, when a
+            ``diff --git`` header cannot be split into one path, when a block's
+            file headers name a different path than its ``diff --git`` header,
+            when a block carries file headers but no hunk, when a block is
+            truncated before any hunk, when a created or deleted file carries
+            neither a hunk nor the empty-blob index, when a block's index names
+            different content but no hunk follows, when only one half of a
+            mode change is present, when a hunk header does not name its two
+            line ranges, when a hunk header declares zero lines on both sides,
+            when a second hunk starts before the first one's declared counts are
+            consumed, when a hunk starts without both of its file headers, when
+            an incomplete ``Binary files`` marker appears, when a hunk line is
+            neither context, added, removed nor the exact no-newline marker,
+            when a hunk carries more lines than it declares, when a hunk is
+            still short of its declared counts when its block ends, and when a
+            non-empty diff does not end with a newline.
+    """
+    changes: dict[str, _FileChange] = {}
+    current: _FileChange | None = None
+    saw_header = False
+    block_open = False
+    block_marker = False
+    block_has_hunk = False
+    block_has_file_header = False
+    old_header_seen = False
+    new_header_seen = False
+    block_path: str | None = None
+    block_index_line: str | None = None
+    block_creation_marker = False
+    block_binary = False
+    mode_old_seen = False
+    mode_new_seen = False
+    header_unreadable = False
+    hunk_open = False
+    remaining_old = 0
+    remaining_new = 0
+
+    def _close_hunk() -> None:
+        if hunk_open and (remaining_old or remaining_new):
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff hunk declares more lines than it carries; the diff is truncated',
+            )
+
+    def _close_block() -> None:
+        if not block_open:
+            return
+        _close_hunk()
+        if header_unreadable:
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff --git header cannot be split into one a/ b/ path; '
+                'produce it with --no-renames --src-prefix=a/ --dst-prefix=b/',
+            )
+        if block_has_file_header and not block_has_hunk:
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff block carries file headers but no hunk; the diff is truncated',
+            )
+        if mode_old_seen != mode_new_seen:
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a mode change is missing one of its two halves; the diff is truncated',
+            )
+        if (
+            block_creation_marker
+            and not block_binary
+            and not block_has_hunk
+            and not block_has_file_header
+            and not _names_empty_blob(block_index_line)
+        ):
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a created or deleted file carries no hunk and its index does not name the empty blob; '
+                'the diff is truncated',
+            )
+        if not block_binary and not block_has_hunk:
+            hashes = _index_hashes(block_index_line)
+            if hashes is not None and not any(_is_null_hash(side) for side in hashes) and hashes[0] != hashes[1]:
+                raise _DiffShapeError(
+                    ERROR_DIFF_UNRECOGNIZED,
+                    'a diff block carries an index for different content but no hunk; the diff is truncated',
+                )
+        if not block_has_hunk and not block_marker:
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff block carries no hunk and no marker that stands in for one '
+                '(a binary change, a mode change, a created or deleted file); the diff is truncated',
+            )
+
+    for raw in _diff_lines(text):
+        if raw.startswith('diff --git '):
+            _close_block()
+            saw_header = True
+            block_open = True
+            block_marker = False
+            block_has_hunk = False
+            block_has_file_header = False
+            old_header_seen = False
+            new_header_seen = False
+            block_index_line = None
+            block_creation_marker = False
+            block_binary = False
+            mode_old_seen = False
+            mode_new_seen = False
+            header_unreadable = False
+            hunk_open = False
+            path = _diff_git_path(raw)
+            block_path = path
+            if path is None:
+                # Defer the refusal to the block's close, so a rename or copy
+                # block is still reported with its own, more specific refusal.
+                header_unreadable = True
+                current = None
+            else:
+                current = changes.setdefault(path, _FileChange())
+            continue
+        if not block_open:
+            continue
+        if hunk_open:
+            if raw == '':
+                # diff.suppressBlankEmpty writes an empty context line as ''.
+                # A blank line after a complete hunk (an editor-added final
+                # blank, a concatenated patch) is tolerated, not metered; while
+                # a hunk is still incomplete it is a context line and obeys the
+                # same bounds as the space-prefixed form.
+                if remaining_old and remaining_new:
+                    remaining_old -= 1
+                    remaining_new -= 1
+                elif remaining_old or remaining_new:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk carries more context lines than its header declares; the diff is malformed',
+                    )
+                continue
+            if raw.startswith('@@'):
+                if remaining_old or remaining_new:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk starts a new hunk before the previous one is complete; the diff is truncated',
+                    )
+                remaining_old, remaining_new = _hunk_counts(raw)
+                continue
+            if raw == _NO_NEWLINE_MARKER:
+                # Genuine marker: not a content line, not a malformed line.
+                continue
+            if raw.startswith('\\'):
+                raise _DiffShapeError(
+                    ERROR_DIFF_UNRECOGNIZED,
+                    'a diff hunk carries a backslash line that is not the no-newline marker; the diff cannot be read',
+                )
+            if raw.startswith('+'):
+                if remaining_new == 0:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk carries more added lines than its header declares; the diff is malformed',
+                    )
+                remaining_new -= 1
+                if current is not None:
+                    current.added.append(raw[1:])
+                continue
+            if raw.startswith('-'):
+                if remaining_old == 0:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk carries more removed lines than its header declares; the diff is malformed',
+                    )
+                remaining_old -= 1
+                if current is not None:
+                    current.removed.append(raw[1:])
+                continue
+            if raw.startswith(' '):
+                if remaining_old == 0 or remaining_new == 0:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        'a diff hunk carries more context lines than its header declares; the diff is malformed',
+                    )
+                remaining_old -= 1
+                remaining_new -= 1
+                continue
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'a diff hunk carries a line that is not a context, added, removed or no-newline line',
+            )
+        if raw.startswith('rename from ') or raw.startswith('rename to '):
+            raise _DiffShapeError(
+                ERROR_DIFF_RENAME_SHAPE,
+                'the diff carries a rename; produce it with --no-renames so the rename shows as a delete plus an add',
+            )
+        if raw.startswith('copy from ') or raw.startswith('copy to '):
+            raise _DiffShapeError(
+                ERROR_DIFF_UNRECOGNIZED,
+                'the diff carries a copy; produce it without -C/--find-copies so the copy shows as an add',
+            )
+        if raw.startswith('Binary files '):
+            if raw.rstrip().endswith(' differ'):
+                block_marker = True
+                block_binary = True
+                if current is not None:
+                    current.binary = True
+                    if raw.rstrip().endswith(' and /dev/null differ'):
+                        current.deleted = True
+            continue
+        if raw.startswith('deleted file mode'):
+            block_marker = True
+            block_creation_marker = True
+            if current is not None:
+                current.deleted = True
+            continue
+        if raw.startswith('new file mode'):
+            block_marker = True
+            block_creation_marker = True
+            continue
+        if raw.startswith('old mode '):
+            block_marker = True
+            mode_old_seen = True
+            continue
+        if raw.startswith('new mode '):
+            block_marker = True
+            mode_new_seen = True
+            continue
+        if raw.startswith('index '):
+            block_index_line = raw
+            continue
+        if raw.startswith('--- '):
+            block_has_file_header = True
+            old_header_seen = True
+            old = _file_header_value(raw)
+            if old != '/dev/null':
+                old_path = _header_path(old)
+                if block_path is not None and old_path != block_path:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        "a diff block's file-header path does not match its diff --git path; the diff cannot be read",
+                    )
+                current = changes.setdefault(old_path, _FileChange())
+            continue
+        if raw.startswith('+++ '):
+            block_has_file_header = True
+            new_header_seen = True
+            target = _file_header_value(raw)
+            if target == '/dev/null':
+                if current is not None:
+                    current.deleted = True
+            else:
+                new_path = _header_path(target)
+                if block_path is not None and new_path != block_path:
+                    raise _DiffShapeError(
+                        ERROR_DIFF_UNRECOGNIZED,
+                        "a diff block's file-header path does not match its diff --git path; the diff cannot be read",
+                    )
+                current = changes.setdefault(new_path, _FileChange())
+            continue
+        if raw.startswith('@@'):
+            if block_has_file_header and not (old_header_seen and new_header_seen):
+                raise _DiffShapeError(
+                    ERROR_DIFF_UNRECOGNIZED,
+                    'a diff block starts a hunk without both of its file headers; the diff is truncated',
+                )
+            hunk_open = True
+            block_has_hunk = True
+            remaining_old, remaining_new = _hunk_counts(raw)
+            continue
+
+    _close_block()
+    if text.strip() and not saw_header:
+        raise _DiffShapeError(
+            ERROR_DIFF_UNRECOGNIZED,
+            'the diff carries no diff --git header, so no change could be read; produce it with git diff',
+        )
+    return changes
+
+
+def _load_decisions(path: Path) -> list[dict[str, Any]]:
+    """Read and validate the decisions document.
+
+    Returns the decision records. Raises ``_DecisionsError`` for a document that
+    is not a JSON object carrying a ``decisions`` list of objects with a unique,
+    non-empty, control-character-free string ``id``. The *container* must be
+    valid; a single decision's ``check`` may still be prose or unreadable, and
+    that decision is reported ``not_checkable`` rather than failing the run.
+    """
+    try:
+        text = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _DecisionsError(ERROR_DECISIONS_UNREADABLE, f'the decisions file could not be read: {exc}') from exc
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise _DecisionsError(ERROR_DECISIONS_INVALID, f'the decisions file is not valid JSON: {exc}') from exc
+    if not isinstance(data, dict):
+        raise _DecisionsError(
+            ERROR_DECISIONS_INVALID, 'the decisions document must be a JSON object carrying a "decisions" list'
+        )
+    decisions = data.get('decisions')
+    if not isinstance(decisions, list):
+        raise _DecisionsError(ERROR_DECISIONS_INVALID, 'the decisions document carries no "decisions" list')
+    seen: set[str] = set()
+    for index, decision in enumerate(decisions):
+        if not isinstance(decision, dict):
+            raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] is not an object')
+        decision_id = decision.get('id')
+        if not isinstance(decision_id, str) or not decision_id.strip():
+            raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] has no non-empty string "id"')
+        if _has_control(decision_id):
+            raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] id carries a control character')
+        if decision_id in seen:
+            raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] repeats id {decision_id!r}')
+        seen.add(decision_id)
+    return decisions
+
+
+@dataclass
+class _Evaluation:
+    """The comparison's consumer-visible outcome.
+
+    ``checkable_count`` keeps its meaning: the decisions whose recorded form the
+    check could read, whatever the diff did with them. The two edges the count
+    alone cannot show are counted separately: ``untouched_decided_path_count``
+    names the decisions whose decided path the diff never touched, and
+    ``touched_not_reversed_count`` names the decisions whose decided path the
+    diff touched without reversing them.
+    """
+
+    findings: list[_Finding] = field(default_factory=list)
+    not_checkable: list[str] = field(default_factory=list)
+    checkable_count: int = 0
+    untouched_decided_path_count: int = 0
+    touched_not_reversed_count: int = 0
+
+
+def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) -> _Evaluation:
+    """Compare decisions against the diff.
+
+    A decision whose ``check`` this function cannot read — or whose diff the
+    check cannot read (a binary change under a line kind, an ambiguous
+    remove-and-re-add) — is named in ``not_checkable`` and is never counted as a
+    pass. Every decision is counted in exactly one of ``not_checkable``,
+    ``untouched_decided_path_count``, ``touched_not_reversed_count`` or
+    ``reversal_count`` (the findings), and ``checkable_count`` is the sum of the
+    last three.
+    """
+    findings: list[_Finding] = []
+    not_checkable: list[str] = []
+    checkable_count = 0
+    untouched = 0
+    touched_not_reversed = 0
+
+    for decision in decisions:
+        decision_id = str(decision['id'])
+        check = decision.get('check')
+        kind = check.get('kind') if isinstance(check, dict) else None
+        raw_path = check.get('path') if isinstance(check, dict) else None
+        raw_value = check.get('value') if isinstance(check, dict) else None
+
+        if not isinstance(kind, str) or kind not in CHECKABLE_KINDS:
+            not_checkable.append(decision_id)
+            continue
+        if not isinstance(raw_path, str) or not raw_path.strip() or _has_control(raw_path):
+            not_checkable.append(decision_id)
+            continue
+        if kind in LINE_KINDS and (not isinstance(raw_value, str) or not raw_value or _has_control(raw_value)):
+            # A value spanning lines, or carrying a control character, can never
+            # match a single diff line.
+            not_checkable.append(decision_id)
+            continue
+
+        path = raw_path[2:] if raw_path.startswith('./') else raw_path
+        value = str(raw_value) if kind in LINE_KINDS else ''
+        change = changes.get(path)
+        if change is None:
+            # The diff does not touch the decided path: nothing was reversed,
+            # and the diff carries no evidence either way.
+            checkable_count += 1
+            untouched += 1
+            continue
+
+        if kind == KIND_PATH_PRESERVED:
+            checkable_count += 1
+            if change.deleted:
+                findings.append(_Finding(decision_id, path, f'deleted the preserved path {path}'))
+            else:
+                touched_not_reversed += 1
+            continue
+
+        if change.binary:
+            # A binary change has no lines to compare; a line decision over it
+            # is unreadable, not a pass.
+            not_checkable.append(decision_id)
+            continue
+
+        if kind == KIND_LINE_PRESERVED:
+            removed_match = any(value in line for line in change.removed)
+            readded_match = any(value in line for line in change.added)
+            if removed_match and readded_match:
+                # The marker left and came back: an edit and a decoy look the
+                # same in a diff, so the check cannot tell — never a pass.
+                not_checkable.append(decision_id)
+                continue
+            checkable_count += 1
+            if removed_match:
+                findings.append(_Finding(decision_id, path, f'removed a preserved line from {path}: {value!r}'))
+            else:
+                touched_not_reversed += 1
+        else:
+            checkable_count += 1
+            if any(value in line for line in change.added):
+                findings.append(_Finding(decision_id, path, f'added a forbidden line to {path}: {value!r}'))
+            else:
+                touched_not_reversed += 1
+
+    return _Evaluation(
+        findings=findings,
+        not_checkable=not_checkable,
+        checkable_count=checkable_count,
+        untouched_decided_path_count=untouched,
+        touched_not_reversed_count=touched_not_reversed,
+    )
+
+
+def _emit_error(error: str, detail: str) -> int:
+    """Report an unreadable input; the caller branches on ``status``, not the exit code."""
+    print(serialize_toon({'status': 'error', 'error': error, 'detail': detail}))
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Run the reversal check and emit its verdict."""
+    try:
+        decisions = _load_decisions(Path(args.decisions))
+    except _DecisionsError as exc:
+        return _emit_error(exc.code, exc.detail)
+
+    try:
+        # newline='' keeps a lone \r (and a CRLF pair) intact for the parser,
+        # which splits on newlines only and drops a trailing \r itself.
+        with Path(args.diff).open('r', encoding='utf-8', newline='') as handle:
+            diff_text = handle.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        return _emit_error(ERROR_DIFF_UNREADABLE, f'the diff file could not be read: {exc}')
+
+    try:
+        changes = _parse_diff(diff_text)
+    except _DiffShapeError as exc:
+        return _emit_error(exc.code, exc.detail)
+
+    evaluation = _evaluate(decisions, changes)
+
+    print(
+        serialize_toon(
+            {
+                'status': 'success',
+                'decisions_count': len(decisions),
+                'checkable_count': evaluation.checkable_count,
+                'untouched_decided_path_count': evaluation.untouched_decided_path_count,
+                'touched_not_reversed_count': evaluation.touched_not_reversed_count,
+                'not_checkable': evaluation.not_checkable,
+                'reversal_count': len(evaluation.findings),
+                'findings': [finding.fields() for finding in evaluation.findings],
+            }
+        )
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point."""
+    parser = argparse.ArgumentParser(
+        description='Approved-decision reversal check.',
+        allow_abbrev=False,
+    )
+    subparsers = parser.add_subparsers(dest='command', required=True)
+
+    check_parser = subparsers.add_parser(
+        'check', help='Flag a diff that reverses an approved decision', allow_abbrev=False
+    )
+    check_parser.add_argument('--decisions', required=True, help='Path to the approved-decisions JSON document')
+    check_parser.add_argument('--diff', required=True, help='Path to a unified diff')
+    check_parser.set_defaults(func=cmd_check)
+
+    args = parser.parse_args(argv)
+    rc: int = args.func(args)
+    return rc
+
+
+if __name__ == '__main__':
+    sys.exit(main())
