@@ -1575,3 +1575,64 @@ Machine: macOS (`/Users/oliver/git`). Worktree level with `origin/main` (`73d8e8
 - **covered 72**: the remainder — 40 from `-080`..`-129`, 23 from `-130`..`-179`, and 9 in the mixed batch (`client-framework-aspects-014`; `pm-mcp-core-m2-m4-408`..`-412`; `api-sheriff-security-hardening-tier-2-001`, `-002`, `-004`). The API-Sheriff null-root item is covered by `PLAN-LB-146`/`-149`/`-158`; `-172` by `PLAN-LB-100`.
 
 Adjudications: `-136` medium (caught; Sonar not enabled); `-172` and the API-Sheriff null-root covered (shipped); `-093`/`-111` stale. Dispositions: filed 2, medium 26, low 10, stale 3, covered 72; total 113. Inbox after the run: 0 live, 0 invalid. Not landed.
+
+## Sweep 2026-12-13 — `gather`: the `Audit-Notary` store, operator-directed
+
+Run as the epic-local `gather` command (RULING 2026-11-02), on the operator's word to extract the plan-marshall lessons of the `Audit-Notary` store into this repository. Probed: **one store only**, `/Users/oliver/git/Audit-Notary/.plan/local/lessons-learned` (59 lesson files, all `status=active`); no other sibling checkout or worktree was probed this run, so the 2026-12-06 probe of the 40 siblings stands for them. The ledger worktree was at `origin/main` (`443800fc1`) with nothing pending, `live-blockers` open, and its live inbox empty before routing. The `Audit-Notary` side had already removed its own `lessons-routing` epic, so this run is the hand-over of the eight lessons that commit named (`2026-12-06-19-001`..`-004`, `-008`..`-011`) and of every other lesson of that store about this tool.
+
+**Scope.** Relevance split: a lesson is in scope when its `component` is `plan-marshall:*`. That is 42 of 59, in 18 components (`phase-6-finalize` 7, `phase-3-outline` 6, `automatic-review` 4, `phase-5-execute` 3, `manage-execution-manifest` 3, the rest one or two each). No domain-bundle component is among them, so RULING 2026-10-09 (a) applies to all 42: only a high or critical defect in the `plan-marshall` bundle is filed. **Project-only, left in the source (17):** `audit-notary-design` 8, `audit-notary-web-mock` 6, `audit-notary-web-app` 1, `audit-notary` 1, `audit-notary-web-e2e` 1.
+
+**Grading.** Three read-only leaves (14 lessons each) read the lesson text and the surface at `443800fc1`, and checked this INDEX and the `live-blockers` inbox, plans and history for the subject. The orchestrator re-read the evidence of the three filed items (see the corrections amended to each message). The other 39 grades rest on the leaves' reading; where a leaf could not run a thing it says `unverified` and the grade carries that. Nothing was run.
+
+### Filed to `live-blockers` (3 filings)
+
+| Filing | Grade | Source (`Audit-Notary`) | Subject |
+|---|---|---|---|
+| `lessons-routing-114` | high | `2026-12-06-19-010` | `harness bash-timeout-ceiling` returns 600 s while the host backgrounds a result-bearing Bash call at about 180 s; five plans, 6 of 9 execute boundaries hand-backs in one, a 228k-token review dispatch for nothing; `claude_runtime.py:91` |
+| `lessons-routing-115` | high, operator's word (borderline medium/high; read, not run) | `2026-12-06-19-009` | The manifest router maps a build command by its verb alone (`manage-execution-manifest.py:1565-1566`), so `verify -Pe2e ...` becomes `verify:module-tests` and leaves the task; no e2e step is composed |
+| `lessons-routing-116` | high, operator's word (borderline medium/high) | `2026-12-11-12-001` | `emit-landing` never sources the three review counts (`emit-landing.md:276`, `:299-303`), so `landing-check` reads `complete: false`; the source is `review-gate` (`runbook_lane.py:4909-4911`) |
+
+The filed bodies are in `filed-live-blockers/sweep-2026-12-13/Audit-Notary/`. Each message carries a correction (revision 1) stating which lines the orchestrator re-read; the first draft of `-116` cited a consumer-side recurrence (PLAN-20..23) that the consumer's ledger does not support, and the correction replaces it with the recorded one.
+
+### Archived as medium (12), `medium/Audit-Notary/`
+
+| Lesson | Subject and why not high |
+|---|---|
+| `2026-12-06-22-001` | `parse_row_scope` cannot read `verify -Ppre-commit`, so the quality-gate row cannot certify a whole-tree change and a plain whole-tree `verify` is paid per push (`_freshness_crosscheck.py:406-420`); acknowledged in `rb-lb-186`, never filed; cheap workaround |
+| `2026-12-06-22-006` | A read-only task's result lives only in its hand-back text; `depends_on` carries order, not data; rare shape, easy workaround |
+| `2026-12-06-22-007` | The compose-time `unknown` build verdict keeps `pre-push-quality-gate`; cost only |
+| `2026-12-06-22-008` | The PR template ships unticked Test Plan boxes and `create-pr.md` has no evidence rule for a tick; no gate depends on it |
+| `2026-12-10-06-006` | The sweep rules cover value changes and symbol removal, not a change in the meaning of a shared interaction (cancel, escape, key binding) |
+| `2026-12-10-15-007` | The operator-provenance predicate does not strip the harness hand-back frame; a diluted retrospective signal (`_chat_provenance.py:41-53`) |
+| `2026-12-11-07-003` | Five frictions; one real defect: `ci_verify._run_log_decision` turns the empty stdout of a successful `manage-logging decision` into `status: error` (`ci_verify.py:822`, `:893-896`) |
+| `2026-12-11-07-004` | `create-pr` has no notion of an outline declaring stacked PRs; one oversize PR, no data loss |
+| `2026-12-11-13-001` | Nothing stamps `plan_marshall_plan_id` at `running`, so a message to a running plan lands in the epic queue (`_orchestrator_inbox.py:494-504`); the result says `destination: queue` |
+| `2026-12-11-17-002` | `review_completeness` has no catch-all; an unexpected state ends in a traceback; fail-closed, root cause not reproduced |
+| `2026-12-11-17-004` | A build row whose failure is an invocation error stays in the verdict tie (`manage-status/SKILL.md:473-477`); only a whole-tree run or an override clears it |
+| `2026-12-11-18-001` | `corpus dependencies` reads verdict evidence text "depends on" as a malformed declaration and reads the spec as unreadable (`epic_spec_parser.py:1033-1058`); fail-closed, reword the evidence; read, not run |
+
+### Archived as covered (9), under `low/Audit-Notary/`
+
+Subjects already archived, filed, planned or discarded; the new evidence each adds is in the lesson itself.
+
+| Lesson | Covered by |
+|---|---|
+| `2026-12-06-19-008` | `lessons-routing-051` (filed high, discarded as non-blocking at `live-blockers/history.md:2279`); the leaf notes the lesson adds cost evidence (7 reports, 5 fix tasks, a 7.6M-token plan) that is borderline medium/high |
+| `2026-12-06-19-011` | The commit half is fixed (`git-workflow commit --record-change`); the build-row half is by design; `:245`, `:198`, `:1084` here |
+| `2026-12-06-22-003` | The invented-verb family discarded as model-composed calls; `history.md:2518`, `:257`, `:1278`, `:1323` here |
+| `2026-12-06-22-009` | `PLAN-LB-87` (retired as measurement); the `record-dispatch-boundary` call sites still omit `--step-id` |
+| `2026-12-10-06-008` | The same measurement cluster, `PLAN-LB-87` |
+| `2026-12-11-07-002` | The deliberate `review_complete_after_handling` rule; `PLAN-LB-142`, `bot-participation-contract.md:38-60` |
+| `2026-12-11-17-003` | `:564`, `:565`; the learned timeout and the 1.25 margin exist (`run_config.py:25`) |
+| `2026-12-11-17-005` | `lessons-routing-044` (script-surface drift); the residue "qgate add/query/resolve" is at `:1278` |
+| `2026-12-11-17-006` | `:205`, `:342`, `:420`; metrics-reporting only |
+
+### Archived as low (18), `low/Audit-Notary/`
+
+`2026-12-06-19-001`, `-19-002`, `-19-003`, `-19-004`; `2026-12-06-22-002`, `-22-004`, `-22-005`; `2026-12-10-06-001`, `-06-002`, `-06-007`; `2026-12-10-15-004`, `-15-005`, `-15-006`, `-15-008`; `2026-12-11-07-001`; `2026-12-11-09-004`; `2026-12-11-19-002`, `-19-003`. Each is friction caught by a gate or reworded by the operator at the time, a process or wording rule, a nice-to-have, or a proposal that contradicts a deliberate rule (`2026-12-10-15-006` against `phase-5-execute/SKILL.md:1120`); `2026-12-10-06-002` is partly refuted (the "Files to survey" field exists; `_qgate_closure.py:153-174`).
+
+### Relocation
+
+All 42 were moved verbatim with `mv -n` from the source store (3 to `filed-live-blockers/sweep-2026-12-13/Audit-Notary/`, 12 to `medium/Audit-Notary/`, 27 to `low/Audit-Notary/`), after the three inbox messages existed. Verified: the 42 destination files are present, none is left in the source, and the source holds the 17 project-only lessons. No tombstone was written and no commit was made in the source repository (its store is git-ignored), as in the earlier `mv -n` runs.
+
+Dispositions: filed 3, medium 12, covered 9, low 18; total 42. Project-only left in source: 17. Inbox after the run: 3 live (the filings), 0 invalid.
