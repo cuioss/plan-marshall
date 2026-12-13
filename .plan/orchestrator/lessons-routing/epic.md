@@ -798,6 +798,24 @@ Adjudications: `libraries-initial-implementation-136` kept **medium** (the orche
 
 ## Ordered Queue
 
+### 2026-12-13 — nineteenth `ingest` run (`gather`, one store: `Audit-Notary`, operator-directed)
+
+Run as the epic-local `gather` command (RULING 2026-11-02) on the operator's word to hand the plan-marshall lessons of the `Audit-Notary` store over to this repository; that repository had just removed its own `lessons-routing` epic and recorded the eight lessons `2026-12-06-19-001`..`-004` and `-008`..`-011` as owed. The ledger worktree was at `origin/main` (`443800fc1`), nothing pending, `live-blockers` open with an empty live inbox. **Probed: the `Audit-Notary` store only** (59 lesson files); no sibling checkout or worktree was probed, so the 2026-12-06 probe of the 40 siblings stands. The full record, with every lesson and its grade, is in `lessons-archive/INDEX.md`, section "Sweep 2026-12-13".
+
+| Store | Active lessons | In scope | Project-only |
+|---|---:|---:|---:|
+| `Audit-Notary` | 59 | 42 (`plan-marshall:*`, 18 components) | 17 |
+
+No in-scope lesson is about a domain bundle, so RULING 2026-10-09 (a) applied to all 42: only a high or critical `plan-marshall` defect is filed. Three read-only leaves graded 14 each at `443800fc1`; the orchestrator re-read the evidence of the three filed items and amended each message with what it read and one wrong figure it corrected. The other 39 grades rest on the leaves' reading, and nothing was run.
+
+**Filed to `live-blockers` (3):** `lessons-routing-114` (high; the Bash-timeout ceiling reads 600 s while the host backgrounds at about 180 s, five plans), `-115` (high on the operator's word, read not run; the manifest router maps a build command by its verb alone, so `verify -Pe2e` becomes `verify:module-tests`), `-116` (high on the operator's word; `emit-landing` never sources the three review counts). Two of the three are borderline medium/high, and the operator decided them as high, per the borderline rule of the ruling.
+
+**Archived:** medium 12, covered 9 (under `low/`), low 18; moved verbatim with `mv -n`, all 42 verified present, no tombstone and no commit in the source. **Left in the source (17):** `audit-notary-design` 8, `audit-notary-web-mock` 6, `audit-notary-web-app` 1, `audit-notary` 1, `audit-notary-web-e2e` 1.
+
+Open evidence the filings rest on and a reader should know: `-115` is a code reading (the router lines `manage-execution-manifest.py:1565-1566` and `:1637-1641`) with no compose run; `-114`'s 180 s is the consumer's report and cannot be checked from this repository.
+
+Landed on the operator's request through the `land` verb.
+
 ### Queue annotations
 
 <!-- ANNOTATION ZONE — hand-written, and deliberately OUTSIDE the generated table markers. -->

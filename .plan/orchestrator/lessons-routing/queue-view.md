@@ -4,7 +4,7 @@
 
 ## START HERE
 
-**Resume anchor**: R56 (2026-12-06) LANDED, IDLE. PR 2110 merged as 9f8070e3; the drain (113 messages, 2 filings lessons-routing-112/-113, 111 archived) and the gather records are on main; the worktree is resynced, main fast-forwarded, remote head branch already absent. Inbox: 0 live, 0 invalid. Queue unchanged: LR-01..05 parked, LR-06 retired, LR-07 shipped, LR-08/09 staged. Only this anchor and queue-view.md are pending (post-land refresh) and will ride the next land. Next: live-blockers drains -107..-113; epic.md is above the compaction knob, so a cleanup/condense pass is advised.
+**Resume anchor**: R57 (2026-12-13), IDLE. Gathered the Audit-Notary store on the operator's word: 59 lesson files, 42 in scope, 17 project-only left in source. Filed lessons-routing-114 (high), -115 and -116 (high on the operator's word) to live-blockers, each amended once with the lines the orchestrator re-read; archived medium 12, covered 9 and low 18 verbatim (INDEX.md section Sweep 2026-12-13, epic.md section 2026-12-13). The Audit-Notary lessons-routing epic was removed there; its eight owed lessons are covered by this run. Queue unchanged: LR-01..05 parked, LR-06 retired, LR-07 shipped, LR-08/09 staged. Next: live-blockers drains -114..-116; the 115 grade rests on a code reading, so a compose of an e2e command settles it.
 **Phase**: orchestrating
 **Archived**: 0 rows in queue/archive/, 0 files in plans/archive/ and 0 charters in workstreams/archive/
 **Parked**:
