@@ -255,22 +255,18 @@ below.
    `{reviewer} {section} {id} — {sha|reason}` form. The lifecycle record is the plan's `pr-comment`
    findings store (`manage-findings list --plan-id {plan_id} --type pr-comment`). Its records map to
    provider comments, not to the parser's `{reviewer} {section} {id}` rows, so pass a row-keyed
-   disposition only when the run actually recorded that row's handling with a real commit or reason.
-   Where the lifecycle has no row-keyed record but the store proves coverage — for every reviewer in
-   the verb's `undisposed` rows the store carries resolved `pr-comment` records for this PR covering at
-   least `review_body_findings_total` findings — pass one
-   `--disposition "{reviewer} {section} {id} — handled in lifecycle findings store"` per `undisposed`
-   row and re-read the verdict. Write `unresolved_review_threads` and `review_body_findings_total`
-   from the returned verdict. A readable verdict writes its measured integers, including a measured
-   `0` when the PR has no review threads or body findings — a reviewed PR with none is a measured `0`,
-   never `n/a`. When `review_body_findings_total` is above zero and the run has neither a row-keyed
-   disposition record nor that verified store coverage, the verb does not measure
-   `review_body_findings_handled`: write `unknown` for that key (incomplete, honestly) rather than a
-   false `0`, and still write the two other measured keys; when the total is `0`, handled is the
-   verdict's measured `0`. A read that fails — the verb returns an error, its verdict carries no count
-   fields, or its provider is not GitHub (`undecidable_read`) — writes `unknown` at all three keys,
-   never `n/a`. When the run created no PR (its `pr` fact is `n/a`), write `n/a` at all three keys:
-   the absence is observed, never `unknown`.
+   disposition only when the run actually recorded that row's handling with a real commit or reason;
+   never synthesize one from a resolved-record count, because no record links to a parser row. Write
+   `unresolved_review_threads` and `review_body_findings_total` from the returned verdict. A readable
+   verdict writes its measured integers, including a measured `0` when the PR has no review threads or
+   body findings — a reviewed PR with none is a measured `0`, never `n/a`. When
+   `review_body_findings_total` is above zero and the run has no row-keyed disposition record for the
+   parsed findings, the verb does not measure `review_body_findings_handled`: write `unknown` for that
+   key (incomplete, honestly) rather than a false `0`, and still write the two other measured keys;
+   when the total is `0`, handled is the verdict's measured `0`. A read that fails — the verb returns
+   an error, its verdict carries no count fields, or its provider is not GitHub
+   (`undecidable_read`) — writes `unknown` at all three keys, never `n/a`. When the run created no PR
+   (its `pr` fact is `n/a`), write `n/a` at all three keys: the absence is observed, never `unknown`.
 
 #### Which degraded token a field gets
 
