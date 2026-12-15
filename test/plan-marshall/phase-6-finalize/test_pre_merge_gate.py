@@ -1711,12 +1711,10 @@ def test_a_granted_queue_record_is_accepted():
     assert len(written) == 1
 
 
-def test_a_rerouted_direct_merge_records_its_rebase():
-    """The ``queue_wait: forbidden`` reroute merges directly WHILE the queue knob is true.
-
-    Its record therefore carries a rebase action on a ``pr_safe_merge`` mechanism — the
-    combination a naive "rebase iff use_merge_queue == false" rule would refuse.
-    """
+# Rewritten from the retired ``queue_wait: forbidden`` reroute test (its assertion is
+# unchanged): the immediate-merge route is the direct route that carries a rebase.
+def test_a_direct_merge_records_its_rebase():
+    """A direct merge on the immediate route records the rebase action it performed."""
     written: list[list[str]] = []
 
     result = gate.record_merge(

@@ -1744,16 +1744,11 @@ The routing itself:
 
   Read `use_merge_queue` off the same one-stop `step-params get` `params` object resolved in the **Conflict-Severity Classifier** section above, beside the `queue_wait` verdict the gate returned, and emit the routing line before the dispatch below (or the stop line when the outcome is the stop).
 
-  **Observability (mandatory)** — the dispatch line names both values and their provenance, and the stop line names the conflict reason:
+  **Observability (mandatory)** — the line names both values and their provenance, and on the stop branch it names the conflict reason:
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-    decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup merge routing: use_merge_queue={use_merge_queue} (provenance: default:branch-cleanup step-params object) and the conflict gate answered queue_wait={queue_wait} (provenance: conflict_gate gate return, Conflict-Severity Classifier read) — dispatching pre_merge_gate merge --route {safe-merge | merge-queue} (routed verb {ci pr safe-merge | ci pr merge-queue}) for PR #{pr_number}"
-  ```
-
-  ```bash
-  python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-    decision --plan-id {plan_id} --level WARNING --message "(plan-marshall:phase-6-finalize) Branch cleanup merge routing: use_merge_queue={use_merge_queue} (provenance: default:branch-cleanup step-params object) and the conflict gate answered queue_wait={queue_wait} (provenance: conflict_gate gate return, Conflict-Severity Classifier read) — stopping: queue_wait=forbidden conflicts with the required merge queue (or the queue setting is unreadable); no --route is selected (neither safe-merge nor merge-queue) for PR #{pr_number}"
+    decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup merge routing: use_merge_queue={use_merge_queue} (provenance: default:branch-cleanup step-params object) and the conflict gate answered queue_wait={queue_wait} (provenance: conflict_gate gate return, Conflict-Severity Classifier read) — {dispatching pre_merge_gate merge --route {safe-merge | merge-queue} (routed verb {ci pr safe-merge | ci pr merge-queue}) | stopping: queue_wait=forbidden conflicts with the required merge queue (or the queue setting is unreadable); no --route is selected (neither safe-merge nor merge-queue)} for PR #{pr_number}"
   ```
 
   The conflict gate's returned `merge_route` is `stop` with `merge_stop_reason` on the stop branch, and the run stops with that reason rather than dispatching; on the other branches that returned `merge_route` is the `--route` selected below.

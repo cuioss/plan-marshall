@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Merge-route outcome for ``queue_wait`` beside a required merge queue.
+
+A ``forbidden`` pre-rebase verdict forbids a merge-queue wait, while a base that
+requires the merge queue forbids a direct ``safe-merge``. The gate stops with a
+reason naming that conflict instead of selecting either route. The matched
+controls differ in one variable: ``forbidden`` with the queue versus without it,
+and ``allowed`` with the queue. An unreadable queue setting fails closed to the
+same stop, never a direct merge.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from conftest import MARKETPLACE_ROOT, load_script_module
+
+_conflict = load_script_module('plan-marshall', 'phase-6-finalize', 'conflict_gate.py', '_merge_route_conflict_gate')
+
+evaluate_gate = _conflict.evaluate_gate
+resolve_merge_route = _conflict.resolve_merge_route
+
+_BRANCH_CLEANUP_DOC: Path = (
+    MARKETPLACE_ROOT / 'plan-marshall' / 'skills' / 'phase-6-finalize' / 'standards' / 'branch-cleanup.md'
+)
+
+_CONFLICT_FILES = ['src/main/java/de/cuioss/Api.java']
+_BASE = 'main'
+
+
+def _content_conflict_gate(use_merge_queue: bool | None) -> dict[str, Any]:
+    return cast(
+        dict[str, Any],
+        evaluate_gate(
+            classification='overlap_with_content_conflict',
+            decision='needs_user',
+            conflicts=list(_CONFLICT_FILES),
+            base=_BASE,
+            threshold='no_overlap_only',
+            use_merge_queue=use_merge_queue,
+            state='open',
+        ),
+    )
+
+
+def test_forbidden_with_required_queue_stops_with_a_conflict_reason():
+    """The forbidden verdict and the required queue stop rather than choosing safe-merge."""
+    payload = _content_conflict_gate(use_merge_queue=True)
+
+    assert payload['queue_wait'] == 'forbidden'
+    assert payload['merge_route'] == 'stop'
+    reason = str(payload['merge_stop_reason'])
+    assert 'queue_wait=forbidden' in reason
+    assert 'required merge queue' in reason
+    assert 'no --route selected' in reason
+
+
+def test_forbidden_without_the_queue_keeps_safe_merge():
+    """Matched control to the stop arm: the only change is that the queue is not required."""
+    payload = _content_conflict_gate(use_merge_queue=False)
+
+    assert payload['queue_wait'] == 'forbidden'
+    assert payload['merge_route'] == 'safe-merge'
+    assert 'merge_stop_reason' not in payload
+
+
+def test_permitted_with_required_queue_routes_to_merge_queue():
+    """Matched control to the stop arm: the only change is that the queue wait is permitted."""
+    payload = cast(
+        dict[str, Any],
+        evaluate_gate(
+            classification='no_overlap',
+            decision='auto_proceed',
+            conflicts=[],
+            base=_BASE,
+            threshold='no_overlap_only',
+            use_merge_queue=True,
+            state='open',
+        ),
+    )
+
+    assert payload['queue_wait'] == 'permitted'
+    assert payload['merge_route'] == 'merge-queue'
+    assert 'merge_stop_reason' not in payload
+
+
+@pytest.mark.parametrize(
+    ('queue_wait', 'use_merge_queue', 'expected_route'),
+    [
+        ('forbidden', True, 'stop'),
+        ('forbidden', False, 'safe-merge'),
+        ('permitted', True, 'merge-queue'),
+        ('permitted', False, 'safe-merge'),
+    ],
+    ids=['forbidden-with-queue', 'forbidden-without-queue', 'permitted-with-queue', 'permitted-without-queue'],
+)
+def test_resolve_merge_route_matrix(queue_wait: str, use_merge_queue: bool, expected_route: str) -> None:
+    """The pure routing matrix carries the one-variable controls directly."""
+    outcome = resolve_merge_route(queue_wait, use_merge_queue)
+
+    assert outcome['route'] == expected_route
+    assert ('stop_reason' in outcome) is (expected_route == 'stop')
+
+
+@pytest.mark.parametrize('queue_wait', ['permitted', 'forbidden'])
+def test_unreadable_queue_setting_fails_closed_to_stop(queue_wait: str) -> None:
+    """An unreadable queue setting never falls through to a direct safe-merge."""
+    outcome = resolve_merge_route(queue_wait, None)
+
+    assert outcome['route'] == 'stop'
+    assert 'could not be read' in str(outcome['stop_reason'])
+    assert 'no direct safe-merge' in str(outcome['stop_reason'])
+
+
+def test_unreadable_queue_setting_plans_no_action_on_auto_proceed():
+    """The gate payload's planned actions do not claim a direct merge the stop refuses."""
+    payload = cast(
+        dict[str, Any],
+        evaluate_gate(
+            classification='no_overlap',
+            decision='auto_proceed',
+            conflicts=[],
+            base=_BASE,
+            threshold='no_overlap_only',
+            use_merge_queue=None,
+            state='open',
+        ),
+    )
+
+    assert payload['merge_route'] == 'stop'
+    assert payload['plan_actions'] == []
+
+
+def test_branch_cleanup_states_stop_beside_the_required_queue():
+    """Both route sections state the stop outcome and never the retired safe-merge reroute."""
+    text = _BRANCH_CLEANUP_DOC.read_text(encoding='utf-8')
+    merge_section = text.split('#### Merge routing (`use_merge_queue`)', 1)[1].split('\n### ', 1)[0]
+    rebase_section = text.split('### Rebase Branch onto Base', 1)[1].split('### Re-review the rebased HEAD', 1)[0]
+
+    assert 'stopping: queue_wait=forbidden conflicts with the required merge queue' in merge_section
+    assert 'never falls back to `safe-merge`' in merge_section
+    assert 'no --route is selected' in merge_section
+    assert 'pre_merge_gate merge --route safe-merge` even when `use_merge_queue == true`' not in merge_section
+
+    assert 'STOP before any rebase or force-push' in rebase_section
+    assert 'queue_wait=forbidden conflicts with the required merge queue' in rebase_section
+    assert 'merges directly rather than enqueueing' not in rebase_section
