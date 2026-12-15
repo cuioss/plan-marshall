@@ -452,12 +452,7 @@ def _compute_execution_tier_fields(bash_timeout_seconds: int, measured: bool) ->
     )
     tier = (
         'per_task'
-        if (
-            measured
-            and HARNESS_FOREGROUND_WINDOW_SECONDS is not None
-            and not exceeds_window
-            and not exceeds
-        )
+        if (measured and HARNESS_FOREGROUND_WINDOW_SECONDS is not None and not exceeds_window and not exceeds)
         else 'orchestrator'
     )
     if exceeds:
