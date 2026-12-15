@@ -1258,6 +1258,21 @@ OWED_RUNG_DEFERRED = 'deferred'
 _MODULE_TESTS_STEP = 'verify:module-tests'
 
 
+def _canonical_resolves_for_project(canonical: str, plan_id: str) -> bool:
+    """Return True when ``architecture resolve --command {canonical}`` resolves.
+
+    The leaf's canonical-verify step resolves the canonical through this same
+    seam and records an unresolved canonical as ``skipped``. Substituting a
+    canonical step the project does not resolve would skip a verification the
+    original command performed, so the routing pass keeps the command instead.
+    """
+    result = _invoke_architecture_resolve(['--command', canonical], plan_id)
+    if not isinstance(result, dict) or result.get('status') != 'success':
+        return False
+    executable = result.get('executable')
+    return isinstance(executable, str) and bool(executable.strip())
+
+
 def _module_tests_step_for(command: str, plan_id: str) -> tuple[str | None, dict[str, Any] | None]:
     """Resolve *command* and return its phase-5 step id when it is the module-tests rung.
 
@@ -1443,27 +1458,30 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
     - Classify each command via ``_resolve_command_tier``.
     - ``orchestrator`` → resolve the command's canonical identity: the
       ``--canonical`` flag when present, otherwise a profile mapped through
-      ``PROFILE_PATTERNS`` when the args change what it runs (a profile or module
-      restriction), otherwise the verb. A derived canonical that differs from
-      the verb-only step composes a matching ``verify:{canonical}`` step once
-      when resolvable; otherwise the verb maps to its phase-5 step ID (canonical
-      map first; unmapped verbs generalize to the bare ``verify:{verb}`` step,
-      logged per routed verb). Append (de-duped) to
+      ``PROFILE_PATTERNS`` only when every active profile maps to one canonical
+      and the args change what it runs (a profile or module restriction),
+      otherwise the verb. A derived canonical that differs from the verb-only
+      step composes a matching ``verify:{canonical}`` step once when resolvable
+      and it resolves for the project; otherwise the verb maps to its phase-5
+      step ID (canonical map first; unmapped verbs generalize to the bare
+      ``verify:{verb}`` step, logged per routed verb). Append (de-duped) to
       ``body['phase_5']['verification_steps']`` and drop the command from the
       task's ``verification.commands`` while recording it in
       ``verification.routed_commands`` so a later compose re-derives the step
       from live resolution — no leaf ever runs an orchestrator-tier command
-      inline. Three kinds of command stay with the task: the defensive
-      raw-shell / non-``plan-marshall:build-`` case (verb unparseable); a
-      changed-args command with no derivable canonical, an unresolvable derived
-      step, or a canonical that maps only to the verb-only step the restriction
-      would lose; and a verb that is a KNOWN canonical build command with no
-      phase-5 verify gate (``compile`` / ``test-compile`` — the build-phase
-      canonicals the deriver legitimately emits, whose ``verify:{verb}``
-      generalization does not resolve). Routing the carve-out would append an
-      unresolvable step and fail the whole compose (``unresolvable_step``);
-      keeping these with the task is the per_task fallback the leaf re-resolves
-      live.
+      inline. A recorded command whose tier drops to per_task or fails to
+      resolve is restored to ``verification.commands``. Three kinds of command
+      stay with the task: the defensive raw-shell /
+      non-``plan-marshall:build-`` case (verb unparseable); a changed-args
+      command with no single derivable canonical, an unresolvable derived step
+      or one that does not resolve for the project, or a canonical that maps
+      only to the verb-only step the restriction would lose; and a verb that is
+      a KNOWN canonical build command with no phase-5 verify gate (``compile``
+      / ``test-compile`` — the build-phase canonicals the deriver legitimately
+      emits, whose ``verify:{verb}`` generalization does not resolve). Routing
+      the carve-out would append an unresolvable step and fail the whole
+      compose (``unresolvable_step``); keeping these with the task is the
+      per_task fallback the leaf re-resolves live.
     - ``per_task`` → set ``verification.bash_timeout_seconds`` on the task
       (overwriting any prior value so re-compose is deterministic). When
       multiple ``per_task`` commands share a task, the maximum
@@ -1578,13 +1596,13 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                 and recorded_toon.get('exceeds_bash_ceiling') is True
             ):
                 recorded_this_pass = True
-        route_items: list[tuple[Any, bool]] = [(raw, False) for raw in commands]
+        route_items: list[Any] = list(commands)
         seen_recorded = {raw for raw in commands if isinstance(raw, str)}
         for recorded in recorded_routed:
             if recorded not in seen_recorded:
-                route_items.append((recorded, True))
+                route_items.append(recorded)
                 seen_recorded.add(recorded)
-        for raw, from_recorded in route_items:
+        for raw in route_items:
             if not isinstance(raw, str):
                 kept_commands.append(raw)
                 continue
@@ -1648,7 +1666,9 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                     derived_step = _verb_to_phase_5_step(canonical_candidate) or f'verify:{canonical_candidate}'
                     verb_only_step = default_step_id or f'verify:{verb}'
                     if derived_step != verb_only_step:
-                        if _check_step_resolvable(derived_step, 'phase_5').get('resolvable'):
+                        if _check_step_resolvable(derived_step, 'phase_5').get(
+                            'resolvable'
+                        ) and _canonical_resolves_for_project(canonical_candidate, plan_id):
                             step_id = derived_step
                             _emit_decision_log(
                                 plan_id,
@@ -1664,7 +1684,8 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                                 '(plan-marshall:manage-execution-manifest:compose) '
                                 'execution_tier routing — orchestrator-tier command '
                                 f'canonical {canonical_candidate!r} has no resolvable '
-                                f'phase-5 step {derived_step!r}; kept with the task',
+                                f'phase-5 step {derived_step!r} or does not resolve '
+                                'for the project; kept with the task',
                             )
                             kept_commands.append(raw)
                             continue
@@ -1737,15 +1758,11 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                 routed_kept.append(raw)
                 continue
             if tier == 'per_task':
-                if from_recorded:
-                    continue
                 bash_timeout = resolve_toon.get('bash_timeout_seconds') if isinstance(resolve_toon, dict) else None
                 if isinstance(bash_timeout, int):
                     if per_task_timeout is None or bash_timeout > per_task_timeout:
                         per_task_timeout = bash_timeout
                 kept_commands.append(raw)
-                continue
-            if from_recorded:
                 continue
             # No tier or unresolvable → leave the command in place.
             kept_commands.append(raw)

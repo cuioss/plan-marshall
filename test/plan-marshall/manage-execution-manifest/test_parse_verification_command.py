@@ -206,6 +206,10 @@ class TestOrchestratorCommandArgsComposeMatchingStep:
         'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
         '--command-args "verify -pl web-e2e -am" --canonical verify'
     )
+    _MULTI_PROFILE_E2E_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -Pe2e,jacoco -pl web-e2e -am"'
+    )
 
     @staticmethod
     def _write_task(tasks_dir, number, commands):
@@ -222,6 +226,11 @@ class TestOrchestratorCommandArgsComposeMatchingStep:
         captured = []
         monkeypatch.setattr(_mem, 'get_plan_dir', lambda pid: tmp_path)
         monkeypatch.setattr(_mem, '_resolve_command_tier', lambda cmd, pid: {'execution_tier': 'orchestrator'})
+        monkeypatch.setattr(
+            _mem,
+            '_invoke_architecture_resolve',
+            lambda argv_extra, pid: {'status': 'success', 'executable': 'resolved'},
+        )
         monkeypatch.setattr(_mem, '_emit_decision_log', lambda pid, msg: captured.append(msg))
         return captured
 
@@ -322,6 +331,75 @@ class TestOrchestratorCommandArgsComposeMatchingStep:
         assert second_body['phase_5']['verification_steps'] == ['verify:e2e']
         assert second_mutated == 0
         assert second_pending == []
+
+    def test_multi_profile_command_that_no_single_step_covers_stays_with_the_task(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._MULTI_PROFILE_E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+
+        assert mutated == 0
+        assert pending == []
+        assert body['phase_5']['verification_steps'] == []
+        unchanged = json.loads(task_path.read_text(encoding='utf-8'))
+        assert unchanged['verification']['commands'] == [self._MULTI_PROFILE_E2E_CMD]
+
+    def test_unresolved_project_canonical_stays_with_the_task(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            _mem,
+            '_invoke_architecture_resolve',
+            lambda argv_extra, pid: {'status': 'error', 'error': 'command_not_found'},
+        )
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+
+        assert mutated == 0
+        assert pending == []
+        assert body['phase_5']['verification_steps'] == []
+        unchanged = json.loads(task_path.read_text(encoding='utf-8'))
+        assert unchanged['verification']['commands'] == [self._E2E_CMD]
+
+    def test_recompose_tier_change_restores_the_recorded_command(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+        first_body = {}
+        _mutated, first_pending = _mem._route_task_verification_commands('X', first_body)
+        _mem._persist_task_rewrites(first_pending)
+
+        monkeypatch.setattr(
+            _mem,
+            '_resolve_command_tier',
+            lambda cmd, pid: {'execution_tier': 'per_task', 'bash_timeout_seconds': 300},
+        )
+        second_body = {}
+        _mutated, second_pending = _mem._route_task_verification_commands('X', second_body)
+        _mem._persist_task_rewrites(second_pending)
+
+        assert second_body['phase_5']['verification_steps'] == []
+        rewritten = json.loads(task_path.read_text(encoding='utf-8'))
+        assert rewritten['verification']['commands'] == [self._E2E_CMD]
+        assert 'routed_commands' not in rewritten['verification']
+
+    def test_recompose_resolution_failure_restores_the_recorded_command(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+        first_body = {}
+        _mutated, first_pending = _mem._route_task_verification_commands('X', first_body)
+        _mem._persist_task_rewrites(first_pending)
+
+        monkeypatch.setattr(_mem, '_resolve_command_tier', lambda cmd, pid: None)
+        second_body = {}
+        _mutated, second_pending = _mem._route_task_verification_commands('X', second_body)
+        _mem._persist_task_rewrites(second_pending)
+
+        assert second_body['phase_5']['verification_steps'] == []
+        rewritten = json.loads(task_path.read_text(encoding='utf-8'))
+        assert rewritten['verification']['commands'] == [self._E2E_CMD]
+        assert 'routed_commands' not in rewritten['verification']
 
 
 class TestResolveCommandTierUsesCanonicalIdentity:

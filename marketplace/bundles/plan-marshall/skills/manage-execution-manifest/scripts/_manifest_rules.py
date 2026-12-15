@@ -1206,13 +1206,15 @@ def _command_args_change_build(command_args: str) -> bool:
 
 
 def _canonical_from_profile_args(command_args: str) -> str | None:
-    """Derive the canonical a command's profile args select, or ``None``.
+    """Derive the one canonical a command's active profile args select, or ``None``.
 
     Reads Maven-style ``-P<profile>`` / ``-P <profile>`` /
     ``--activate-profiles[=]<profile>`` tokens, skips deactivated profiles
-    (``!name`` / ``-name``), and maps each active profile id through the shared
+    (``!name`` / ``-name``), and maps every active profile id through the shared
     build-vocabulary ``PROFILE_PATTERNS`` (case-insensitively). Returns the
-    first mapped canonical, or ``None`` when no active profile maps.
+    canonical only when every active profile maps to the SAME canonical — a
+    multi-profile command whose profiles span distinct or unknown canonicals
+    cannot be represented by one canonical step, so it returns ``None``.
     """
     from extension_base import PROFILE_PATTERNS
 
@@ -1235,11 +1237,15 @@ def _canonical_from_profile_args(command_args: str) -> str | None:
         index += 1
 
     aliases = {alias.lower(): canonical for alias, canonical in PROFILE_PATTERNS.items()}
+    mapped: list[str] = []
     for raw_profile in profile_ids:
         profile = raw_profile.strip()
         if not profile or profile.startswith(('!', '-')):
             continue
         canonical = PROFILE_PATTERNS.get(profile) or aliases.get(profile.lower())
-        if canonical:
-            return canonical
-    return None
+        if canonical is None:
+            return None
+        mapped.append(canonical)
+    if not mapped or len(set(mapped)) != 1:
+        return None
+    return mapped[0]
