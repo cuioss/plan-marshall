@@ -635,8 +635,10 @@ def evaluate_no_progress(
        credits exactly ONE in-progress task — the task the return is about —
        so a ``voluntary_checkpoint`` holding that question is not counted as
        ``error``; a further stalled neighbour still makes the predicate hold,
-       and an escalation naming no question is not exempt at all. The combined
-       exemption never credits more than one task.
+       an escalation naming no question is not exempt at all, and no credit is
+       taken while an owed task is present — the same owed-hold guard the
+       hand-back credit applies. The combined exemption never credits more than
+       one task.
 
     The predicate decides BEFORE the hand-back does, in the order the workflow
     states: the hand-back's exemption is scoped to the task it is about, so the
@@ -680,9 +682,7 @@ def evaluate_no_progress(
     # the rule must keep catching ("a stall on a not-owed task beside a hand-back
     # is still error"). The scoping is therefore a conservative count, not a
     # claim that the owed task is the handed-back one.
-    handback_credit = 1 if handback_valid and owed_count == 0 and in_progress_count > 0 else 0
-    escalation_credit = 1 if escalation_valid and in_progress_count > 0 else 0
-    exemption_credit = max(handback_credit, escalation_credit)
+    exemption_credit = 1 if (handback_valid or escalation_valid) and owed_count == 0 and in_progress_count > 0 else 0
     predicate_in_progress = max(in_progress_count - owed_count - exemption_credit, 0)
     predicate_holds = (
         predicate_in_progress > 0 and completed_tasks_delta == 0 and consumed_tokens > B7_NO_PROGRESS_TOKEN_THRESHOLD
