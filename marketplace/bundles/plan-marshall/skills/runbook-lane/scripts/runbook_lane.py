@@ -4659,7 +4659,7 @@ def _acknowledgement_end(body: str) -> int | None:
     """
     end: int | None = None
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
-        boundary = max(body.rfind(mark, 0, match.start()) for mark in ('.', '!', '?', '\n'))
+        boundary = max(body.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
         statement = body[boundary + 1 : match.start()].lower()
         tokens = re.findall(r"[a-z']+", statement)
         negated = any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)

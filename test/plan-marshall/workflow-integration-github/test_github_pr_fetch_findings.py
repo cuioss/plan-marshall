@@ -800,6 +800,17 @@ def test_fetch_findings_keeps_a_bot_opening_comment_before_resolution_as_noise(p
     assert result['count_skipped_noise'] == 1
     assert result['post_resolution_followups'] == []
 
+    # Matched control: the same opening comment unresolved is filed — only the
+    # resolution differs, so the skip above is the resolution's doing.
+    control_plan_id = 'gh-pr-opening-unresolved-control'
+    control_comments = [dict(comments[0], resolved=False)]
+    _patch_provider(monkeypatch, control_comments)
+
+    control_result = _run_fetch(147, control_plan_id)
+
+    assert control_result['status'] == 'success', control_result
+    assert control_result['count_stored'] == 1
+
 
 def test_fetch_findings_files_a_bot_reply_posted_after_the_thread_resolution_time(plan_context, monkeypatch):
     """With a resolution time reported, a later bot reply is filed — and its control is not.
@@ -859,3 +870,16 @@ def test_fetch_findings_classifies_a_post_resolution_refusal_as_a_refusal_not_a_
     assert result['count_skipped_refusal'] == 1
     assert result['refused_bots'] == ['coderabbit']
     assert result['post_resolution_followups'] == []
+
+    # Matched control: the same post-resolution shape with a genuine finding
+    # body is filed — only the body differs, so the refusal classification,
+    # not the fall-through, is what kept the notice out of the store.
+    control_plan_id = 'gh-pr-post-resolution-genuine-control'
+    control_comments = _resolved_thread_comments(thread_resolved_at='2026-11-07T11:30:00Z')
+    _patch_provider(monkeypatch, control_comments)
+
+    control_result = _run_fetch(148, control_plan_id)
+
+    assert control_result['status'] == 'success', control_result
+    assert control_result['count_stored'] == 1
+    assert control_result['count_skipped_refusal'] == 0

@@ -1853,7 +1853,9 @@ def cmd_fetch_findings(args):
     is credited and nothing survived the filters); ``no_coverage`` is a fully
     readable pass that credits no bot. ``not_applicable`` marks a pass in which a
     comment survived every filter — stored now, already stored by an earlier pass,
-    or rejected by the store. The verdict is derived by ``_stored_zero_state`` from
+    rejected by the store, or reported as a post-resolution follow-up (a survivor
+    only since follow-ups were reported; it keeps the pass from reading clean).
+    The verdict is derived by ``_stored_zero_state`` from
     counts and flags this verb already computes, and ``stored_zero_state_source``
     names that provenance (``derived_locally``).
 

@@ -242,6 +242,29 @@ STANDING_CONSTRAINTS_HEADING = '## Standing Constraints'
 GLOBAL_SKILL_DECL_RE = re.compile(r'^\s*[-*]\s*Skills?:\s*(?P<value>.+?)\s*$')
 
 
+#: One notation on a wrapped ``Skills:`` bullet's continuation line: a bare name
+#: or a ``bundle:skill`` pair, backticks already stripped by the caller shape.
+_NOTATION_TOKEN_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_:\-.]*$')
+
+
+def _is_notation_continuation(lines: list[str], fenced: list[bool], index: int) -> bool:
+    """Whether ``lines[index]`` continues a declaration bullet as more notations.
+
+    True only for an indented, unfenced, non-bullet line whose every
+    comma-separated part (a trailing comma allowed) is a notation token — the
+    wrapped second line of a notation list. Prose continuations carry spaces
+    inside their parts and fail the token test, so they stay prose.
+    """
+    if fenced[index]:
+        return False
+    line = lines[index]
+    stripped = line.strip()
+    if not stripped or line[:1] not in (' ', '\t') or stripped.startswith(('- ', '* ')):
+        return False
+    parts = [part.strip().strip('`') for part in stripped.rstrip(',').split(',')]
+    return bool(parts) and all(_NOTATION_TOKEN_RE.match(part) for part in parts if part)
+
+
 def standing_constraint_skills(spec: Path) -> list[str]:
     """Read the global skills a spec declares under ``## Standing Constraints``.
 
@@ -280,19 +303,15 @@ def standing_constraint_skills(spec: Path) -> list[str]:
         declaration = GLOBAL_SKILL_DECL_RE.match(line)
         if declaration:
             value = declaration.group('value')
-            # Staged specs wrap bullets: an indented continuation line belongs
-            # to this bullet, so a skill named only on the wrapped second line
-            # is still declared — silently dropping it would probe and record
-            # a partial declaration as if it were whole. The continuation ends
-            # at the next bullet, heading, blank line or fenced block.
+            # Staged specs wrap bullets: an indented continuation line that is
+            # itself a notation list belongs to this bullet, so a skill named
+            # only on the wrapped second line is still declared — silently
+            # dropping it would probe and record a partial declaration as if
+            # it were whole. A prose continuation ("load this before D1 …")
+            # is NOT consumed: its comma-separated parts are not notations,
+            # and joining it would mint a spurious skill name and stop.
             following = index + 1
-            while (
-                following < len(lines)
-                and not fenced[following]
-                and lines[following].strip()
-                and lines[following][:1] in (' ', '\t')
-                and not lines[following].lstrip().startswith(('- ', '* '))
-            ):
+            while following < len(lines) and _is_notation_continuation(lines, fenced, following):
                 value += f' {lines[following].strip()}'
                 following += 1
             for name in declared_skills(value):
