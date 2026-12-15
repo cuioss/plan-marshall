@@ -496,6 +496,8 @@ def cmd_loop_exit_guard(args) -> dict:
                 verification_handback=bool(getattr(args, 'verification_handback', False)),
                 pending_verify_steps=_step_ids_arg(args),
                 manifest_verification_steps=_manifest_verification_steps(args.plan_id),
+                operator_escalation=bool(getattr(args, 'operator_escalation', False)),
+                operator_escalation_questions=_int_arg(args, 'operator_escalation_questions'),
             )
         )
 
@@ -542,6 +544,8 @@ def _no_progress_mode_requested(args) -> bool:
         or getattr(args, 'completed_tasks_delta', None) is not None
         or getattr(args, 'pending_verify_steps', None) is not None
         or getattr(args, 'verification_handback', False) is True
+        or getattr(args, 'operator_escalation', False) is True
+        or getattr(args, 'operator_escalation_questions', None) is not None
     )
 
 
@@ -589,6 +593,8 @@ def evaluate_no_progress(
     verification_handback: bool,
     pending_verify_steps: list[str],
     manifest_verification_steps: set[str] | None = None,
+    operator_escalation: bool = False,
+    operator_escalation_questions: int | None = None,
 ) -> dict:
     """Evaluate the B7 no-progress predicate and classify a returning dispatch.
 
@@ -597,7 +603,7 @@ def evaluate_no_progress(
     is its only implementation, so the workflow prose cites it rather than
     restating the arithmetic.
 
-    Two exemptions bound the predicate, and neither is a blanket one:
+    Three exemptions bound the predicate, and none is a blanket one:
 
     1. **A hand-back exempts only the task the return is about.** A return carrying
        the ``verification_handback`` discriminator beside a NON-EMPTY
@@ -617,16 +623,20 @@ def evaluate_no_progress(
        it is subtracted from the predicate's ``in_progress_count``. It still
        blocks the clean exit (that verdict lives in ``cmd_loop_exit_guard``
        and is unchanged); it just cannot manufacture a no-progress verdict.
-    3. **A valid hand-back credits its own task when no owed hold does.** A
-       ``running`` hand-back leaves its task ``in_progress`` without
+    3. **A valid hand-back credits its own task when no owed hold does; a
+       pending operator escalation credits its own task on the same scoped
+       terms.** A ``running`` hand-back leaves its task ``in_progress`` without
        ``verification_owed`` (a step is still in flight, so the task cannot be
        closed with the hold). When the return carries a valid hand-back and no
        owed task is in flight, the return's own marker stands in for that hold
-       and credits exactly ONE in-progress task. No credit is taken while an
-       owed task is present: no task id reaches the predicate, so an owed task
-       plus any other non-owed in-progress task is indistinguishable from the
-       genuine-stall shape the rule must keep catching. The scoping is a
-       conservative count, not a claim that the owed task is the handed-back one.
+       and credits exactly ONE in-progress task. A prompt-required return
+       carrying ``operator_escalation`` beside a POSITIVE
+       ``operator_escalation_questions`` holds a pending operator question and
+       credits exactly ONE in-progress task — the task the return is about —
+       so a ``voluntary_checkpoint`` holding that question is not counted as
+       ``error``; a further stalled neighbour still makes the predicate hold,
+       and an escalation naming no question is not exempt at all. The combined
+       exemption never credits more than one task.
 
     The predicate decides BEFORE the hand-back does, in the order the workflow
     states: the hand-back's exemption is scoped to the task it is about, so the
@@ -637,7 +647,8 @@ def evaluate_no_progress(
 
     Returns:
       - ``predicate_in_progress_count``: in-progress tasks MINUS owed ones,
-            MINUS the hand-back's own task when no owed hold is present
+            MINUS the single exemption credit (a valid hand-back or a valid
+            pending operator escalation)
       - ``predicate_completed_tasks_delta`` / ``predicate_consumed_tokens``:
             the two forwarded values, echoed for the decision log
       - ``predicate_holds``: the three-way conjunction
@@ -647,12 +658,17 @@ def evaluate_no_progress(
       - ``verification_handback_unknown_steps``: the named ids the manifest
             does not carry — the reason an otherwise valid-looking hand-back
             exempts nothing
+      - ``operator_escalation_valid``: True only when the escalation flag
+            arrived beside a positive question count
       - ``classification``: the final termination cause
       - ``classification_reason``: why that cause won
     """
     allowed_steps = manifest_verification_steps if manifest_verification_steps is not None else set()
     unknown_steps = [step for step in pending_verify_steps if step not in allowed_steps]
     handback_valid = verification_handback and bool(pending_verify_steps) and not unknown_steps
+    escalation_valid = (
+        bool(operator_escalation) and type(operator_escalation_questions) is int and operator_escalation_questions > 0
+    )
     # The hand-back's own task. A `running` hand-back leaves its task
     # `in_progress` WITHOUT `verification_owed` (the task cannot be closed while a
     # step is still in flight), so the owed subtraction does not exclude it. When
@@ -665,7 +681,9 @@ def evaluate_no_progress(
     # is still error"). The scoping is therefore a conservative count, not a
     # claim that the owed task is the handed-back one.
     handback_credit = 1 if handback_valid and owed_count == 0 and in_progress_count > 0 else 0
-    predicate_in_progress = max(in_progress_count - owed_count - handback_credit, 0)
+    escalation_credit = 1 if escalation_valid and in_progress_count > 0 else 0
+    exemption_credit = max(handback_credit, escalation_credit)
+    predicate_in_progress = max(in_progress_count - owed_count - exemption_credit, 0)
     predicate_holds = (
         predicate_in_progress > 0 and completed_tasks_delta == 0 and consumed_tokens > B7_NO_PROGRESS_TOKEN_THRESHOLD
     )
@@ -676,9 +694,16 @@ def evaluate_no_progress(
         classification = NO_PROGRESS_CAUSE
         # The reason names a hand-back only when one was actually valid; the bare
         # discriminator over an empty or unknown step list is not a hand-back.
-        reason = 'no_progress_predicate_holds_beside_handback' if handback_valid else 'no_progress_predicate_holds'
+        if handback_valid:
+            reason = 'no_progress_predicate_holds_beside_handback'
+        elif escalation_valid:
+            reason = 'no_progress_predicate_holds_beside_operator_escalation'
+        else:
+            reason = 'no_progress_predicate_holds'
     elif handback_valid:
         classification, reason = VERIFICATION_HANDBACK_CAUSE, 'declared_orchestrator_build_handback'
+    elif escalation_valid:
+        classification, reason = B7_PROVISIONAL_CAUSE, 'pending_operator_escalation'
     else:
         classification, reason = B7_PROVISIONAL_CAUSE, 'no_progress_predicate_false'
 
@@ -689,6 +714,7 @@ def evaluate_no_progress(
         'predicate_holds': predicate_holds,
         'verification_handback_valid': handback_valid,
         'verification_handback_unknown_steps': unknown_steps,
+        'operator_escalation_valid': escalation_valid,
         'classification': classification,
         'classification_reason': reason,
     }

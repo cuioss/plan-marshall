@@ -485,6 +485,26 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_loop_guard.add_argument(
+        '--operator-escalation',
+        action='store_true',
+        help=(
+            'B7 no-progress mode: the returning leaf carried a pending operator escalation '
+            '(escalate_ask or any prompt-required envelope). Valid only beside a positive '
+            '--operator-escalation-questions; the escalation credits the one task the return '
+            'is about so it is not reclassified as error.'
+        ),
+    )
+    p_loop_guard.add_argument(
+        '--operator-escalation-questions',
+        type=int,
+        default=None,
+        help=(
+            'B7 no-progress mode: number of operator questions the prompt-required envelope '
+            'carries. The escalation exemption is granted only while this is positive; an '
+            'escalation whose question is absent is not exempt.'
+        ),
+    )
+    p_loop_guard.add_argument(
         '--provisional-cause',
         default=None,
         help=(
