@@ -149,10 +149,11 @@ schema marker stays `landing-facts/1`: bumping it would make every pre-existing 
 `['schema']` and tell the operator nothing about what to add. Under the one version the
 completeness check names the four absent keys instead, and the remedy is to write them. The runbook
 lane writes all four from `review-gate` and the Sonar read (section 8 of its contract). The
-lifecycle's `emit-landing` step writes none of them yet — no finalize step publishes those three
-review numbers, and `sonar-roundtrip` counts issues without the hotspots — so a lifecycle-emitted
-landing is INCOMPLETE at those keys until those steps record them. That gap is named rather than
-papered over: a check that accepted the landing anyway would be the vacuous guard it replaces.
+lifecycle's `emit-landing` step writes the three review counts from `review-gate` at emit time;
+`sonar-roundtrip` counts issues without the hotspots, so a lifecycle landing's
+`sonar_open_new_issues` remains INCOMPLETE until the Sonar read supplies them. That gap is named
+rather than papered over: a check that accepted the landing anyway would be the vacuous guard it
+replaces.
 
 The four runtime-stamp keys — `harness`, `model`, `effort` and `plugin_version` —
 are read from the plan's runtime metadata, which phase-1-init Step 8a.6 stamps
