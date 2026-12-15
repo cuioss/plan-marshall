@@ -861,10 +861,23 @@ class Runtime(ABC):
         returns ``no-op`` with a ``reason`` and an ``alternative`` rather than
         fabricating a number; consumers then fall back to an unclamped bound.
 
+        The success payload also carries ``foreground_window_seconds`` beside
+        the ceiling: the seconds a synchronous result-bearing Bash call stays
+        in the foreground before the host moves it to the background. The
+        ceiling alone overstates that window on a harness that backgrounds
+        below its ceiling, so a result-bearing wait or an execution tier is
+        sized against the window, not the ceiling. A target with no such
+        backgrounding behaviour reports its ceiling as the window — the value
+        is never missing on a success — and a window larger than the ceiling
+        is refused, never returned. A ``no-op`` establishes no window at all:
+        consumers must fail closed on an unestablished window rather than
+        assume it equals the ceiling.
+
         Returns:
             Serialized TOON string carrying ``ceiling_seconds`` — the maximum
-            seconds a single Bash invocation may run on this target. A target
-            with no harness ceiling returns a ``no-op`` instead.
+            seconds a single Bash invocation may run on this target — and
+            ``foreground_window_seconds``, the foreground window beside it. A
+            target with no harness ceiling returns a ``no-op`` instead.
         """
 
     # ------------------------------------------------------------------
