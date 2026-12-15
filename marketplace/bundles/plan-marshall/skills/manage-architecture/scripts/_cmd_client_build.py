@@ -117,7 +117,13 @@ def _resolve_harness_bounds() -> tuple[int | None, int | None]:
     refuses that pair itself, and a stub stating it gets the fail-closed
     reading rather than a window no call can pass.
     """
-    parsed = parse_toon(_runtime_for_target().harness_bash_timeout_ceiling())
+    try:
+        parsed = parse_toon(_runtime_for_target().harness_bash_timeout_ceiling())
+    except Exception:
+        # A seam that cannot even be consulted (an unregistered target raises
+        # in ``_runtime_for_target``) establishes neither bound — the same
+        # fail-closed reading as a non-success TOON, never a crash here.
+        return None, None
     if parsed.get('status') != 'success':
         return None, None
     ceiling_raw = parsed.get('ceiling_seconds')
@@ -445,7 +451,12 @@ def _compute_execution_tier_fields(bash_timeout_seconds: int, measured: bool) ->
     )
     tier = (
         'per_task'
-        if (measured and HARNESS_FOREGROUND_WINDOW_SECONDS is not None and not exceeds_window)
+        if (
+            measured
+            and HARNESS_FOREGROUND_WINDOW_SECONDS is not None
+            and not exceeds_window
+            and not exceeds
+        )
         else 'orchestrator'
     )
     if exceeds:

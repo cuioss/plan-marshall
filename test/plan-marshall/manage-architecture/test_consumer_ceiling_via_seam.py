@@ -202,7 +202,54 @@ def test_arch_tier_fails_closed_when_the_seam_states_no_window(monkeypatch):
     assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS is None
     fields = mod._compute_execution_tier_fields(60, measured=True)
     assert fields['execution_tier'] == 'orchestrator'
+    assert fields['hint'] == mod._HINT_UNKNOWN_WINDOW
     assert fields['bash_timeout_seconds'] == 60
+
+
+class _ErrorRuntime:
+    """Stub runtime whose seam read refuses (e.g. its window/ceiling pair)."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'error',
+                'operation': 'harness bash-timeout-ceiling',
+                'error': 'foreground_window_exceeds_ceiling',
+                'message': 'refusing an inconsistent pair',
+            }
+        )
+
+
+def test_arch_tier_fails_closed_when_the_seam_read_is_an_error(monkeypatch):
+    """An ``error`` seam read establishes neither bound; the tier is orchestrator."""
+    mod = _patched_module(
+        monkeypatch,
+        'plan-marshall',
+        'manage-architecture',
+        '_cmd_client_build.py',
+        '_cmd_client_build_seam_error',
+        _ErrorRuntime(),
+    )
+    assert mod.HARNESS_BASH_CEILING_SECONDS is None
+    assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS is None
+    fields = mod._compute_execution_tier_fields(60, measured=True)
+    assert fields['execution_tier'] == 'orchestrator'
+    assert fields['exceeds_bash_ceiling'] is False
+
+
+def test_ci_wait_clamp_bounded_when_the_seam_read_is_an_error(monkeypatch):
+    """The phase-6 consumer reads an ``error`` seam as no ceiling (fallback bound)."""
+    mod = _patched_module(
+        monkeypatch,
+        'plan-marshall',
+        'phase-6-finalize',
+        'ci_complete_precondition.py',
+        '_ci_complete_precondition_seam_error',
+        _ErrorRuntime(),
+    )
+    assert mod.HARNESS_BASH_CEILING_SECONDS is None
+    assert mod._MAX_INNER_WAIT_SECONDS is None
+    assert mod._clamp_wait_ceiling(999999) == mod.NO_CEILING_FALLBACK_INNER_SECONDS
 
 
 def test_arch_window_follows_default_target_via_seam():
