@@ -202,6 +202,10 @@ class TestOrchestratorCommandArgsComposeMatchingStep:
     _UNCLASSIFIED_ARGS_CMD = (
         'python3 .plan/execute-script.py plan-marshall:build-maven:maven run --command-args "verify -pl web-e2e -am"'
     )
+    _MODULE_RESTRICTED_VERIFY_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -pl web-e2e -am" --canonical verify'
+    )
 
     @staticmethod
     def _write_task(tasks_dir, number, commands):
@@ -285,6 +289,20 @@ class TestOrchestratorCommandArgsComposeMatchingStep:
         unchanged = json.loads(task_path.read_text(encoding='utf-8'))
         assert unchanged['verification']['commands'] == [self._UNCLASSIFIED_ARGS_CMD]
 
+    def test_module_restricted_verify_stays_with_the_task(self, monkeypatch, tmp_path):
+        """A module restriction the verb-only step cannot express is kept, not dropped."""
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._MODULE_RESTRICTED_VERIFY_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+
+        assert mutated == 0
+        assert pending == []
+        assert body['phase_5']['verification_steps'] == []
+        unchanged = json.loads(task_path.read_text(encoding='utf-8'))
+        assert unchanged['verification']['commands'] == [self._MODULE_RESTRICTED_VERIFY_CMD]
+
 
 class TestResolveCommandTierUsesCanonicalIdentity:
     """The tier resolve identifies an e2e command by its canonical, not by a flag as module."""
@@ -296,6 +314,10 @@ class TestResolveCommandTierUsesCanonicalIdentity:
     _PLAIN_VERIFY_CMD = (
         'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
         '--command-args "verify plan-marshall" --canonical verify'
+    )
+    _PROFILE_ONLY_E2E_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -Pe2e -pl web-e2e -am"'
     )
 
     def test_e2e_command_resolves_the_canonical_with_no_module(self, monkeypatch):
@@ -325,3 +347,17 @@ class TestResolveCommandTierUsesCanonicalIdentity:
 
         assert result == {'execution_tier': 'orchestrator'}
         assert calls == [['--command', 'verify', '--module', 'plan-marshall']]
+
+    def test_profile_only_e2e_command_resolves_the_profile_canonical(self, monkeypatch):
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._PROFILE_ONLY_E2E_CMD, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [['--command', 'e2e']]

@@ -257,7 +257,7 @@ class TestLoopExitGuardReportsOwedTasksSeparately:
 
 
 class TestNoProgressClassification:
-    """The B7 predicate is evaluated by the verb, and the two exemptions hold."""
+    """The B7 predicate is evaluated by the verb, and its exemptions hold."""
 
     #: The plan-25 shape: one owed task in progress, no completion, 536,031 tokens.
     _PLAN_25_TOKENS = 536031
@@ -860,6 +860,27 @@ class TestPendingOperatorEscalationIsProgressNeutral:
             assert result['operator_escalation_valid'] is False
             assert result['predicate_holds'] is True
             assert result['classification'] == 'error'
+
+    def test_escalation_beside_an_owed_task_is_not_credited(self, plan_context):
+        """An owed task in flight keeps the escalation credit conservative, like a hand-back."""
+        plan_id = 'guard-escalation-owed'
+        _owed_task(plan_id, number=1)
+        self._in_progress_task(plan_id, number=2)
+
+        result = cmd_loop_exit_guard(
+            _ns_with_predicate(
+                plan_id,
+                consumed_tokens=self._TOKENS,
+                completed_tasks_delta=0,
+                operator_escalation=True,
+                operator_escalation_questions=1,
+            )
+        )
+
+        assert result['operator_escalation_valid'] is True
+        assert result['predicate_in_progress_count'] == 1
+        assert result['predicate_holds'] is True
+        assert result['classification'] == 'error'
 
     def test_cli_accepts_the_escalation_flags(self, plan_context):
         plan_id = 'guard-cli-escalation'
