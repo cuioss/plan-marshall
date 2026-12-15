@@ -1106,9 +1106,10 @@ def _parse_verification_command(cmd: str) -> tuple[str, str] | None:
     verb is always the first whitespace-separated token of ``command_args``.
 
     The parse is intentionally permissive on the trailing module/profile
-    arguments — only ``verb`` is needed to map to a phase-5 step ID; the
-    ``command_args`` payload is forwarded verbatim to ``architecture
-    resolve`` when the composer subprocesses it.
+    arguments — it returns the verb and args for the composer's separate
+    canonical-identity and profile resolution; the composer passes only the
+    resolved ``--command {canonical|verb}`` and an optional positional
+    ``--module`` to ``architecture resolve``, never the args payload verbatim.
     """
     if not cmd:
         return None

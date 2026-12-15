@@ -1193,12 +1193,13 @@ def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
     """Resolve a verification command's canonical identity via ``architecture resolve``.
 
     The canonical identity is the command's ``--canonical`` flag when it carries
-    one (a resolved build command names the canonical its argv belongs to), else
-    the parsed verb. A module argument is passed only when it is a plain
-    positional token — a flag such as ``-Pe2e`` is not a module name. When the
-    canonical-specific resolve yields no execution tier (for example a project
-    without that profile), the verb resolves as a fallback so the classifier
-    still sees the command's tier.
+    one (a resolved build command names the canonical its argv belongs to),
+    otherwise a canonical derived from a ``-P`` profile when the command's args
+    change the build, otherwise the parsed verb. A module argument is passed
+    only when it is a plain positional token — a flag such as ``-Pe2e`` is not a
+    module name. When the canonical-specific resolve yields no execution tier
+    (for example a project without that profile), the verb resolves as a
+    fallback so the classifier still sees the command's tier.
 
     Returns the resolve dict, or ``None`` on any failure — the composer
     treats ``None`` as "non-build / unresolvable" and leaves the command
@@ -1211,7 +1212,10 @@ def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
     verb, command_args = parsed
     parts = command_args.strip().split()
     module = parts[1] if len(parts) >= 2 and not parts[1].startswith('-') else None
-    canonical = _parse_canonical_flag(cmd) or verb
+    canonical = _parse_canonical_flag(cmd)
+    if canonical is None and _command_args_change_build(command_args):
+        canonical = _canonical_from_profile_args(command_args)
+    canonical = canonical or verb
     argv_extra = ['--command', canonical]
     if module:
         argv_extra.extend(['--module', module])
@@ -1650,6 +1654,17 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                             )
                             kept_commands.append(raw)
                             continue
+                    elif args_change_build:
+                        _emit_decision_log(
+                            plan_id,
+                            '(plan-marshall:manage-execution-manifest:compose) '
+                            'execution_tier routing — orchestrator-tier command '
+                            f'verb {verb!r} carries args that change the build but '
+                            f'canonical {canonical_candidate!r} maps only to the '
+                            f'verb-only step {verb_only_step!r}; kept with the task',
+                        )
+                        kept_commands.append(raw)
+                        continue
                 elif args_change_build:
                     _emit_decision_log(
                         plan_id,
