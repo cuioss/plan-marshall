@@ -401,6 +401,19 @@ def evaluate_gate(
         'conflicting_files': conflicts,
     }
 
+    if state == 'open':
+        queue_wait = QUEUE_WAIT_FORBIDDEN if question_required else QUEUE_WAIT_PERMITTED
+        outcome = resolve_merge_route(queue_wait, use_merge_queue)
+        if outcome['route'] == MERGE_ROUTE_STOP:
+            payload['question_required'] = False
+            payload['plan_actions'] = []
+            payload['queue_wait'] = queue_wait
+            if queue_wait == QUEUE_WAIT_FORBIDDEN:
+                payload['queue_wait_reason'] = _QUEUE_WAIT_FORBIDDEN_REASON
+            payload['merge_route'] = outcome['route']
+            payload['merge_stop_reason'] = outcome['stop_reason']
+            return payload
+
     if not question_required:
         payload['plan_actions'] = _planned_actions(use_merge_queue, state)
         payload['queue_wait'] = QUEUE_WAIT_PERMITTED

@@ -120,6 +120,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from _handshake_commands import cmd_findings_check
+from conflict_gate import MERGE_ROUTE_MERGE_QUEUE, MERGE_ROUTE_SAFE_MERGE, MERGE_ROUTE_STOP
 from file_ops import get_executor_path
 from toon_parser import parse_toon, serialize_toon
 
@@ -129,7 +130,7 @@ FINDINGS_PHASE = '6-finalize'
 #: The closed set of merge verbs this gate may dispatch, as ``--route`` values.
 #: ``ci pr merge`` and ``ci pr auto-merge`` are deliberately absent: they are not
 #: reachable from ``branch-cleanup`` under any condition.
-ROUTES: tuple[str, ...] = ('safe-merge', 'merge-queue')
+ROUTES: tuple[str, ...] = (MERGE_ROUTE_SAFE_MERGE, MERGE_ROUTE_MERGE_QUEUE)
 
 #: The ``--strategy`` values ``ci pr safe-merge`` accepts.
 STRATEGIES: tuple[str, ...] = ('squash', 'merge', 'rebase')
@@ -2316,12 +2317,12 @@ def _invocation_refusal(
     if route not in ROUTES:
         return _refuse('unknown_route', f'--route must be one of {list(ROUTES)}, got {route!r}')
     if conflict_merge_route is not None:
-        if conflict_merge_route not in (*ROUTES, 'stop'):
+        if conflict_merge_route not in (*ROUTES, MERGE_ROUTE_STOP):
             return _refuse(
                 'unknown_conflict_merge_route',
-                f'--conflict-merge-route must be one of {[*ROUTES, "stop"]}, got {conflict_merge_route!r}',
+                f'--conflict-merge-route must be one of {[*ROUTES, MERGE_ROUTE_STOP]}, got {conflict_merge_route!r}',
             )
-        if conflict_merge_route == 'stop' or conflict_merge_route != route:
+        if conflict_merge_route == MERGE_ROUTE_STOP or conflict_merge_route != route:
             return _refuse(
                 'route_contradicts_conflict_gate',
                 (

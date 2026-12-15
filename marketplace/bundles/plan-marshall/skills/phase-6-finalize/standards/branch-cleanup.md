@@ -275,10 +275,11 @@ python3 .plan/execute-script.py plan-marshall:phase-6-finalize:conflict_gate gat
 
 Pass the read value as `true` or `false`; when the step-params read failed, pass `unreadable` — the gate coerces any token outside the declared boolean pair to the unreadable setting, which fails closed to the stop route and never to a direct merge.
 
-Branch on the returned `question_required`:
+Branch on the returned `merge_route` first, then on `question_required`:
 
-- **`false`** (`{decision} == auto_proceed`): no prompt fires. Carry the returned `plan_actions` and `queue_wait: permitted` forward to the sections below.
-- **`true`** (`{decision} == needs_user`, or `state == merged`): fire the `AskUserQuestion` rendering the returned `prompt_header`, `prompt_question`, `prompt_description` and `options[]`. ⛔ **Render them verbatim — never compose a prompt of your own and never reword an option.** The option labels ARE the authorization vocabulary (§ "Rebase Branch onto Base" → the authorization gate), so a reworded label authorizes nothing and the push is refused.
+- **`merge_route: stop`** (`state == open`): the gate returned a terminal stop with `merge_stop_reason` instead of a question. Do NOT render an `AskUserQuestion` and do NOT authorize any action: take the stop outcome stated in § "Rebase Branch onto Base".
+- **`merge_route` not `stop` AND `question_required == false`** (`{decision} == auto_proceed`): no prompt fires. Carry the returned `plan_actions` and `queue_wait: permitted` forward to the sections below.
+- **`merge_route` not `stop` AND `question_required == true`** (`{decision} == needs_user`, or `state == merged`): fire the `AskUserQuestion` rendering the returned `prompt_header`, `prompt_question`, `prompt_description` and `options[]`. ⛔ **Render them verbatim — never compose a prompt of your own and never reword an option.** The option labels ARE the authorization vocabulary (§ "Rebase Branch onto Base" → the authorization gate), so a reworded label authorizes nothing and the push is refused.
 
 Three facts the return fixes, each closing an observed untruth:
 
