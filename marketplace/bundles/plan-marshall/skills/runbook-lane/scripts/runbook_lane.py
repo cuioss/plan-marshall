@@ -792,6 +792,21 @@ def _resolve_deliverable_skills(spec: Path) -> dict[str, Any]:
     )
 
 
+def _resolve_global_skills(spec: Path) -> dict[str, Any]:
+    """Resolve every global skill the spec declares as a standing constraint.
+
+    Delegates to the shared reader with the lane's own bundle and ``skills/``
+    anchor, beside :func:`_resolve_deliverable_skills`: the declarations differ
+    (a ``Skill:``/``Skills:`` bullet under ``## Standing Constraints`` against a
+    deliverable's ``Skills:`` line) but the probe is the one
+    :func:`spec_skills.skill_exists`, and the per-skill loaded rows ride back
+    for the progress record and for the ``named_skill_not_found`` stop.
+    """
+    return spec_skills.resolve_global_skills(
+        spec, _lane_bundle(), skills_root=_lane_skills_root(), anchor=Path(__file__), skill_dir=_lane_skill_dir()
+    )
+
+
 def _resolve_sonar(marshal: dict[str, Any]) -> dict[str, Any]:
     """Resolve the project's Sonar state from its own configuration.
 
@@ -3164,6 +3179,24 @@ _CONCERN_REMAINS_MARKERS = (
     'remains unresolved',
 )
 
+#: The acknowledgement a reviewer APPENDS when it discharges its own finding by
+#: editing the original comment in place ("Addressed in `<sha>`"): the defect
+#: wording — concern marker and all — stays in the body above the appendage, so
+#: testing the whole body reads the original text as a restatement. The pattern
+#: is sha-bearing on purpose: a bare "fixed" or "verified" also occurs inside a
+#: restatement ("the fixed buffer still applies"), and discharging on it would
+#: silence exactly the comment this check exists to refuse. A match preceded in
+#: the same breath by a negation ("not addressed in <sha>") is the opposite
+#: statement and never counts (:func:`_acknowledgement_end`).
+_CONCERN_DISCHARGE_RE = re.compile(
+    r'\b(?:addressed|fixed) in (?:commit\s+)?`[0-9a-f]{7,40}`?'
+    r'|\b(?:addressed|fixed) in (?:commit\s+)?[0-9a-f]{7,40}\b',
+    re.IGNORECASE,
+)
+
+#: Words that negate an acknowledgement when one of them immediately precedes it.
+_ACK_NEGATIONS = ('not', 'never', "n't")
+
 _SUMMARY_RE = re.compile(r'<summary>(?P<title>.*?)</summary>', re.IGNORECASE | re.DOTALL)
 #: The count a reviewer declares at the end of a ``<summary>`` title, in either
 #: OBSERVED spelling: a parenthesised ``(N)`` (``Nitpick comments (2)``) or a
@@ -4611,6 +4644,31 @@ def _threads(comments: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return grouped
 
 
+def _acknowledgement_end(body: str) -> int | None:
+    """The end offset of the body's last discharge acknowledgement, or ``None``.
+
+    A match negated in the same breath — "not addressed in `<sha>`", "never
+    fixed in …" — states that the concern remains, so it is skipped: only an
+    unnegated acknowledgement can discharge. The negation window is the text
+    immediately before the match, tokenised, so a "not" earlier in a long
+    defect description does not veto a genuine appendage at the end.
+    """
+    end: int | None = None
+    for match in _CONCERN_DISCHARGE_RE.finditer(body):
+        # Only an IMMEDIATELY preceding negation vetoes ("not addressed in …",
+        # "not yet fixed in …"): a "not" earlier in the defect text the
+        # appendage answers must not veto the genuine discharge below it.
+        preceding = body[max(0, match.start() - 24) : match.start()].lower()
+        tokens = re.findall(r"[a-z']+", preceding)
+        last = tokens[-1] if tokens else ''
+        previous = tokens[-2] if len(tokens) > 1 else ''
+        negated = last in _ACK_NEGATIONS or last.endswith("n't") or (last == 'yet' and previous in _ACK_NEGATIONS)
+        if negated:
+            continue
+        end = match.end()
+    return end
+
+
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     """Whether a RESOLVED thread's last BOT comment says the concern remains.
 
@@ -4620,11 +4678,24 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     comments after the bot's are never tested. A later bot comment WITHOUT a marker
     (the bot's own acknowledgement, "Addressed in commit …") is the discharge; a
     thread with no bot comment at all carries no reviewer concern.
+
+    An in-place discharge is the third shape: the bot edits its ORIGINAL comment
+    to append the acknowledgement, so the defect wording — marker included —
+    remains above the appendage. Position decides: a concern marker written
+    AFTER the last acknowledgement is a restatement and remains; markers that
+    appear only before it are the original text the appendage answers, and the
+    thread is discharged. A comment it cannot place this way fails closed — the
+    marker stands.
     """
     last = next((comment for comment in reversed(thread) if _bot_of(comment)), None)
     if last is None:
         return False
-    body = str(last.get('body') or '').lower()
+    body = str(last.get('body') or '')
+    ack_end = _acknowledgement_end(body)
+    if ack_end is not None:
+        body = body[ack_end:].lower()
+    else:
+        body = body.lower()
     return any(marker in body for marker in _CONCERN_REMAINS_MARKERS)
 
 
@@ -4971,6 +5042,7 @@ def cmd_resolve(args: argparse.Namespace) -> dict[str, Any]:
         build_timeout_seconds = _resolve_build_timeout(probed, project_dir)
         base_branch = _resolve_base_branch(marshal)
         deliverable_state = _resolve_deliverable_skills(spec)
+        global_skill_state = _resolve_global_skills(spec)
         sonar_state = _resolve_sonar(marshal)
         # The read's budget is resolved only for a project that will make the read:
         # a broken ceiling seam must not block a lane with no Sonar read to make.
@@ -5000,6 +5072,21 @@ def cmd_resolve(args: argparse.Namespace) -> dict[str, Any]:
         return {'status': 'error', 'error': str(exc), 'spec': args.spec, 'plan': plan_id}
     except Exception as exc:
         return {'status': 'error', 'error': 'resolve_failed', 'message': str(exc), 'plan': plan_id}
+
+    if global_skill_state['missing_skills']:
+        # Fail closed on a global skill the spec names as a standing constraint
+        # but the install does not hold — reported the way a missing ``Skills:``
+        # entry is, and carrying every declared skill's outcome row so BOTH the
+        # loaded and the not-loaded names are stated, never only the miss.
+        return {
+            'status': 'error',
+            'error': 'named_skill_not_found',
+            'missing': ', '.join(global_skill_state['missing_skills']),
+            'probed': ', '.join(global_skill_state['missing_probed']),
+            'global_skills': global_skill_state['global_skills'],
+            'spec': args.spec,
+            'plan': plan_id,
+        }
 
     if deliverable_state['missing_skills']:
         # Fail closed: a spec that names a skill which is not installed cannot be
@@ -5112,6 +5199,11 @@ def cmd_resolve(args: argparse.Namespace) -> dict[str, Any]:
     # like a parsed-but-empty answer, when the truth is that no spec declares one.
     if deliverable_state['deliverables']:
         resolved['deliverables'] = deliverable_state['deliverables']
+    # Presence-gated like the deliverables rows: a spec that declares no global
+    # skill carries no rows at all — an empty list would read as a probed-but-
+    # empty declaration, when the truth is that none was made.
+    if global_skill_state['global_skills']:
+        resolved['global_skills'] = global_skill_state['global_skills']
     return resolved
 
 
