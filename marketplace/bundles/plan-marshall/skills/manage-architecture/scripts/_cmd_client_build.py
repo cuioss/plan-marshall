@@ -119,17 +119,18 @@ def _resolve_harness_bounds() -> tuple[int | None, int | None]:
     """
     try:
         parsed = parse_toon(_runtime_for_target().harness_bash_timeout_ceiling())
+        if parsed.get('status') != 'success':
+            return None, None
+        ceiling_raw = parsed.get('ceiling_seconds')
+        ceiling = int(ceiling_raw) if ceiling_raw is not None else None
+        window_raw = parsed.get('foreground_window_seconds')
+        window = int(window_raw) if window_raw is not None else None
     except Exception:
         # A seam that cannot even be consulted (an unregistered target raises
-        # in ``_runtime_for_target``) establishes neither bound — the same
-        # fail-closed reading as a non-success TOON, never a crash here.
+        # in ``_runtime_for_target``), or one stating unparseable bounds,
+        # establishes neither bound — the same fail-closed reading as a
+        # non-success TOON, never a crash here.
         return None, None
-    if parsed.get('status') != 'success':
-        return None, None
-    ceiling_raw = parsed.get('ceiling_seconds')
-    ceiling = int(ceiling_raw) if ceiling_raw is not None else None
-    window_raw = parsed.get('foreground_window_seconds')
-    window = int(window_raw) if window_raw is not None else None
     if ceiling is not None and window is not None and window > ceiling:
         window = None
     return ceiling, window

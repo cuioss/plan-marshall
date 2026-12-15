@@ -237,6 +237,29 @@ def test_arch_tier_fails_closed_when_the_seam_read_is_an_error(monkeypatch):
     assert fields['exceeds_bash_ceiling'] is False
 
 
+class _RaisingRuntime:
+    """Stub runtime whose seam read raises (unregistered target shape)."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        raise RuntimeError('unknown target')
+
+
+def test_arch_tier_fails_closed_when_the_seam_read_raises(monkeypatch):
+    """A seam that raises at import establishes neither bound; tier is orchestrator."""
+    mod = _patched_module(
+        monkeypatch,
+        'plan-marshall',
+        'manage-architecture',
+        '_cmd_client_build.py',
+        '_cmd_client_build_seam_raises',
+        _RaisingRuntime(),
+    )
+    assert mod.HARNESS_BASH_CEILING_SECONDS is None
+    assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS is None
+    fields = mod._compute_execution_tier_fields(60, measured=True)
+    assert fields['execution_tier'] == 'orchestrator'
+
+
 def test_ci_wait_clamp_bounded_when_the_seam_read_is_an_error(monkeypatch):
     """The phase-6 consumer reads an ``error`` seam as no ceiling (fallback bound)."""
     mod = _patched_module(

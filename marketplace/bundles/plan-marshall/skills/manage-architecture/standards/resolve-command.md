@@ -152,7 +152,11 @@ inner_timeout = max(inner_timeout, config.min_timeout)
                 # build time, so the stamp cannot under-report the real bound.
 bash_timeout  = get_bash_timeout(inner_timeout)
                 # inner_timeout + 30s OUTER_TIMEOUT_BUFFER
-tier          = 'per_task' if (measured and bash_timeout <= ceiling) else 'orchestrator'
+tier          = 'per_task' if (measured and window is not None
+                              and bash_timeout <= window
+                              and bash_timeout <= ceiling) else 'orchestrator'
+                # window = seam foreground_window_seconds (180 on Claude);
+                # an unestablished window fails closed to orchestrator.
 ```
 
 `timeout_measured` is owned by `manage-run-config`, which owns the store — see that skill's Canonical invocations → `timeout measured`. The measured-ness lookup reuses the SAME `command_key` computed above; there is no second config load and no duplicated key derivation.
@@ -222,8 +226,8 @@ resolution_level: module
 mutating: true
 bash_timeout_seconds: 600
 exceeds_bash_ceiling: false
-execution_tier: per_task
-hint: Bash timeout=600000ms
+execution_tier: orchestrator
+hint: Exceeds foreground window; orchestrator-tier only
 ```
 
 The example carries the four-field execution-tier augmentation (`bash_timeout_seconds` / `exceeds_bash_ceiling` / `execution_tier` / `hint`) because its `executable` is a Bucket B build notation — the `mutating` stamp composes with that augmentation, it does not replace it.
@@ -256,11 +260,11 @@ classified_count: 3
 command_count: 2
 unclaimed[0]:
 commands[2]{build_class,path,module,command,executable,resolution_level,bash_timeout_seconds,exceeds_bash_ceiling,execution_tier,hint}:
-  compile,marketplace/bundles/plan-marshall/skills/manage-architecture/scripts/architecture.py,plan-marshall,compile,"python3 .plan/execute-script.py plan-marshall:build-pyproject:pyproject_build run --command-args ""compile plan-marshall""",module,360,false,per_task,"Bash timeout=360000ms"
-  module-tests,test/plan-marshall/manage-architecture/test_derive_verification.py,plan-marshall,module-tests,"python3 .plan/execute-script.py plan-marshall:build-pyproject:pyproject_build run --command-args ""module-tests plan-marshall""",module,360,false,per_task,"Bash timeout=360000ms"
+  compile,marketplace/bundles/plan-marshall/skills/manage-architecture/scripts/architecture.py,plan-marshall,compile,"python3 .plan/execute-script.py plan-marshall:build-pyproject:pyproject_build run --command-args ""compile plan-marshall""",module,360,false,orchestrator,"Exceeds foreground window; orchestrator-tier only"
+  module-tests,test/plan-marshall/manage-architecture/test_derive_verification.py,plan-marshall,module-tests,"python3 .plan/execute-script.py plan-marshall:build-pyproject:pyproject_build run --command-args ""module-tests plan-marshall""",module,360,false,orchestrator,"Exceeds foreground window; orchestrator-tier only"
 ```
 
-Both rows resolve `per_task` because both keys are MEASURED and their buffered bounds stay under the ceiling. Both also land on the same `360`, because the `max(inner_timeout, config.min_timeout)` floor clamp dominates each one's learned value: `compile` at 120 s and `module-tests` at 203 s (`203 × 1.25 = 254`) are both below the 330 s pyproject floor, so both clamp to 330 and buffer to `360`. A learned value only binds the bound once it exceeds the floor — `coverage` at 1897 s is the canonical that does, and it buffers to `1927`, above the ceiling, so it resolves `orchestrator`. The same two rows would resolve `orchestrator` while either key is still unmeasured — see the `execution_tier` row in [Augmented Fields](#augmented-fields).
+Both rows resolve `orchestrator` on the Claude target because both keys are MEASURED but their buffered bounds (360 s) stay under the 600 s ceiling yet above the 180 s foreground window. Both also land on the same `360`, because the `max(inner_timeout, config.min_timeout)` floor clamp dominates each one's learned value: `compile` at 120 s and `module-tests` at 203 s (`203 × 1.25 = 254`) are both below the 330 s pyproject floor, so both clamp to 330 and buffer to `360`. A learned value only binds the bound once it exceeds the floor — `coverage` at 1897 s is the canonical that does, and it buffers to `1927`, above the ceiling, so it resolves `orchestrator`. The same two rows would resolve `orchestrator` while either key is still unmeasured — see the `execution_tier` row in [Augmented Fields](#augmented-fields).
 
 The `unclaimed` array lists changed paths that no `build_map` glob matched (they derive no build).
 
