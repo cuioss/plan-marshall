@@ -1158,3 +1158,87 @@ def _parse_verification_command(cmd: str) -> tuple[str, str] | None:
 def _verb_to_phase_5_step(verb: str) -> str | None:
     """Return the phase-5 step ID for a build verb, or ``None`` when unmapped."""
     return _VERB_TO_PHASE_5_STEP.get(verb)
+
+
+def _parse_canonical_flag(cmd: str) -> str | None:
+    """Return the ``--canonical`` identity a resolved build command carries.
+
+    Build commands emitted by ``build_canonical_commands`` end with
+    ``--canonical {name}``; the flag names the canonical the argv belongs to
+    because the arguments alone cannot identify it (a reactor-root
+    ``module-tests`` run and the plain ``package`` canonical share argv).
+    Returns ``None`` when the flag is absent, the command cannot be tokenized,
+    or the flag carries no value.
+    """
+    if not cmd:
+        return None
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return None
+    for index, token in enumerate(tokens):
+        if token == '--canonical':
+            if index + 1 >= len(tokens):
+                return None
+            value = tokens[index + 1].strip()
+            return value or None
+        if token.startswith('--canonical='):
+            value = token.split('=', 1)[1].strip()
+            return value or None
+    return None
+
+
+def _command_args_change_build(command_args: str) -> bool:
+    """True when a command's args carry more than a plain verb + module.
+
+    The verb-plus-single-module form (``verify plan-marshall``) is what the
+    verb-only step covers. A build option (a profile, a ``-pl`` module
+    restriction, any flag) or an extra positional changes what the command
+    runs, so the verb-only step would not run the same build and the composer
+    must classify the command's real identity instead.
+    """
+    parts = command_args.strip().split()
+    if len(parts) <= 1:
+        return False
+    rest = parts[1:]
+    return len(rest) > 1 or rest[0].startswith('-')
+
+
+def _canonical_from_profile_args(command_args: str) -> str | None:
+    """Derive the canonical a command's profile args select, or ``None``.
+
+    Reads Maven-style ``-P<profile>`` / ``-P <profile>`` /
+    ``--activate-profiles[=]<profile>`` tokens, skips deactivated profiles
+    (``!name`` / ``-name``), and maps each active profile id through the shared
+    build-vocabulary ``PROFILE_PATTERNS`` (case-insensitively). Returns the
+    first mapped canonical, or ``None`` when no active profile maps.
+    """
+    from extension_base import PROFILE_PATTERNS
+
+    parts = command_args.strip().split()
+    if len(parts) <= 1:
+        return None
+    profile_ids: list[str] = []
+    index = 1
+    while index < len(parts):
+        token = parts[index]
+        if token in ('-P', '--activate-profiles'):
+            if index + 1 < len(parts):
+                profile_ids.extend(parts[index + 1].split(','))
+                index += 2
+                continue
+        elif token.startswith('-P') and len(token) > 2:
+            profile_ids.extend(token[2:].split(','))
+        elif token.startswith('--activate-profiles='):
+            profile_ids.extend(token.split('=', 1)[1].split(','))
+        index += 1
+
+    aliases = {alias.lower(): canonical for alias, canonical in PROFILE_PATTERNS.items()}
+    for raw_profile in profile_ids:
+        profile = raw_profile.strip()
+        if not profile or profile.startswith(('!', '-')):
+            continue
+        canonical = PROFILE_PATTERNS.get(profile) or aliases.get(profile.lower())
+        if canonical:
+            return canonical
+    return None
