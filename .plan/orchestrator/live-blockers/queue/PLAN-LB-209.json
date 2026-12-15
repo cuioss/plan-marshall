@@ -2,7 +2,7 @@
   "id": "PLAN-LB-209",
   "slug": "orchestrator-tier-e2e-step-and-escalation-exemption",
   "workstream": "WS-01",
-  "status": "staged",
+  "status": "running",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",
