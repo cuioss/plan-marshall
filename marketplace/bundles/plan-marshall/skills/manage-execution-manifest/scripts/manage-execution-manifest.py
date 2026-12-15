@@ -1450,8 +1450,10 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
       map first; unmapped verbs generalize to the bare ``verify:{verb}`` step,
       logged per routed verb). Append (de-duped) to
       ``body['phase_5']['verification_steps']`` and drop the command from the
-      task's ``verification.commands`` — no leaf ever runs an orchestrator-tier
-      command inline. Three kinds of command stay with the task: the defensive
+      task's ``verification.commands`` while recording it in
+      ``verification.routed_commands`` so a later compose re-derives the step
+      from live resolution — no leaf ever runs an orchestrator-tier command
+      inline. Three kinds of command stay with the task: the defensive
       raw-shell / non-``plan-marshall:build-`` case (verb unparseable); a
       changed-args command with no derivable canonical, an unresolvable derived
       step, or a canonical that maps only to the verb-only step the restriction
@@ -1523,6 +1525,8 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
         commands = verification.get('commands')
         if not isinstance(commands, list):
             continue
+        raw_routed = verification.get('routed_commands')
+        recorded_routed = [cmd for cmd in raw_routed if isinstance(cmd, str)] if isinstance(raw_routed, list) else []
         task_number = task.get('number')
         rung = rung_decisions.get(task_number) if isinstance(task_number, int) else None
         deliverable = task.get('deliverable', 0)
@@ -1551,10 +1555,11 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
         if rung is not None and verification.get('owed_rung') not in (None, rung):
             verification['owed_rung'] = rung
             restamped = True
-        if not commands and not stale_rung and not restamped:
+        if not commands and not recorded_routed and not stale_rung and not restamped:
             continue
 
         kept_commands: list[Any] = []
+        routed_kept: list[str] = []
         per_task_timeout: int | None = None
         changed = stale_rung or restamped
         # One rung command is recorded per task in one pass; see the stamp site.
@@ -1573,7 +1578,13 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                 and recorded_toon.get('exceeds_bash_ceiling') is True
             ):
                 recorded_this_pass = True
-        for raw in commands:
+        route_items: list[tuple[Any, bool]] = [(raw, False) for raw in commands]
+        seen_recorded = {raw for raw in commands if isinstance(raw, str)}
+        for recorded in recorded_routed:
+            if recorded not in seen_recorded:
+                route_items.append((recorded, True))
+                seen_recorded.add(recorded)
+        for raw, from_recorded in route_items:
             if not isinstance(raw, str):
                 kept_commands.append(raw)
                 continue
@@ -1723,20 +1734,32 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                 if step_id not in seen_steps:
                     verification_steps.append(step_id)
                     seen_steps.add(step_id)
-                changed = True
+                routed_kept.append(raw)
                 continue
             if tier == 'per_task':
+                if from_recorded:
+                    continue
                 bash_timeout = resolve_toon.get('bash_timeout_seconds') if isinstance(resolve_toon, dict) else None
                 if isinstance(bash_timeout, int):
                     if per_task_timeout is None or bash_timeout > per_task_timeout:
                         per_task_timeout = bash_timeout
                 kept_commands.append(raw)
                 continue
+            if from_recorded:
+                continue
             # No tier or unresolvable → leave the command in place.
             kept_commands.append(raw)
 
         if kept_commands != commands:
             verification['commands'] = kept_commands
+            changed = True
+        existing_routed = verification.get('routed_commands')
+        if routed_kept:
+            if existing_routed != routed_kept:
+                verification['routed_commands'] = routed_kept
+                changed = True
+        elif 'routed_commands' in verification:
+            del verification['routed_commands']
             changed = True
         # Always write the timeout when at least one per_task command was
         # classified — repeat composes converge on the same value.

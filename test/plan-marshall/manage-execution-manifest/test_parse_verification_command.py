@@ -303,6 +303,26 @@ class TestOrchestratorCommandArgsComposeMatchingStep:
         unchanged = json.loads(task_path.read_text(encoding='utf-8'))
         assert unchanged['verification']['commands'] == [self._MODULE_RESTRICTED_VERIFY_CMD]
 
+    def test_recompose_restores_the_routed_e2e_step_from_task_metadata(self, monkeypatch, tmp_path):
+        """A task whose routed command was pruned still re-derives its step on a later compose."""
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        first_body = {}
+        _mutated, first_pending = _mem._route_task_verification_commands('X', first_body)
+        _mem._persist_task_rewrites(first_pending)
+        assert first_body['phase_5']['verification_steps'] == ['verify:e2e']
+        rewritten = json.loads(task_path.read_text(encoding='utf-8'))
+        assert rewritten['verification']['commands'] == []
+        assert rewritten['verification']['routed_commands'] == [self._E2E_CMD]
+
+        second_body = {}
+        second_mutated, second_pending = _mem._route_task_verification_commands('X', second_body)
+
+        assert second_body['phase_5']['verification_steps'] == ['verify:e2e']
+        assert second_mutated == 0
+        assert second_pending == []
+
 
 class TestResolveCommandTierUsesCanonicalIdentity:
     """The tier resolve identifies an e2e command by its canonical, not by a flag as module."""
