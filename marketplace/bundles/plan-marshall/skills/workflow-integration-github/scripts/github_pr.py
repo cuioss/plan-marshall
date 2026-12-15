@@ -1647,12 +1647,78 @@ def _evidence_named_verdict(comment: dict, merge_candidate_sha: str) -> bool | N
     return named_commit_currency(body, merge_candidate_sha)
 
 
+#: The limit stated beside a reported post-resolution follow-up. The provider's
+#: thread payload carries ``isResolved`` but no resolution time, so "posted after
+#: the resolution" cannot be proven from timestamps alone: a reviewer-bot reply
+#: in a resolved thread is REPORTED (never silently dropped, never filed on a
+#: guess), and filing becomes possible only when a record carries
+#: ``thread_resolved_at``.
+_POST_RESOLUTION_FOLLOWUP_LIMIT = (
+    'the provider reports no thread resolution time, so a reviewer-bot reply in a '
+    'resolved thread is reported as a skipped follow-up rather than filed; '
+    'filing a post-resolution comment requires thread_resolved_at on its record'
+)
+
+
+def _thread_positions(comments: list[dict]) -> list[int]:
+    """Each comment's position within its own thread, in fetch order.
+
+    The first comment fetched for a thread opens it; every later one replies.
+    Keyed by list index — never by comment id, which synthetic and provider
+    records do not guarantee unique — so the reply test below counts in the
+    order the provider returned the thread.
+    """
+    seen: dict[str, int] = {}
+    positions: list[int] = []
+    for comment in comments:
+        thread_id = str(comment.get('thread_id') or '')
+        position = seen.get(thread_id, 0) if thread_id else 0
+        positions.append(position)
+        if thread_id:
+            seen[thread_id] = position + 1
+    return positions
+
+
+def _post_resolution_classification(comment: dict, position_in_thread: int) -> str:
+    """Classify a resolved-thread comment: ``'file'``, ``'report'`` or ``''`` (noise).
+
+    Only a REVIEWER-BOT comment can reopen a resolved thread: a human reply
+    after the resolution is still noise, and a bot comment that opens — or
+    pre-dates — the resolution is the handled original the resolution already
+    answered. Two evidence shapes decide:
+
+    * a record carrying ``thread_resolved_at`` with a ``created_at`` (falling
+      back to ``updated_at``) strictly after it PROVES the comment post-dates
+      the resolution, so it is filed through the ordinary pre-filters below —
+      the refusal stage included, so a refusal-shaped follow-up is classified
+      as a refusal, never filed as feedback;
+    * with no resolution time reported, a bot thread REPLY (the provider's
+      ``thread_reply``/``reply_to_id``, or a non-opening position in its
+      thread) cannot be placed, so it is reported as a skipped follow-up with
+      its comment id — visible, and never read as a clean ``count_stored: 0``.
+    """
+    if not bot_kind_for_author(comment.get('author') or 'unknown'):
+        return ''
+    resolved_at = str(comment.get('thread_resolved_at') or comment.get('resolved_at') or '').strip()
+    posted_at = str(comment.get('created_at') or comment.get('updated_at') or '').strip()
+    if resolved_at:
+        return 'file' if posted_at and posted_at > resolved_at else ''
+    is_reply = bool(comment.get('thread_reply')) or bool(comment.get('reply_to_id')) or position_in_thread > 0
+    return 'report' if is_reply else ''
+
+
 def cmd_fetch_findings(args):
     """Producer-side FIND verb: fetch + pre-filter + file one finding per surviving comment.
 
     Pre-filters applied in order:
-    1. Already-resolved threads — skipped silently (``count_skipped_noise``); the
-       thread owner addressed them.
+    1. Already-resolved threads — skipped (``count_skipped_noise``); the thread
+       owner addressed them. One exception, classified by
+       :func:`_post_resolution_classification`: a reviewer-bot comment proven to
+       post-date the resolution is FILED through the stages below, and a bot
+       reply in a resolved thread with no resolution time reported is reported
+       in ``post_resolution_followups`` (with the limit stated in
+       ``post_resolution_followup_limit``) instead of vanishing into the noise
+       count — so ``count_stored: 0`` never stands for a reopened head.
     2. REFUSALS — a comment recognized by ``_github_pr._is_refusal_notice`` as the
        bot DECLINING to review. Counted in ``count_skipped_refusal``, NEVER in
        ``count_skipped_noise``, and the refusing bot is named in ``refused_bots``.
@@ -2404,12 +2470,35 @@ def cmd_fetch_findings(args):
     unclassified_set: set[str] = set()
     store_failures: list[str] = []
 
-    for comment in raw_comments:
-        # Pre-filter 1: already-resolved threads — skip silently (not noise,
-        # not a finding; the thread owner already addressed the comment).
+    # Post-resolution follow-ups reported by pre-filter 1: reviewer-bot replies
+    # in resolved threads that no resolution time places (see
+    # ``_post_resolution_classification``). Staged beside the other per-stage
+    # report lists so the result names each one by comment id.
+    post_resolution_followups: list[dict[str, str]] = []
+    post_resolution_limit_applies = False
+    thread_positions = _thread_positions(raw_comments)
+
+    for _comment_index, comment in enumerate(raw_comments):
+        # Pre-filter 1: already-resolved threads — skip (not a finding; the
+        # thread owner already addressed the comment). A reviewer-bot comment
+        # proven to post-date the resolution falls through and is filed below;
+        # an unplaceable bot reply is reported as a skipped follow-up — still
+        # counted in ``count_skipped_noise`` so ``expected_stored`` balances —
+        # rather than dropped silently.
         if comment.get('resolved'):
-            skipped_noise += 1
-            continue
+            classification = _post_resolution_classification(comment, thread_positions[_comment_index])
+            if classification != 'file':
+                skipped_noise += 1
+                if classification == 'report':
+                    post_resolution_followups.append(
+                        {
+                            'comment_id': str(comment.get('id') or ''),
+                            'bot_kind': bot_kind_for_author(comment.get('author') or 'unknown') or '',
+                            'thread_id': str(comment.get('thread_id') or ''),
+                        }
+                    )
+                    post_resolution_limit_applies = True
+                continue
 
         author = comment.get('author') or 'unknown'
 
@@ -2906,6 +2995,13 @@ def cmd_fetch_findings(args):
         'capped_connections': capped_connections,
         'count_fetched': count_fetched,
         'count_skipped_noise': skipped_noise,
+        # Reviewer-bot replies in resolved threads that no resolution time places:
+        # reported by comment id (never filed on a guess), counted in
+        # ``count_skipped_noise`` above so the producer accounting balances.
+        # ``post_resolution_followup_limit`` rides only when such a report was
+        # made — its presence states the reporting path's limit.
+        'count_post_resolution_followups': len(post_resolution_followups),
+        'post_resolution_followups': post_resolution_followups,
         'count_skipped_duplicate': skipped_duplicate,
         # Stored findings whose comment was edited in place since it was filed: their
         # text was rewritten, and a resolved one whose body changed was reopened (also
@@ -3058,6 +3154,8 @@ def cmd_fetch_findings(args):
     if bypass_persist_failure is not None:
         result['emitter_bypass_persist_failed'] = True
         result['emitter_bypass_persist_failure'] = bypass_persist_failure
+    if post_resolution_limit_applies:
+        result['post_resolution_followup_limit'] = _POST_RESOLUTION_FOLLOWUP_LIMIT
     return result
 
 

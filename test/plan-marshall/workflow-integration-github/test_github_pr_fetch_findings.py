@@ -684,3 +684,172 @@ def test_fetch_findings_reports_an_unmeasurable_diff_as_unknown_never_zero(plan_
     assert result['measured_diff_size'] == ''
     # The cap still travels — the two are independent, so losing one must not lose both.
     assert result['refused_size_caps'] == [{'bot_kind': 'sourcery', 'cap': '150000 diff characters'}]
+
+
+def _resolved_thread_comments(*, reply_author='coderabbitai', reply_body=None, **reply_extra):
+    """A resolved thread: bot opening, human reply, then a third comment in the same thread."""
+    reply = {
+        'id': 'c-reply',
+        'author': reply_author,
+        'thread_id': 'PRRT_followup',
+        'kind': 'inline',
+        'body': reply_body or 'This follow-up still drops the last element; guard the slice bound.',
+        'path': 'src/a.py',
+        'line': 10,
+        'resolved': True,
+        'thread_reply': True,
+        'reply_to_id': 'c-open',
+        'created_at': '2026-11-07T12:00:00Z',
+        'updated_at': '2026-11-07T12:00:00Z',
+    }
+    reply.update(reply_extra)
+    return [
+        {
+            'id': 'c-open',
+            'author': 'coderabbitai',
+            'thread_id': 'PRRT_followup',
+            'kind': 'inline',
+            'body': 'Consider handling the None case here before dereferencing.',
+            'path': 'src/a.py',
+            'line': 10,
+            'resolved': True,
+            'created_at': '2026-11-07T10:00:00Z',
+            'updated_at': '2026-11-07T10:00:00Z',
+        },
+        {
+            'id': 'c-human',
+            'author': 'alice',
+            'thread_id': 'PRRT_followup',
+            'kind': 'inline',
+            'body': 'Addressed in the latest push.',
+            'path': 'src/a.py',
+            'line': 10,
+            'resolved': True,
+            'thread_reply': True,
+            'reply_to_id': 'c-open',
+            'created_at': '2026-11-07T11:00:00Z',
+            'updated_at': '2026-11-07T11:00:00Z',
+        },
+        reply,
+    ]
+
+
+def test_fetch_findings_reports_a_bot_reply_in_a_resolved_thread_with_no_resolution_time(plan_context, monkeypatch):
+    """No thread resolution time in the payload: the bot reply is reported, not silently dropped.
+
+    The control below differs only in the reply's author: a human reply after the
+    resolution stays noise and is never reported as a follow-up.
+    """
+    plan_id = 'gh-pr-post-resolution-bot-reply'
+    _patch_provider(monkeypatch, _resolved_thread_comments())
+
+    result = _run_fetch(141, plan_id)
+
+    assert result['status'] == 'success', result
+    assert result['count_stored'] == 0
+    assert result['count_skipped_noise'] == 3
+    assert result['post_resolution_followups'] == [
+        {'comment_id': 'c-reply', 'bot_kind': 'coderabbit', 'thread_id': 'PRRT_followup'}
+    ]
+    assert result['count_post_resolution_followups'] == 1
+    assert 'resolution time' in result['post_resolution_followup_limit']
+    assert 'coderabbit' not in {row['bot_kind'] for row in result['participated_bots']}
+
+
+def test_fetch_findings_keeps_a_human_reply_after_resolution_as_noise(plan_context, monkeypatch):
+    """Matched control: only the reply's author differs from the bot-reply case above."""
+    plan_id = 'gh-pr-post-resolution-human-reply'
+    _patch_provider(monkeypatch, _resolved_thread_comments(reply_author='alice'))
+
+    result = _run_fetch(142, plan_id)
+
+    assert result['status'] == 'success', result
+    assert result['count_stored'] == 0
+    assert result['count_skipped_noise'] == 3
+    assert result['post_resolution_followups'] == []
+    assert result['count_post_resolution_followups'] == 0
+
+
+def test_fetch_findings_keeps_a_bot_opening_comment_before_resolution_as_noise(plan_context, monkeypatch):
+    """A resolved thread whose only bot comment opens it pre-dates the resolution: noise."""
+    plan_id = 'gh-pr-resolved-bot-opening'
+    comments = [
+        {
+            'id': 'c-open',
+            'author': 'coderabbitai',
+            'thread_id': 'PRRT_opening',
+            'kind': 'inline',
+            'body': 'Consider handling the None case here before dereferencing.',
+            'path': 'src/a.py',
+            'line': 10,
+            'resolved': True,
+            'created_at': '2026-11-07T10:00:00Z',
+            'updated_at': '2026-11-07T10:00:00Z',
+        },
+    ]
+    _patch_provider(monkeypatch, comments)
+
+    result = _run_fetch(143, plan_id)
+
+    assert result['status'] == 'success', result
+    assert result['count_stored'] == 0
+    assert result['count_skipped_noise'] == 1
+    assert result['post_resolution_followups'] == []
+
+
+def test_fetch_findings_files_a_bot_reply_posted_after_the_thread_resolution_time(plan_context, monkeypatch):
+    """With a resolution time reported, a later bot reply is filed — and its control is not.
+
+    The control differs only in the reply's `created_at`: the same reply posted before
+    the resolution is the handled original, and stays noise.
+    """
+    plan_id = 'gh-pr-post-resolution-filed'
+    comments = _resolved_thread_comments(thread_resolved_at='2026-11-07T11:30:00Z')
+    _patch_provider(monkeypatch, comments)
+
+    result = _run_fetch(144, plan_id)
+
+    assert result['status'] == 'success', result
+    assert result['count_stored'] == 1
+    assert result['count_skipped_noise'] == 2
+    assert result['post_resolution_followups'] == []
+    stored = query_findings(plan_id, finding_type='pr-comment')['findings']
+    assert len(stored) == 1
+    assert stored[0]['raw_input']['body'] == 'This follow-up still drops the last element; guard the slice bound.'
+
+    control_plan_id = 'gh-pr-post-resolution-before-resolved-at'
+    control = _resolved_thread_comments(
+        thread_resolved_at='2026-11-07T11:30:00Z',
+        created_at='2026-11-07T11:00:00Z',
+        updated_at='2026-11-07T11:00:00Z',
+    )
+    _patch_provider(monkeypatch, control)
+
+    control_result = _run_fetch(145, control_plan_id)
+
+    assert control_result['status'] == 'success', control_result
+    assert control_result['count_stored'] == 0
+    assert control_result['post_resolution_followups'] == []
+
+
+def test_fetch_findings_classifies_a_post_resolution_refusal_as_a_refusal_not_a_finding(plan_context, monkeypatch):
+    """A refusal-shaped post-resolution bot comment is caught by the refusal stage.
+
+    Settled at outline: the refusal-notice classification does catch CodeRabbit's
+    single-comment refusal shape, because a filed post-resolution comment falls
+    through pre-filter 1 into the refusal branch rather than bypassing it.
+    """
+    plan_id = 'gh-pr-post-resolution-refusal'
+    comments = _resolved_thread_comments(
+        reply_body=_RATE_LIMIT_NOTICES['coderabbit'],
+        thread_resolved_at='2026-11-07T11:30:00Z',
+    )
+    _patch_provider(monkeypatch, comments)
+
+    result = _run_fetch(146, plan_id)
+
+    assert result['status'] == 'success', result
+    assert result['count_stored'] == 0
+    assert result['count_skipped_refusal'] == 1
+    assert result['refused_bots'] == ['coderabbit']
+    assert result['post_resolution_followups'] == []
