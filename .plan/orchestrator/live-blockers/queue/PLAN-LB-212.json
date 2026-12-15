@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-212",
+  "slug": "quality-gate-profile-enrichment-and-done-when-append",
+  "workstream": "WS-02",
+  "status": "staged",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "",
+  "pr": "",
+  "landing": "",
+  "seq": 212
+}
