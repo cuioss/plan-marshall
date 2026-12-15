@@ -2194,7 +2194,13 @@ def poll_until(
                 'last_data': data,
             }
 
-        time.sleep(interval)
+        # Clip the sleep to the remaining budget: an unclipped interval lets a
+        # timed-out wait return up to one interval past its bound, which a
+        # result-bearing caller sized to a foreground window plus margin
+        # cannot absorb. The loop head re-checks the elapsed bound and
+        # returns timed_out before any further poll.
+        remaining = timeout - (time.time() - start_time)
+        time.sleep(max(0.0, min(interval, remaining)))
 
 
 # ---------------------------------------------------------------------------
