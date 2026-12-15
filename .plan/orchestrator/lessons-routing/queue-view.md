@@ -4,7 +4,7 @@
 
 ## START HERE
 
-**Resume anchor**: R57 (2026-12-13), IDLE. Gathered the Audit-Notary store on the operator's word: 59 lesson files, 42 in scope, 17 project-only left in source. Filed lessons-routing-114 (high), -115 and -116 (high on the operator's word) to live-blockers, each amended once with the lines the orchestrator re-read; archived medium 12, covered 9 and low 18 verbatim (INDEX.md section Sweep 2026-12-13, epic.md section 2026-12-13). The Audit-Notary lessons-routing epic was removed there; its eight owed lessons are covered by this run. Queue unchanged: LR-01..05 parked, LR-06 retired, LR-07 shipped, LR-08/09 staged. Next: live-blockers drains -114..-116; the 115 grade rests on a code reading, so a compose of an e2e command settles it.
+**Resume anchor**: R58 (2026-12-15), IDLE. Inbox drained: 141 messages (9 new live-blockers filings lessons-routing-117..-125, -114/-116 amended with recurrences, -114..-116 bodies restored after the 2026-12-13 amend replaced them; 123 archived). Inbox measured empty (present, readable, 0 live, 0 invalid). Record: lessons-archive/INDEX.md Sweep 2026-12-15; epic.md Lesson Sweeps 2026-12-15. Not landed. Next: live-blockers drains -114..-125; land the ledger when the operator asks.
 **Phase**: orchestrating
 **Archived**: 0 rows in queue/archive/, 0 files in plans/archive/ and 0 charters in workstreams/archive/
 **Parked**:
