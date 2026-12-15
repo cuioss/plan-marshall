@@ -343,10 +343,15 @@ class AntigravityRuntime(Runtime):
     # ------------------------------------------------------------------
 
     def harness_bash_timeout_ceiling(self) -> str:
-        """Resolve Antigravity's Bash-tool timeout ceiling (600s)."""
+        """Resolve Antigravity's Bash-tool timeout ceiling (600s).
+
+        Antigravity declares no foreground-backgrounding move below its
+        ceiling, so its foreground window is its ceiling — beside it, never
+        missing.
+        """
         return toon_success(
             'harness bash-timeout-ceiling',
-            {'target': 'antigravity', 'ceiling_seconds': 600},
+            {'target': 'antigravity', 'ceiling_seconds': 600, 'foreground_window_seconds': 600},
         )
 
     # ------------------------------------------------------------------

@@ -1069,9 +1069,10 @@ def _log_ceremony_finalize_selection(
 # emitted by that script:
 #
 # * ``execution_tier == 'orchestrator'`` — the command's adaptive bash
-#   timeout has exceeded the host platform's Bash-tool ceiling (600s on the
-#   Claude target — the ``harness bash-timeout-ceiling`` value, resolved per
-#   active target), so the
+#   timeout has exceeded the host platform's foreground window (180s on the
+#   Claude target — the ``foreground_window_seconds`` the
+#   ``harness bash-timeout-ceiling`` seam states beside its 600s ceiling),
+#   or the command is unmeasured / the window unestablished, so the
 #   command MUST run from orchestrator tier rather than a sub-agent's Bash
 #   call. The composer maps the command's canonical identity to the matching
 #   phase-5 step ID — the ``--canonical`` flag whenever present, otherwise a
@@ -1082,8 +1083,8 @@ def _log_ceremony_finalize_selection(
 #   verification list. The task may end up with an empty
 #   ``verification.commands`` list if every command routed to orchestrator —
 #   that is the correct outcome.
-# * ``execution_tier == 'per_task'`` — the command fits inside the Bash
-#   ceiling. The composer writes ``bash_timeout_seconds`` into the
+# * ``execution_tier == 'per_task'`` — the command fits inside the foreground
+#   window. The composer writes ``bash_timeout_seconds`` into the
 #   verification entry alongside ``commands`` so the dispatched sub-agent
 #   reads the numeric timeout directly. The command itself stays in the
 #   task.
@@ -1970,10 +1971,10 @@ def _append_per_task_gate_commands(
 # ``bash_timeout_seconds``, which ``_cmd_client_build._lookup_bash_timeout``
 # computes from ``timeout_get(command_key, ...)`` — the ADAPTIVE learned build
 # duration persisted in run-config. That quantity moves every time the command
-# runs, so a step whose learned duration sits near the 600s Bash ceiling (the
-# Claude-target ``harness bash-timeout-ceiling`` value, resolved per active
+# runs, so a step whose learned duration sits near the foreground window (the
+# seam's ``foreground_window_seconds`` beside its ceiling, resolved per active
 # target) can and
-# does cross the ceiling between compose and execute: the same compose, over the
+# does cross the window between compose and execute: the same compose, over the
 # same plan, with no code change, has stamped ``verify:coverage=per_task`` and
 # then ``verify:coverage=orchestrator`` after a single intervening build. A
 # compose-time snapshot of a moving quantity cannot be a durable routing fact.
@@ -2007,8 +2008,9 @@ def _resolve_step_execution_tier(canonical: str, plan_id: str) -> str:
 
     ``per_task`` is the PERMISSIVE default, NOT a safe floor: it is the value
     that would put a long build inline, where the host platform auto-backgrounds
-    it past the Bash ceiling (600s on the Claude target — the
-    ``harness bash-timeout-ceiling`` value, resolved per active target) and a
+    it past the foreground window (180s on the Claude target — the
+    ``foreground_window_seconds`` the ``harness bash-timeout-ceiling`` seam
+    states beside its ceiling, resolved per active target) and a
     leaf cannot reap it. It is acceptable here
     only because the stamp is advisory — the leaf re-resolves the tier live when
     it runs the step and routes on THAT verdict, so a wrong compose-time default

@@ -20,10 +20,11 @@ the document side of the repair:
   documented fenced-command shape, fails on arrival;
 * every derived invocation is accompanied by a ``**Bash tool timeout**`` statement that
   names the SAME value the call passes as ``--timeout`` as a whole token (never a second
-  wait constant, and never a value that merely shares its prefix), records that the
-  stated 60-second margin is ADDED to it (a timeout at or below the wait is backgrounded,
-  and no addition word elsewhere in the paragraph rescues a subtracted margin), and names
-  the seam-resolved ``harness bash-timeout-ceiling`` the pair must stay inside;
+  wait constant, and never a value that merely shares its prefix), names the foreground
+  window the pair must stay inside, and CROSS-REFERENCES the one section that states the
+  margin and the shortening rule (``automatic-review`` § "Result-bearing wait calls and
+  the Bash timeout") — REWRITTEN: the margin is stated once there, not restated at every
+  site, and the bound is the seam's foreground window, not its ceiling;
 * shell line continuations are folded before the subcommand is read, so a documented call
   split across lines is not silently skipped;
 * the workflow states that a result-bearing call moved to the background is a contract
@@ -86,6 +87,12 @@ _STATEMENT_LEAD = '**Bash tool timeout**'
 #: derived from the call's own wait rather than from a second constant.
 _CEILING = 'harness bash-timeout-ceiling'
 
+#: REWRITTEN pins: a site statement names the foreground window and cross-references
+#: the one section stating the margin + shortening rule, instead of restating the
+#: 60-second margin and the ceiling at every site.
+_WINDOW = 'foreground window'
+_CROSSREF = 'Result-bearing wait calls and the Bash timeout'
+
 #: The document-level rule: a backgrounded result-bearing call is a contract violation
 #: the leaf reports as such. Pinned as literals because the sentence IS the contract.
 _VIOLATION_RULE = 'A result-bearing call the host moves to the background is a contract violation'
@@ -97,11 +104,6 @@ _EXEC_MARKER = 'python3 .plan/execute-script.py '
 #: A fence opens on a run of at least three backticks or three tildes. Markdown has two
 #: fence families, and a reader that knows only backticks silently skips a `~~~` block.
 _FENCE_OPEN = re.compile(r'(?P<fence>`{3,}|~{3,})')
-
-#: The margin every statement must name, as the contract states it. Pinned as a literal
-#: so a statement claiming a `0-second margin` — a Bash timeout equal to the wait, which
-#: is the defect this guard exists for — cannot pass on the words "margin" and "plus".
-_MARGIN = '60-second margin'
 
 #: Words that say the margin is TAKEN AWAY. A statement carrying one of them subtracts
 #: the margin from the Bash timeout however many addition words it also contains, so it
@@ -226,10 +228,11 @@ def _violations(sites: list[tuple[tuple[str, ...], str]]) -> list[str]:
 
     A site violates when it names no ``--timeout`` value, when its following paragraph
     is not a Bash-timeout statement, when that statement omits a value the call passes,
-    when it does not state that the margin is ADDED to that value, or when it does not
-    name the harness ceiling the pair must stay inside. The addition pin is what keeps a
-    statement that subtracts the margin from reading as compliant: the Bash timeout has
-    to exceed the wait, or the host backgrounds the call.
+    when it subtracts from the wait, when it does not name the foreground window the
+    pair must stay inside, or when it does not cross-reference the one section stating
+    the margin and the shortening rule. The subtraction pin is what keeps a statement
+    that subtracts the margin from reading as compliant: the Bash timeout has to
+    exceed the wait, or the host backgrounds the call.
     """
     problems: list[str] = []
     for values, paragraph in sites:
@@ -244,10 +247,10 @@ def _violations(sites: list[tuple[tuple[str, ...], str]]) -> list[str]:
             problems.append(f'statement omits the wait value(s) {missing}: {paragraph[:120]!r}')
         if _SUBTRACTION.search(paragraph):
             problems.append(f'statement subtracts from the wait: {paragraph[:120]!r}')
-        elif not ('plus' in paragraph or 'added' in paragraph) or _MARGIN not in paragraph:
-            problems.append(f'statement does not add the stated {_MARGIN} to the wait: {paragraph[:120]!r}')
-        if _CEILING not in paragraph:
-            problems.append(f'statement does not name {_CEILING!r}: {paragraph[:120]!r}')
+        if _WINDOW not in paragraph:
+            problems.append(f'statement does not name the {_WINDOW!r}: {paragraph[:120]!r}')
+        if _CROSSREF not in paragraph:
+            problems.append(f'statement does not cross-reference {_CROSSREF!r}: {paragraph[:120]!r}')
     return problems
 
 
@@ -263,7 +266,10 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-fo
   --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
 ```
 
-**Bash tool timeout**: `{review_bot_buffer_seconds}` plus a 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+**Bash tool timeout**: `{review_bot_buffer_seconds}` — the value this call passes as
+`--timeout`, sized against the foreground window (§ "Result-bearing wait calls and the Bash
+timeout" — the one place the margin and the shortening rule are stated); a call the host
+backgrounds is a contract violation.
 
 Then branch on the result.
 """
@@ -285,7 +291,7 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github
   --pr-number {pr_number} --timeout {re_review_await_timeout_seconds}
 ```
 
-**Bash tool timeout**: 660 seconds, within the seam-resolved `harness bash-timeout-ceiling`.
+**Bash tool timeout**: 660 seconds, sized against the foreground window (§ "Result-bearing wait calls and the Bash timeout").
 """
 
 _SYNTHETIC_NO_CEILING = """\
@@ -294,7 +300,7 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github
   --pr-number {pr_number} --timeout {re_review_await_timeout_seconds}
 ```
 
-**Bash tool timeout**: `{re_review_await_timeout_seconds}` plus a 60-second margin.
+**Bash tool timeout**: `{re_review_await_timeout_seconds}` — sized as § "Result-bearing wait calls and the Bash timeout" states.
 """
 
 _SYNTHETIC_LOGGING_MENTION = """\
@@ -313,7 +319,7 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github
   --pr-number {pr_number}
 ```
 
-**Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+**Bash tool timeout**: `{re_review_await_timeout_seconds}` — sized against the foreground window (§ "Result-bearing wait calls and the Bash timeout").
 """
 
 _SYNTHETIC_SUBTRACTED_MARGIN = """\
@@ -322,7 +328,7 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-fo
   --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
 ```
 
-**Bash tool timeout**: `{review_bot_buffer_seconds}` minus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+**Bash tool timeout**: `{review_bot_buffer_seconds}` minus the 60-second margin, within the foreground window (§ "Result-bearing wait calls and the Bash timeout").
 """
 
 _SYNTHETIC_ADDITION_ELSEWHERE = """\
@@ -331,7 +337,7 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-fo
   --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
 ```
 
-**Bash tool timeout**: `{review_bot_buffer_seconds}` minus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`; extra waiting is added after this call.
+**Bash tool timeout**: `{review_bot_buffer_seconds}` minus the 60-second margin, within the foreground window (§ "Result-bearing wait calls and the Bash timeout"); extra waiting is added after this call.
 """
 
 _SYNTHETIC_PREFIX_VALUE = """\
@@ -340,7 +346,7 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-fo
   --pr-number {pr_number} --timeout 180
 ```
 
-**Bash tool timeout**: 1800 plus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+**Bash tool timeout**: 1800, sized against the foreground window (§ "Result-bearing wait calls and the Bash timeout").
 """
 
 _SYNTHETIC_CONTINUED_SUBCOMMAND = """\
@@ -350,13 +356,13 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github
 ```
 """
 
-_SYNTHETIC_ZERO_MARGIN = """\
+_SYNTHETIC_RESTATED_MARGIN = """\
 ```bash
 python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-for-comments \\
   --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
 ```
 
-**Bash tool timeout**: `{review_bot_buffer_seconds}` plus the 0-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+**Bash tool timeout**: `{review_bot_buffer_seconds}` plus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
 """
 
 _SYNTHETIC_TILDE_FENCE = """\
@@ -365,7 +371,7 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github
   --pr-number {pr_number} --timeout {re_review_await_timeout_seconds}
 ~~~
 
-**Bash tool timeout**: `{re_review_await_timeout_seconds}` plus the 60-second margin, within the seam-resolved `harness bash-timeout-ceiling`.
+**Bash tool timeout**: `{re_review_await_timeout_seconds}` — sized against the foreground window (§ "Result-bearing wait calls and the Bash timeout").
 """
 
 _SYNTHETIC_FOUR_BACKTICKS = """\
@@ -419,19 +425,18 @@ def test_the_detector_reports_a_call_with_no_statement():
 
 
 def test_the_detector_reports_a_statement_that_names_a_second_constant():
-    """A hard-coded value is reported on both counts: it is not the call's, and it adds no margin."""
+    """A hard-coded value is reported: it is not the call's own wait value."""
     violations = _violations(_sites(_SYNTHETIC_WRONG_VALUE))
 
-    assert len(violations) == 2, violations
-    assert any('omits the wait value' in violation for violation in violations), violations
-    assert any('does not add the stated 60-second margin' in violation for violation in violations), violations
+    assert len(violations) == 1, violations
+    assert 'omits the wait value' in violations[0], violations
 
 
-def test_the_detector_reports_a_statement_without_the_ceiling():
+def test_the_detector_reports_a_statement_without_the_window():
     violations = _violations(_sites(_SYNTHETIC_NO_CEILING))
 
     assert len(violations) == 1, violations
-    assert _CEILING in violations[0]
+    assert _WINDOW in violations[0]
 
 
 def test_the_detector_reports_a_block_with_one_unbounded_wait_call():
@@ -498,12 +503,14 @@ def test_a_longer_opening_fence_is_not_closed_by_a_shorter_one():
         _blocks_with_following_paragraph(_SYNTHETIC_FOUR_BACKTICKS)
 
 
-def test_the_detector_reports_a_zero_second_margin():
-    """A margin of zero is a Bash timeout equal to the wait — the defect this guard exists for."""
-    violations = _violations(_sites(_SYNTHETIC_ZERO_MARGIN))
+def test_the_detector_reports_a_restated_margin_without_the_cross_reference():
+    """REWRITTEN: a site restating margin+ceiling instead of cross-referencing the one
+    margin statement is reported on both counts (no window named, no cross-reference)."""
+    violations = _violations(_sites(_SYNTHETIC_RESTATED_MARGIN))
 
-    assert len(violations) == 1, violations
-    assert 'does not add the stated 60-second margin' in violations[0]
+    assert len(violations) == 2, violations
+    assert any(_WINDOW in violation for violation in violations), violations
+    assert any(_CROSSREF in violation for violation in violations), violations
 
 
 # ---------------------------------------------------------------------------
@@ -545,3 +552,11 @@ def test_the_bash_timeout_is_derived_from_the_calls_own_wait_never_a_second_cons
     text = _AUTOMATIC_REVIEW.read_text(encoding='utf-8')
 
     assert _DERIVATION_RULE in text, f'the derivation rule ({_DERIVATION_RULE!r}) is not stated in {_AUTOMATIC_REVIEW}'
+
+
+def test_the_margin_is_stated_once_in_the_result_bearing_section():
+    """REWRITTEN pin: the 60 s margin has one statement, in the §202 rule section."""
+    text = _AUTOMATIC_REVIEW.read_text(encoding='utf-8')
+
+    assert text.count('60-second teardown margin') == 1, 'the margin must be stated exactly once'
+    assert 'foreground_window_seconds' in text, 'the section must name the seam window field'
