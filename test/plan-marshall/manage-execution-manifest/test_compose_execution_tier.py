@@ -218,23 +218,26 @@ class TestStampReflectsALiveResolvedCeilingVerdict:
         )
         assert fields['execution_tier'] == expected_tier
 
-    def test_window_boundary_is_strictly_above(self):
+    def test_window_boundary_is_strictly_above(self, monkeypatch):
         """At the window → per_task; one second above it → orchestrator.
 
         REWRITTEN from the ceiling boundary: the tier is sized against the
         foreground window now, so the strictly-above boundary sits at the
-        window. Both stamps stay below the 600 s ceiling, so
+        window. Both bounds are PINNED (window 180, ceiling 600) so the case
+        does not depend on the checkout's machine-local target — on OpenCode
+        or Antigravity the window equals the ceiling and window + 1 would
+        also exceed it. Both stamps stay below the pinned 600 s ceiling, so
         ``exceeds_bash_ceiling`` is False on both sides — the tier moved on
         the window alone, which is the matched control. Both envelopes come
-        from the production ``_compute_execution_tier_fields`` and the
-        production ``HARNESS_FOREGROUND_WINDOW_SECONDS`` constant, so a
-        threshold change moves this assertion with it instead of silently
-        invalidating it. Both are seeded ``measured=True`` — the window
-        boundary is only OBSERVABLE on the measured branch, since an
-        unmeasured command is ``orchestrator`` on both sides of it.
+        from the production ``_compute_execution_tier_fields``. Both are
+        seeded ``measured=True`` — the window boundary is only OBSERVABLE on
+        the measured branch, since an unmeasured command is ``orchestrator``
+        on both sides of it.
         """
+        monkeypatch.setattr(_arch_build, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 180)
+        monkeypatch.setattr(_arch_build, 'HARNESS_BASH_CEILING_SECONDS', 600)
         window = _arch_build.HARNESS_FOREGROUND_WINDOW_SECONDS
-        assert window is not None
+        assert window == 180
 
         at_window = _arch_build._compute_execution_tier_fields(window, True)
         above_window = _arch_build._compute_execution_tier_fields(window + 1, True)

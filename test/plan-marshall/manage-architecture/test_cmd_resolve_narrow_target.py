@@ -215,13 +215,21 @@ def test_a_within_window_module_stamp_bounds_the_unit():
         'module-tests plan-marshall': (150, True),
     }
     original_lookup = build._lookup_bash_timeout
+    original_window = build.HARNESS_FOREGROUND_WINDOW_SECONDS
+    original_ceiling = build.HARNESS_BASH_CEILING_SECONDS
     try:
+        # Pin the Claude bounds: the default target follows machine-local
+        # harness config (OpenCode's 120 s window would put 150 s outside it).
+        build.HARNESS_FOREGROUND_WINDOW_SECONDS = 180
+        build.HARNESS_BASH_CEILING_SECONDS = 600
         build._lookup_bash_timeout = lambda tool, args, project_dir: lookups[args]
         fields = build._compute_narrow_unit_tier_fields(
             'python', 'module-tests plan-marshall/x', 'module-tests plan-marshall', '/tmp'
         )
     finally:
         build._lookup_bash_timeout = original_lookup
+        build.HARNESS_FOREGROUND_WINDOW_SECONDS = original_window
+        build.HARNESS_BASH_CEILING_SECONDS = original_ceiling
 
     assert fields is not None
     assert fields['bound_source'] == 'module_bound'

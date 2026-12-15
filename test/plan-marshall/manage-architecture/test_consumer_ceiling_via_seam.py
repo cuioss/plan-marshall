@@ -299,18 +299,22 @@ def test_arch_window_follows_opencode_via_seam(monkeypatch):
     assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS == 120
 
 
-def test_arch_tier_at_and_above_the_window_with_matched_control():
+def test_arch_tier_at_and_above_the_window_with_matched_control(monkeypatch):
     """At the window stays per_task; one second above is orchestrator.
 
-    The pair differs in the one variable (60 s stamp move across the 180 s
+    The pair differs in the one variable (a 1 s stamp move across the 180 s
     window) and both sit below the 600 s ceiling, so ``exceeds_bash_ceiling``
-    stays False for both — the tier moved on the window alone.
+    stays False for both — the tier moved on the window alone. The runtime is
+    PINNED to Claude: the default target follows the checkout's machine-local
+    harness config, which would resolve a different window (120 s on OpenCode).
     """
-    mod = load_script_module(
+    mod = _patched_module(
+        monkeypatch,
         'plan-marshall',
         'manage-architecture',
         '_cmd_client_build.py',
         '_cmd_client_build_window_tier',
+        ClaudeRuntime(),
     )
     window = mod.HARNESS_FOREGROUND_WINDOW_SECONDS
     assert window == 180
