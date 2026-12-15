@@ -201,7 +201,8 @@
       "reader": "level-3"
     },
     "parallelization_scope": 1,
-    "use_worktree": true
+    "use_worktree": true,
+    "decision_confidence_threshold": 69
   },
   "build": {
     "queue": {
