@@ -229,6 +229,102 @@ def skill_exists(notation: str, bundle: str, *, skills_root: Path | None = None,
     return any(path.is_file() for path in skill_probe_paths(notation, bundle, skills_root=skills_root, anchor=anchor))
 
 
+#: The heading that opens a staged spec's standing constraints.
+STANDING_CONSTRAINTS_HEADING = '## Standing Constraints'
+
+#: The recognised GLOBAL-skill declaration: a ``Skill:`` / ``Skills:`` bullet
+#: inside ``## Standing Constraints``. The value is the same comma-separated
+#: notation list a deliverable's ``Skills:`` line carries, so
+#: :func:`declared_skills` splits it. A skill merely MENTIONED in a
+#: standing-constraint bullet's prose is no declaration and is never probed.
+GLOBAL_SKILL_DECL_RE = re.compile(r'^\s*[-*]\s*Skills?:\s*(?P<value>.+?)\s*$')
+
+
+def standing_constraint_skills(spec: Path) -> list[str]:
+    """Read the global skills a spec declares under ``## Standing Constraints``.
+
+    Only the recognised declaration bullet counts — a ``Skill:`` / ``Skills:``
+    bullet outside a fenced block — and its value is split by
+    :func:`declared_skills`, so ``Skills: none`` there is an answered absence
+    like anywhere else. Prose mentions are not declarations: a bullet that
+    names a skill in a sentence declares nothing, and probing it would stop a
+    run over a word nobody asked the lane to load. Duplicate notations
+    collapse to their first occurrence, in declaration order.
+
+    Raises:
+        ValueError: ``spec_unreadable`` on the same two failures
+            :func:`spec_deliverables` refuses — a failed read must never
+            resolve to "declares nothing".
+    """
+    try:
+        lines = spec.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError('spec_unreadable') from error
+    start = next((i for i, line in enumerate(lines) if line.strip() == STANDING_CONSTRAINTS_HEADING), None)
+    if start is None:
+        return []
+    from epic_spec_parser import _fenced_mask
+
+    fenced = _fenced_mask(lines)
+    names: list[str] = []
+    for index in range(start + 1, len(lines)):
+        if fenced[index]:
+            continue
+        line = lines[index]
+        if line.startswith('## '):
+            break
+        declaration = GLOBAL_SKILL_DECL_RE.match(line)
+        if declaration:
+            for name in declared_skills(declaration.group('value')):
+                if name not in names:
+                    names.append(name)
+    return names
+
+
+def resolve_global_skills(
+    spec: Path,
+    bundle: str | None = None,
+    *,
+    skills_root: Path | None = None,
+    anchor: Path | None = None,
+    skill_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Probe every global skill a spec declares as a standing constraint.
+
+    The probe itself is :func:`skill_exists` — the same existence check a
+    deliverable's ``Skills:`` entry gets, bare names qualified with ``bundle``
+    — and this resolver adds only the per-skill outcome rows: one
+    ``{'skill': notation, 'loaded': bool}`` per declared name, in declaration
+    order, so a caller can record BOTH the loaded and the not-loaded outcomes
+    (a missing-only list would state one side of a mixed declaration as if it
+    were the whole). A name that does not resolve is reported in
+    ``missing_skills`` with its probed paths, for the caller to stop on the
+    way ``named_skill_not_found`` stops a ``Skills:`` miss. ``bundle``
+    defaults to :func:`installed_bundle`; ``None`` with a bare name raises
+    ``ValueError('flat_skill_identity_missing')``, exactly as the deliverable
+    resolver does.
+    """
+    own_bundle = installed_bundle(skill_dir) if bundle is None else bundle
+    names = standing_constraint_skills(spec)
+    if own_bundle is None:
+        if any(':' not in name for name in names):
+            raise ValueError('flat_skill_identity_missing')
+        own_bundle = ''
+    rows: list[dict[str, Any]] = []
+    missing: list[str] = []
+    probed: list[str] = []
+    for name in names:
+        loaded = skill_exists(name, own_bundle, skills_root=skills_root, anchor=anchor)
+        rows.append({'skill': name, 'loaded': loaded})
+        if not loaded:
+            missing.append(name)
+            probed.extend(
+                str(candidate)
+                for candidate in skill_probe_paths(name, own_bundle, skills_root=skills_root, anchor=anchor)
+            )
+    return {'global_skills': rows, 'missing_skills': missing, 'missing_probed': probed}
+
+
 def resolve_deliverable_skills(
     spec: Path,
     bundle: str | None = None,
@@ -292,11 +388,14 @@ __all__ = [
     'DELIVERABLES_HEADING',
     'DELIVERABLE_HEAD_RE',
     'NO_SKILLS_VALUE',
+    'STANDING_CONSTRAINTS_HEADING',
     'declared_persona',
     'declared_skills',
     'installed_bundle',
     'resolve_deliverable_skills',
+    'resolve_global_skills',
     'skill_exists',
     'skill_probe_paths',
     'spec_deliverables',
+    'standing_constraint_skills',
 ]
