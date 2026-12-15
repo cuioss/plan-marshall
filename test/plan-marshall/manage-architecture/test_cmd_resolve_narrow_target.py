@@ -9,9 +9,17 @@ orchestrator tier. ``resolve --narrow-unit`` instead bounds it from what is
 known and names the source of the bound in a fifth field, ``bound_source``:
 
 * ``module_bound`` - the module's own ``module-tests`` command is measured and
-  its stamp is within the Bash ceiling, so the unit takes the module's stamp.
+  its stamp is within the foreground window, so the unit takes the module's stamp.
 * ``narrow_default`` - the module's stamp is unusable (unmeasured, or beyond the
-  ceiling), so the unit takes the stated default: the tool's own outer floor.
+  window), so the unit takes the stated default: the tool's own outer floor.
+
+REWRITTEN reason (module_bound cases): the window replaced the ceiling as the
+bound a stamp must fit, and the pyproject floor stamp (360 s) sits above the
+Claude target's 180 s window, so no integration witness built on that floor
+reaches ``module_bound`` on that target any more. The integration cases below
+now pin the stated-default outcome above the window, and ``module_bound``
+itself is pinned by a unit case driven through ``_compute_narrow_unit_tier_fields``
+with a within-window module stamp.
 * ``measured`` - the unit's own key is measured; today's derivation, unchanged.
 
 Run-config state is injected through an isolated ``run-configuration.json``, the
@@ -85,12 +93,6 @@ def _stated_default_stamp() -> int:
     return _stamp(_pyproject_execute._CONFIG.min_timeout)
 
 
-def _per_task_hint(bash_timeout_seconds: int) -> str:
-    """Render the per_task recognition token the way production renders it."""
-    hint: str = _cmd_client._HINT_PER_TASK_TEMPLATE.format(ms=bash_timeout_seconds * 1000)
-    return hint
-
-
 def _resolve_args(project_dir: str, *extra: str):
     """Parse a ``resolve`` namespace through ``architecture.py``'s own parser."""
     return parse_ns(
@@ -161,8 +163,16 @@ def _resolve_narrow(narrow_unit: str = _NARROW_UNIT) -> dict[str, Any]:
 # =============================================================================
 
 
-def test_unmeasured_unit_of_a_measured_module_takes_the_module_stamp(isolated_run_config):
-    """Module measured and within the ceiling -> ``per_task``, the module's stamp, ``module_bound``."""
+def test_unmeasured_unit_of_a_measured_module_above_the_window_takes_the_stated_default(isolated_run_config):
+    """Module measured but above the window -> the stated default, ``narrow_default``.
+
+    REWRITTEN from ``takes_the_module_stamp``: the module stamp (learned 450 s
+    buffered) fits the 600 s ceiling but not the 180 s foreground window, so it
+    no longer bounds the unit — a subset inheriting a stamp the host would
+    background mid-call is no bound at all. The module-bound property itself is
+    pinned within-window by ``test_a_within_window_module_stamp_bounds_the_unit``
+    below.
+    """
     _set_persisted_timeouts(isolated_run_config, {_command_key(_PARENT_ARGS): 360})
     with tempfile.TemporaryDirectory() as tmpdir:
         _seed_module(tmpdir)
@@ -170,22 +180,64 @@ def test_unmeasured_unit_of_a_measured_module_takes_the_module_stamp(isolated_ru
         narrow_result = cmd_resolve(_resolve_args(tmpdir, '--narrow-unit', _NARROW_UNIT))
 
     # The witness: the module's stamp differs from the stated default, so the
-    # assertion below cannot be satisfied by the default arriving by another road.
+    # assertion below cannot be satisfied by the module stamp arriving by
+    # another road.
     module_stamp = module_result['bash_timeout_seconds']
-    assert module_result['execution_tier'] == 'per_task'
+    assert module_result['execution_tier'] == 'orchestrator'
     assert module_stamp != _stated_default_stamp()
 
     assert narrow_result['status'] == 'success'
     assert narrow_result['executable'] == _NARROW_EXECUTABLE
-    assert narrow_result['bound_source'] == 'module_bound'
-    assert narrow_result['bash_timeout_seconds'] == module_stamp
+    assert narrow_result['bound_source'] == 'narrow_default'
+    assert narrow_result['bash_timeout_seconds'] == _stated_default_stamp()
     assert narrow_result['exceeds_bash_ceiling'] is False
-    assert narrow_result['execution_tier'] == 'per_task'
-    assert narrow_result['hint'] == _per_task_hint(module_stamp)
+    assert narrow_result['execution_tier'] == 'orchestrator'
+    assert narrow_result['hint'] == _cmd_client._HINT_UNMEASURED
+
+
+def test_a_within_window_module_stamp_bounds_the_unit():
+    """A measured module stamp at/under the window bounds the unit (``module_bound``).
+
+    Driven through the production ``_compute_narrow_unit_tier_fields`` with its
+    lookups supplied: the narrow key unmeasured, the parent measured at 150 s
+    (inside the 180 s Claude window, and distinct from the 360 s default), so
+    the unit takes the module's stamp and tiers ``per_task``.
+    """
+    build = load_script_module(
+        'plan-marshall',
+        'manage-architecture',
+        '_cmd_client_build.py',
+        'narrow_module_bound_build',
+        register=False,
+    )
+    lookups = {
+        'module-tests plan-marshall/x': (150, False),
+        'module-tests plan-marshall': (150, True),
+    }
+    original_lookup = build._lookup_bash_timeout
+    try:
+        build._lookup_bash_timeout = lambda tool, args, project_dir: lookups[args]
+        fields = build._compute_narrow_unit_tier_fields(
+            'python', 'module-tests plan-marshall/x', 'module-tests plan-marshall', '/tmp'
+        )
+    finally:
+        build._lookup_bash_timeout = original_lookup
+
+    assert fields is not None
+    assert fields['bound_source'] == 'module_bound'
+    assert fields['bash_timeout_seconds'] == 150
+    assert fields['execution_tier'] == 'per_task'
+    assert fields['hint'] == build._HINT_PER_TASK_TEMPLATE.format(ms=150_000)
 
 
 def test_unmeasured_unit_of_a_module_beyond_the_ceiling_takes_the_stated_default(isolated_run_config):
-    """Module measured but beyond the ceiling -> ``per_task``, the stated default, ``narrow_default``."""
+    """Module measured but beyond the ceiling -> the stated default, ``narrow_default``.
+
+    REWRITTEN tier: the stated-default stamp (360 s) was ``per_task`` under the
+    600 s ceiling; it exceeds the 180 s foreground window, so the unit now
+    tiers ``orchestrator`` with the unmeasured hint. The bound-source outcome
+    is unchanged.
+    """
     _set_persisted_timeouts(isolated_run_config, {_command_key(_PARENT_ARGS): 800})
     with tempfile.TemporaryDirectory() as tmpdir:
         _seed_module(tmpdir)
@@ -200,12 +252,16 @@ def test_unmeasured_unit_of_a_module_beyond_the_ceiling_takes_the_stated_default
     assert narrow_result['bound_source'] == 'narrow_default'
     assert narrow_result['bash_timeout_seconds'] == default_stamp
     assert narrow_result['exceeds_bash_ceiling'] is False
-    assert narrow_result['execution_tier'] == 'per_task'
-    assert narrow_result['hint'] == _per_task_hint(default_stamp)
+    assert narrow_result['execution_tier'] == 'orchestrator'
+    assert narrow_result['hint'] == _cmd_client._HINT_UNMEASURED
 
 
 def test_unmeasured_unit_of_an_unmeasured_module_takes_the_stated_default(isolated_run_config):
-    """Nothing measured -> ``per_task``, the stated default, ``narrow_default``.
+    """Nothing measured -> the stated default, ``narrow_default``.
+
+    REWRITTEN tier: the stated-default stamp (360 s) exceeds the 180 s
+    foreground window, so the unit tiers ``orchestrator`` where it tiered
+    ``per_task`` under the ceiling.
 
     The matched control is the module itself: with the same empty run-config it
     still fails closed to ``orchestrator``, so the narrow branch did not loosen
@@ -223,7 +279,7 @@ def test_unmeasured_unit_of_an_unmeasured_module_takes_the_stated_default(isolat
     default_stamp = _stated_default_stamp()
     assert narrow_result['bound_source'] == 'narrow_default'
     assert narrow_result['bash_timeout_seconds'] == default_stamp
-    assert narrow_result['execution_tier'] == 'per_task'
+    assert narrow_result['execution_tier'] == 'orchestrator'
 
 
 def test_a_default_stamp_above_a_low_ceiling_claims_no_measured_exceedance():
@@ -265,7 +321,7 @@ def test_a_default_stamp_above_a_low_ceiling_claims_no_measured_exceedance():
     assert fields['bound_source'] == 'narrow_default'
     assert fields['bash_timeout_seconds'] == default_stamp
     assert fields['exceeds_bash_ceiling'] is False, 'a declared floor is not a measurement'
-    # The tier still follows the ceiling: a floor above it fails closed.
+    # The tier still follows the bounds: a floor above window and ceiling fails closed.
     assert fields['execution_tier'] == 'orchestrator'
     assert fields['hint'] == build._HINT_UNMEASURED
 

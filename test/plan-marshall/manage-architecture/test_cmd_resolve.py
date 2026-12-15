@@ -18,27 +18,36 @@ a bound below what the run measures against) and every engine's floor is chosen
 so the buffered stamp stays passable on a Bash call: Maven / Gradle / npm
 declare 300 (-> 330), pyproject declares 330 (-> 360).
 
-The TIER, by contrast, follows the MEASUREMENT, not the floor. ``per_task``
-requires BOTH that the command key has actually been measured AND that the
-stamp fits inside the ceiling; anything else is ``orchestrator``. So an
-unmeasured command fails closed on every engine — no slow first run is made
-runnable in-leaf before it has been observed — and that is the one branch where
-``execution_tier`` and ``exceeds_bash_ceiling`` deliberately decouple
-(``orchestrator`` while the flag is ``False``).
+The TIER, by contrast, follows the MEASUREMENT, not the floor, and is sized
+against the seam's FOREGROUND WINDOW (180 s on the Claude target), not the
+600 s ceiling. ``per_task`` requires BOTH that the command key has actually
+been measured AND that the stamp is at or under the window; anything else is
+``orchestrator``. So an unmeasured command fails closed on every engine — no
+slow first run is made runnable in-leaf before it has been observed — and that
+is one branch where ``execution_tier`` and ``exceeds_bash_ceiling``
+deliberately decouple (``orchestrator`` while the flag is ``False``);
+``exceeds_bash_ceiling`` keeps its ceiling meaning throughout. REWRITTEN
+reason: every engine floor stamp (330 s Maven, 360 s pyproject) sits above
+the 180 s window, so the measured floor cases that were ``per_task`` under
+the ceiling are now ``orchestrator`` via the window-overflow hint, while
+their stamp/exceeds assertions are unchanged. ``per_task`` reachability is
+pinned at the ``_compute_execution_tier_fields`` level in
+``test_consumer_ceiling_via_seam.py`` (at/above the window, matched control).
 
 The cases below cover the public surface:
 
-* Bucket B pyproject, learned value BELOW the engine floor -> floor binds, and
-  because the key IS measured the verdict is ``per_task`` (the runnable slice
-  this plan restored).
+* Bucket B pyproject, learned value BELOW the engine floor -> floor binds;
+  the 360 s stamp exceeds the 180 s window, so the verdict is ``orchestrator``
+  (``exceeds_bash_ceiling`` still ``False``).
 * Bucket B pyproject, learned value ABOVE the ceiling -> learned value binds
   (floor inert) -> ``orchestrator`` tier.
 * Bucket B pyproject with no persisted measurement -> stamp is floored and
-  comfortably passable, yet the tier is ``orchestrator`` via the FAIL-CLOSED
-  rule rather than via the ceiling. The fail-closed rule is what makes the very
-  first TIER honest, just as the floor makes the very first STAMP honest.
-* Bucket B Maven, MEASURED at a low value -> ``per_task`` tier, proving the
-  fail-closed rule did not collapse the whole tier axis onto ``orchestrator``.
+  comfortably passable against the ceiling, yet the tier is ``orchestrator``
+  via the FAIL-CLOSED rule rather than via the ceiling. The fail-closed rule
+  is what makes the very first TIER honest, just as the floor makes the very
+  first STAMP honest.
+* Bucket B Maven, MEASURED at a low value -> the floored 330 s stamp still
+  exceeds the window, so ``orchestrator`` (rewritten from ``per_task``).
 * Bucket B Maven with no persisted measurement -> ``orchestrator``, pinning the
   intentional first-run behaviour change for Maven / Gradle / npm.
 * Bucket A ``manage-*`` notation -> legacy TOON (no augmentation).
@@ -156,13 +165,8 @@ _RESOLVE_ARGS = parse_ns(
 # hardcoded the strings, so a renamed or re-worded token would have broken the
 # resolve-hint contract without failing a single test.
 _HINT_ORCHESTRATOR: str = _cmd_client._HINT_ORCHESTRATOR
-_HINT_PER_TASK_TEMPLATE: str = _cmd_client._HINT_PER_TASK_TEMPLATE
+_HINT_EXCEEDS_FOREGROUND_WINDOW: str = _cmd_client._HINT_EXCEEDS_FOREGROUND_WINDOW
 _HINT_UNMEASURED: str = _cmd_client._HINT_UNMEASURED
-
-
-def _per_task_hint(bash_timeout_seconds: int) -> str:
-    """Render the per_task token the way production renders it."""
-    return _HINT_PER_TASK_TEMPLATE.format(ms=bash_timeout_seconds * 1000)
 
 
 # Canonical Bucket B executable shape ``cmd_resolve`` returns for a pyproject
@@ -244,7 +248,7 @@ def isolated_run_config(monkeypatch, tmp_path):
 
 
 # =============================================================================
-# Case (a): Bucket B notation, learned value below the engine floor -> per_task
+# Case (a): Bucket B notation, learned value below the engine floor
 # =============================================================================
 
 
@@ -258,10 +262,13 @@ def test_cmd_resolve_bucket_b_short_learned_value_is_raised_by_the_engine_floor(
     never binds below the engine's own floor — WITHOUT the clamp the stamp
     would report 280 while the real run measured against 330s.
 
-    360 <= 600 and the key IS measured, so the verdict is ``per_task``. The
-    witness value had to move (400 would now let the LEARNED value bind at 500,
-    inverting the case's own narrative) but the property under test — the floor
-    raising a below-floor learned value — is unchanged.
+    360 <= 600 (the ceiling) but 360 > 180 (the foreground window), and the
+    key IS measured, so the verdict is now ``orchestrator`` via the window —
+    REWRITTEN from ``per_task`` for exactly that reason; ``exceeds_bash_ceiling``
+    keeps its ceiling meaning and stays ``False``. The witness value had to
+    move (400 would now let the LEARNED value bind at 500, inverting the case's
+    own narrative) but the property under test — the floor raising a
+    below-floor learned value — is unchanged.
     """
     _set_persisted_timeout(isolated_run_config, 'python:verify_plan_marshall', 200)
 
@@ -275,8 +282,8 @@ def test_cmd_resolve_bucket_b_short_learned_value_is_raised_by_the_engine_floor(
     assert result['executable'] == _PYPROJECT_VERIFY_EXECUTABLE
     assert result['bash_timeout_seconds'] == 360
     assert result['exceeds_bash_ceiling'] is False
-    assert result['execution_tier'] == 'per_task'
-    assert result['hint'] == _per_task_hint(360)
+    assert result['execution_tier'] == 'orchestrator'
+    assert result['hint'] == _HINT_EXCEEDS_FOREGROUND_WINDOW
 
 
 def test_cmd_resolve_without_a_narrow_unit_returns_exactly_the_fields_it_always_did(isolated_run_config):
@@ -287,7 +294,10 @@ def test_cmd_resolve_without_a_narrow_unit_returns_exactly_the_fields_it_always_
     carried before, and nothing was added beside them — in particular no
     ``bound_source``, which belongs to a narrow resolve only. The namespace comes
     from ``architecture.py``'s own parser, so the argument's parser default is
-    what the handler sees.
+    what the handler sees. The tier/hint values are REWRITTEN: the 360 s stamp
+    exceeds the 180 s foreground window, so they read ``orchestrator`` / the
+    window-overflow hint where they read ``per_task`` under the ceiling; the
+    field SET this case pins is unchanged.
     """
     _set_persisted_timeout(isolated_run_config, 'python:verify_plan_marshall', 200)
 
@@ -306,8 +316,8 @@ def test_cmd_resolve_without_a_narrow_unit_returns_exactly_the_fields_it_always_
         'resolution_level': 'module',
         'bash_timeout_seconds': 360,
         'exceeds_bash_ceiling': False,
-        'execution_tier': 'per_task',
-        'hint': _per_task_hint(360),
+        'execution_tier': 'orchestrator',
+        'hint': _HINT_EXCEEDS_FOREGROUND_WINDOW,
     }
 
 
@@ -375,19 +385,22 @@ def test_cmd_resolve_bucket_b_no_measurement_fails_closed_to_orchestrator(isolat
     assert result['hint'] == _HINT_UNMEASURED
 
 
-def test_cmd_resolve_maven_measured_low_value_stays_per_task(isolated_run_config):
-    """A MEASURED low-value MAVEN command resolves ``per_task``.
+def test_cmd_resolve_maven_measured_low_value_exceeds_the_window(isolated_run_config):
+    """A MEASURED low-value MAVEN command resolves ``orchestrator`` above the window.
 
-    persisted=200 -> timeout_get=250 -> max(250, 300)=300 -> bash=330 < 600,
-    and the key is measured, so the verdict is ``per_task``.
+    persisted=200 -> timeout_get=250 -> max(250, 300)=300 -> bash=330. That
+    stamp is below the 600 s ceiling (``exceeds_bash_ceiling`` False) but above
+    the 180 s foreground window, and the key is measured, so the verdict is
+    ``orchestrator``.
 
-    This is the re-pointed form of the deliberate tripwire that guarded the
-    ``per_task`` verdict's reachability. Its INTENT is preserved exactly — the
-    tier axis must not silently collapse onto ``orchestrator`` — but its WITNESS
-    had to move from an unmeasured Maven command to a measured one, because the
-    fail-closed rule intentionally removed ``per_task`` from the unmeasured
-    path. The sibling case below pins that intentional change so it is asserted
-    rather than merely absent.
+    REWRITTEN from ``stays_per_task``: this case was the deliberate tripwire
+    that guarded the ``per_task`` verdict's reachability under the ceiling.
+    The Maven floor stamp (330 s) cannot fall under a 180 s window, so no
+    Maven integration witness can reach ``per_task`` on the Claude target any
+    more; that reachability is now pinned where the stamp is the variable —
+    ``_compute_execution_tier_fields`` at/above the window in
+    ``test_consumer_ceiling_via_seam.py``. The sibling case below pins the
+    unmeasured fail-closed change so it is asserted rather than merely absent.
     """
     _set_persisted_timeout(isolated_run_config, _MAVEN_TEST_COMMAND_KEY, 200)
 
@@ -400,8 +413,8 @@ def test_cmd_resolve_maven_measured_low_value_stays_per_task(isolated_run_config
     assert result['status'] == 'success'
     assert result['bash_timeout_seconds'] == 330
     assert result['exceeds_bash_ceiling'] is False
-    assert result['execution_tier'] == 'per_task'
-    assert result['hint'] == _per_task_hint(330)
+    assert result['execution_tier'] == 'orchestrator'
+    assert result['hint'] == _HINT_EXCEEDS_FOREGROUND_WINDOW
 
 
 def test_cmd_resolve_maven_no_measurement_fails_closed_to_orchestrator(isolated_run_config):
@@ -460,18 +473,17 @@ def test_cmd_resolve_bucket_a_manage_notation_returns_legacy_toon(isolated_run_c
 @pytest.mark.parametrize(
     ('executable', 'command_key', 'persisted_seconds', 'expected_bash_timeout', 'expected_hint'),
     [
-        # per_task variants — MAVEN-seeded and MEASURED. The seeding used to be
-        # Maven-specific because pyproject's floor pushed every pyproject row
-        # past the ceiling; that is no longer true (pyproject's floor is 330, so
-        # 360 fits comfortably), but the rows stay Maven-seeded because the
-        # engine is now irrelevant to the token and changing them would buy
-        # nothing. What IS still load-bearing is that these rows are measured:
-        # an unmeasured row renders the third token, not the per_task one.
+        # Foreground-window variants — MAVEN-seeded and MEASURED. REWRITTEN
+        # from the per_task rows these were: both stamps (330 s, 530 s) sit
+        # below the 600 s ceiling but above the 180 s window, so the measured
+        # token is now the window-overflow one at both the floor and the
+        # learned value. What remains load-bearing is that these rows are
+        # measured: an unmeasured row renders the unmeasured token, not this one.
         # Row 1: the FLOOR binds (learned 250 < 300).
-        (_MAVEN_TEST_EXECUTABLE, _MAVEN_TEST_COMMAND_KEY, 200, 330, _per_task_hint(330)),
+        (_MAVEN_TEST_EXECUTABLE, _MAVEN_TEST_COMMAND_KEY, 200, 330, _HINT_EXCEEDS_FOREGROUND_WINDOW),
         # Row 2: the LEARNED value binds (500 > 300) — proves the floor is a
         # lower bound, not a replacement for the learned value.
-        (_MAVEN_TEST_EXECUTABLE, _MAVEN_TEST_COMMAND_KEY, 400, 530, _per_task_hint(530)),
+        (_MAVEN_TEST_EXECUTABLE, _MAVEN_TEST_COMMAND_KEY, 400, 530, _HINT_EXCEEDS_FOREGROUND_WINDOW),
         # orchestrator variants — pyproject, learned value already above its
         # floor so the floor is inert here and the learned value binds.
         (_PYPROJECT_VERIFY_EXECUTABLE, 'python:verify_plan_marshall', 800, 1030, _HINT_ORCHESTRATOR),
@@ -489,11 +501,14 @@ def test_cmd_resolve_hint_pins_recognition_token(
 ):
     """Hint string is a pinned recognition token, NOT human prose.
 
-    Asserts exact-match equality on the hint string for ALL THREE reachable
-    states, so a future refactor that re-words any template (e.g., adds a
-    period, changes capitalisation) trips this guard. Covering every state is
+    Asserts exact-match equality on the hint string for every state this
+    integration path reaches (window-overflow, ceiling-overflow, unmeasured),
+    so a future refactor that re-words any template (e.g., adds a period,
+    changes capitalisation) trips this guard. Covering every state is
     load-bearing: a parametrisation in which every row renders the same phrase
-    pins only one of the three templates.
+    pins only one template. The per_task template's exact-match guard lives
+    with the at-the-window unit case in ``test_consumer_ceiling_via_seam.py``,
+    since no engine floor stamp reaches it on the Claude target any more.
 
     The expectations are built from the production ``_HINT_*`` constants, not
     from copied literals. That coupling is the point — before it, six sites
