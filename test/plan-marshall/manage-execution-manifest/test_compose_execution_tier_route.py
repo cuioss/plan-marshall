@@ -16,10 +16,11 @@ class TestRouteUnmappedOrchestratorVerbs:
     known build-phase canonical (e.g. a custom target like ``perf-suite``)
     generalizes to the bare ``verify:{verb}`` step ID and is REMOVED from the task.
 
-    Two OTHER kinds of orchestrator-tier command survive per-task instead of
+    Three OTHER kinds of orchestrator-tier command survive per-task instead of
     routing, and are covered elsewhere, not here: an unparseable (raw-shell /
-    non-``plan-marshall:build-``) command, and a known canonical build verb with
-    no phase-5 verify gate (``compile`` / ``test-compile`` — see
+    non-``plan-marshall:build-``) command, a changed-args command whose canonical
+    cannot be derived or maps only to the verb-only step, and a known canonical
+    build verb with no phase-5 verify gate (``compile`` / ``test-compile`` — see
     ``TestBuildPhaseCanonicalCarveOut``).
     """
 
