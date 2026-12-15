@@ -1621,16 +1621,18 @@ class OpenCodeRuntime(Runtime):
     # ------------------------------------------------------------------
 
     def harness_bash_timeout_ceiling(self) -> str:
-        """Resolve OpenCode's Bash-tool timeout ceiling.
+        """Resolve OpenCode's Bash-tool timeout ceiling and foreground window.
 
         Returns 120 seconds — the ceiling OpenCode's harness enforces on a
         single Bash invocation (its tool-harness default). This deliberately
         differs from the Claude ceiling: a consumer that stamps a Bash
-        ``timeout`` must be bound by the target it actually runs on.
+        ``timeout`` must be bound by the target it actually runs on. OpenCode
+        declares no foreground-backgrounding move below its ceiling, so its
+        foreground window IS its ceiling — reported as a value, never missing.
         """
         return toon_success(
             'harness bash-timeout-ceiling',
-            {'target': 'opencode', 'ceiling_seconds': 120},
+            {'target': 'opencode', 'ceiling_seconds': 120, 'foreground_window_seconds': 120},
         )
 
     # ------------------------------------------------------------------
