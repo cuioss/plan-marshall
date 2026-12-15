@@ -540,6 +540,8 @@ def _ns_with_predicate(
     verification_handback: bool = False,
     pending_verify_steps: str | None = None,
     provisional_cause: str | None = None,
+    operator_escalation: bool = False,
+    operator_escalation_questions: int | None = None,
 ):
     """Build a Namespace carrying the B7 predicate inputs."""
     ns = Namespace(
@@ -549,6 +551,8 @@ def _ns_with_predicate(
         verification_handback=verification_handback,
         pending_verify_steps=pending_verify_steps,
         provisional_cause=provisional_cause,
+        operator_escalation=operator_escalation,
+        operator_escalation_questions=operator_escalation_questions,
     )
     return ns
 
@@ -758,6 +762,128 @@ class TestTheBesideHandbackReasonRequiresAValidHandback:
 
         assert result['verification_handback_valid'] is False
         assert result['classification'] == 'voluntary_checkpoint'
+
+
+class TestPendingOperatorEscalationIsProgressNeutral:
+    """A pending operator escalation is exempt the way a valid hand-back is.
+
+    The exemption credits exactly the one in-progress task the return is about:
+    a further stalled neighbour still makes the predicate hold, and an
+    escalation that names no operator question is not exempt at all.
+    """
+
+    _TOKENS = 536031
+
+    @staticmethod
+    def _in_progress_task(plan_id: str, number: int = 1) -> None:
+        add_basic_task(
+            plan_id=plan_id,
+            title=f'In flight {number}',
+            deliverable=number,
+            steps=[f'src/InFlight{number}.java'],
+        )
+        cmd_update(_update_ns(plan_id=plan_id, number=number, status='in_progress'))
+
+    def test_escalation_alone_stays_voluntary_checkpoint(self, plan_context):
+        plan_id = 'guard-escalation-alone'
+        self._in_progress_task(plan_id)
+
+        result = cmd_loop_exit_guard(
+            _ns_with_predicate(
+                plan_id,
+                consumed_tokens=self._TOKENS,
+                completed_tasks_delta=0,
+                operator_escalation=True,
+                operator_escalation_questions=1,
+            )
+        )
+
+        assert result['operator_escalation_valid'] is True
+        assert result['predicate_in_progress_count'] == 0
+        assert result['predicate_holds'] is False
+        assert result['classification'] == 'voluntary_checkpoint'
+        assert result['classification_reason'] == 'pending_operator_escalation'
+
+    def test_escalation_beside_a_stalled_neighbour_stays_error(self, plan_context):
+        plan_id = 'guard-escalation-neighbour'
+        self._in_progress_task(plan_id, number=1)
+        self._in_progress_task(plan_id, number=2)
+
+        result = cmd_loop_exit_guard(
+            _ns_with_predicate(
+                plan_id,
+                consumed_tokens=self._TOKENS,
+                completed_tasks_delta=0,
+                operator_escalation=True,
+                operator_escalation_questions=1,
+            )
+        )
+
+        assert result['operator_escalation_valid'] is True
+        assert result['predicate_in_progress_count'] == 1
+        assert result['predicate_holds'] is True
+        assert result['classification'] == 'error'
+        assert result['classification_reason'] == 'no_progress_predicate_holds_beside_operator_escalation'
+
+    def test_no_escalation_control_is_still_error(self, plan_context):
+        plan_id = 'guard-escalation-control'
+        self._in_progress_task(plan_id)
+
+        result = cmd_loop_exit_guard(
+            _ns_with_predicate(
+                plan_id,
+                consumed_tokens=self._TOKENS,
+                completed_tasks_delta=0,
+            )
+        )
+
+        assert result['operator_escalation_valid'] is False
+        assert result['predicate_holds'] is True
+        assert result['classification'] == 'error'
+        assert result['classification_reason'] == 'no_progress_predicate_holds'
+
+    def test_an_escalation_without_a_question_is_not_exempt(self, plan_context):
+        for question_count in (None, 0):
+            plan_id = f'guard-escalation-no-question-{question_count}'
+            self._in_progress_task(plan_id)
+
+            result = cmd_loop_exit_guard(
+                _ns_with_predicate(
+                    plan_id,
+                    consumed_tokens=self._TOKENS,
+                    completed_tasks_delta=0,
+                    operator_escalation=True,
+                    operator_escalation_questions=question_count,
+                )
+            )
+
+            assert result['operator_escalation_valid'] is False
+            assert result['predicate_holds'] is True
+            assert result['classification'] == 'error'
+
+    def test_cli_accepts_the_escalation_flags(self, plan_context):
+        plan_id = 'guard-cli-escalation'
+        self._in_progress_task(plan_id)
+
+        result = run_script(
+            SCRIPT_PATH,
+            'loop-exit-guard',
+            '--plan-id',
+            plan_id,
+            '--provisional-cause',
+            'voluntary_checkpoint',
+            '--consumed-tokens',
+            str(self._TOKENS),
+            '--completed-tasks-delta',
+            '0',
+            '--operator-escalation',
+            '--operator-escalation-questions',
+            '1',
+        )
+
+        assert result.returncode == 0
+        assert 'classification: voluntary_checkpoint' in result.stdout
+        assert 'classification_reason: pending_operator_escalation' in result.stdout
 
 
 class TestExecutionDocStatesTheDeltaSequence:
