@@ -41,7 +41,7 @@ Return shape (CLI emits TOON; programmatic callers consume the dict directly)::
     question_required: true | false
     state: open | merged
     base: <base branch>
-    use_merge_queue: true | false
+    use_merge_queue: true | false | unreadable
     threshold: <auto_rebase_threshold value>
     classification: <classifier verdict>
     conflicting_files[N]: [<repo-relative paths>]
@@ -87,7 +87,6 @@ import re
 import sys
 from typing import Any
 
-from input_validation import add_boolean_arg
 from toon_parser import BlockScalar, serialize_toon
 
 #: The classifier's closed verdict vocabulary (``baseline-reconcile``), plus the
@@ -129,6 +128,26 @@ QUEUE_WAIT_FORBIDDEN = 'forbidden'
 MERGE_ROUTE_SAFE_MERGE = 'safe-merge'
 MERGE_ROUTE_MERGE_QUEUE = 'merge-queue'
 MERGE_ROUTE_STOP = 'stop'
+UNREADABLE_QUEUE_SETTING = 'unreadable'
+
+_TRUE_TOKENS = frozenset({'true', '1', 'yes'})
+_FALSE_TOKENS = frozenset({'false', '0', 'no'})
+
+
+def parse_use_merge_queue_setting(value: str) -> bool | None:
+    """Parse the ``--use-merge-queue`` CLI value; an unrecognised token is unreadable.
+
+    A missing or malformed queue setting is never coerced to ``false`` (which
+    would route a direct merge): only the explicit false tokens are ``False``,
+    and every other value is the ``None`` unreadable state the route stops on.
+    """
+    token = str(value).strip().lower()
+    if token in _TRUE_TOKENS:
+        return True
+    if token in _FALSE_TOKENS:
+        return False
+    return None
+
 
 # Error codes.
 ERROR_INVALID_DECISION = 'invalid_decision'
@@ -376,7 +395,7 @@ def evaluate_gate(
         'question_required': question_required,
         'state': state,
         'base': base,
-        'use_merge_queue': use_merge_queue,
+        'use_merge_queue': UNREADABLE_QUEUE_SETTING if use_merge_queue is None else use_merge_queue,
         'threshold': threshold,
         'classification': classification,
         'conflicting_files': conflicts,
@@ -549,7 +568,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         conflicts=conflicts,
         base=args.base,
         threshold=args.threshold,
-        use_merge_queue=bool(args.use_merge_queue),
+        use_merge_queue=args.use_merge_queue,
         state=args.state,
         head_branch=args.head_branch,
         pr_url=args.pr_url,
@@ -608,10 +627,15 @@ def build_parser() -> argparse.ArgumentParser:
     gate_parser.add_argument('--state', choices=list(STATES), default='open', help='PR state. Defaults to open.')
     gate_parser.add_argument('--head-branch', dest='head_branch', default=None, help='Head branch (rendered only).')
     gate_parser.add_argument('--pr-url', dest='pr_url', default=None, help='PR URL (rendered only).')
-    add_boolean_arg(
-        gate_parser,
-        'use-merge-queue',
-        help_text='The use_merge_queue param value. Defaults to false (the immediate-merge route).',
+    gate_parser.add_argument(
+        '--use-merge-queue',
+        dest='use_merge_queue',
+        type=parse_use_merge_queue_setting,
+        default=False,
+        help=(
+            'The use_merge_queue param value: true or false. Defaults to false; any other '
+            'value (including unreadable/unknown) fails closed as an unreadable setting.'
+        ),
     )
     gate_parser.set_defaults(func=cmd_gate)
 
@@ -660,7 +684,9 @@ __all__ = [
     'QUEUE_WAIT_FORBIDDEN',
     'QUEUE_WAIT_PERMITTED',
     'STATES',
+    'UNREADABLE_QUEUE_SETTING',
     'authorize_push',
     'evaluate_gate',
+    'parse_use_merge_queue_setting',
     'resolve_merge_route',
 ]

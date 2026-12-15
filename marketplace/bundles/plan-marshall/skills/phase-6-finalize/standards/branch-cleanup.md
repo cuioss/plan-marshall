@@ -273,6 +273,8 @@ python3 .plan/execute-script.py plan-marshall:phase-6-finalize:conflict_gate gat
   [--head-branch {head_branch}] [--pr-url {pr_url}]
 ```
 
+Pass the read value as `true` or `false`; when the step-params read failed, pass `unreadable` — the gate coerces any token outside the declared boolean pair to the unreadable setting, which fails closed to the stop route and never to a direct merge.
+
 Branch on the returned `question_required`:
 
 - **`false`** (`{decision} == auto_proceed`): no prompt fires. Carry the returned `plan_actions` and `queue_wait: permitted` forward to the sections below.
@@ -399,7 +401,7 @@ Follow the **FIFO poll/backoff loop** and **Budget-exhaustion escalation** proce
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup pre-merge rebase routing: use_merge_queue={use_merge_queue} (provenance: default:branch-cleanup step-params object, Conflict-Severity Classifier one-stop read) — running {rebase SKIPPED, the merge queue rebases and re-tests as the authoritative gate | worktree-rebase-to + force-push-with-lease, authoritative | stop: queue_wait=forbidden conflicts with the required merge queue}"
+  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup pre-merge rebase routing: use_merge_queue={use_merge_queue} (provenance: default:branch-cleanup step-params object, Conflict-Severity Classifier one-stop read) — running {rebase SKIPPED, the merge queue rebases and re-tests as the authoritative gate | worktree-rebase-to + force-push-with-lease, authoritative | stop: {queue_wait=forbidden conflicts with the required merge queue | use_merge_queue is unreadable — fails closed, never a direct merge}}"
 ```
 
 - **`queue_wait: forbidden` beside a required merge queue (`use_merge_queue == true`), or an unreadable `use_merge_queue`** — STOP before any rebase or force-push. The forbidden verdict forbids a merge-queue wait while the required queue forbids a direct `safe-merge`; the routing selects no `--route`, releases the merge admission (§ "Merge-Mutex Hold Window" invariant 4), logs the stop reason named in § "Merge routing (`use_merge_queue`)" and returns. An unreadable queue setting fails closed to the same stop and never routes a direct merge.
@@ -1641,7 +1643,7 @@ Recovery on every blocked branch: resolve by hand and re-run finalize; the gate 
 
 #### Merge routing (`use_merge_queue`)
 
-Read `use_merge_queue` off the same one-stop `step-params get` `params` object resolved in the **Conflict-Severity Classifier** section above (default: `false`). This routing branch is documented BEFORE the merge dispatch it selects (bypass-before-dispatch ordering).
+The routing uses `use_merge_queue` (read from the same one-stop `step-params get` `params` object resolved in the **Conflict-Severity Classifier** section above, default `false`) beside the conflict gate's `merge_route`. This routing branch is documented BEFORE the merge dispatch it selects (bypass-before-dispatch ordering).
 
 ##### The dispatch set is CLOSED
 
@@ -1655,13 +1657,6 @@ This step body issues exactly ONE merge-shaped dispatch: `pre_merge_gate merge` 
 | `ci pr auto-merge` | **never** | — not reachable under any condition |
 
 `ci pr merge` and `ci pr auto-merge` are **not reachable from this step under any condition** — the entry point's `--route` admits neither. Neither is a fallback for the other's failure, neither is a degraded mode for a stuck PR, and neither is reachable when the enqueue fails — the enqueue's error path aborts (see the no-fallback contract below), it does not re-route. A branch-protection fallback sequence at this layer is unnecessary in the first place: `pr safe-merge` carries the poll-then-merge path and the stuck-state admin fallback internally. Do not reintroduce either verb here as a recovery path, and do not issue `ci pr safe-merge` / `ci pr merge-queue` directly — a bare merge verb bypasses the findings gate. The two forbidden verbs remain part of the `ci pr` surface for other callers — the closure is over THIS step's dispatch set, not over the provider API.
-
-**Observability (mandatory)** — immediately after the routing predicate above is evaluated and BEFORE the dispatch it selects, emit one decision-log line naming the bound `use_merge_queue` value, its provenance, the entry point, and the verb it routes to. This line is what makes "which verb did this run actually merge with?" answerable from the log alone, rather than inferred from downstream side effects:
-
-```bash
-python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup merge routing: use_merge_queue={use_merge_queue} (provenance: default:branch-cleanup step-params object, Conflict-Severity Classifier one-stop read) — dispatching pre_merge_gate merge --route {safe-merge | merge-queue} (routed verb {ci pr safe-merge | ci pr merge-queue}) for PR #{pr_number}"
-```
 
 ##### Gate result — branch on `dispatched` first
 
@@ -1744,14 +1739,14 @@ The routing itself:
 
   Read `use_merge_queue` off the same one-stop `step-params get` `params` object resolved in the **Conflict-Severity Classifier** section above, beside the `queue_wait` verdict the gate returned, and emit the routing line before the dispatch below (or the stop line when the outcome is the stop).
 
-  **Observability (mandatory)** — the line names both values and their provenance, and on the stop branch it names the conflict reason:
+  **Observability (mandatory)** — immediately after the routing outcome is evaluated and BEFORE the dispatch it selects, emit one decision-log line naming the bound `use_merge_queue` value, its provenance, the conflict gate's `queue_wait`/`merge_route`, the entry point, and the verb it routes to (or the stop reason). This line is what makes "which verb did this run actually merge with?" answerable from the log alone, rather than inferred from downstream side effects:
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-    decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup merge routing: use_merge_queue={use_merge_queue} (provenance: default:branch-cleanup step-params object) and the conflict gate answered queue_wait={queue_wait} (provenance: conflict_gate gate return, Conflict-Severity Classifier read) — {dispatching pre_merge_gate merge --route {safe-merge | merge-queue} (routed verb {ci pr safe-merge | ci pr merge-queue}) | stopping: queue_wait=forbidden conflicts with the required merge queue (or the queue setting is unreadable); no --route is selected (neither safe-merge nor merge-queue)} for PR #{pr_number}"
+    decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup merge routing: use_merge_queue={use_merge_queue} (provenance: default:branch-cleanup step-params object) and the conflict gate answered queue_wait={queue_wait} (provenance: conflict_gate gate return, Conflict-Severity Classifier read) — {dispatching pre_merge_gate merge --route {safe-merge | merge-queue} (routed verb {ci pr safe-merge | ci pr merge-queue}) | stopping: {queue_wait=forbidden conflicts with the required merge queue | use_merge_queue is unreadable — fails closed, never a direct merge}; no --route is selected (neither safe-merge nor merge-queue)} for PR #{pr_number}"
   ```
 
-  The conflict gate's returned `merge_route` is `stop` with `merge_stop_reason` on the stop branch, and the run stops with that reason rather than dispatching; on the other branches that returned `merge_route` is the `--route` selected below.
+  The conflict gate's returned `merge_route` is `stop` with `merge_stop_reason` on the stop branch, and the run stops with that reason rather than dispatching; on the other branches that returned `merge_route` is the `--route` selected below and is passed as `--conflict-merge-route` so the gate refuses a contradicting dispatch.
 - **`use_merge_queue == false`** (default) → issue the `pre_merge_gate merge --route safe-merge` call below. The plan merges the PR itself under the widened mutex.
 - **`use_merge_queue == true`** → route the merge through the platform merge queue via the `pr merge-queue` verb INSTEAD of `pr safe-merge`, so the platform rebases, re-tests and merges against the latest base and serializes a truly-external commit the session-scoped mutex cannot. The widened D4 mutex still guards the window up to and including the enqueue; the two mechanisms compose. It is NOT guarding a rebase or force-push on this path — § "Rebase Branch onto Base" routes both away precisely because the queue performs them. The enqueue takes no `--strategy` or `--delete-branch` flag — unchanged: the platform merges queued PRs with the method configured on the queue itself, GitHub rejects `--delete-branch` when a merge queue is enabled, and the platform auto-deletes the head branch after the queue merge. The queue's configured method is no longer an independent knob, though — `repo merge-queue enable` provisions and reconciles it from `pr_merge_strategy`, and the mismatch warn below catches residual drift. All engagement is routed through the `ci` abstraction — NEVER a direct `gh`/`glab` call.
 
@@ -1774,7 +1769,8 @@ The routing itself:
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:phase-6-finalize:pre_merge_gate merge \
-      --plan-id {plan_id} --pr-number {pr_number} --route merge-queue --project-dir {worktree_path}
+      --plan-id {plan_id} --pr-number {pr_number} --route merge-queue \
+      --conflict-merge-route {merge_route} --project-dir {worktree_path}
   ```
 
   Branch on `dispatched` first (§ "Gate result — branch on `dispatched` first" above). The branches below read the enqueue payload the gate returned with `dispatched: true`.
@@ -1850,7 +1846,8 @@ The GitHub-only `--admin` fallback is gated by the `{admin_merge_on_stuck_state}
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:phase-6-finalize:pre_merge_gate merge \
-    --plan-id {plan_id} --pr-number {pr_number} --route safe-merge --project-dir {worktree_path} \
+    --plan-id {plan_id} --pr-number {pr_number} --route safe-merge \
+    --conflict-merge-route {merge_route} --project-dir {worktree_path} \
     --strategy {pr_merge_strategy} --delete-branch {admin_flag}
 ```
 
