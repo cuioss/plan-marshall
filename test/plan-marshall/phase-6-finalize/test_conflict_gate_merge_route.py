@@ -152,15 +152,27 @@ def test_gate_parser_supplies_the_unreadable_state_to_evaluate() -> None:
     assert args.use_merge_queue is None
 
 
-def test_pre_merge_gate_refuses_a_route_contradicting_the_conflict_gate():
+@pytest.mark.parametrize(
+    ('route', 'conflict_merge_route', 'expected_error'),
+    [
+        ('safe-merge', 'stop', 'route_contradicts_conflict_gate'),
+        ('safe-merge', 'merge-queue', 'route_contradicts_conflict_gate'),
+        ('merge-queue', 'safe-merge', 'route_contradicts_conflict_gate'),
+        ('safe-merge', 'bogus', 'unknown_conflict_merge_route'),
+    ],
+    ids=['stop-outcome', 'safe-vs-queue', 'queue-vs-safe', 'unknown-value'],
+)
+def test_pre_merge_gate_refuses_a_route_contradicting_the_conflict_gate(
+    route: str, conflict_merge_route: str, expected_error: str
+) -> None:
     """The dispatch seam refuses --route when the conflict gate selected stop or another route."""
     refused = _gate.merge(
         'merge-route-gate',
-        route='safe-merge',
+        route=route,
         pr_number=42,
         project_dir='.',
         strategy='squash',
-        conflict_merge_route='stop',
+        conflict_merge_route=conflict_merge_route,
     )
     matched = _gate.merge(
         'merge-route-gate',
@@ -172,7 +184,8 @@ def test_pre_merge_gate_refuses_a_route_contradicting_the_conflict_gate():
     )
 
     assert refused['dispatched'] is False
-    assert refused['error'] == 'route_contradicts_conflict_gate'
+    assert refused['error'] == expected_error
+    assert refused['refusal_category'] == 'invocation'
     assert matched.get('error') != 'route_contradicts_conflict_gate'
 
 
