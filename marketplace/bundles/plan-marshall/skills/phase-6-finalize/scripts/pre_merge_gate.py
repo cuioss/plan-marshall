@@ -2245,10 +2245,9 @@ def record_merge(
         )
     if action is None and merge_mechanism == 'pr_safe_merge':
         # The mirror case, and the one that would render a FALSE clause: a direct merge
-        # always reaches the rebase (the default path and the ``queue_wait: forbidden``
-        # reroute alike), so an absent action would claim "rebase deferred to queue" on a
-        # path that never enqueued. Refuse rather than narrate a rebase that did not
-        # happen.
+        # always reaches the rebase (the ``use_merge_queue == false`` path), so an absent
+        # action would claim "rebase deferred to queue" on a path that never enqueued.
+        # Refuse rather than narrate a rebase that did not happen.
         return _refuse(
             'action_required_on_direct_route',
             'a direct merge reached the rebase, so its record must carry the action and '

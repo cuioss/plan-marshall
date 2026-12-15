@@ -47,6 +47,8 @@ Return shape (CLI emits TOON; programmatic callers consume the dict directly)::
     conflicting_files[N]: [<repo-relative paths>]
     plan_actions[N]: [rebase | force-push | ci-wait | ci-snapshot | local-cleanup]
     queue_wait: permitted | forbidden
+    merge_route: safe-merge | merge-queue | stop       # state == open only
+    merge_stop_reason: <reason>                        # merge_route == stop only
     prompt_header: <AskUserQuestion header>            # question_required only
     prompt_question: <one-line question>               # question_required only
     prompt_description: <BlockScalar body>             # question_required only
@@ -121,6 +123,12 @@ AUTHORIZABLE_ACTIONS: tuple[str, ...] = ('rebase', 'force-push')
 #: gate; ``permitted`` means the run is on the ordinary auto-proceed route.
 QUEUE_WAIT_PERMITTED = 'permitted'
 QUEUE_WAIT_FORBIDDEN = 'forbidden'
+
+#: The route outcome. ``safe-merge`` and ``merge-queue`` are the two routes the
+#: pre-merge gate dispatches; ``stop`` selects neither and carries the reason.
+MERGE_ROUTE_SAFE_MERGE = 'safe-merge'
+MERGE_ROUTE_MERGE_QUEUE = 'merge-queue'
+MERGE_ROUTE_STOP = 'stop'
 
 # Error codes.
 ERROR_INVALID_DECISION = 'invalid_decision'
@@ -248,15 +256,18 @@ def _options_for(state: str, classification: str) -> tuple[dict[str, Any], ...]:
     return _OVERLAP_OPTIONS
 
 
-def _planned_actions(use_merge_queue: bool, state: str) -> list[str]:
+def _planned_actions(use_merge_queue: bool | None, state: str) -> list[str]:
     """What the run would actually perform on the auto-proceed route.
 
     The two routes differ by design: the merge queue rebases and re-tests, so the
     local rebase and force-push are skipped and only a CI snapshot is taken; the
-    immediate-merge route performs both. Local cleanup is uniform.
+    immediate-merge route performs both. Local cleanup is uniform. An unreadable
+    queue setting plans no write action because the route stops fail-closed.
     """
     if state == 'merged':
         return ['local-cleanup']
+    if use_merge_queue is None:
+        return []
     if use_merge_queue:
         return ['ci-snapshot', 'local-cleanup']
     return ['rebase', 'force-push', 'ci-wait', 'local-cleanup']
@@ -312,7 +323,7 @@ def evaluate_gate(
     conflicts: list[str],
     base: str,
     threshold: str,
-    use_merge_queue: bool,
+    use_merge_queue: bool | None,
     state: str,
     head_branch: str | None = None,
     pr_url: str | None = None,
@@ -374,11 +385,15 @@ def evaluate_gate(
     if not question_required:
         payload['plan_actions'] = _planned_actions(use_merge_queue, state)
         payload['queue_wait'] = QUEUE_WAIT_PERMITTED
+        if state == 'open':
+            _add_merge_route(payload, use_merge_queue)
         return payload
 
     payload['plan_actions'] = []
     payload['queue_wait'] = QUEUE_WAIT_FORBIDDEN
     payload['queue_wait_reason'] = _QUEUE_WAIT_FORBIDDEN_REASON
+    if state == 'open':
+        _add_merge_route(payload, use_merge_queue)
     if state == 'merged':
         payload['prompt_header'] = _MERGED_HEADER
         payload['prompt_question'] = f'Clean up the local branch for the already-merged pull request? (based on {base})'
@@ -396,6 +411,52 @@ def evaluate_gate(
     )
     payload['options'] = [dict(option) for option in _options_for(state, classification)]
     return payload
+
+
+def _add_merge_route(payload: dict[str, Any], use_merge_queue: bool | None) -> None:
+    """Attach the post-question merge route outcome to a gate payload."""
+    outcome = resolve_merge_route(payload.get('queue_wait'), use_merge_queue)
+    payload['merge_route'] = outcome['route']
+    if 'stop_reason' in outcome:
+        payload['merge_stop_reason'] = outcome['stop_reason']
+
+
+def resolve_merge_route(queue_wait: str | None, use_merge_queue: bool | None) -> dict[str, Any]:
+    """Decide the merge route from the conflict gate's ``queue_wait`` and the queue setting.
+
+    The pre-rebase verdict forbids a merge-queue wait on the asked path; when the
+    base requires the merge queue (``use_merge_queue is True``) the two constraints
+    conflict and no route is safe: choosing ``safe-merge`` violates the required
+    queue, choosing ``merge-queue`` violates the forbidden verdict. The outcome is
+    therefore ``stop`` with a reason naming the conflict. A forbidden verdict on a
+    base that does not require the queue keeps the unchanged ``safe-merge`` route,
+    and a permitted verdict routes by the queue setting exactly as before. An
+    unreadable queue setting fails closed to ``stop``, never to a direct merge.
+    """
+    if use_merge_queue is None:
+        return {
+            'route': MERGE_ROUTE_STOP,
+            'stop_reason': ('use_merge_queue could not be read; failing closed — no direct safe-merge is chosen'),
+        }
+    if queue_wait == QUEUE_WAIT_FORBIDDEN:
+        if use_merge_queue:
+            return {
+                'route': MERGE_ROUTE_STOP,
+                'stop_reason': (
+                    'queue_wait=forbidden conflicts with the required merge queue '
+                    '(use_merge_queue=true): the forbidden verdict forbids a merge-queue wait while '
+                    'the required queue forbids a direct merge — stopping with no --route selected'
+                ),
+            }
+        return {'route': MERGE_ROUTE_SAFE_MERGE}
+    if queue_wait == QUEUE_WAIT_PERMITTED:
+        return {'route': MERGE_ROUTE_MERGE_QUEUE if use_merge_queue else MERGE_ROUTE_SAFE_MERGE}
+    return {
+        'route': MERGE_ROUTE_STOP,
+        'stop_reason': (
+            f'queue_wait could not be read ({queue_wait!r}); failing closed — no direct safe-merge is chosen'
+        ),
+    }
 
 
 def authorize_push(answer: str, action: str, state: str = 'open') -> dict[str, Any]:
@@ -592,10 +653,14 @@ __all__ = [
     'CLASSIFICATIONS',
     'CONTENT_CONFLICT',
     'DECISIONS',
+    'MERGE_ROUTE_MERGE_QUEUE',
+    'MERGE_ROUTE_SAFE_MERGE',
+    'MERGE_ROUTE_STOP',
     'NEEDS_USER',
     'QUEUE_WAIT_FORBIDDEN',
     'QUEUE_WAIT_PERMITTED',
     'STATES',
     'authorize_push',
     'evaluate_gate',
+    'resolve_merge_route',
 ]
