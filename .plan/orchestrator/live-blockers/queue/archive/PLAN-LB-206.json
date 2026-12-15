@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-206",
+  "slug": "reversal-check-fail-closed-diff-parsing",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-206-reversal-check-fail-closed-diff-parsing",
+  "pr": "#2126",
+  "landing": "landings/PLAN-LB-206.md",
+  "seq": 206
+}
