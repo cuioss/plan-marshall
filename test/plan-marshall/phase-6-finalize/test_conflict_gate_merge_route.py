@@ -55,6 +55,9 @@ def test_forbidden_with_required_queue_stops_with_a_conflict_reason():
 
     assert payload['queue_wait'] == 'forbidden'
     assert payload['merge_route'] == 'stop'
+    assert payload['question_required'] is False
+    assert 'options' not in payload
+    assert 'prompt_question' not in payload
     reason = str(payload['merge_stop_reason'])
     assert 'queue_wait=forbidden' in reason
     assert 'required merge queue' in reason
