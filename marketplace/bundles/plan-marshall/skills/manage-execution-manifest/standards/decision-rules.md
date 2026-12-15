@@ -556,7 +556,7 @@ The `order`-resolution verdicts backing the gate live in `_manifest_validation._
 | Input | Source | Type |
 |-------|--------|------|
 | `verification.commands` | `{plan_dir}/tasks/TASK-*.json` | list[string] |
-| Resolve TOON | `architecture resolve --command {canonical-or-verb} [--module {module}]` (subprocessed via the executor; the canonical identity is the command's `--canonical` flag, falling back to the parsed verb, and `--module` is passed only for a plain positional module token) | dict — see [the augmented resolve contract](../../manage-architecture/standards/resolve-command.md) |
+| Resolve TOON | `architecture resolve --command {canonical-or-verb} [--module {module}]` (subprocessed via the executor; the canonical identity is the command's `--canonical` flag, falling back to a `-P` profile mapped through `PROFILE_PATTERNS` when the args change the build, otherwise the parsed verb; `--module` is passed only for a plain positional module token) | dict — see [the augmented resolve contract](../../manage-architecture/standards/resolve-command.md) |
 
 **Routing predicate** (per command):
 

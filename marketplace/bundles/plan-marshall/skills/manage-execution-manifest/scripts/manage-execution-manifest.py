@@ -1074,10 +1074,10 @@ def _log_ceremony_finalize_selection(
 #   active target), so the
 #   command MUST run from orchestrator tier rather than a sub-agent's Bash
 #   call. The composer maps the command's canonical identity to the matching
-#   phase-5 step ID — the ``--canonical`` flag when its args change what it
-#   runs (profile/module restriction), falling back to a profile mapped via
-#   ``PROFILE_PATTERNS``, otherwise the verb (``quality-gate`` / ``verify`` /
-#   ``module-tests`` / ``coverage``) — appends it (deduped) to
+#   phase-5 step ID — the ``--canonical`` flag whenever present, otherwise a
+#   profile mapped via ``PROFILE_PATTERNS`` when the args change what it runs,
+#   otherwise the verb (``quality-gate`` / ``verify`` / ``module-tests`` /
+#   ``coverage``) — appends it (deduped) to
 #   ``phase_5.verification_steps``, and removes the command from the task's
 #   verification list. The task may end up with an empty
 #   ``verification.commands`` list if every command routed to orchestrator —
@@ -1440,25 +1440,27 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
 
     - Skip the task when it has no ``verification.commands`` list.
     - Classify each command via ``_resolve_command_tier``.
-    - ``orchestrator`` → resolve the command's canonical identity: a command
-      whose args change what it runs (a profile or module restriction) is
-      classified by its ``--canonical`` flag, falling back to a profile mapped
-      through ``PROFILE_PATTERNS``, and composes a matching ``verify:{canonical}``
-      step once when that differs from the verb-only step; otherwise the verb
-      maps to its phase-5 step ID (canonical map first; unmapped verbs generalize
-      to the bare ``verify:{verb}`` step, logged per routed verb). Append
-      (de-duped) to ``body['phase_5']['verification_steps']`` and drop the
-      command from the task's ``verification.commands`` — no leaf ever runs an
-      orchestrator-tier command inline. Three fall-throughs leave an
-      orchestrator-tier command in place instead of routing it: the defensive
-      raw-shell / non-``plan-marshall:build-`` case (verb unparseable), changed
-      args from which no canonical can be derived (kept rather than dropped),
-      and a verb that is a KNOWN canonical build command with no phase-5 verify
-      gate (``compile`` / ``test-compile`` — the build-phase canonicals the
-      deriver legitimately emits, whose ``verify:{verb}`` generalization does not
-      resolve). Routing the latter would append an unresolvable step and fail
-      the whole compose (``unresolvable_step``); keeping it with the task is the
-      per_task fallback the leaf re-resolves live.
+    - ``orchestrator`` → resolve the command's canonical identity: the
+      ``--canonical`` flag when present, otherwise a profile mapped through
+      ``PROFILE_PATTERNS`` when the args change what it runs (a profile or module
+      restriction), otherwise the verb. A derived canonical that differs from
+      the verb-only step composes a matching ``verify:{canonical}`` step once
+      when resolvable; otherwise the verb maps to its phase-5 step ID (canonical
+      map first; unmapped verbs generalize to the bare ``verify:{verb}`` step,
+      logged per routed verb). Append (de-duped) to
+      ``body['phase_5']['verification_steps']`` and drop the command from the
+      task's ``verification.commands`` — no leaf ever runs an orchestrator-tier
+      command inline. Three kinds of command stay with the task: the defensive
+      raw-shell / non-``plan-marshall:build-`` case (verb unparseable); a
+      changed-args command with no derivable canonical, an unresolvable derived
+      step, or a canonical that maps only to the verb-only step the restriction
+      would lose; and a verb that is a KNOWN canonical build command with no
+      phase-5 verify gate (``compile`` / ``test-compile`` — the build-phase
+      canonicals the deriver legitimately emits, whose ``verify:{verb}``
+      generalization does not resolve). Routing the carve-out would append an
+      unresolvable step and fail the whole compose (``unresolvable_step``);
+      keeping these with the task is the per_task fallback the leaf re-resolves
+      live.
     - ``per_task`` → set ``verification.bash_timeout_seconds`` on the task
       (overwriting any prior value so re-compose is deterministic). When
       multiple ``per_task`` commands share a task, the maximum
