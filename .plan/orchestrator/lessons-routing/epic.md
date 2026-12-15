@@ -786,6 +786,27 @@ Machine: macOS (`/Users/oliver/git`). The ledger worktree was level with `origin
 
 Adjudications: `libraries-initial-implementation-136` kept **medium** (the orchestrator caught the unapproved suppression, and Sonar is not enabled); `-172` and the API-Sheriff null-root item archived **covered** because `PLAN-LB-100` and `PLAN-LB-146/149/158` shipped those fixes; `-093` archived **stale** because `create-pr.md` already treats a closed/merged PR from `pr view` as a stale association and records the create call's own number. No operator ruling was needed. Ground truth re-read at `73d8e814`; the remaining grades rest on the message text and the INDEX. All 113 were archived through `inbox archive` after their filing or disposition; inbox after the run: 0 live, 0 invalid. Not landed by this run.
 
+### 2026-12-15 — inbox drain (141 messages, the `drain` action)
+
+Machine: Linux (`/home/oliver/git`). The ledger worktree was rebased onto `origin/main` first (11 behind, 0 ahead; the 18 pending `live-blockers` paths of another session were carried through by autostash and not touched), per Multi-Machine Operation rules 3 and 4; `live-blockers` was open (`phase: orchestrating`) and `lessons-routing-114`..`-116` were still queued, so the next filing number was `-117` (rule 5). Input: 141 live, valid messages, none a landing — `client-framework-aspects` 56, `libraries-initial-implementation` 20, `libraries-iteration-2` 12, `ui-extensibility` 52, `ui-improvements-orchestrator` 1. Four read-only `execution-context-level-5` leaves drafted the grading at `4c796d0b8`; the orchestrator adjudicated every row and re-read the code evidence of each filed item. Per-message record: `lessons-archive/INDEX.md` § Sweep 2026-12-15.
+
+| Disposition | Messages | Where |
+|---|---|---|
+| high, filed to `live-blockers` | 9 in 7 filings: `lessons-routing-117` (`quality-gate` never gets a parent-pom profile, false-green gate), `-118` (`append-deliverable` corrupts the Done-when block), `-119` (resolved-thread bot follow-up never filed), `-120` (`queue_wait: forbidden` → `safe-merge` on a queue-required base), `-121` (runbook lane never checks standing-constraint skills), `-122` (3 messages: `escalate_ask` reclassified as no-progress error), `-123` (`review-gate` false red after an in-place bot edit) | `live-blockers/inbox/` |
+| domain content, filed | 2 in `-124` (`pm-dev-java-cui:cui-logging`, low) and `-125` (`pm-dev-java`, javac `\uXXXX` in test literals, low) | same |
+| amended into a queued filing | 7: six into `-114`, one into `-116` (revision 2) | same |
+| medium, archived | 20 | `inbox/archive/{sender}/` |
+| low, archived | 18 | same |
+| stale, archived | 3 | same |
+| project-only, archived | 3 | same |
+| already covered, archived | 79 | same |
+
+Operator rulings this run: six borderline medium/high items — `client-framework-aspects-017`, `-066`, `ui-extensibility-008`, `-017`, `-033`, `ui-improvements-orchestrator-001` — all graded **high**. The Sourcery monthly line-quota pair (`ui-extensibility-024`, `client-framework-aspects-028`) was adjudicated **medium** without a ruling: Sourcery is optional here and both runs failed closed.
+
+**Repair of `-114`..`-116`.** The 2026-12-13 macOS run amended each of the three filings once with a correction, and `inbox amend` REPLACES the body, so all three queued messages had lost their defect statement and carried only the correction note. Revision 2 restores each body from the filed source lesson and the INDEX row, keeps the revision-1 correction verbatim, and adds this drain's recurrences. A correction to a filed message must be staged as the FULL body (original plus correction), never as the correction alone.
+
+Open evidence the filings rest on: `-123`'s matching marker was not identified and the gate was not re-run; `-119`'s second half (whether CodeRabbit's one-comment review was also counted as a refusal) is unverified; `-124` and `-125` rest on the leaves' search of the domain bundles. Not landed by this run.
+
 ## START HERE
 
 ### Annotations

@@ -1636,3 +1636,57 @@ Subjects already archived, filed, planned or discarded; the new evidence each ad
 All 42 were moved verbatim with `mv -n` from the source store (3 to `filed-live-blockers/sweep-2026-12-13/Audit-Notary/`, 12 to `medium/Audit-Notary/`, 27 to `low/Audit-Notary/`), after the three inbox messages existed. Verified: the 42 destination files are present, none is left in the source, and the source holds the 17 project-only lessons. No tombstone was written and no commit was made in the source repository (its store is git-ignored), as in the earlier `mv -n` runs.
 
 Dispositions: filed 3, medium 12, covered 9, low 18; total 42. Project-only left in source: 17. Inbox after the run: 3 live (the filings), 0 invalid.
+
+## Sweep 2026-12-15 (`drain`) — inbox, 141 messages
+
+Machine: Linux (`/home/oliver/git`). The ledger worktree was rebased onto `origin/main` (`2d80e4111`) first; `main` then moved to `4c796d0b8` by a config-only commit. Input: 141 live, valid messages, none a landing: `client-framework-aspects` 56 (`-017`..`-072`; 48 `candidate-lesson`, 8 `finding`), `libraries-initial-implementation` 20 (`-180`..`-199`), `libraries-iteration-2` 12 (`-001`..`-012`), `ui-extensibility` 52 (`-001`..`-052`), `ui-improvements-orchestrator` 1. Four read-only `execution-context-level-5` leaves drafted the grading at `4c796d0b8`; the orchestrator adjudicated every row and re-read the code evidence of every filed item. Message bodies stay verbatim in `inbox/archive/{sender}/`; no second copy was made.
+
+### Filed to `live-blockers` (9 filings, 11 messages)
+
+| Filing | Grade | Sources | Subject |
+|---|---|---|---|
+| `lessons-routing-117` | high | `libraries-iteration-2-012` | `_needs_profile_enrichment` compares executables that each end in `--canonical {name}`, so `quality-gate` never receives a parent-pom profile and runs plain `verify` (false-green gate); `_cmd_client_query.py:877-895` |
+| `-118` | high (operator) | `client-framework-aspects-017` | `corpus append-deliverable` glues the Done-when clause onto the `**Done when:**` label of a bulleted block and reports success; `orchestrator.py:5868-5877`, `:6127-6139` |
+| `-119` | high (operator) | `ui-extensibility-017` | A bot follow-up in a resolved thread is dropped as noise by `fetch_findings` stage 1; `count_stored: 0` reads as a clean head |
+| `-120` | high (operator) | `ui-extensibility-033` | `queue_wait: forbidden` routes to `safe-merge` even on a queue-required base; `branch-cleanup.md:405`, `:1741` |
+| `-121` | high (operator) | `ui-improvements-orchestrator-001` | The runbook lane probes only `Skills:` lines; global skills named in standing constraints are never checked; `runbook_lane.py:474-481` |
+| `-122` | high (operator) | `ui-extensibility-008`, `-037`; `client-framework-aspects-055` | A pending `escalate_ask` checkpoint is reclassified as a no-progress `error`; residue of `-059`; `execution.md:272-284` |
+| `-123` | high (operator) | `client-framework-aspects-066` | `review-gate` `thread_concern_remains` false red after a bot edits its original comment in place; `runbook_lane.py:4614-4628` (marker unidentified) |
+| `-124` | low, domain | `libraries-iteration-2-010` | `pm-dev-java-cui:cui-logging` has no rule for reusing an existing `LogRecord` at a new call site |
+| `-125` | low, domain | `client-framework-aspects-043` | `pm-dev-java` has no rule that javac translates `\uXXXX` in string literals (expected escapes need a doubled backslash); distinct from `-080` |
+
+### Amended into still-queued filings (7 messages)
+
+- **`lessons-routing-114`** (revision 2): `ui-extensibility-012`, `-023`, `-032`, `-047`; `libraries-initial-implementation-196`; `client-framework-aspects-026` — the host backgrounds result-bearing calls at about 180 s. (`client-framework-aspects-040` carries the same side note and is graded under medium for its main subject.)
+- **`lessons-routing-116`** (revision 2): `client-framework-aspects-065` — four TokenSheriff landings with the review counts `unknown`; PLAN-11 (#987) arrived complete, cause not established.
+
+**Repair.** The 2026-12-13 amends (revision 1) of `-114`, `-115` and `-116` had replaced each message's whole body with its correction note, so the three queued filings no longer stated their defect. This drain's revision-2 amends restore each body from the filed source lesson (`filed-live-blockers/sweep-2026-12-13/Audit-Notary/`) and the filing rows above, keep the revision-1 correction verbatim, and add the recurrences. The first drafts' exact wording is not recoverable on this machine.
+
+### Operator rulings
+
+Six borderline medium/high items were put to the operator and all six graded **high**: `client-framework-aspects-017`, `-066`; `ui-extensibility-008`, `-017`, `-033`; `ui-improvements-orchestrator-001`. Adjudicated without the operator: the Sourcery monthly free-tier line-quota notice (`ui-extensibility-024`, `client-framework-aspects-028`) is **medium**, not borderline — Sourcery is optional here and both runs filed the notice as a triaged finding (fail-closed), not as credited participation; the pattern gap (`sourcery.md:45-49`) stays live.
+
+### Archived (123 messages, not filed)
+
+| Level | Count | Messages |
+|---|---:|---|
+| medium | 20 | `client-framework-aspects-018` (`corpus spec-skills` `No module named extension_base`; not reproduced at HEAD, executor skew likely), `-019` (`inbox write --target-plan` refuses `PLAN-NN` row ids), `-020`, `-039`, `-040` (`branch-cleanup` forwards `finished_review_bots` pairs to a bare-form flag; fails closed), `-028` (Sourcery monthly quota), `-032` (a fact settled by a phase-5 escalation not propagated to later tasks), `-050` (no sanctioned auto-merge disarm verb; a push while armed is already refused, `_push_gate.py:43-44`), `-051`, `-056` (no change-ledger remap after a `branch-cleanup` rebase; residue of `-046`), `-062`, `-067` (`land.md:27` vs a bot that reviews ledger PRs), `-069` (`restart-check` names a meta-repo-only remedy); `libraries-initial-implementation-199` (advisory findings open at merge have no destination); `libraries-iteration-2-002` (exit 2 for `WorktreeResolutionError` logged as `argparse_rejection`, `architecture.py:519-526`), `-005`; `ui-extensibility-016`, `-024`, `-035` (`ci_verify` maps a transient `unknown` merge state to unreadable after one read), `-041` (`manage-logging read --type work` drops `--phase` when `--limit` is given, `plan_logging.py:551-569`) |
+| low | 18 | `client-framework-aspects-025`, `-034`, `-035`, `-038`, `-048`, `-054`, `-064` (Sonar), `-068` (Sonar), `-070`, `-072` (measurement); `libraries-initial-implementation-180`, `-189`; `ui-extensibility-002`, `-005`, `-014`, `-015`, `-031`, `-045` |
+| stale | 3 | `libraries-initial-implementation-193`, `libraries-iteration-2-003` (accept-scope shipped by `PLAN-LB-204`, #2120; `review_support.py:662-674`); `libraries-initial-implementation-197` (account-scoped quota escalates since `PLAN-LB-179`, #2055; `github_re_review.py:1116-1121`) |
+| project-only | 3 | `client-framework-aspects-023`, `-036`; `ui-extensibility-020` |
+| covered | 79 | `client-framework-aspects-021`, `-022`, `-024`, `-027`, `-029`, `-030`, `-031`, `-033`, `-037`, `-041`, `-042`, `-044`, `-045`, `-046`, `-047`, `-049`, `-052`, `-053`, `-057`, `-058`, `-059`, `-060`, `-061`, `-063`, `-071` (25); `libraries-initial-implementation-181`..`-188`, `-190`, `-191`, `-192`, `-194`, `-195`, `-198` (14); `libraries-iteration-2-001`, `-004`, `-006`, `-007`, `-008`, `-009`, `-011` (7); `ui-extensibility-001`, `-003`, `-004`, `-006`, `-007`, `-009`, `-010`, `-011`, `-013`, `-018`, `-019`, `-021`, `-022`, `-025`, `-026`, `-027`, `-028`, `-029`, `-030`, `-034`, `-036`, `-038`, `-039`, `-040`, `-042`, `-043`, `-044`, `-046`, `-048`, `-049`, `-050`, `-051`, `-052` (33) |
+
+Covered clusters, so a later sweep recognises them: invented verbs and flags (`-044`/`-100` family, discarded as model-composed; `phase-3-outline/SKILL.md:785` still reads `qgate add/query/resolve`, which three messages name as the trigger); `parse_row_scope` cannot read `verify -Ppre-commit` (Audit-Notary `2026-12-06-22-001`, medium; now four reports: `ui-extensibility-003`, `-027`, `-043`, and still live at `_freshness_crosscheck.py:401-420`); `ci_verify` empty-output `decision_log_error` (Audit-Notary `2026-12-11-07-003`; still live at `ci_verify.py:817-824`); build-server wait-log spam (`_build_execute_factory.py:1498` truncates the bound to 0 in the last second); docs-only full verification cost (Audit-Notary `2026-12-06-22-007`); dispatch-boundary and phase-metrics accounting (measurement, FOCUS RULE); `weakened_test` moves and import lines (`-064`); bot summary edits reopening findings (`-050`, `PLAN-LB-132`); `chat extract-signal` hand-back frames.
+
+### Dispositions
+
+| Disposition | Count |
+|---|---|
+| filed (9 filings) | 11 |
+| amended into a queued filing | 7 |
+| medium | 20 |
+| low | 18 |
+| stale | 3 |
+| project-only | 3 |
+| covered | 79 |
+| **total** | **141** |

@@ -4,8 +4,19 @@ sender_id=lessons-routing
 epic=live-blockers
 kind=finding
 created=2026-12-13T20:01:08Z
-revision=1
-amended=2026-12-13T20:02:50Z
+revision=2
+amended=2026-12-15T15:14:24Z
+
+> **Restoration note (orchestrator, 2026-12-15).** The 2026-12-13 amend (revision 1) replaced this message's whole body with its correction, so the defect statement was lost from the live message. The body below is RESTORED from the filed source lesson (`lessons-routing/lessons-archive/filed-live-blockers/sweep-2026-12-13/Audit-Notary/2026-12-06-19-009.md`) and the filing row in `lessons-routing/lessons-archive/INDEX.md` § "Sweep 2026-12-13"; the first draft's exact wording is not recoverable on this machine. The revision-1 correction follows verbatim. No recurrence arrived in the 2026-12-15 drain.
+
+**Severity:** high (operator's word; borderline medium/high; read, not run)
+**Bundle:** plan-marshall (manage-execution-manifest)
+
+**Defect.** The manifest router maps an orchestrator-tier build command by its VERB alone. A task-declared e2e canonical such as `verify -Pe2e -pl web-e2e -am` is therefore mapped to `verify:module-tests`, de-duplicated against the module-tests step already present, and removed from the task — so no e2e step is composed into `phase_5.verification_steps`, and no planned point exists at which the orchestrator runs it.
+
+**Evidence at filing (Audit-Notary `2026-12-06-19-009`, plan-12-kit-api-sweep):** the outline put the e2e canonical into the verification commands of tasks 6, 8 and 10; `phase_5.verification_steps` held quality-gate, module-tests and coverage only; every execute envelope ended blocked (3 `voluntary_checkpoint`, 2 `verification_handback` of 8 boundaries), tasks were held with `--verification-owed`, and chain-tail commits waited until the orchestrator ran e2e by hand.
+
+**Ask:** when a task's verification commands carry an orchestrator-tier canonical that no composed step covers (an e2e profile, a module-restricted verify), compose a matching manifest step — or one batched end-of-deliverable step — so the orchestrator runs it once at a planned point instead of every envelope blocking on it.
 
 ## Correction (orchestrator, 2026-12-13): the router was read, and what remains unrun
 
