@@ -1,11 +1,11 @@
 {
-  "id": "PLAN-LB-208",
-  "slug": "foreground-window-for-result-bearing-waits",
+  "id": "PLAN-LB-214",
+  "slug": "window-sized-bot-completion-and-ci-complete-waits",
   "workstream": "WS-04",
   "status": "staged",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",
   "landing": "",
-  "seq": 208
+  "seq": 214
 }
