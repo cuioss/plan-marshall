@@ -268,7 +268,7 @@ the finding's, so a lane or human reply below it never discharges the concern, a
 a lane reply can itself contain the vocabulary); an acknowledgement the bot appends by editing
 its original comment in place discharges only the markers BEFORE it — a marker written after the
 last unnegated acknowledgement (`Addressed in \`<sha>\``, `fixed in …`) remains a concern, and a
-negated acknowledgement (`not addressed in …`) never discharges;
+negated acknowledgement (`not addressed in …`) does not discharge a concern marker;
 a disposition line names no real evidence
 (`disposition_unparsable` — a commit sha or a stated reason; a placeholder such as `TBD`, `-` or
 `n/a` is not evidence); or the read is undecidable (`undecidable_read`) — a failed or truncated

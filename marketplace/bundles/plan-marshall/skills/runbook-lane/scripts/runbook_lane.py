@@ -3194,8 +3194,10 @@ _CONCERN_DISCHARGE_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: Words that negate an acknowledgement when one of them immediately precedes it.
-_ACK_NEGATIONS = ('not', 'never', "n't")
+#: Words that negate an acknowledgement when one of them shares its statement.
+#: Contraction negations ("isn't") are caught by the ``n't`` suffix check beside
+#: this tuple, not by an entry of their own.
+_ACK_NEGATIONS = ('not', 'never')
 
 _SUMMARY_RE = re.compile(r'<summary>(?P<title>.*?)</summary>', re.IGNORECASE | re.DOTALL)
 #: The count a reviewer declares at the end of a ``<summary>`` title, in either
@@ -4647,22 +4649,20 @@ def _threads(comments: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
 def _acknowledgement_end(body: str) -> int | None:
     """The end offset of the body's last discharge acknowledgement, or ``None``.
 
-    A match negated in the same breath — "not addressed in `<sha>`", "never
-    fixed in …" — states that the concern remains, so it is skipped: only an
-    unnegated acknowledgement can discharge. The negation window is the text
-    immediately before the match, tokenised, so a "not" earlier in a long
-    defect description does not veto a genuine appendage at the end.
+    A match negated in the same statement — "not addressed in `<sha>`", "has
+    not been fixed in …" — states that the concern remains, so it is skipped: a
+    negated acknowledgement does not discharge a concern marker. The negation
+    window is the text since the last sentence boundary before the match,
+    tokenised, so a "not" in the defect sentence the appendage answers (an
+    earlier statement) does not veto a genuine appendage below it, while a
+    negation anywhere in the acknowledgement's own statement does.
     """
     end: int | None = None
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
-        # Only an IMMEDIATELY preceding negation vetoes ("not addressed in …",
-        # "not yet fixed in …"): a "not" earlier in the defect text the
-        # appendage answers must not veto the genuine discharge below it.
-        preceding = body[max(0, match.start() - 24) : match.start()].lower()
-        tokens = re.findall(r"[a-z']+", preceding)
-        last = tokens[-1] if tokens else ''
-        previous = tokens[-2] if len(tokens) > 1 else ''
-        negated = last in _ACK_NEGATIONS or last.endswith("n't") or (last == 'yet' and previous in _ACK_NEGATIONS)
+        boundary = max(body.rfind(mark, 0, match.start()) for mark in ('.', '!', '?', '\n'))
+        statement = body[boundary + 1 : match.start()].lower()
+        tokens = re.findall(r"[a-z']+", statement)
+        negated = any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)
         if negated:
             continue
         end = match.end()
@@ -5073,21 +5073,6 @@ def cmd_resolve(args: argparse.Namespace) -> dict[str, Any]:
     except Exception as exc:
         return {'status': 'error', 'error': 'resolve_failed', 'message': str(exc), 'plan': plan_id}
 
-    if global_skill_state['missing_skills']:
-        # Fail closed on a global skill the spec names as a standing constraint
-        # but the install does not hold — reported the way a missing ``Skills:``
-        # entry is, and carrying every declared skill's outcome row so BOTH the
-        # loaded and the not-loaded names are stated, never only the miss.
-        return {
-            'status': 'error',
-            'error': 'named_skill_not_found',
-            'missing': ', '.join(global_skill_state['missing_skills']),
-            'probed': ', '.join(global_skill_state['missing_probed']),
-            'global_skills': global_skill_state['global_skills'],
-            'spec': args.spec,
-            'plan': plan_id,
-        }
-
     if deliverable_state['missing_skills']:
         # Fail closed: a spec that names a skill which is not installed cannot be
         # run as written, and skipping it silently would drop a standard the
@@ -5097,6 +5082,23 @@ def cmd_resolve(args: argparse.Namespace) -> dict[str, Any]:
             'error': 'named_skill_not_found',
             'missing': ', '.join(deliverable_state['missing_skills']),
             'probed': ', '.join(deliverable_state['missing_probed']),
+            'spec': args.spec,
+            'plan': plan_id,
+        }
+
+    if global_skill_state['missing_skills']:
+        # Fail closed on a global skill the spec names as a standing constraint
+        # but the install does not hold — reported the way a missing ``Skills:``
+        # entry is, and carrying every declared skill's outcome row so BOTH the
+        # loaded and the not-loaded names are stated, never only the miss. This
+        # check runs after the deliverable one, so a spec missing both reports
+        # the deliverable miss first (the operator fixes one stop at a time).
+        return {
+            'status': 'error',
+            'error': 'named_skill_not_found',
+            'missing': ', '.join(global_skill_state['missing_skills']),
+            'probed': ', '.join(global_skill_state['missing_probed']),
+            'global_skills': global_skill_state['global_skills'],
             'spec': args.spec,
             'plan': plan_id,
         }

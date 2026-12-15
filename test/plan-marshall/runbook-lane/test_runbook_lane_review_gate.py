@@ -440,7 +440,12 @@ def test_an_edited_in_place_acknowledgement_discharges_a_resolved_thread() -> No
     appendage, not from the thread merely being resolved.
     """
     defect = 'The guard coerces UNKNOWN and the case is not addressed.'
-    control = _verdict(_read(_inline(thread_id='T1', resolved=True, body=defect, author='coderabbitai')))
+    control = _verdict(
+        _read(
+            _inline(thread_id='T1', resolved=True, body=defect, author='coderabbitai'),
+            _inline(thread_id='T1', resolved=True, body='fixed in abc1234', author='octocat'),
+        )
+    )
     assert control['merge_allowed'] is False
     assert control['reason'] == 'thread_concern_remains'
 
@@ -461,7 +466,16 @@ def test_an_edited_in_place_acknowledgement_discharges_a_resolved_thread() -> No
 
 
 def test_an_edit_appending_a_marker_after_an_acknowledgement_remains_a_concern() -> None:
-    """A marker written after the acknowledgement is the bot's last word on the defect."""
+    """A marker written after the acknowledgement is the bot's last word on the defect.
+
+    The control is the same body without the appended update: position alone
+    decides, so the control discharges and the appended marker reopens.
+    """
+    control = _verdict(
+        _read(_inline(thread_id='T1', resolved=True, body='Addressed in `abc1234def`', author='coderabbitai'))
+    )
+    assert control['merge_allowed'] is True, control
+
     read = _read(
         _inline(
             thread_id='T1',
@@ -479,7 +493,23 @@ def test_an_edit_appending_a_marker_after_an_acknowledgement_remains_a_concern()
 
 
 def test_a_negated_acknowledgement_does_not_discharge_a_concern() -> None:
-    """Fail closed: "not addressed in <sha>" names the opposite of a discharge."""
+    """Fail closed: "not addressed in <sha>" names the opposite of a discharge.
+
+    The control differs only by the negation word: unnegated, the same
+    acknowledgement after the marker discharges.
+    """
+    control = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies: addressed in `abc1234def`.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert control['merge_allowed'] is True, control
+
     read = _read(
         _inline(
             thread_id='T1',
@@ -493,6 +523,21 @@ def test_a_negated_acknowledgement_does_not_discharge_a_concern() -> None:
 
     assert verdict['merge_allowed'] is False
     assert verdict['reason'] == 'thread_concern_remains'
+
+    # A negation with intervening words ("has not been addressed in …") is the
+    # same statement, so it vetoes too — not only the immediately preceding word.
+    intervening = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies and has not been addressed in `abc1234def`.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert intervening['merge_allowed'] is False, intervening
+    assert intervening['reason'] == 'thread_concern_remains'
 
 
 def test_a_resolved_thread_with_no_bot_comment_carries_no_concern() -> None:

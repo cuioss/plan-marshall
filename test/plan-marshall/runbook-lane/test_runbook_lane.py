@@ -1457,6 +1457,27 @@ def test_a_bare_name_beside_a_qualified_global_skill_resolves_in_the_lane_bundle
     ]
 
 
+def test_a_wrapped_global_skill_bullet_probes_its_continuation_line(tmp_path: Path) -> None:
+    """A skill named only on a wrapped bullet's continuation line is still declared."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skills: plan-marshall:runbook-lane,\n'
+        '  plan-marshall:manage-files\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [
+        {'skill': 'plan-marshall:runbook-lane', 'loaded': True},
+        {'skill': 'plan-marshall:manage-files', 'loaded': True},
+    ]
+
+
 def test_the_lane_skill_states_the_global_skill_form_and_its_progress_record() -> None:
     """The recognised form and the per-skill record are stated once, beside the probe."""
     setup = _section('## 2. Set up the worktree')

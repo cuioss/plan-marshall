@@ -6,6 +6,8 @@ Two consumers read the declaration, and they must agree about it: the runbook la
 loads what a deliverable declares, and the orchestrator's ``corpus spec-skills``
 verb both fills and verifies the same lines. This module owns the grammar, the
 declaration resolution and the existence probe; neither consumer carries a copy.
+It also reads the global skills a spec declares under ``## Standing
+Constraints`` (:func:`standing_constraint_skills`), through the same probe.
 
 The declaration is a pair of child lines under a numbered deliverable::
 
@@ -267,17 +269,38 @@ def standing_constraint_skills(spec: Path) -> list[str]:
 
     fenced = _fenced_mask(lines)
     names: list[str] = []
-    for index in range(start + 1, len(lines)):
+    index = start + 1
+    while index < len(lines):
         if fenced[index]:
+            index += 1
             continue
         line = lines[index]
         if line.startswith('## '):
             break
         declaration = GLOBAL_SKILL_DECL_RE.match(line)
         if declaration:
-            for name in declared_skills(declaration.group('value')):
+            value = declaration.group('value')
+            # Staged specs wrap bullets: an indented continuation line belongs
+            # to this bullet, so a skill named only on the wrapped second line
+            # is still declared — silently dropping it would probe and record
+            # a partial declaration as if it were whole. The continuation ends
+            # at the next bullet, heading, blank line or fenced block.
+            following = index + 1
+            while (
+                following < len(lines)
+                and not fenced[following]
+                and lines[following].strip()
+                and lines[following][:1] in (' ', '\t')
+                and not lines[following].lstrip().startswith(('- ', '* '))
+            ):
+                value += f' {lines[following].strip()}'
+                following += 1
+            for name in declared_skills(value):
                 if name not in names:
                     names.append(name)
+            index = following
+            continue
+        index += 1
     return names
 
 

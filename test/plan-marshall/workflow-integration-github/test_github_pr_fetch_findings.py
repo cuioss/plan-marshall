@@ -753,6 +753,10 @@ def test_fetch_findings_reports_a_bot_reply_in_a_resolved_thread_with_no_resolut
     ]
     assert result['count_post_resolution_followups'] == 1
     assert 'resolution time' in result['post_resolution_followup_limit']
+    assert 'may pre-date the resolution' in result['post_resolution_followup_limit']
+    # A reported follow-up is a survivor: the zero this pass names is not a clean
+    # zero, however the credited set came out.
+    assert result['stored_zero_state'] == 'not_applicable'
     assert 'coderabbit' not in {row['bot_kind'] for row in result['participated_bots']}
 
 
@@ -816,6 +820,8 @@ def test_fetch_findings_files_a_bot_reply_posted_after_the_thread_resolution_tim
     stored = query_findings(plan_id, finding_type='pr-comment')['findings']
     assert len(stored) == 1
     assert stored[0]['raw_input']['body'] == 'This follow-up still drops the last element; guard the slice bound.'
+    # Traceable by comment id: the stored finding names the comment it came from.
+    assert 'c-reply' in stored[0]['detail']
 
     control_plan_id = 'gh-pr-post-resolution-before-resolved-at'
     control = _resolved_thread_comments(

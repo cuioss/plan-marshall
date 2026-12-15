@@ -1655,8 +1655,9 @@ def _evidence_named_verdict(comment: dict, merge_candidate_sha: str) -> bool | N
 #: ``thread_resolved_at``.
 _POST_RESOLUTION_FOLLOWUP_LIMIT = (
     'the provider reports no thread resolution time, so a reviewer-bot reply in a '
-    'resolved thread is reported as a skipped follow-up rather than filed; '
-    'filing a post-resolution comment requires thread_resolved_at on its record'
+    'resolved thread is reported as a skipped follow-up rather than filed and cannot '
+    'be placed — it may pre-date the resolution; filing a post-resolution comment '
+    'requires thread_resolved_at on its record'
 )
 
 
@@ -1695,14 +1696,22 @@ def _post_resolution_classification(comment: dict, position_in_thread: int) -> s
     * with no resolution time reported, a bot thread REPLY (the provider's
       ``thread_reply``/``reply_to_id``, or a non-opening position in its
       thread) cannot be placed, so it is reported as a skipped follow-up with
-      its comment id — visible, and never read as a clean ``count_stored: 0``.
+      its comment id — visible, counted as a survivor for the zero-state, and
+      never read as a clean pass. A reported reply may pre-date the resolution
+      (a bot acknowledgement the resolution answered); the report is
+      fail-visible, not a placement.
+
+    Timestamps decide only in the one shape they are comparable in: both stamps
+    must match :data:`_ISO_UTC_TIMESTAMP`. An unparseable or missing stamp
+    places nothing, so the classification falls back to the reply test above
+    rather than comparing strings of heterogeneous shapes.
     """
     if not bot_kind_for_author(comment.get('author') or 'unknown'):
         return ''
     resolved_at = str(comment.get('thread_resolved_at') or comment.get('resolved_at') or '').strip()
     posted_at = str(comment.get('created_at') or comment.get('updated_at') or '').strip()
-    if resolved_at:
-        return 'file' if posted_at and posted_at > resolved_at else ''
+    if _ISO_UTC_TIMESTAMP.match(resolved_at) and _ISO_UTC_TIMESTAMP.match(posted_at):
+        return 'file' if posted_at > resolved_at else ''
     is_reply = bool(comment.get('thread_reply')) or bool(comment.get('reply_to_id')) or position_in_thread > 0
     return 'report' if is_reply else ''
 
@@ -1718,7 +1727,8 @@ def cmd_fetch_findings(args):
        reply in a resolved thread with no resolution time reported is reported
        in ``post_resolution_followups`` (with the limit stated in
        ``post_resolution_followup_limit``) instead of vanishing into the noise
-       count — so ``count_stored: 0`` never stands for a reopened head.
+       count, and counted as a survivor below so a reported follow-up keeps
+       ``stored_zero_state`` from reading ``covered_clean``.
     2. REFUSALS — a comment recognized by ``_github_pr._is_refusal_notice`` as the
        bot DECLINING to review. Counted in ``count_skipped_refusal``, NEVER in
        ``count_skipped_noise``, and the refusing bot is named in ``refused_bots``.
@@ -2848,9 +2858,13 @@ def cmd_fetch_findings(args):
     # Which zero a pass that filed nothing is — derived from the sets computed above.
     # A comment that survived every filter (stored now, already stored earlier, or
     # rejected by the store) means the pass found something, so the verdict is then
-    # not applicable rather than a zero.
+    # not applicable rather than a zero. A REPORTED post-resolution follow-up is a
+    # survivor too: it was not filed only because no resolution time places it, and
+    # reading the pass ``covered_clean`` beside it would present a possibly
+    # reopened head as reviewed-and-clean — the exact false clean this stage
+    # exists to keep visible.
     stored_zero_state = _stored_zero_state(
-        count_stored + count_updated_edited + skipped_duplicate + len(store_failures),
+        count_stored + count_updated_edited + skipped_duplicate + len(store_failures) + len(post_resolution_followups),
         fetch_complete=fetch_complete,
         head_resolved=bool(reviewed_commit_sha),
         refusal_count=skipped_refusal,
