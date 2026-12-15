@@ -20,9 +20,11 @@ import pytest
 from conftest import MARKETPLACE_ROOT, load_script_module
 
 _conflict = load_script_module('plan-marshall', 'phase-6-finalize', 'conflict_gate.py', '_merge_route_conflict_gate')
+_gate = load_script_module('plan-marshall', 'phase-6-finalize', 'pre_merge_gate.py', '_merge_route_pre_merge_gate')
 
 evaluate_gate = _conflict.evaluate_gate
 resolve_merge_route = _conflict.resolve_merge_route
+parse_use_merge_queue_setting = _conflict.parse_use_merge_queue_setting
 
 _BRANCH_CLEANUP_DOC: Path = (
     MARKETPLACE_ROOT / 'plan-marshall' / 'skills' / 'phase-6-finalize' / 'standards' / 'branch-cleanup.md'
@@ -69,7 +71,7 @@ def test_forbidden_without_the_queue_keeps_safe_merge():
 
 
 def test_permitted_with_required_queue_routes_to_merge_queue():
-    """Matched control to the stop arm: the only change is that the queue wait is permitted."""
+    """Matched control on the queue_wait axis: permitted with the required queue routes to merge-queue."""
     payload = cast(
         dict[str, Any],
         evaluate_gate(
@@ -116,6 +118,64 @@ def test_unreadable_queue_setting_fails_closed_to_stop(queue_wait: str) -> None:
     assert 'no direct safe-merge' in str(outcome['stop_reason'])
 
 
+@pytest.mark.parametrize(
+    ('token', 'expected'),
+    [('true', True), ('false', False), ('unreadable', None), ('unknown', None), ('', None)],
+    ids=['true', 'false', 'unreadable', 'unknown', 'blank'],
+)
+def test_cli_queue_setting_parser_never_coerces_unreadable_to_false(token: str, expected: bool | None) -> None:
+    """Only the explicit false tokens parse to False; everything else is the unreadable state."""
+    assert parse_use_merge_queue_setting(token) is expected
+
+
+def test_gate_parser_supplies_the_unreadable_state_to_evaluate() -> None:
+    """The documented ``unreadable`` value reaches the gate as None through the real parser."""
+    parser = _conflict.build_parser()
+    args = parser.parse_args(
+        [
+            'gate',
+            '--classification',
+            'no_overlap',
+            '--decision',
+            'auto_proceed',
+            '--base',
+            _BASE,
+            '--threshold',
+            'no_overlap_only',
+            '--use-merge-queue',
+            'unreadable',
+            '--state',
+            'open',
+        ]
+    )
+
+    assert args.use_merge_queue is None
+
+
+def test_pre_merge_gate_refuses_a_route_contradicting_the_conflict_gate():
+    """The dispatch seam refuses --route when the conflict gate selected stop or another route."""
+    refused = _gate.merge(
+        'merge-route-gate',
+        route='safe-merge',
+        pr_number=42,
+        project_dir='.',
+        strategy='squash',
+        conflict_merge_route='stop',
+    )
+    matched = _gate.merge(
+        'merge-route-gate',
+        route='safe-merge',
+        pr_number=42,
+        project_dir='.',
+        strategy='squash',
+        conflict_merge_route='safe-merge',
+    )
+
+    assert refused['dispatched'] is False
+    assert refused['error'] == 'route_contradicts_conflict_gate'
+    assert matched.get('error') != 'route_contradicts_conflict_gate'
+
+
 def test_unreadable_queue_setting_plans_no_action_on_auto_proceed():
     """The gate payload's planned actions do not claim a direct merge the stop refuses."""
     payload = cast(
@@ -141,9 +201,10 @@ def test_branch_cleanup_states_stop_beside_the_required_queue():
     merge_section = text.split('#### Merge routing (`use_merge_queue`)', 1)[1].split('\n### ', 1)[0]
     rebase_section = text.split('### Rebase Branch onto Base', 1)[1].split('### Re-review the rebased HEAD', 1)[0]
 
-    assert 'stopping: queue_wait=forbidden conflicts with the required merge queue' in merge_section
+    assert 'stopping: {queue_wait=forbidden conflicts with the required merge queue' in merge_section
     assert 'never falls back to `safe-merge`' in merge_section
     assert 'no --route is selected' in merge_section
+    assert '--conflict-merge-route {merge_route}' in merge_section
     assert 'pre_merge_gate merge --route safe-merge` even when `use_merge_queue == true`' not in merge_section
 
     assert 'STOP before any rebase or force-push' in rebase_section
