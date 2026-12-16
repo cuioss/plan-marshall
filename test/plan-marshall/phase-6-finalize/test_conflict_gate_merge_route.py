@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Merge-route outcome for ``queue_wait`` beside a required merge queue.
+"""Merge-route outcome for the conflict gate beside a required merge queue.
 
-A ``forbidden`` pre-rebase verdict forbids a merge-queue wait, while a base that
-requires the merge queue forbids a direct ``safe-merge``. The gate stops with a
-reason naming that conflict instead of selecting either route. The matched
-controls differ in one variable: ``forbidden`` with the queue versus without it,
-and ``allowed`` with the queue. An unreadable queue setting fails closed to the
-same stop, never a direct merge.
+Only a CONTENT CONFLICT forbids the merge-queue wait, so only that verdict beside a
+required merge queue (or an unreadable queue setting) stops the run with a reason
+naming the conflict instead of selecting either route. Every other ``needs_user``
+verdict keeps its own in-workflow exit — the operator question — and routes by the
+queue setting: ``merge-queue`` when the queue is required, ``safe-merge`` otherwise,
+never a direct merge beside a required queue. The matched controls differ in one
+variable: a content conflict against another ``needs_user`` classification, and a
+queue-enabled against a queue-less repository. An unreadable queue setting fails
+closed to the same stop, never a direct merge.
 """
 
 from __future__ import annotations
@@ -49,8 +52,23 @@ def _content_conflict_gate(use_merge_queue: bool | None) -> dict[str, Any]:
     )
 
 
-def test_forbidden_with_required_queue_stops_with_a_conflict_reason():
-    """The forbidden verdict and the required queue stop rather than choosing safe-merge."""
+def _non_content_needs_user_gate(classification: str, use_merge_queue: bool | None) -> dict[str, Any]:
+    return cast(
+        dict[str, Any],
+        evaluate_gate(
+            classification=classification,
+            decision='needs_user',
+            conflicts=[],
+            base=_BASE,
+            threshold='no_overlap_only',
+            use_merge_queue=use_merge_queue,
+            state='open',
+        ),
+    )
+
+
+def test_content_conflict_with_required_queue_stops_with_a_conflict_reason():
+    """The content-conflict verdict and the required queue stop rather than choosing safe-merge."""
     payload = _content_conflict_gate(use_merge_queue=True)
 
     assert payload['queue_wait'] == 'forbidden'
@@ -71,6 +89,54 @@ def test_forbidden_without_the_queue_keeps_safe_merge():
     assert payload['queue_wait'] == 'forbidden'
     assert payload['merge_route'] == 'safe-merge'
     assert 'merge_stop_reason' not in payload
+
+
+@pytest.mark.parametrize(
+    'classification',
+    ['overlap_no_content_conflict', 'unclassified'],
+    ids=['overlap-without-conflict', 'unclassified'],
+)
+def test_non_content_needs_user_beside_a_required_queue_keeps_its_question_and_routes_to_the_queue(
+    classification: str,
+):
+    """REWRITTEN ASSERTION — the stop no longer fires on every ``needs_user``.
+
+    The earlier gate routed EVERY ``needs_user`` verdict beside a required queue to
+    the stop (``queue_wait=forbidden``), leaving a non-content verdict with no
+    in-workflow exit. Only a content conflict stops now: this arm keeps its operator
+    question, carries ``queue_wait: permitted`` and routes to ``merge-queue`` (never
+    a direct ``safe-merge``). Matched against the content-conflict stop above by the
+    one classifier variable.
+    """
+    payload = _non_content_needs_user_gate(classification, use_merge_queue=True)
+
+    assert payload['status'] == 'success'
+    assert payload['question_required'] is True
+    assert payload['queue_wait'] == 'permitted'
+    assert payload['merge_route'] == 'merge-queue'
+    assert payload['merge_route'] != 'safe-merge'
+    assert 'merge_stop_reason' not in payload
+    assert 'options' in payload
+
+
+def test_a_non_content_needs_user_without_the_queue_keeps_safe_merge():
+    """Matched control on the queue axis: without a required queue the route is unchanged."""
+    payload = _non_content_needs_user_gate('overlap_no_content_conflict', use_merge_queue=False)
+
+    assert payload['question_required'] is True
+    assert payload['queue_wait'] == 'permitted'
+    assert payload['merge_route'] == 'safe-merge'
+    assert 'merge_stop_reason' not in payload
+
+
+@pytest.mark.parametrize('classification', ['overlap_no_content_conflict', 'unclassified'])
+def test_an_unreadable_queue_setting_fails_closed_to_stop_for_a_non_content_needs_user(classification: str):
+    """An unreadable queue requirement is the stop for every verdict class, never a direct merge."""
+    payload = _non_content_needs_user_gate(classification, use_merge_queue=None)
+
+    assert payload['merge_route'] == 'stop'
+    assert payload['question_required'] is False
+    assert 'could not be read' in str(payload['merge_stop_reason'])
 
 
 def test_permitted_with_required_queue_routes_to_merge_queue():
@@ -212,7 +278,13 @@ def test_unreadable_queue_setting_plans_no_action_on_auto_proceed():
 
 
 def test_branch_cleanup_states_stop_beside_the_required_queue():
-    """Both route sections state the stop outcome and never the retired safe-merge reroute."""
+    """REWRITTEN ASSERTION — the stop is now scoped to a content conflict.
+
+    The pre-fix section asserted the stop on every ``needs_user``. The stop itself
+    is unchanged for a content conflict, so those assertions stay; the section now
+    also states that a non-content ``needs_user`` beside a required queue routes to
+    ``merge-queue`` rather than stopping or falling back to ``safe-merge``.
+    """
     text = _BRANCH_CLEANUP_DOC.read_text(encoding='utf-8')
     merge_section = text.split('#### Merge routing (`use_merge_queue`)', 1)[1].split('\n### ', 1)[0]
     rebase_section = text.split('### Rebase Branch onto Base', 1)[1].split('### Re-review the rebased HEAD', 1)[0]
@@ -222,7 +294,14 @@ def test_branch_cleanup_states_stop_beside_the_required_queue():
     assert 'no --route is selected' in merge_section
     assert '--conflict-merge-route {merge_route}' in merge_section
     assert 'pre_merge_gate merge --route safe-merge` even when `use_merge_queue == true`' not in merge_section
+    assert (
+        'content-conflict `queue_wait: forbidden` verdict beside a required merge queue stops the run' in merge_section
+    )
+    assert 'non-content `needs_user`' in merge_section
+    assert 'never a direct merge' in merge_section
 
     assert 'STOP before any rebase or force-push' in rebase_section
     assert 'queue_wait=forbidden conflicts with the required merge queue' in rebase_section
     assert 'merges directly rather than enqueueing' not in rebase_section
+    assert 'non-content `needs_user` beside a required queue is NOT this stop' in rebase_section
+    assert 'routes to `merge-queue`' in rebase_section
