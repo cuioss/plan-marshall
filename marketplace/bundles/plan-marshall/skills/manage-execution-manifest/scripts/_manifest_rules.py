@@ -1108,8 +1108,9 @@ def _parse_verification_command(cmd: str) -> tuple[str, str] | None:
     The parse is intentionally permissive on the trailing module/profile
     arguments — it returns the verb and args for the composer's separate
     canonical-identity and profile resolution; the composer passes only the
-    resolved ``--command {canonical|verb}`` and an optional positional
-    ``--module`` to ``architecture resolve``, never the args payload verbatim.
+    resolved ``--command {canonical|verb}`` and an optional ``--module``
+    (the command's positional module or its ``-pl`` / ``--projects`` value)
+    to ``architecture resolve``, never the args payload verbatim.
     """
     if not cmd:
         return None
@@ -1159,6 +1160,35 @@ def _parse_verification_command(cmd: str) -> tuple[str, str] | None:
 def _verb_to_phase_5_step(verb: str) -> str | None:
     """Return the phase-5 step ID for a build verb, or ``None`` when unmapped."""
     return _VERB_TO_PHASE_5_STEP.get(verb)
+
+
+def _module_from_command_args(command_args: str) -> str | None:
+    """Return the module identity a build command's arguments name, or ``None``.
+
+    Two shapes name a module: a plain positional token after the verb
+    (``verify plan-marshall`` — pyproject's canonical shape), and Maven's
+    ``-pl`` / ``--projects`` scope flag (``test -pl core -am``), in either the
+    space-separated or the ``=`` spelling. The flag's value is carried verbatim,
+    a comma-separated list included (``-pl a,b``), so the tier resolve probes
+    the command's own module identity rather than mistaking the flag for a
+    module-less root command (the root's canonical then classified a sub-module
+    command).
+    """
+    parts = command_args.strip().split()
+    if len(parts) >= 2 and not parts[1].startswith('-'):
+        return parts[1]
+    index = 1
+    while index < len(parts):
+        name, separator, inline = parts[index].partition('=')
+        if name in ('-pl', '--projects'):
+            if separator:
+                value = inline.strip()
+                if value:
+                    return value
+            elif index + 1 < len(parts) and not parts[index + 1].startswith('-'):
+                return parts[index + 1]
+        index += 1
+    return None
 
 
 def _parse_canonical_flag(cmd: str) -> str | None:

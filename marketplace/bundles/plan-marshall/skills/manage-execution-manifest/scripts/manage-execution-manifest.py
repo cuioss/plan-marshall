@@ -121,6 +121,7 @@ from _manifest_rules import (
     _command_args_change_build,
     _footprint_has_role,
     _has_declared_lane_override,  # noqa: F401
+    _module_from_command_args,
     _parse_canonical_flag,
     _parse_verification_command,
     _read_ci_provider,
@@ -802,6 +803,7 @@ def _apply_canonical_verify_inactive(
     phase_5_steps: list[str],
     plan_id: str,
     role_cache: dict[str, str | None],
+    routed_steps: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[list[str], list[str]]:
     """Generic footprint pre-filter for ``default:verify:{canonical}`` steps.
 
@@ -811,6 +813,11 @@ def _apply_canonical_verify_inactive(
     is driven entirely by the ``_CANONICAL_TO_ROLE`` derivation and the
     ``_FOOTPRINT_GATED_CANONICAL_ROLES`` membership table, with no per-canonical
     branch in the code path.
+
+    A routed e2e step (one appended by the ``execution_tier`` routing pass from
+    a task's declared command, ``routed_steps``) is KEPT: the command has left
+    the task, so dropping its step would lose the declared e2e build entirely.
+    A routed non-e2e step is still pre-filtered by the same rule.
 
     Safety against no-evidence footprints: an UNRESOLVABLE footprint (``None`` —
     early compose at phase-4-plan, before the worktree is materialised) and a
@@ -830,6 +837,9 @@ def _apply_canonical_verify_inactive(
     dropped: list[str] = []
     for step in phase_5_steps:
         role = _role_of(step, role_cache)
+        if role == 'e2e' and step in routed_steps:
+            kept.append(step)
+            continue
         gating_markers = _FOOTPRINT_GATED_CANONICAL_ROLES.get(role) if role else None
         if gating_markers is not None and not _footprint_has_role(footprint, gating_markers):
             dropped.append(step)
@@ -1211,8 +1221,7 @@ def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
     if parsed is None:
         return None
     verb, command_args = parsed
-    parts = command_args.strip().split()
-    module = parts[1] if len(parts) >= 2 and not parts[1].startswith('-') else None
+    module = _module_from_command_args(command_args)
     canonical = _parse_canonical_flag(cmd)
     if canonical is None and _command_args_change_build(command_args):
         canonical = _canonical_from_profile_args(command_args)
@@ -1449,7 +1458,9 @@ def _plan_module_tests_chain_tail_deferral(
     return decisions, summary, set(by_group)
 
 
-def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tuple[int, list[tuple[Path, str]]]:
+def _route_task_verification_commands(
+    plan_id: str, body: dict[str, Any], routed_steps: set[str] | None = None
+) -> tuple[int, list[tuple[Path, str]]]:
     """Walk plan tasks; route verification commands by ``execution_tier``.
 
     For each ``TASK-*.json`` under ``{plan_dir}/tasks/``:
@@ -1500,6 +1511,10 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
     routed ``verify:{verb}`` step fails compose after the task files would
     otherwise already have been rewritten, silently dropping the original
     verification command from disk.
+
+    ``routed_steps``, when supplied, collects every step ID appended from a
+    declared task command so the later footprint pre-filter can keep a routed
+    e2e step the task asked for after the command has left the task.
     """
     # The canonical build-command vocabulary registry — the single source of
     # truth the build-phase-canonical carve-out below derives from (never a
@@ -1755,6 +1770,8 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                 if step_id not in seen_steps:
                     verification_steps.append(step_id)
                     seen_steps.add(step_id)
+                if routed_steps is not None:
+                    routed_steps.add(step_id)
                 routed_kept.append(raw)
                 continue
             if tier == 'per_task':
@@ -3057,7 +3074,8 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
     # and the touched task files from the live ``architecture resolve``
     # output. The adaptive-timeout infrastructure design carries the
     # recurrence signature and orchestrator-tier rationale.
-    mutated_tasks, pending_task_rewrites = _route_task_verification_commands(plan_id, body)
+    routed_step_ids: set[str] = set()
+    mutated_tasks, pending_task_rewrites = _route_task_verification_commands(plan_id, body, routed_step_ids)
     _log_execution_tier_routing(plan_id, mutated_tasks, list(body['phase_5'].get('verification_steps', [])))
 
     # Generic footprint pre-filter for canonical-verify steps. Runs AFTER the
@@ -3076,6 +3094,7 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
         list(body['phase_5'].get('verification_steps', [])),
         plan_id,
         canonical_verify_role_cache,
+        routed_step_ids,
     )
     if canonical_verify_dropped:
         _emit_decision_log(

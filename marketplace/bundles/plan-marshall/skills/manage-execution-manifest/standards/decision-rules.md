@@ -627,6 +627,8 @@ A `default:verify:{canonical}` (or its bare `verify:{canonical}`) ID is recogniz
 
 **Condition**: a `default:verify:{canonical}` step whose derived role is a **footprint-gated whole-tree role** (`integration` / `e2e`) is dropped when the live footprint is **non-empty** AND carries **no path** of that role. The gate is canonical-agnostic — it is driven entirely by the `_CANONICAL_TO_ROLE` derivation plus the `_FOOTPRINT_GATED_CANONICAL_ROLES` membership table, with no per-canonical branch in the code path. The core roles (`quality-gate` / `module-tests` / `coverage`) are NEVER footprint-gated; they always run when present.
 
+A `verify:e2e` step appended by the `execution_tier` routing pass from a task's declared command is kept: the command has left the task, so dropping its step would lose the declared e2e build; a routed non-e2e step is still pre-filtered by the same rule.
+
 **Safety against no-evidence footprints**: an UNRESOLVABLE footprint (during early compose at phase-4-plan, before the worktree is materialized) and a resolvable-but-empty one both make the pre-filter a **no-op**, so every canonical survives. The gate fires only against a non-empty footprint that genuinely lacks the gating role's paths — the one state that is real evidence the role has no paths. A project with no integration/e2e sources therefore never schedules those whole-tree gates, while every code-shaped plan keeps its core verification, and a plan whose footprint cannot be resolved keeps everything rather than losing gates to an absence of evidence.
 
 **Decision log line** (emitted only when at least one step is dropped):
