@@ -987,3 +987,126 @@ def test_enrich_overlay_keeps_test_ladder_without_reactor_test_artifact(monkeypa
     assert merged['module-tests'] == f'{_MAVEN_RUN} "test -pl producer -am" --canonical module-tests'
     assert merged['test-compile'] == f'{_MAVEN_RUN} "test-compile -pl producer -am" --canonical test-compile'
     assert '-Pjacoco' in merged['coverage']
+
+
+# =============================================================================
+# Case (k): quality-gate enrichment compares commands without the canonical suffix
+# =============================================================================
+
+_QG_VERIFY_EXECUTABLE = f'{_MAVEN_RUN} "verify -pl child-mod -am" --canonical verify'
+_QG_PLAIN_EXECUTABLE = f'{_MAVEN_RUN} "verify -pl child-mod -am" --canonical quality-gate'
+_QG_PROFILE_EXECUTABLE = f'{_MAVEN_RUN} "verify -Pparentgate -pl child-mod -am" --canonical quality-gate'
+_QG_OTHER_MODULE_VERIFY_EXECUTABLE = f'{_MAVEN_RUN} "verify -pl other-mod -am" --canonical verify'
+
+
+def _seed_quality_gate_module(tmpdir: str, commands: dict[str, Any]) -> None:
+    """Seed root-mod plus child-mod carrying exactly ``commands`` for child-mod."""
+    modules = {
+        'root-mod': {
+            'name': 'root-mod',
+            'build_systems': ['maven'],
+            'paths': {'module': '.'},
+            'metadata': {'packaging': 'pom'},
+            'stats': {},
+            'commands': {'verify': 'mvn verify'},
+        },
+        'child-mod': {
+            'name': 'child-mod',
+            'build_systems': ['maven'],
+            'paths': {'module': 'child-mod'},
+            'metadata': {'packaging': 'jar'},
+            'stats': {'source_files': 3, 'test_files': 2},
+            'commands': commands,
+        },
+    }
+    _seed_project(tmpdir, modules)
+
+
+def _resolve_quality_gate(monkeypatch, commands: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
+    """Resolve ``quality-gate`` for child-mod over ``commands``, recording enrich calls."""
+    enrich_calls: list[Any] = []
+
+    def _spy_enrich(module_path, project_root):
+        enrich_calls.append((module_path, project_root))
+        return {
+            'artifact_id': 'child-mod',
+            'group_id': 'com.example',
+            'packaging': 'jar',
+            'profiles': [{'id': 'parentgate', 'canonical': 'quality-gate', 'mutating': True}],
+            'dependencies': [],
+        }
+
+    monkeypatch.setattr(_registered_maven_cmd_discover(), 'enrich_maven_module', _spy_enrich)
+    _architecture_core.invalidate_crawl_cache()
+    _cmd_client._ENRICH_CACHE.clear()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _seed_quality_gate_module(tmpdir, commands)
+        try:
+            result = resolve_command('quality-gate', 'child-mod', tmpdir)
+        finally:
+            _architecture_core.invalidate_crawl_cache(tmpdir)
+            _cmd_client._ENRICH_CACHE.clear()
+    return result, enrich_calls
+
+
+def test_quality_gate_differing_only_by_canonical_suffix_is_enriched(monkeypatch):
+    """A suffix-only difference still enriches, surfacing the parent-pom profile.
+
+    The cheap map carries ``quality-gate`` and ``verify`` with identical
+    arguments and different ``--canonical`` suffixes — the shape the builder
+    emits for a module whose profile only a parent pom declares. Resolving
+    ``quality-gate`` enriches once, and the resolved executable, resolution
+    level and mutating marker are the enriched profile's.
+    """
+    result, enrich_calls = _resolve_quality_gate(
+        monkeypatch, {'verify': _QG_VERIFY_EXECUTABLE, 'quality-gate': _QG_PLAIN_EXECUTABLE}
+    )
+
+    assert len(enrich_calls) == 1
+    assert '-Pparentgate' in result['executable']
+    assert result['executable'].endswith('--canonical quality-gate')
+    assert result['resolution_level'] == 'module'
+    assert result['mutating'] is True
+
+
+def test_quality_gate_already_carrying_a_profile_is_not_re_enriched(monkeypatch):
+    """A ``quality-gate`` whose arguments differ from ``verify`` by a profile is left alone.
+
+    Matched control for the suffix-only case: the one variable is the
+    arguments. The gate already carries ``-Pparentgate``, so no enrich runs
+    and the resolved executable is the cheap map's own string.
+    """
+    result, enrich_calls = _resolve_quality_gate(
+        monkeypatch, {'verify': _QG_VERIFY_EXECUTABLE, 'quality-gate': _QG_PROFILE_EXECUTABLE}
+    )
+
+    assert enrich_calls == []
+    assert result['executable'] == _QG_PROFILE_EXECUTABLE
+    assert result['resolution_level'] == 'module'
+    assert 'mutating' not in result
+
+
+def test_quality_gate_with_a_differently_restricted_verify_is_not_enriched(monkeypatch):
+    """A ``verify`` carrying a different module restriction never triggers enrichment."""
+    result, enrich_calls = _resolve_quality_gate(
+        monkeypatch, {'verify': _QG_OTHER_MODULE_VERIFY_EXECUTABLE, 'quality-gate': _QG_PLAIN_EXECUTABLE}
+    )
+
+    assert enrich_calls == []
+    assert result['executable'] == _QG_PLAIN_EXECUTABLE
+
+
+def test_needs_profile_enrichment_edges():
+    """Absent ``quality-gate`` and every plain verb never warrant enrichment; suffix-only does."""
+    needs = sys.modules['_cmd_client_query']._needs_profile_enrichment
+    plain = {'verify': _QG_VERIFY_EXECUTABLE, 'quality-gate': _QG_PLAIN_EXECUTABLE}
+
+    assert needs('quality-gate', {'verify': _QG_VERIFY_EXECUTABLE}) is False
+    assert needs('quality-gate', plain) is True
+    assert needs('quality-gate', {'verify': _QG_VERIFY_EXECUTABLE, 'quality-gate': _QG_PROFILE_EXECUTABLE}) is False
+    assert (
+        needs('quality-gate', {'verify': _QG_OTHER_MODULE_VERIFY_EXECUTABLE, 'quality-gate': _QG_PLAIN_EXECUTABLE})
+        is False
+    )
+    for verb in ('compile', 'verify', 'test', 'package', 'clean', 'install'):
+        assert needs(verb, plain) is False

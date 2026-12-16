@@ -130,8 +130,10 @@ property they name.
 
 ## Dependencies and Sequencing
 
-- Depends on: none (PLAN-LB-206, which shipped the refusal, is merged)
-- Overlaps with: none observed; the four files are declared by no other live or staged spec
+- Depends on: none
+- Overlaps with: PLAN-LB-217 declares the same files (`execute-task/SKILL.md`, `phase-5-execute/standards/workflow.md`,
+  `reversal_check.py`, `test_reversal_check.py`) and is sequenced after this plan by its own dependency line.
+  PLAN-LB-206, which shipped the refusal, is merged.
 - Adjacent to: the premise question (L1-1) and the missing invocation point (L2-1) of the PLAN-LB-202 landing, and the
   separator refusal's strictness (L1-1 of the PLAN-LB-206 landing), stay out of this plan on purpose; each needs the
   operator's decision.
