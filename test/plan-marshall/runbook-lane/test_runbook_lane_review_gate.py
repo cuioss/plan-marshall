@@ -431,6 +431,211 @@ def test_a_later_bot_acknowledgement_after_the_restatement_admits_the_merge() ->
     assert verdict['reason'] == 'all_handled'
 
 
+def test_an_edited_in_place_acknowledgement_discharges_a_resolved_thread() -> None:
+    """The bot edits its original comment to append its discharge; the defect wording stays.
+
+    The control is the same body without the appended acknowledgement: it restates a
+    concern (the marker is present) and refuses. Only the appended acknowledgement
+    differs, and it alone turns the verdict — so the discharge is read from that
+    appendage, not from the thread merely being resolved.
+    """
+    defect = 'The guard coerces UNKNOWN and the case is not addressed.'
+    control = _verdict(
+        _read(
+            _inline(thread_id='T1', resolved=True, body=defect, author='coderabbitai'),
+            _inline(thread_id='T1', resolved=True, body='fixed in abc1234', author='octocat'),
+        )
+    )
+    assert control['merge_allowed'] is False
+    assert control['reason'] == 'thread_concern_remains'
+
+    read = _read(
+        _inline(
+            thread_id='T1',
+            resolved=True,
+            body=defect + '\n\nAddressed in `abc1234def`',
+            author='coderabbitai',
+        ),
+        _inline(thread_id='T1', resolved=True, body='fixed in abc1234', author='octocat'),
+    )
+
+    verdict = _verdict(read)
+
+    assert verdict['merge_allowed'] is True, verdict
+    assert verdict['reason'] == 'all_handled'
+
+
+def test_an_edit_appending_a_marker_after_an_acknowledgement_remains_a_concern() -> None:
+    """A marker written after the acknowledgement is the bot's last word on the defect.
+
+    The control is the same body without the appended update: position alone
+    decides, so the control discharges and the appended marker reopens.
+    """
+    control = _verdict(
+        _read(_inline(thread_id='T1', resolved=True, body='Addressed in `abc1234def`', author='coderabbitai'))
+    )
+    assert control['merge_allowed'] is True, control
+
+    read = _read(
+        _inline(
+            thread_id='T1',
+            resolved=True,
+            body='Addressed in `abc1234def`\n\nUpdate: this still applies — the guard is unchanged.',
+            author='coderabbitai',
+        ),
+    )
+
+    verdict = _verdict(read)
+
+    assert verdict['merge_allowed'] is False
+    assert verdict['reason'] == 'thread_concern_remains'
+    assert verdict['threads'][0]['location'] == 'src/mod.py:42'
+
+
+def test_a_negated_acknowledgement_does_not_discharge_a_concern() -> None:
+    """Fail closed: "not addressed in <sha>" names the opposite of a discharge.
+
+    The control differs only by the negation word: unnegated, the same
+    acknowledgement after the marker discharges.
+    """
+    control = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies: addressed in `abc1234def`.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert control['merge_allowed'] is True, control
+
+    read = _read(
+        _inline(
+            thread_id='T1',
+            resolved=True,
+            body='This still applies: not addressed in `abc1234def`.',
+            author='coderabbitai',
+        ),
+    )
+
+    verdict = _verdict(read)
+
+    assert verdict['merge_allowed'] is False
+    assert verdict['reason'] == 'thread_concern_remains'
+
+    # A negation with intervening words ("has not been addressed in …") is the
+    # same statement, so it vetoes too — not only the immediately preceding word.
+    intervening = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies and has not been addressed in `abc1234def`.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert intervening['merge_allowed'] is False, intervening
+    assert intervening['reason'] == 'thread_concern_remains'
+
+    # A negation AFTER the acknowledgement in its own statement vetoes it too:
+    # quoting the discharge phrase and then denying it is not a discharge.
+    after = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This concern still applies. "Addressed in `abc1234def`" is not correct.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert after['merge_allowed'] is False, after
+    assert after['reason'] == 'thread_concern_remains'
+
+    # A genuine acknowledgement withdrawn in the next statement does not
+    # discharge either: the body itself says the acknowledgement no longer
+    # stands, so the earlier cutoff must not govern.
+    withdrawn = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies. Addressed in `abc1234def`. That acknowledgement is not correct.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert withdrawn['merge_allowed'] is False, withdrawn
+    assert withdrawn['reason'] == 'thread_concern_remains'
+
+    # A withdrawal still stands after an intervening statement: the original
+    # cutoff must not govern a body that later denies the acknowledgement.
+    withdrawn_later = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies. Addressed in `abc1234def`. Wait. In fact, that is not correct.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert withdrawn_later['merge_allowed'] is False, withdrawn_later
+    assert withdrawn_later['reason'] == 'thread_concern_remains'
+
+    # A typographic apostrophe is one spelling of the contraction's ASCII form:
+    # "isn’t" negates exactly as "isn't" does.
+    curly = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This concern still applies. "Addressed in `abc1234def`" isn’t correct.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert curly['merge_allowed'] is False, curly
+    assert curly['reason'] == 'thread_concern_remains'
+
+    # A malformed SHA token is not a complete hexagonal token, so the prefix
+    # inside `abcdef1-zzz` does not count as an acknowledgement.
+    malformed = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies. Addressed in `abc1234def-zzz`.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert malformed['merge_allowed'] is False, malformed
+    assert malformed['reason'] == 'thread_concern_remains'
+
+
+def test_a_resolved_thread_with_no_bot_comment_carries_no_concern() -> None:
+    """No reviewer word in the thread is no reviewer concern to remain."""
+    read = _read(
+        _inline(thread_id='T1', resolved=True, body='the guard coerces UNKNOWN', author='alice'),
+        _inline(thread_id='T1', resolved=True, body='fixed in abc1234', author='octocat'),
+    )
+
+    verdict = _verdict(read)
+
+    assert verdict['merge_allowed'] is True, verdict
+    assert verdict['reason'] == 'all_handled'
+
+
+def test_the_lane_skill_states_the_in_place_discharge_reading() -> None:
+    """The discharge reading is stated beside the gate that applies it, not only in code."""
+    text = _SKILL.read_text(encoding='utf-8')
+    assert 'editing\nits original comment in place' in text or 'editing its original comment in place' in text
+    assert 'negated acknowledgement' in text
+
+
 def test_a_failed_read_refuses_the_merge() -> None:
     verdict = _verdict(_read(status='error'))
 

@@ -1370,6 +1370,191 @@ def test_spec_without_skill_or_persona_lines_says_none_named(tmp_path: Path) -> 
     assert data['skills_note'] == 'none named'
 
 
+#: A spec whose Standing Constraints declare global skills in the recognised form.
+_GLOBAL_SKILL_SPEC = (
+    '## Deliverables\n\n'
+    '1. **First**\n'
+    '   - Skills: none\n'
+    '\n'
+    '## Standing Constraints\n\n'
+    '- Skills: plan-marshall:runbook-lane, plan-marshall:manage-files\n'
+    '- The lane never loads plan-marshall:no-such-prose-skill while working.\n'
+)
+
+
+def test_resolve_reports_global_skills_named_in_standing_constraints(tmp_path: Path) -> None:
+    """Each declared global skill is probed and its outcome stated as a row.
+
+    The prose bullet naming a nonexistent skill is NOT a declaration, so the run
+    still succeeds: only the recognised `Skills:` bullet is probed.
+    """
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=_GLOBAL_SKILL_SPEC)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [
+        {'skill': 'plan-marshall:runbook-lane', 'loaded': True},
+        {'skill': 'plan-marshall:manage-files', 'loaded': True},
+    ]
+
+
+def test_resolve_fails_closed_on_an_unresolvable_global_skill_and_states_both_outcomes(tmp_path: Path) -> None:
+    """One resolvable and one unresolvable global skill: both outcomes are stated."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skills: plan-marshall:runbook-lane, plan-marshall:no-such-global-skill\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'error'
+    assert data['error'] == 'named_skill_not_found'
+    assert 'plan-marshall:no-such-global-skill' in data['missing']
+    assert data['global_skills'] == [
+        {'skill': 'plan-marshall:runbook-lane', 'loaded': True},
+        {'skill': 'plan-marshall:no-such-global-skill', 'loaded': False},
+    ]
+
+
+def test_resolve_with_no_global_skill_declaration_carries_no_rows_and_no_stop(tmp_path: Path) -> None:
+    """A spec naming no global skill — prose mentions included — resolves with no rows."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- The lane should remember plan-marshall:no-such-prose-skill.\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert 'global_skills' not in data
+
+
+def test_a_bare_name_beside_a_qualified_global_skill_resolves_in_the_lane_bundle(tmp_path: Path) -> None:
+    """A bare name beside a `bundle:skill` notation resolves in the lane's own bundle."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skill: runbook-lane, plan-marshall:manage-files\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [
+        {'skill': 'runbook-lane', 'loaded': True},
+        {'skill': 'plan-marshall:manage-files', 'loaded': True},
+    ]
+
+
+def test_a_wrapped_global_skill_bullet_probes_its_continuation_line(tmp_path: Path) -> None:
+    """A skill named only on a wrapped bullet's continuation line is still declared."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skills: plan-marshall:runbook-lane,\n'
+        '  plan-marshall:manage-files\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [
+        {'skill': 'plan-marshall:runbook-lane', 'loaded': True},
+        {'skill': 'plan-marshall:manage-files', 'loaded': True},
+    ]
+
+
+def test_a_fenced_example_heading_does_not_shadow_the_real_standing_constraints(tmp_path: Path) -> None:
+    """A fenced block quoting the heading is an example, never the section start."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '```text\n'
+        '## Standing Constraints\n'
+        '- Skills: plan-marshall:no-such-fenced-skill\n'
+        '```\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skills: plan-marshall:runbook-lane\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [{'skill': 'plan-marshall:runbook-lane', 'loaded': True}]
+
+
+def test_a_global_skill_declared_only_on_a_continuation_line_is_probed(tmp_path: Path) -> None:
+    """An empty first-line value with the notations on the wrapped line is still a declaration."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skills:\n'
+        '  plan-marshall:runbook-lane\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [{'skill': 'plan-marshall:runbook-lane', 'loaded': True}]
+
+
+def test_an_indented_next_section_heading_ends_the_standing_constraints(tmp_path: Path) -> None:
+    """The section ends at a supported indented heading; a later section's bullet is not ours."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skills: plan-marshall:runbook-lane\n'
+        '\n'
+        '  ## Next section\n\n'
+        '- Skills: plan-marshall:no-such-global-skill\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [{'skill': 'plan-marshall:runbook-lane', 'loaded': True}]
+
+
+def test_the_lane_skill_states_the_global_skill_form_and_its_progress_record() -> None:
+    """The recognised form and the per-skill record are stated once, beside the probe."""
+    setup = _section('## 2. Set up the worktree')
+    assert 'global skill' in setup.lower()
+    assert 'Standing Constraints' in setup
+    assert 'named_skill_not_found' in setup
+    assert 'not probed' in setup
+    progress = _section('## 0a. Progress file and resume (do this first, every session)')
+    assert 'global-skill:' in progress
+    assert 'loaded' in progress
+    assert 'not loaded' in progress
+    # A resumed session reconciles the recorded rows against a fresh resolve and
+    # loads the resolved set — the record is evidence of past work, not authority.
+    assert 'reconcile the recorded' in progress
+    assert 'evidence of past work' in progress
+
+
 # =============================================================================
 # D5 — a docs-only change skips the full local build
 # =============================================================================
