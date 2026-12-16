@@ -570,6 +570,51 @@ def test_a_negated_acknowledgement_does_not_discharge_a_concern() -> None:
     assert withdrawn['merge_allowed'] is False, withdrawn
     assert withdrawn['reason'] == 'thread_concern_remains'
 
+    # A withdrawal still stands after an intervening statement: the original
+    # cutoff must not govern a body that later denies the acknowledgement.
+    withdrawn_later = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies. Addressed in `abc1234def`. Wait. In fact, that is not correct.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert withdrawn_later['merge_allowed'] is False, withdrawn_later
+    assert withdrawn_later['reason'] == 'thread_concern_remains'
+
+    # A typographic apostrophe is one spelling of the contraction's ASCII form:
+    # "isn’t" negates exactly as "isn't" does.
+    curly = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This concern still applies. "Addressed in `abc1234def`" isn’t correct.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert curly['merge_allowed'] is False, curly
+    assert curly['reason'] == 'thread_concern_remains'
+
+    # A malformed SHA token is not a complete hexagonal token, so the prefix
+    # inside `abcdef1-zzz` does not count as an acknowledgement.
+    malformed = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies. Addressed in `abc1234def-zzz`.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert malformed['merge_allowed'] is False, malformed
+    assert malformed['reason'] == 'thread_concern_remains'
+
 
 def test_a_resolved_thread_with_no_bot_comment_carries_no_concern() -> None:
     """No reviewer word in the thread is no reviewer concern to remain."""

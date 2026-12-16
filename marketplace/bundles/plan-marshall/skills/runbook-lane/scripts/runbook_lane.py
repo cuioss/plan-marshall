@@ -3187,10 +3187,13 @@ _CONCERN_REMAINS_MARKERS = (
 #: restatement ("the fixed buffer still applies"), and discharging on it would
 #: silence exactly the comment this check exists to refuse. A match preceded in
 #: the same breath by a negation ("not addressed in <sha>") is the opposite
-#: statement and never counts (:func:`_acknowledgement_end`).
+#: statement and never counts (:func:`_acknowledgement_end`). The SHA token must
+#: be a COMPLETE hexagonal token: a backticked run carries its closing backtick,
+#: and a bare run is not followed by a word or hyphen character, so
+#: "`abcdef1-zzz`" is a malformed token rather than a match of its prefix.
 _CONCERN_DISCHARGE_RE = re.compile(
-    r'\b(?:addressed|fixed) in (?:commit\s+)?`[0-9a-f]{7,40}`?'
-    r'|\b(?:addressed|fixed) in (?:commit\s+)?[0-9a-f]{7,40}\b',
+    r'\b(?:addressed|fixed) in (?:commit\s+)?`[0-9a-f]{7,40}`'
+    r'|\b(?:addressed|fixed) in (?:commit\s+)?[0-9a-f]{7,40}(?![0-9a-z_-])',
     re.IGNORECASE,
 )
 
@@ -4646,47 +4649,52 @@ def _threads(comments: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return grouped
 
 
+def _has_negation(text: str) -> bool:
+    """Whether ``text`` contains a negation word or contraction.
+
+    Typographic apostrophes are normalised to ASCII before tokenising: ``isn’t``
+    is the same word as ``isn't``, and splitting on the curly form would leave
+    ``isn`` and ``t`` — neither recognised as a negation — so a negated
+    acknowledgement with typographic punctuation would wrongly discharge.
+    """
+    normalized = text.lower().replace('\u2019', "'").replace('\u2018', "'")
+    tokens = re.findall(r"[a-z']+", normalized)
+    return any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)
+
+
 def _acknowledgement_end(body: str) -> int | None:
     """The end offset of the body's last discharge acknowledgement, or ``None``.
 
     A match negated in the same statement — "not addressed in `<sha>`", "has
     not been fixed in …", or a negation AFTER it in that statement ("Addressed
-    in `<sha>` is not correct") — states that the concern remains, so it is
+    in `<sha>` isn't correct") — states that the concern remains, so it is
     skipped: a negated acknowledgement does not discharge a concern marker. The
     negation window is the acknowledgement's whole statement, from the last
     sentence boundary before it to the next sentence end after it, tokenised,
     so a "not" in the defect sentence the appendage answers (an earlier
     statement) does not veto a genuine appendage below it, while a negation
     anywhere in the acknowledgement's own statement does.
+
+    A negation anywhere AFTER the acknowledgement also withdraws it — adjacent
+    ("That acknowledgement is not correct.") or after an intervening statement
+    ("… Wait. In fact, that is not correct."): the earlier genuine
+    acknowledgement must not govern a body that itself says it no longer
+    stands, and a comment whose later text the gate cannot place as a clean
+    discharge fails closed, so the concern marker it answered stands.
     """
     end: int | None = None
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
         boundary = max(body.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
         stops = [body.find(mark, match.end()) for mark in ('.', '!', '?')]
         stop = min((pos for pos in stops if pos != -1), default=len(body))
-        statement = body[boundary + 1 : stop].lower()
-        tokens = re.findall(r"[a-z']+", statement)
-        negated = any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)
-        if negated:
+        statement = body[boundary + 1 : stop]
+        if _has_negation(statement):
             continue
         end = match.end()
     if end is None:
         return None
-    # Withdrawal veto: a negation in the statement immediately AFTER the
-    # acknowledgement ("Addressed in `<sha>`. That acknowledgement is not
-    # correct.") withdraws it — the earlier genuine acknowledgement must not
-    # govern a body that itself says it no longer stands. Only the next
-    # statement is read, so an unrelated negation later in the body cannot
-    # veto a discharge the bot never withdrew.
-    stops = [body.find(mark, end) for mark in ('.', '!', '?')]
-    first_stop = min((pos for pos in stops if pos != -1), default=None)
-    if first_stop is not None:
-        rest = body[first_stop + 1 :]
-        following_stops = [rest.find(mark) for mark in ('.', '!', '?')]
-        following_stop = min((pos for pos in following_stops if pos != -1), default=len(rest))
-        following_tokens = re.findall(r"[a-z']+", rest[:following_stop].lower())
-        if any(token in _ACK_NEGATIONS or token.endswith("n't") for token in following_tokens):
-            return None
+    if _has_negation(body[end:]):
+        return None
     return end
 
 

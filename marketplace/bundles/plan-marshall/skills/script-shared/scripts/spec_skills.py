@@ -237,9 +237,12 @@ STANDING_CONSTRAINTS_HEADING = '## Standing Constraints'
 #: The recognised GLOBAL-skill declaration: a ``Skill:`` / ``Skills:`` bullet
 #: inside ``## Standing Constraints``. The value is the same comma-separated
 #: notation list a deliverable's ``Skills:`` line carries, so
-#: :func:`declared_skills` splits it. A skill merely MENTIONED in a
-#: standing-constraint bullet's prose is no declaration and is never probed.
-GLOBAL_SKILL_DECL_RE = re.compile(r'^\s*[-*]\s*Skills?:\s*(?P<value>.+?)\s*$')
+#: :func:`declared_skills` splits it. The first-line value may be EMPTY — the
+#: notations may start on a wrapped continuation line, which the continuation
+#: loop below still reads — so the value group admits the empty match. A skill
+#: merely MENTIONED in a standing-constraint bullet's prose is no declaration
+#: and is never probed.
+GLOBAL_SKILL_DECL_RE = re.compile(r'^\s*[-*]\s*Skills?:\s*(?P<value>.*?)\s*$')
 
 
 #: One notation on a wrapped ``Skills:`` bullet's continuation line: a bare name
@@ -285,7 +288,7 @@ def standing_constraint_skills(spec: Path) -> list[str]:
         lines = spec.read_text(encoding='utf-8').splitlines()
     except (OSError, UnicodeDecodeError) as error:
         raise ValueError('spec_unreadable') from error
-    from epic_spec_parser import _fenced_mask
+    from epic_spec_parser import _HEADING_RE, _fenced_mask
 
     fenced = _fenced_mask(lines)
     # The heading is selected OUTSIDE fenced blocks, like every line the scan
@@ -305,7 +308,11 @@ def standing_constraint_skills(spec: Path) -> list[str]:
             index += 1
             continue
         line = lines[index]
-        if line.startswith('## '):
+        # The section ends at any ATX heading the shared grammar recognises —
+        # 0-3 leading spaces, level 1-6 — so an indented next-section heading
+        # ("  ## Next") stops the scan instead of letting a later bullet from
+        # another section read as a global declaration.
+        if _HEADING_RE.match(line):
             break
         declaration = GLOBAL_SKILL_DECL_RE.match(line)
         if declaration:

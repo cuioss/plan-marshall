@@ -1500,6 +1500,44 @@ def test_a_fenced_example_heading_does_not_shadow_the_real_standing_constraints(
     assert data['global_skills'] == [{'skill': 'plan-marshall:runbook-lane', 'loaded': True}]
 
 
+def test_a_global_skill_declared_only_on_a_continuation_line_is_probed(tmp_path: Path) -> None:
+    """An empty first-line value with the notations on the wrapped line is still a declaration."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skills:\n'
+        '  plan-marshall:runbook-lane\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [{'skill': 'plan-marshall:runbook-lane', 'loaded': True}]
+
+
+def test_an_indented_next_section_heading_ends_the_standing_constraints(tmp_path: Path) -> None:
+    """The section ends at a supported indented heading; a later section's bullet is not ours."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skills: plan-marshall:runbook-lane\n'
+        '\n'
+        '  ## Next section\n\n'
+        '- Skills: plan-marshall:no-such-global-skill\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [{'skill': 'plan-marshall:runbook-lane', 'loaded': True}]
+
+
 def test_the_lane_skill_states_the_global_skill_form_and_its_progress_record() -> None:
     """The recognised form and the per-skill record are stated once, beside the probe."""
     setup = _section('## 2. Set up the worktree')
@@ -1511,9 +1549,10 @@ def test_the_lane_skill_states_the_global_skill_form_and_its_progress_record() -
     assert 'global-skill:' in progress
     assert 'loaded' in progress
     assert 'not loaded' in progress
-    # A resumed session re-establishes the loaded global skills before continuing.
-    assert 're-load every global skill' in progress
-    assert 'reconcile against a fresh `resolve`' in progress
+    # A resumed session reconciles the recorded rows against a fresh resolve and
+    # loads the resolved set — the record is evidence of past work, not authority.
+    assert 'reconcile the recorded' in progress
+    assert 'evidence of past work' in progress
 
 
 # =============================================================================
