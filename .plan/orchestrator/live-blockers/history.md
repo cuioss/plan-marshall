@@ -4133,3 +4133,7 @@ Every entry below is open in some part. Unless it says otherwise it is a BACKLOG
   [keep: open_item — minor, rides a plan on these files]
 - **Two signals from the PLAN-LB-161 lane** (`history.md:3600-3607`). (1) CodeRabbit's `unchanged_files_carry_forward` marker is not accepted by the `review-gate` finished-review predicate (it cost one operator question); a recurrence triggers a plan. (2) A full `module-tests` run reported passed 34122 yet exited 1 from `test_target_tree_foundational_skill_freshness.py` (a parallel target-generation flake, not reproduced).
   [keep: open_item — a recurrence triggers a plan]
+
+## Settled by handle-open on 2026-12-16: the PR #2028 body
+
+PR #2028 (merge `c35f23c126a7e5e8afa2fc658e67293a252cc5cc`) is titled "fix(runbook-lane): decide a stale Sonar analysis from the analysed head" but its body describes the `criteria-authorize --decision-type rewrite|retirement` fix (deliverables D1 to D4, failing run at `46d3308ea`); only the CodeRabbit release-notes block matches the title. The squash message carries the same text. Read through the CI abstraction on 2026-12-16. The operator retired the entry (proposal 2) without editing the PR: the record is wrong, behaviour is unaffected, and whether the shared slot caused it (`ci_base.py:213-218`) stays a hypothesis. The Open Defect entry "PLAN-LB-171 shipped D3 and D2(a); the remainder" is marked retired in place and is relocated by the next cleanup.
