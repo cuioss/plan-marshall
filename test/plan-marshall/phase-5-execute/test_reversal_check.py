@@ -1082,6 +1082,35 @@ def test_directory_path_preserved_control_with_one_file_changed_is_not_reversed(
     assert payload['findings'] == []
 
 
+def test_a_replacement_file_clears_a_prior_deletion_of_the_same_path(tmp_path, capsys):
+    """A creation block after a deletion block for the same path leaves the path present, not deleted."""
+    diff = (
+        'diff --git a/src/link b/src/link\n'
+        'deleted file mode 120000\n'
+        'index 1111111111111111111111111111111111111111..0000000000000000000000000000000000000000\n'
+        '--- a/src/link\n'
+        '+++ /dev/null\n'
+        '@@ -1,1 +0,0 @@\n'
+        '-target\n'
+        'diff --git a/src/link b/src/link\n'
+        'new file mode 100644\n'
+        'index 0000000000000000000000000000000000000000..2222222222222222222222222222222222222222\n'
+        '--- /dev/null\n'
+        '+++ b/src/link\n'
+        '@@ -0,0 +1,1 @@\n'
+        '+replacement\n'
+    )
+    check = {'kind': 'path_preserved', 'path': 'src'}
+    code, payload = _run(tmp_path, _decisions(_entry('UA-037', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['checkable_count'] == 1
+    assert payload['touched_not_reversed_count'] == 1
+    assert payload['reversal_count'] == 0
+    assert payload['findings'] == []
+
+
 def test_directory_path_preserved_control_with_mixed_delete_and_change_is_not_reversed(tmp_path, capsys):
     """Deleting one file and changing another under the directory is not a reversal of the directory."""
     check = {'kind': 'path_preserved', 'path': 'src/pkg'}
@@ -1248,7 +1277,15 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
     assert 'diff --git a/new_name.py b/new_name.py\n' in pinned
     assert 'Submodule sub ' not in pinned
     assert 'Subproject commit' in pinned
-    assert re.search(r'^index ([0-9a-f]{40})\.\.([0-9a-f]{40})', pinned, re.MULTILINE) is not None
+    object_id_width = len(first_commit)
+    assert (
+        re.search(
+            rf'^index ([0-9a-f]{{{object_id_width}}})\.\.([0-9a-f]{{{object_id_width}}})',
+            pinned,
+            re.MULTILINE,
+        )
+        is not None
+    )
 
     check = {'kind': 'line_preserved', 'path': 'parser.py', 'value': 'def parse_legacy('}
     code, payload = _run(tmp_path, _decisions(_entry('UA-015', check)), pinned, capsys)
