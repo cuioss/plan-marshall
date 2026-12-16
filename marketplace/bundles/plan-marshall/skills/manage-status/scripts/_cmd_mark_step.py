@@ -100,8 +100,10 @@ it is admitted only beside a RECORDED operator answer — the option ``halt answ
 stored on this step's answered escalation — never a pair of command-line strings.
 The tie binds the FIRST completion claim and is re-tested on a re-stamp: a record
 that already holds ``done`` re-anchors only when this plan's build history was
-green at its newest point — its newest whole-tree gate row green, with no later
-own observation of any arm red or unreadable (see the exemption paragraph below).
+green at its newest point — its newest whole-tree gate row green, with every own
+observation (EVERY own row) that is not superseded by a later same-identity row —
+a same-arm whole-tree success for an unreadable row — carrying a readable
+``success`` (see the exemption paragraph below).
 
 A ``done`` or ``skipped`` RESOLUTION is additionally refused with
 ``error: escalation_unanswered`` when the step carries a halt that raised an
@@ -571,6 +573,39 @@ def _build_row_arm(entry: dict[str, Any]) -> str | None:
     return None if scope is None else scope.canonical
 
 
+def _build_row_arm_token(entry: dict[str, Any]) -> str | None:
+    """Best-effort arm token for a row whose full scope could not be read.
+
+    :func:`parse_row_scope` returns ``None`` for a row carrying an unknown flag
+    (``verify -Ppre-commit``, from the ``plan-marshall:build-maven`` issuer), losing
+    the arm it ran too. The payload's first non-flag token still names that arm
+    (``verify``), so a later whole-tree success of the SAME arm can supersede the
+    unreadable row while another arm's success cannot. ``None`` when the row carries
+    no payload token at all — the arm is then unknown and nothing supersedes it.
+    """
+    payload: str | None = None
+    recorded = entry.get('command_args')
+    if isinstance(recorded, str):
+        payload = recorded
+    else:
+        args = entry.get('args')
+        if isinstance(args, str):
+            tokens = args.split()
+            for index, token in enumerate(tokens):
+                if token == '--command-args' and index + 1 < len(tokens):
+                    payload = tokens[index + 1]
+                    break
+                if token.startswith('--command-args='):
+                    payload = token.split('=', 1)[1]
+                    break
+    if not isinstance(payload, str):
+        return None
+    for token in payload.split():
+        if token and not token.startswith('-'):
+            return token
+    return None
+
+
 def _build_row_covers_whole_tree(entry: dict[str, Any]) -> bool:
     """Whether a ``kind=build`` row's recorded scope is the WHOLE tree.
 
@@ -633,21 +668,29 @@ def _build_row_is_success(entry: dict[str, Any]) -> bool:
 def _unsuperseded_indexes(rows: list[dict[str, Any]]) -> list[int]:
     """Indexes of rows no LATER row supersedes.
 
-    A row is superseded only by a later row of the SAME arm, scope and goal set: a
-    green ``module-tests`` never supersedes a red scoped gate, a scoped green never
-    supersedes a whole-tree red, and ``clean test`` never supersedes ``clean compile``.
-    An unreadable row — one whose command arguments name no arm or scope — has no
-    identity to match, so only a later READABLE success that covers the WHOLE TREE
-    supersedes it: a narrower or unknown-arm row never clears it. An unreadable row
-    therefore stays visible instead of silently vanishing, and the tree is recovered by
-    a whole-tree run or the operator override.
+    A readable row is superseded only by a later row of the SAME arm, scope and
+    goal set: a green ``module-tests`` never supersedes a red scoped gate, a
+    scoped green never supersedes a whole-tree red, and ``clean test`` never
+    supersedes ``clean compile``. An unreadable row — one whose command arguments
+    name no readable arm or scope — has no identity to match, so only a later
+    READABLE success that is a WHOLE-TREE observation OF THE SAME ARM supersedes
+    it: a narrower row, another arm's success or an unknown-arm row never clears
+    it. Its arm is read best-effort from the payload's first token
+    (:func:`_build_row_arm_token`), and a row whose arm is unknown is cleared by
+    nothing. An unreadable row therefore stays visible instead of silently
+    vanishing, and the tree is recovered by a same-arm whole-tree run or the
+    operator override.
     """
     indexes: list[int] = []
     for index, row in enumerate(rows):
         identity = _build_row_identity(row)
         later = rows[index + 1 :]
         if identity is None:
-            superseded = any(_build_row_is_success(other) and _build_row_covers_whole_tree(other) for other in later)
+            arm = _build_row_arm_token(row)
+            superseded = arm is not None and any(
+                _build_row_is_success(other) and _build_row_covers_whole_tree(other) and _build_row_arm(other) == arm
+                for other in later
+            )
         else:
             superseded = any(_build_row_identity(other) == identity for other in later)
         if not superseded:
@@ -939,18 +982,14 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         # A later own observation governs when it is not a readable green: the anchor
         # move rests on this plan's build history being green, not on one green row
         # early in it. The predicate is the one the first-completion reader applies —
-        # every row in the read set not superseded by a later row of the same arm,
-        # scope and goal set must carry a readable ``success``. The READ SET is where a
-        # whole-tree gate row changes the shape: with one present, the rows after the
-        # newest gate evidence row are read, exactly as before; with none (the
-        # honest-degradation shape, where each per-bundle row IS the gate's evidence),
-        # every own row is read, so one bundle's red is refused however many trees the
-        # ledger spreads its bundles across. The NEWEST unsuperseded failure governs,
-        # so the message names the latest divergence rather than the earliest one.
-        if whole_tree_gate_rows:
-            read_rows = [rows[index] for index in own_positions if index > gate_index]
-        else:
-            read_rows = [rows[index] for index in own_positions]
+        # every own row not superseded by a later row of the same arm, scope and goal
+        # set (or, for an unreadable row, by a same-arm whole-tree success) must
+        # carry a readable ``success``. The READ SET is EVERY own row: a red or
+        # unreadable own observation before the newest gate row is still this plan's
+        # history, exactly as first completion refuses it. The NEWEST unsuperseded
+        # failure governs, so the message names the latest divergence rather than the
+        # earliest one.
+        read_rows = [rows[index] for index in own_positions]
         failure = _unsuperseded_failure(read_rows)
         offending = failure[0] if failure is not None else None
         governing = offending if offending is not None else newest
@@ -1325,14 +1364,13 @@ def _restamp_anchor_refusal(
 
     The exemption admits an anchor move over a tree no build observed only when this
     plan's build history was green at its newest point: its newest gate evidence row is
-    green AND every own observation the tie reads — the rows after that one, or every
-    own row where the ledger holds no whole-tree gate row — not superseded by a later
-    own row of the same arm, scope and goal set is green. A red, status-less or
-    unreadable observation that no later same-identity row superseded refuses with a
-    re-stamp code of its own, so
-    "an older row was green" can never stand in for an observation of the tree
-    being staked; another plan's row is not consulted at all, and a narrower arm's
-    green cannot speak for the gate.
+    green AND every own observation the tie reads — EVERY own row — not superseded by
+    a later own row of the same arm, scope and goal set (a same-arm whole-tree success
+    for an unreadable row) is green. A red, status-less or unreadable observation
+    that no later same-identity row superseded refuses with a re-stamp code of its
+    own, so "an older row was green" can never stand in for an observation of the
+    tree being staked; another plan's row is not consulted at all, and a narrower
+    arm's green cannot speak for the gate.
     """
     newest_status = build_verdict.get('build_status')
     arm_unreadable = bool(build_verdict.get('observation_arm_unreadable'))

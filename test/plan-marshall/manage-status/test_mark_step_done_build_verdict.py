@@ -1562,13 +1562,15 @@ def test_a_restamp_over_a_tree_observed_only_narrowly_is_refused(plan_context, m
     assert result['error'] == 'build_verdict_no_whole_tree_gate_row'
 
 
-def test_an_older_unreadable_arm_row_does_not_block_a_later_green_gate_row(plan_context, monkeypatch):
-    """A later readable whole-tree success clears an old unparseable row.
+def test_an_older_unreadable_arm_row_does_not_block_a_later_same_arm_gate_row(plan_context, monkeypatch):
+    """A later readable whole-tree success of the SAME arm clears an old unparseable row.
 
-    A build tool can flag its own canonical (Maven's ``quality-gate`` IS ``verify
-    -Ppre-commit``), so its rows parse to no arm. An unreadable row is cleared only by
-    a later READABLE success that covers the whole tree, so an old one beside a later
-    whole-tree gate run does not block it, while a narrower green leaves it in place.
+    REWRITTEN (PLAN-LB-215 D5): the clearing row must share the unreadable row's
+    arm. A build tool can flag its own canonical (Maven's ``quality-gate`` IS
+    ``verify -Ppre-commit``), so its rows parse to no arm; the unreadable
+    ``quality-gate -Ppre-commit`` row is cleared by a later whole-tree
+    ``quality-gate`` success, not by another arm's success, while a narrower
+    green leaves it in place.
     """
     plan_id = 'mark-step-build-verdict-old-unreadable'
     _make_plan(plan_id)
@@ -1576,7 +1578,7 @@ def test_an_older_unreadable_arm_row_does_not_block_a_later_green_gate_row(plan_
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate -Ppre-commit', status='error'),
-            _build_row(plan_id, command_args='verify', status='success'),
+            _build_row(plan_id, command_args='quality-gate', status='success'),
         ],
     )
 
