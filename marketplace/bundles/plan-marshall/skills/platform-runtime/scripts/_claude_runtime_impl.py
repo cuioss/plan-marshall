@@ -336,17 +336,36 @@ class ClaudeRuntime(Runtime):
     # ------------------------------------------------------------------
 
     def harness_bash_timeout_ceiling(self) -> str:
-        """Resolve Claude's Bash-tool timeout ceiling.
+        """Resolve Claude's Bash-tool timeout ceiling and foreground window.
 
         Returns 600 seconds — the ceiling Claude's harness enforces on a
-        single Bash invocation. The value is declared on the entry module
-        (``claude_runtime.HARNESS_BASH_TIMEOUT_CEILING_SECONDS``) and read by
-        attribute access, so a test can monkeypatch the ceiling independently
-        of this method.
+        single Bash invocation — beside the 180-second foreground window: the
+        point after which the host moves a synchronous result-bearing call to
+        the background despite the larger ceiling. Both values are declared
+        on the entry module (``claude_runtime.HARNESS_BASH_TIMEOUT_CEILING_SECONDS``
+        / ``HARNESS_FOREGROUND_WINDOW_SECONDS``) and read by attribute access,
+        so a test can monkeypatch either independently of this method. A
+        window larger than the ceiling is inconsistent and refused — never
+        returned — so a consumer can never size a wait against a window the
+        ceiling cannot pass.
         """
+        ceiling_seconds = claude_runtime.HARNESS_BASH_TIMEOUT_CEILING_SECONDS
+        foreground_window_seconds = claude_runtime.HARNESS_FOREGROUND_WINDOW_SECONDS
+        if foreground_window_seconds > ceiling_seconds:
+            return toon_error(
+                'harness bash-timeout-ceiling',
+                'foreground_window_exceeds_ceiling',
+                f'foreground window {foreground_window_seconds}s exceeds the '
+                f'Bash ceiling {ceiling_seconds}s; refusing to return an '
+                'inconsistent window/ceiling pair',
+            )
         return toon_success(
             'harness bash-timeout-ceiling',
-            {'target': 'claude', 'ceiling_seconds': claude_runtime.HARNESS_BASH_TIMEOUT_CEILING_SECONDS},
+            {
+                'target': 'claude',
+                'ceiling_seconds': ceiling_seconds,
+                'foreground_window_seconds': foreground_window_seconds,
+            },
         )
 
     # ------------------------------------------------------------------

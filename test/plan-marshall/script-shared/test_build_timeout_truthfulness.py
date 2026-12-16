@@ -639,6 +639,13 @@ def test_measured_low_value_makes_the_per_task_verdict_reachable(tmp_path, monke
     ceiling must yield ``orchestrator`` everywhere. Without this case the
     ``per_task`` verdict would be under no coverage at all once the unmeasured
     path stopped producing it.
+
+    REWRITTEN witness: the tier is sized against the foreground window now,
+    and every engine's floored stamp (330 s+) sits above the Claude target's
+    180 s window, so a cheap measured stamp is ``orchestrator`` there. The
+    reachability witness therefore sets the module's window binding to the
+    cheap stamp itself (``monkeypatch`` restores it) — at the window, measured
+    is ``per_task`` on every engine, which is the property this case guards.
     """
     cheap_key_seed, expensive_seed = 60, 4000
 
@@ -652,6 +659,7 @@ def test_measured_low_value_makes_the_per_task_verdict_reachable(tmp_path, monke
         assert stamp <= HARNESS_BASH_CEILING_SECONDS, (
             f'{tool_name}: a cheap measured command must stay within the ceiling'
         )
+        monkeypatch.setattr(_arch_build, 'HARNESS_FOREGROUND_WINDOW_SECONDS', stamp)
         cheap = _compute_execution_tier_fields(stamp, measured)
         assert cheap['execution_tier'] == 'per_task', (
             f'{tool_name}: a cheap MEASURED command must be runnable in-leaf, got '

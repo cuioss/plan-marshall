@@ -15,6 +15,8 @@ Tier 2 (direct import) — all assertions run against the loaded module with no
 subprocess spawn.
 """
 
+import json
+
 import pytest
 
 from conftest import load_script_module
@@ -166,3 +168,294 @@ class TestResolveCommandTierEarlyReturns:
 
         cmd = _build_cmd('"verify plan-marshall"')
         assert _resolve_command_tier(cmd, 'any-plan') is None
+
+
+# =============================================================================
+# Orchestrator-tier command args compose a matching phase-5 step
+# =============================================================================
+
+
+class TestOrchestratorCommandArgsComposeMatchingStep:
+    """An orchestrator-tier command whose args change the build gets its own step.
+
+    The verb-only step (``verify:module-tests``) would run a different build than
+    the profile/module-restricted command, so the composer derives the canonical
+    from the command's canonical identity (or its profile when the flag is
+    absent), appends the matching ``verify:{canonical}`` step once, and drops the
+    command from the task. A plain ``verify`` keeps today's verb mapping, and an
+    orchestrator-tier command whose changed args name no canonical stays with the
+    task rather than being dropped.
+    """
+
+    _E2E_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -Pe2e -pl web-e2e -am" --canonical e2e'
+    )
+    _E2E_PROFILE_ONLY_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -Pe2e -pl web-e2e -am"'
+    )
+    _PLAIN_VERIFY_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify plan-marshall" --canonical verify'
+    )
+    _UNCLASSIFIED_ARGS_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run --command-args "verify -pl web-e2e -am"'
+    )
+    _MODULE_RESTRICTED_VERIFY_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -pl web-e2e -am" --canonical verify'
+    )
+    _MULTI_PROFILE_E2E_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -Pe2e,jacoco -pl web-e2e -am"'
+    )
+
+    @staticmethod
+    def _write_task(tasks_dir, number, commands):
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        task_path = tasks_dir / f'TASK-{number:03d}.json'
+        task_path.write_text(
+            json.dumps({'number': number, 'verification': {'commands': commands}}),
+            encoding='utf-8',
+        )
+        return task_path
+
+    @staticmethod
+    def _patch_routing(monkeypatch, tmp_path):
+        captured = []
+        monkeypatch.setattr(_mem, 'get_plan_dir', lambda pid: tmp_path)
+        monkeypatch.setattr(_mem, '_resolve_command_tier', lambda cmd, pid: {'execution_tier': 'orchestrator'})
+        monkeypatch.setattr(
+            _mem,
+            '_invoke_architecture_resolve',
+            lambda argv_extra, pid: {'status': 'success', 'executable': 'resolved'},
+        )
+        monkeypatch.setattr(_mem, '_emit_decision_log', lambda pid, msg: captured.append(msg))
+        return captured
+
+    def test_e2e_command_beside_module_tests_step_appends_e2e_step(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        body = {'phase_5': {'verification_steps': ['verify:module-tests']}}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+        _mem._persist_task_rewrites(pending)
+
+        assert mutated == 1
+        assert body['phase_5']['verification_steps'] == ['verify:module-tests', 'verify:e2e']
+        rewritten = json.loads(task_path.read_text(encoding='utf-8'))
+        assert rewritten['verification']['commands'] == []
+
+    def test_profile_alone_derives_the_same_e2e_step(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_PROFILE_ONLY_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+        _mem._persist_task_rewrites(pending)
+
+        assert mutated == 1
+        assert body['phase_5']['verification_steps'] == ['verify:e2e']
+        rewritten = json.loads(task_path.read_text(encoding='utf-8'))
+        assert rewritten['verification']['commands'] == []
+
+    def test_same_e2e_command_twice_across_tasks_appends_one_step(self, monkeypatch, tmp_path):
+        self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._write_task(tmp_path / 'tasks', 2, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+
+        assert mutated == 2
+        assert len(pending) == 2
+        assert body['phase_5']['verification_steps'] == ['verify:e2e']
+
+    def test_plain_verify_control_keeps_the_module_tests_mapping(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._PLAIN_VERIFY_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+        _mem._persist_task_rewrites(pending)
+
+        assert mutated == 1
+        assert body['phase_5']['verification_steps'] == ['verify:module-tests']
+        rewritten = json.loads(task_path.read_text(encoding='utf-8'))
+        assert rewritten['verification']['commands'] == []
+
+    def test_changed_args_without_a_derivable_canonical_stay_with_the_task(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._UNCLASSIFIED_ARGS_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+
+        assert mutated == 0
+        assert pending == []
+        assert body['phase_5']['verification_steps'] == []
+        unchanged = json.loads(task_path.read_text(encoding='utf-8'))
+        assert unchanged['verification']['commands'] == [self._UNCLASSIFIED_ARGS_CMD]
+
+    def test_module_restricted_verify_stays_with_the_task(self, monkeypatch, tmp_path):
+        """A module restriction the verb-only step cannot express is kept, not dropped."""
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._MODULE_RESTRICTED_VERIFY_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+
+        assert mutated == 0
+        assert pending == []
+        assert body['phase_5']['verification_steps'] == []
+        unchanged = json.loads(task_path.read_text(encoding='utf-8'))
+        assert unchanged['verification']['commands'] == [self._MODULE_RESTRICTED_VERIFY_CMD]
+
+    def test_recompose_restores_the_routed_e2e_step_from_task_metadata(self, monkeypatch, tmp_path):
+        """A task whose routed command was pruned still re-derives its step on a later compose."""
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        first_body = {}
+        _mutated, first_pending = _mem._route_task_verification_commands('X', first_body)
+        _mem._persist_task_rewrites(first_pending)
+        assert first_body['phase_5']['verification_steps'] == ['verify:e2e']
+        rewritten = json.loads(task_path.read_text(encoding='utf-8'))
+        assert rewritten['verification']['commands'] == []
+        assert rewritten['verification']['routed_commands'] == [self._E2E_CMD]
+
+        second_body = {}
+        second_mutated, second_pending = _mem._route_task_verification_commands('X', second_body)
+
+        assert second_body['phase_5']['verification_steps'] == ['verify:e2e']
+        assert second_mutated == 0
+        assert second_pending == []
+
+    def test_multi_profile_command_that_no_single_step_covers_stays_with_the_task(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._MULTI_PROFILE_E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+
+        assert mutated == 0
+        assert pending == []
+        assert body['phase_5']['verification_steps'] == []
+        unchanged = json.loads(task_path.read_text(encoding='utf-8'))
+        assert unchanged['verification']['commands'] == [self._MULTI_PROFILE_E2E_CMD]
+
+    def test_unresolved_project_canonical_stays_with_the_task(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            _mem,
+            '_invoke_architecture_resolve',
+            lambda argv_extra, pid: {'status': 'error', 'error': 'command_not_found'},
+        )
+
+        body = {}
+        mutated, pending = _mem._route_task_verification_commands('X', body)
+
+        assert mutated == 0
+        assert pending == []
+        assert body['phase_5']['verification_steps'] == []
+        unchanged = json.loads(task_path.read_text(encoding='utf-8'))
+        assert unchanged['verification']['commands'] == [self._E2E_CMD]
+
+    def test_recompose_tier_change_restores_the_recorded_command(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+        first_body = {}
+        _mutated, first_pending = _mem._route_task_verification_commands('X', first_body)
+        _mem._persist_task_rewrites(first_pending)
+
+        monkeypatch.setattr(
+            _mem,
+            '_resolve_command_tier',
+            lambda cmd, pid: {'execution_tier': 'per_task', 'bash_timeout_seconds': 300},
+        )
+        second_body = {}
+        _mutated, second_pending = _mem._route_task_verification_commands('X', second_body)
+        _mem._persist_task_rewrites(second_pending)
+
+        assert second_body['phase_5']['verification_steps'] == []
+        rewritten = json.loads(task_path.read_text(encoding='utf-8'))
+        assert rewritten['verification']['commands'] == [self._E2E_CMD]
+        assert 'routed_commands' not in rewritten['verification']
+
+    def test_recompose_resolution_failure_restores_the_recorded_command(self, monkeypatch, tmp_path):
+        task_path = self._write_task(tmp_path / 'tasks', 1, [self._E2E_CMD])
+        self._patch_routing(monkeypatch, tmp_path)
+        first_body = {}
+        _mutated, first_pending = _mem._route_task_verification_commands('X', first_body)
+        _mem._persist_task_rewrites(first_pending)
+
+        monkeypatch.setattr(_mem, '_resolve_command_tier', lambda cmd, pid: None)
+        second_body = {}
+        _mutated, second_pending = _mem._route_task_verification_commands('X', second_body)
+        _mem._persist_task_rewrites(second_pending)
+
+        assert second_body['phase_5']['verification_steps'] == []
+        rewritten = json.loads(task_path.read_text(encoding='utf-8'))
+        assert rewritten['verification']['commands'] == [self._E2E_CMD]
+        assert 'routed_commands' not in rewritten['verification']
+
+
+class TestResolveCommandTierUsesCanonicalIdentity:
+    """The tier resolve identifies an e2e command by its canonical, not by a flag as module."""
+
+    _E2E_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -Pe2e -pl web-e2e -am" --canonical e2e'
+    )
+    _PLAIN_VERIFY_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify plan-marshall" --canonical verify'
+    )
+    _PROFILE_ONLY_E2E_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -Pe2e -pl web-e2e -am"'
+    )
+
+    def test_e2e_command_resolves_the_canonical_with_no_module(self, monkeypatch):
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._E2E_CMD, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [['--command', 'e2e']]
+
+    def test_plain_verify_keeps_the_positional_module(self, monkeypatch):
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._PLAIN_VERIFY_CMD, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [['--command', 'verify', '--module', 'plan-marshall']]
+
+    def test_profile_only_e2e_command_resolves_the_profile_canonical(self, monkeypatch):
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._PROFILE_ONLY_E2E_CMD, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [['--command', 'e2e']]

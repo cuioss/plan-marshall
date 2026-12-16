@@ -202,11 +202,12 @@ def _resolve_harness_bash_ceiling() -> int | None:
 
     The value is fixed for the lifetime of a process (the target is fixed by
     ``marshal.json``), so it is resolved once at import time. A target whose
-    op reports ``status: no-op`` imposes NO ceiling; ``None`` marks that state
-    so the upper clamp is disabled.
+    op reports ``status: no-op`` imposes NO ceiling; an ``error`` read (the
+    seam refusing its own window/ceiling pair) likewise establishes none.
+    ``None`` marks that state so the upper clamp is disabled.
     """
     parsed = parse_toon(_runtime_for_target().harness_bash_timeout_ceiling())
-    if parsed.get('status') == 'no-op':
+    if parsed.get('status') != 'success':
         return None
     return int(parsed['ceiling_seconds'])
 

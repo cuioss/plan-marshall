@@ -76,9 +76,11 @@ execution tier against it so a build above the window is orchestrator-tier from 
 - HYPOTHESIS: the host backgrounds a synchronous result-bearing call at about 180 s on the Claude target — confirm/refute
   at outline by a measured call or the consumer logs the lesson cites (`result_bearing_wait_backgrounded` records); the
   figure is the consumers' report and was never measured here.
+  - verdict: unverifiable | checked_at: 138cee3cb46b772028696989f5482ebfc2d51d29 | by: live-blockers/analyze | rescoped: n/a | evidence: the 180 s host backgrounding point ships as a declared constant from consumer reports (claude_runtime.py:93-101); no measurement exists and reading cannot show one
 - HYPOTHESIS: the tier is decided in `_cmd_client_build.py` from the seam's ceiling alone — confirm/refute at outline by
   reading `_cmd_client_build.py` § the `execution_tier` assignment and `manage-execution-manifest.py` § its tier stamp
   (verify-at-outline).
+  - verdict: corroborated | checked_at: 138cee3cb46b772028696989f5482ebfc2d51d29 | by: live-blockers/analyze | rescoped: n/a | evidence: landing analysis re-read _cmd_client_build.py:453-457: the tier is decided in this script from the seam's stamp and bounds
 - Verify-first clause: settle the measured window before scoping deliverables 1 and 2; a measurement that contradicts
   the 180 s report re-scopes the plan rather than proceeding on the report.
 

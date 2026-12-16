@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-208",
+  "slug": "foreground-window-for-result-bearing-waits",
+  "workstream": "WS-04",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-208-foreground-window-for-result-bearing-waits",
+  "pr": "2139",
+  "landing": "landings/PLAN-LB-208.md",
+  "seq": 208
+}

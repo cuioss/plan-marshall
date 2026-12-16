@@ -26,6 +26,14 @@ No hand-authored resolve-shaped fixture appears anywhere: a hand-built fixture
 is exactly what let the four-field contract drift away from its consumer
 unnoticed, and it would let this suite keep passing against a broken producer.
 
+REWRITTEN bound (cases a/slice): the tier is now sized against the seam's
+foreground window, and every engine floor stamp (330 s+) sits above the
+Claude target's 180 s window, so on that target the measured runnable slice
+is empty BY DESIGN. The capability cases below therefore pin the module
+bounds to the ceiling-as-window shape (window == ceiling == 600 s, the
+no-backgrounding target shape) — under those bounds the floor correction
+this module guards is what makes the cheap stamp ``per_task`` again.
+
 Four cases:
 
 (a) A cheap MEASURED pyprojectx canonical stamps ``per_task`` and carries a
@@ -183,7 +191,13 @@ def test_cheap_measured_canonical_is_runnable_in_a_phase_5_leaf(monkeypatch):
 
     RED against pre-fix code: with ``PYTEST_OUTER_FLOOR_SECONDS = 600`` the
     stamp was 630 and the tier ``orchestrator``, so both assertions failed.
+
+    REWRITTEN witness: bounds pinned to window == ceiling == 600 s (see the
+    module docstring) — the cheap floored stamp (360 s) is ``per_task`` only
+    under a window that admits it.
     """
+    monkeypatch.setattr(_arch_build, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 600)
+    monkeypatch.setattr(_arch_build, 'HARNESS_BASH_CEILING_SECONDS', 600)
     _seed(_CHEAP_CANONICAL_ARGS, _CHEAP_OBSERVED_SECONDS)
     fields = _production_fields(_pyproject_executable(_CHEAP_CANONICAL_ARGS))
 
@@ -211,7 +225,13 @@ def test_the_leafs_runnable_slice_is_non_empty(monkeypatch):
     learned duration moved, while a differently-named cheap canonical still
     carried it. The set formulation fails only when the slice is genuinely
     empty — which is precisely the defect.
+
+    REWRITTEN witness: bounds pinned to window == ceiling == 600 s as in
+    case (a); on the Claude target's real 180 s window every floored stamp
+    tiers ``orchestrator`` and the slice is empty by the window rule itself.
     """
+    monkeypatch.setattr(_arch_build, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 600)
+    monkeypatch.setattr(_arch_build, 'HARNESS_BASH_CEILING_SECONDS', 600)
     _seed(_CHEAP_CANONICAL_ARGS, _CHEAP_OBSERVED_SECONDS)
     _seed(_SLOW_CANONICAL_ARGS, _SLOW_OBSERVED_SECONDS)
 

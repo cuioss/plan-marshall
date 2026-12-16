@@ -208,27 +208,44 @@ class TestStampReflectsALiveResolvedCeilingVerdict:
         # overflow whatever its floor-derived stamp says.
         expected_exceeds = measured and fields['bash_timeout_seconds'] > _arch_build.HARNESS_BASH_CEILING_SECONDS
         assert fields['exceeds_bash_ceiling'] is expected_exceeds
-        assert fields['execution_tier'] == ('per_task' if (measured and not expected_exceeds) else 'orchestrator')
+        # REWRITTEN derivation: the tier follows the foreground window (at/under
+        # it, measured -> per_task), while exceeds_bash_ceiling keeps the ceiling.
+        window = _arch_build.HARNESS_FOREGROUND_WINDOW_SECONDS
+        expected_tier = (
+            'per_task'
+            if (measured and window is not None and fields['bash_timeout_seconds'] <= window)
+            else 'orchestrator'
+        )
+        assert fields['execution_tier'] == expected_tier
 
-    def test_ceiling_boundary_is_strictly_above(self):
-        """At the ceiling → per_task; one second above it → orchestrator.
+    def test_window_boundary_is_strictly_above(self, monkeypatch):
+        """At the window → per_task; one second above it → orchestrator.
 
-        Both envelopes come from the production ``_compute_execution_tier_fields``
-        and the production ``HARNESS_BASH_CEILING_SECONDS`` constant, so a threshold
-        change moves this assertion with it instead of silently invalidating it.
-        Both are seeded ``measured=True`` — the ceiling boundary is only OBSERVABLE
-        on the measured branch, since an unmeasured command is ``orchestrator``
+        REWRITTEN from the ceiling boundary: the tier is sized against the
+        foreground window now, so the strictly-above boundary sits at the
+        window. Both bounds are PINNED (window 180, ceiling 600) so the case
+        does not depend on the checkout's machine-local target — on OpenCode
+        or Antigravity the window equals the ceiling and window + 1 would
+        also exceed it. Both stamps stay below the pinned 600 s ceiling, so
+        ``exceeds_bash_ceiling`` is False on both sides — the tier moved on
+        the window alone, which is the matched control. Both envelopes come
+        from the production ``_compute_execution_tier_fields``. Both are
+        seeded ``measured=True`` — the window boundary is only OBSERVABLE on
+        the measured branch, since an unmeasured command is ``orchestrator``
         on both sides of it.
         """
-        ceiling = _arch_build.HARNESS_BASH_CEILING_SECONDS
+        monkeypatch.setattr(_arch_build, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 180)
+        monkeypatch.setattr(_arch_build, 'HARNESS_BASH_CEILING_SECONDS', 600)
+        window = _arch_build.HARNESS_FOREGROUND_WINDOW_SECONDS
+        assert window == 180
 
-        at_ceiling = _arch_build._compute_execution_tier_fields(ceiling, True)
-        above_ceiling = _arch_build._compute_execution_tier_fields(ceiling + 1, True)
+        at_window = _arch_build._compute_execution_tier_fields(window, True)
+        above_window = _arch_build._compute_execution_tier_fields(window + 1, True)
 
-        assert at_ceiling['exceeds_bash_ceiling'] is False
-        assert at_ceiling['execution_tier'] == 'per_task'
-        assert above_ceiling['exceeds_bash_ceiling'] is True
-        assert above_ceiling['execution_tier'] == 'orchestrator'
+        assert at_window['exceeds_bash_ceiling'] is False
+        assert at_window['execution_tier'] == 'per_task'
+        assert above_window['exceeds_bash_ceiling'] is False
+        assert above_window['execution_tier'] == 'orchestrator'
 
     def test_unmeasured_never_claims_a_ceiling_overflow(self):
         """An unmeasured command reports no overflow, on either side of the ceiling.
@@ -272,9 +289,13 @@ class TestStampReflectsALiveResolvedCeilingVerdict:
 
         assert records == [{'step_id': 'verify:coverage', 'tier': 'orchestrator'}]
 
-    def test_at_ceiling_resolve_stamps_per_task(self, monkeypatch):
-        """The other side of the boundary, through the same production envelope."""
-        fields = _arch_build._compute_execution_tier_fields(_arch_build.HARNESS_BASH_CEILING_SECONDS, True)
+    def test_at_window_resolve_stamps_per_task(self, monkeypatch):
+        """The other side of the boundary, through the same production envelope.
+
+        REWRITTEN from at-the-ceiling: the per_task side of the boundary is
+        now at the foreground window, not at the ceiling.
+        """
+        fields = _arch_build._compute_execution_tier_fields(_arch_build.HARNESS_FOREGROUND_WINDOW_SECONDS, True)
         assert fields['execution_tier'] == 'per_task'
         self._patch_resolve_with(monkeypatch, self._resolve_toon_for(fields))
 
@@ -282,8 +303,15 @@ class TestStampReflectsALiveResolvedCeilingVerdict:
 
         assert records == [{'step_id': 'verify:coverage', 'tier': 'per_task'}]
 
-    def test_learned_duration_crossing_the_ceiling_flips_the_resolved_tier(self):
+    def test_learned_duration_crossing_the_window_flips_the_resolved_tier(self, monkeypatch):
         """The volatility that makes the stamp advisory, pinned against production code.
+
+        REWRITTEN boundary: the crossing that flips the tier is now the
+        foreground window. The Maven floor puts every real stamp at/above
+        330 s — above the Claude target's 180 s window — so the before-leg
+        witness sets the module's window binding to that floored stamp
+        (``monkeypatch`` restores it): at the window the verdict is
+        ``per_task``, and the learned expensive duration then crosses it.
 
         Seeds a MEASURED cheap duration for a build command, reads the production
         tier, then records an observed duration far above the ceiling through the
@@ -313,9 +341,10 @@ class TestStampReflectsALiveResolvedCeilingVerdict:
         run_config.timeout_set(command_key, self._WELL_BELOW_CEILING_SECONDS)
         stamp, measured = _arch_build._lookup_bash_timeout(tool_name, command_args, '.')
         assert measured is True, 'the cheap seed must make the key read as measured'
+        monkeypatch.setattr(_arch_build, 'HARNESS_FOREGROUND_WINDOW_SECONDS', stamp)
         before = _arch_build._compute_execution_tier_fields(stamp, measured)
         assert before['execution_tier'] == 'per_task', (
-            'a cheap MEASURED command must start inside the Bash ceiling so the crossing stays observable'
+            'a cheap MEASURED command must start at/under the foreground window so the crossing stays observable'
         )
 
         run_config.timeout_set(command_key, self._WELL_ABOVE_CEILING_SECONDS)

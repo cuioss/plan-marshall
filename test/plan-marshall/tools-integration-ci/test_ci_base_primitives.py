@@ -636,6 +636,25 @@ def test_poll_until_timeout():
     assert result['last_data']['status'] == 'pending'
 
 
+def test_poll_until_sleep_is_clipped_to_the_remaining_budget():
+    """A timed-out wait returns at its bound, not one interval past it.
+
+    The interval (30 s in production) must be clipped to the time left in the
+    budget after the last poll, so a result-bearing wait sized to a foreground
+    window plus margin is not pushed past the window by the sleep itself.
+    """
+
+    def check_fn():
+        return True, {'status': 'pending'}
+
+    def is_complete(data):
+        return False
+
+    result = poll_until(check_fn, is_complete, timeout=1, interval=30)
+    assert result['timed_out']
+    assert result['duration_sec'] < 30
+
+
 def test_poll_until_eventual_success():
     """Should succeed when condition is met after a few polls."""
     call_count = 0

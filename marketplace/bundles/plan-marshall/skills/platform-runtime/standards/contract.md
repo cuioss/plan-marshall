@@ -317,9 +317,12 @@ status: success
 operation: harness bash-timeout-ceiling
 target: claude
 ceiling_seconds: 600
+foreground_window_seconds: 180
 ```
 
-**Declining.** A target whose host harness enforces no bash-timeout ceiling at all returns a `no-op` with a `reason` and an `alternative` rather than fabricating a number; consumers then fall back to an unclamped bound.
+`foreground_window_seconds` is the window a synchronous result-bearing Bash call has in the foreground before the host moves it to the background; the Claude target backgrounds at about 180 s, below its 600 s ceiling, so result-bearing waits and the execution tier are sized against the window, not the ceiling. A target with no such behaviour reports its ceiling as the window. A window larger than the ceiling is refused (`error: foreground_window_exceeds_ceiling`), never returned.
+
+**Declining.** A target whose host harness enforces no bash-timeout ceiling at all returns a `no-op` with a `reason` and an `alternative` rather than fabricating a number; consumers then fall back to an unclamped bound — and establish no foreground window, so a window-sized consumer fails closed rather than assuming the ceiling.
 
 ---
 

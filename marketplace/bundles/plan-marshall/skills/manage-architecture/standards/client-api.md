@@ -611,8 +611,8 @@ The returned `executable` runs `module-tests {narrow unit}` instead of the modul
 | `bound_source` | Meaning |
 |----------------|---------|
 | `measured` | The narrow unit's own run has been measured; the fields are derived from that measurement. |
-| `module_bound` | The narrow unit is unmeasured, the module's own `module-tests` command is measured and its stamp is within the Bash ceiling. The unit takes the module's stamp. |
-| `narrow_default` | The narrow unit is unmeasured and the module's stamp is unusable (unmeasured, or beyond the ceiling). The unit takes the build tool's own outer floor plus the outer buffer. |
+| `module_bound` | The narrow unit is unmeasured, the module's own `module-tests` command is measured and its stamp is within the foreground window. The unit takes the module's stamp. |
+| `narrow_default` | The narrow unit is unmeasured and the module's stamp is unusable (unmeasured, or beyond the foreground window). The unit takes the build tool's own outer floor plus the outer buffer. |
 
 `module_bound` and `narrow_default` are bounds, not measurements of the unit. The value set is distinct from the `timeout_source` a build run reports.
 

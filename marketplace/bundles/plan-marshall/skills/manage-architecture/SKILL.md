@@ -426,10 +426,10 @@ A narrow resolve returns the four tier fields plus a fifth, `bound_source`, nami
 | `bound_source` | Meaning | `bash_timeout_seconds` |
 |----------------|---------|------------------------|
 | `measured` | The narrow unit's own run-config key has been measured. | Derived exactly as for any measured command. |
-| `module_bound` | The unit is unmeasured; the module's own `module-tests` command is measured and its stamp is within the Bash ceiling. | The module's stamp — a part cannot outlast the whole. |
-| `narrow_default` | The unit is unmeasured and the module's stamp is unusable (the module is unmeasured, or its stamp is beyond the ceiling). | The stated default. |
+| `module_bound` | The unit is unmeasured; the module's own `module-tests` command is measured and its stamp is within the foreground window. | The module's stamp — a part cannot outlast the whole. |
+| `narrow_default` | The unit is unmeasured and the module's stamp is unusable (the module is unmeasured, or its stamp is beyond the foreground window). | The stated default. |
 
-The **stated default** is the build tool's own outer floor — the `min_timeout` of the tool's execute configuration, which is the timeout an unmeasured run executes under anyway — plus the outer buffer every stamp carries. It is read from that configuration and has no second declaration here; for pyprojectx see [`build-pyproject/standards/pyproject-impl.md`](../build-pyproject/standards/pyproject-impl.md) § "Timeout bound ordering". Both unmeasured sources route to `per_task` whenever their stamp is within the Bash ceiling, and neither ever replaces a measured bound: once a narrow unit has run — including a run that timed out, which records a learned value for its key — the next resolve reports `measured`.
+The **stated default** is the build tool's own outer floor — the `min_timeout` of the tool's execute configuration, which is the timeout an unmeasured run executes under anyway — plus the outer buffer every stamp carries. It is read from that configuration and has no second declaration here; for pyprojectx see [`build-pyproject/standards/pyproject-impl.md`](../build-pyproject/standards/pyproject-impl.md) § "Timeout bound ordering". Both unmeasured sources route to `per_task` whenever their stamp is within the foreground window, and neither ever replaces a measured bound: once a narrow unit has run — including a run that timed out, which records a learned value for its key — the next resolve reports `measured`.
 
 `bound_source` appears on a narrow resolve only. A resolve without `--narrow-unit` returns exactly the fields it returned before the argument existed.
 

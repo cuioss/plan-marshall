@@ -90,6 +90,16 @@ _CLAUDE_PROJECTS_DIR = Path.home() / '.claude' / 'projects'
 # non-Claude target is never bound by this value.
 HARNESS_BASH_TIMEOUT_CEILING_SECONDS = 600
 
+# Foreground window: the seconds a synchronous, result-bearing Bash call
+# actually stays in the foreground on this harness before the host moves it
+# to the background — consumer reports put that move at about 180 s, well
+# below the 600 s ceiling above, whatever explicit timeout the call carries.
+# A result-bearing wait sized against the ceiling therefore leaves the
+# foreground path between the window and the ceiling. Consumers size such
+# waits and the execution tier against this value, read through the same
+# seam beside the ceiling, never against the ceiling alone.
+HARNESS_FOREGROUND_WINDOW_SECONDS = 180
+
 # Pattern: assistant messages in JSONL with usage data
 _USAGE_FIELD_RE = re.compile(
     r'^\s*(total_tokens|input_tokens|output_tokens)\s*:\s*(\d+)',

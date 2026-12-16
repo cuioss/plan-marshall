@@ -47,24 +47,36 @@ from toon_parser import parse_toon
 #   claiming a ceiling overflow on a stamp nobody has observed: an unmeasured
 #   command's stamp is a floor plus a buffer, and a floor above the ceiling says
 #   nothing about this command's own duration.
-# * ``execution_tier`` — driven by the MEASUREMENT, not by the floor:
-#   ``"per_task"`` only when the command's run-config key has actually been
-#   measured AND the stamp is within the ceiling; ``"orchestrator"`` otherwise.
-#   An UNMEASURED command therefore fails closed to ``"orchestrator"`` for all
-#   four engines, so a slow first run is never made runnable in-leaf before any
-#   measurement exists. That fail-closed branch is the ONE place the tier and
-#   ``exceeds_bash_ceiling`` decouple: the tier is ``"orchestrator"`` while
-#   ``exceeds_bash_ceiling`` is ``False``.
-# * ``hint`` — short pinned recognition phrase for the LLM, selected from the
-#   ``(execution_tier, exceeds_bash_ceiling)`` PAIR so all three reachable
-#   states carry an accurate string:
+# * ``execution_tier`` — driven by the MEASUREMENT, not by the floor, and
+#   sized against the FOREGROUND WINDOW, not the ceiling: ``"per_task"`` only
+#   when the command's run-config key has actually been measured AND the stamp
+#   is at or under the window the seam states; ``"orchestrator"`` otherwise.
+#   A stamp above the window would leave the synchronous path mid-call (the
+#   host backgrounds it), so it is orchestrator-tier from the start even when
+#   it sits below the ceiling — ``exceeds_bash_ceiling`` keeps its ceiling
+#   meaning and stays ``False`` there. An UNMEASURED command (no timeout on
+#   record) therefore fails closed to ``"orchestrator"`` for all four engines,
+#   so a slow first run is never made runnable in-leaf before any measurement
+#   exists; and a window the seam cannot establish (``None``) fails closed the
+#   same way — an unknown window is never assumed equal to the ceiling. Those
+#   fail-closed branches are where the tier and ``exceeds_bash_ceiling``
+#   decouple: the tier is ``"orchestrator"`` while ``exceeds_bash_ceiling``
+#   is ``False``.
+# * ``hint`` — short pinned recognition phrase for the LLM, selected so every
+#   reachable state carries an accurate string:
 #     - measured and above the ceiling, orchestrator ->
 #       ``"Exceeds Bash ceiling; orchestrator-tier only"`` (``_HINT_ORCHESTRATOR``)
-#     - measured, within the ceiling, per_task ->
+#     - measured, above the window but not the ceiling, orchestrator ->
+#       ``"Exceeds foreground window; orchestrator-tier only"``
+#       (``_HINT_EXCEEDS_FOREGROUND_WINDOW``)
+#     - measured, within the window, per_task ->
 #       ``"Bash timeout=<seconds*1000>ms"`` (``_HINT_PER_TASK_TEMPLATE``)
 #     - unmeasured (whatever its floor-driven stamp), orchestrator ->
 #       ``"Unmeasured; orchestrator-tier until first measurement"``
 #       (``_HINT_UNMEASURED``)
+#     - measured but the seam states no window, orchestrator ->
+#       ``"Foreground window unknown; orchestrator-tier until established"``
+#       (``_HINT_UNKNOWN_WINDOW``)
 #
 # Non-build executables (Bucket A ``manage-*`` notations, raw shell invocations
 # like ``./pw`` or ``grep``, etc.) cause classification to return ``None``;
@@ -84,37 +96,61 @@ _BUILD_NOTATIONS: dict[str, str] = {
     'plan-marshall:build-pyproject:pyproject_build': 'python',
 }
 
-# The host platform's per-call Bash ceiling is resolved once through the
-# platform-runtime seam (``harness bash-timeout-ceiling``) and bound here as
-# ``HARNESS_BASH_CEILING_SECONDS``, so the flag can differ per active target.
-# Anything above that ceiling cannot be invoked synchronously from a
-# sub-agent's Bash call without auto-backgrounding; the manifest composer
-# routes such commands to phase_5.verification_steps (orchestrator tier)
-# instead of emitting them as per-task verification.
+# The host platform's per-call Bash ceiling AND foreground window are resolved
+# once through the platform-runtime seam (``harness bash-timeout-ceiling``) and
+# bound here as ``HARNESS_BASH_CEILING_SECONDS`` /
+# ``HARNESS_FOREGROUND_WINDOW_SECONDS``, so both can differ per active target.
+# Anything above the window cannot stay on the synchronous path of a
+# sub-agent's Bash call — the host moves it to the background — so the manifest
+# composer routes such commands to phase_5.verification_steps (orchestrator
+# tier) instead of emitting them as per-task verification.
 
 
-def _resolve_harness_bash_ceiling() -> int | None:
-    """Resolve the active target's Bash-tool timeout ceiling via the runtime seam.
+def _resolve_harness_bounds() -> tuple[int | None, int | None]:
+    """Resolve (ceiling, foreground window) via the runtime seam, once looked up.
 
-    The value is fixed for the lifetime of a process (the target is fixed by
-    ``marshal.json``), so it is resolved once at import time. A target whose
-    op reports ``status: no-op`` imposes NO ceiling; ``None`` marks that state
-    so a nonexistent ceiling is never exceeded.
+    Both values come from the one seam read so the pair can never mix two
+    targets. A ``no-op``, ``error``, or otherwise non-success read establishes
+    neither value: the ceiling is ``None`` ("never exceeded") and the window
+    is ``None`` ("unknown", which fails the tier closed). A window the seam
+    states above its own ceiling is likewise unreadable (``None``) — the seam
+    refuses that pair itself, and a stub stating it gets the fail-closed
+    reading rather than a window no call can pass.
     """
-    parsed = parse_toon(_runtime_for_target().harness_bash_timeout_ceiling())
-    if parsed.get('status') == 'no-op':
-        return None
-    return int(parsed['ceiling_seconds'])
+    try:
+        parsed = parse_toon(_runtime_for_target().harness_bash_timeout_ceiling())
+        if parsed.get('status') != 'success':
+            return None, None
+        ceiling_raw = parsed.get('ceiling_seconds')
+        ceiling = int(ceiling_raw) if ceiling_raw is not None else None
+        window_raw = parsed.get('foreground_window_seconds')
+        window = int(window_raw) if window_raw is not None else None
+    except Exception:
+        # A seam that cannot even be consulted (an unregistered target raises
+        # in ``_runtime_for_target``), or one stating unparseable bounds,
+        # establishes neither bound — the same fail-closed reading as a
+        # non-success TOON, never a crash here.
+        return None, None
+    if ceiling is not None and window is not None and window > ceiling:
+        window = None
+    return ceiling, window
 
 
-#: The active target's ceiling; ``None`` means the target imposes none.
-HARNESS_BASH_CEILING_SECONDS: int | None = _resolve_harness_bash_ceiling()
+#: The active target's ceiling; ``None`` means the target imposes none (or the
+#: seam could not be read).
+HARNESS_BASH_CEILING_SECONDS: int | None
+#: The active target's foreground window; ``None`` means it could not be
+#: established, so the execution tier fails closed to orchestrator.
+HARNESS_FOREGROUND_WINDOW_SECONDS: int | None
+HARNESS_BASH_CEILING_SECONDS, HARNESS_FOREGROUND_WINDOW_SECONDS = _resolve_harness_bounds()
 
 # Pinned recognition phrases — the numeric value the LLM needs is in
 # ``bash_timeout_seconds``; the hint is a recognition token, not human prose.
 _HINT_PER_TASK_TEMPLATE: str = 'Bash timeout={ms}ms'
 _HINT_ORCHESTRATOR: str = 'Exceeds Bash ceiling; orchestrator-tier only'
+_HINT_EXCEEDS_FOREGROUND_WINDOW: str = 'Exceeds foreground window; orchestrator-tier only'
 _HINT_UNMEASURED: str = 'Unmeasured; orchestrator-tier until first measurement'
+_HINT_UNKNOWN_WINDOW: str = 'Foreground window unknown; orchestrator-tier until established'
 
 # Marketplace bundle root, used to locate each build skill's ``_*_execute.py``
 # module for ``_CONFIG`` import. Resolved via the validated bundles-root
@@ -388,30 +424,47 @@ def _compute_execution_tier_fields(bash_timeout_seconds: int, measured: bool) ->
     argument-count failure IS the guard that forces every caller to state the
     fact explicitly.
 
-    The tier follows the MEASUREMENT: ``per_task`` only when the command has
-    been measured AND the stamp is within the harness ceiling; ``orchestrator``
-    otherwise, so an unmeasured command fails closed uniformly across all four
-    engines. ``exceeds_bash_ceiling`` is the ceiling's own answer about a
-    MEASURED stamp and is false on that fail-closed branch — an unmeasured
-    command has no observed duration to compare against the ceiling, and its
-    stamp is a declared floor plus a buffer rather than a measurement.
+    The tier follows the MEASUREMENT and the FOREGROUND WINDOW: ``per_task``
+    only when the command has been measured AND the stamp is at or under the
+    window the seam states; ``orchestrator`` otherwise — an unmeasured command
+    fails closed uniformly across all four engines, a stamp above the window
+    is orchestrator-tier from the start, and a window that could not be
+    established (``None``) fails closed too, never assumed equal to the
+    ceiling. ``exceeds_bash_ceiling`` keeps its ceiling meaning: it is the
+    ceiling's own answer about a MEASURED stamp and is false on every
+    fail-closed branch above — an unmeasured command has no observed duration
+    to compare against the ceiling, and its stamp is a declared floor plus a
+    buffer rather than a measurement.
 
-    The hint is selected from the ``(execution_tier, exceeds_bash_ceiling)``
-    PAIR rather than from ``exceeds_bash_ceiling`` alone — selecting on either
-    component alone leaves one of the three reachable states carrying a string
-    that contradicts its own tier. Hint strings are pinned recognition tokens
+    The hint is selected per reachable state rather than from
+    ``exceeds_bash_ceiling`` alone — selecting on that one component leaves a
+    window-overflow or an unknown-window state carrying a string that
+    contradicts its own tier. Hint strings are pinned recognition tokens
     consumers match on; see module docstring.
     """
     exceeds = (
         measured and HARNESS_BASH_CEILING_SECONDS is not None and bash_timeout_seconds > HARNESS_BASH_CEILING_SECONDS
     )
-    tier = 'per_task' if (measured and not exceeds) else 'orchestrator'
+    exceeds_window = (
+        measured
+        and HARNESS_FOREGROUND_WINDOW_SECONDS is not None
+        and bash_timeout_seconds > HARNESS_FOREGROUND_WINDOW_SECONDS
+    )
+    tier = (
+        'per_task'
+        if (measured and HARNESS_FOREGROUND_WINDOW_SECONDS is not None and not exceeds_window and not exceeds)
+        else 'orchestrator'
+    )
     if exceeds:
         hint = _HINT_ORCHESTRATOR
+    elif exceeds_window:
+        hint = _HINT_EXCEEDS_FOREGROUND_WINDOW
     elif tier == 'per_task':
         hint = _HINT_PER_TASK_TEMPLATE.format(ms=bash_timeout_seconds * 1000)
-    else:
+    elif not measured:
         hint = _HINT_UNMEASURED
+    else:
+        hint = _HINT_UNKNOWN_WINDOW
     return {
         'bash_timeout_seconds': bash_timeout_seconds,
         'exceeds_bash_ceiling': exceeds,
@@ -438,10 +491,10 @@ def _compute_execution_tier_fields(bash_timeout_seconds: int, measured: bool) ->
 # * ``measured`` - the narrow key itself has been measured. Today's derivation,
 #   unchanged; no measured bound is ever replaced.
 # * ``module_bound`` - the narrow key is unmeasured, the parent module command
-#   is measured and its stamp is within the ceiling. The unit takes the
-#   module's stamp: a subset cannot outlast the whole.
+#   is measured and its stamp is within the foreground window. The unit takes
+#   the module's stamp: a subset cannot outlast the whole.
 # * ``narrow_default`` - the narrow key is unmeasured and the module's stamp is
-#   unusable (unmeasured, or beyond the ceiling). The unit takes the stated
+#   unusable (unmeasured, or beyond the window). The unit takes the stated
 #   default: the tool's own outer floor (``config.min_timeout``) plus the outer
 #   buffer.
 #
@@ -478,7 +531,7 @@ def _bounded_tier_fields(bash_timeout_seconds: int, bound_source: str, *, measur
     """Return the tier quartet for a stamp whose bound is known, plus its source.
 
     A bounded stamp is routed exactly like a measured one - ``per_task`` when it
-    is within the harness ceiling - because the ceiling comparison is the only
+    is within the foreground window - because the window comparison is the only
     question left once the bound itself is established. ``bound_source`` records
     HOW it was established, so a bound taken from the module or from the default
     never poses as a measurement of the unit.
@@ -490,14 +543,15 @@ def _bounded_tier_fields(bash_timeout_seconds: int, bound_source: str, *, measur
     NOT report ``exceeds_bash_ceiling`` true even when that floor-driven stamp
     sits above the harness ceiling - ``exceeds_bash_ceiling`` answers only "was a
     MEASURED bound seen over the ceiling?", and a default above the ceiling says
-    nothing about this command's duration. The tier still follows the ceiling:
+    nothing about this command's duration. The tier still follows the window:
     a default within it runs ``per_task`` (the floor is the timeout the run
-    executes under anyway), and one above it fails closed to ``orchestrator``.
+    executes under anyway), and one above it — or a window that could not be
+    established — fails closed to ``orchestrator``.
     """
-    within_ceiling = _within_bash_ceiling(bash_timeout_seconds)
+    within_window = _within_foreground_window(bash_timeout_seconds)
     if measured:
         return {**_compute_execution_tier_fields(bash_timeout_seconds, True), 'bound_source': bound_source}
-    tier = 'per_task' if within_ceiling else 'orchestrator'
+    tier = 'per_task' if within_window else 'orchestrator'
     hint = _HINT_PER_TASK_TEMPLATE.format(ms=bash_timeout_seconds * 1000) if tier == 'per_task' else _HINT_UNMEASURED
     return {
         'bash_timeout_seconds': bash_timeout_seconds,
@@ -509,9 +563,13 @@ def _bounded_tier_fields(bash_timeout_seconds: int, bound_source: str, *, measur
     }
 
 
-def _within_bash_ceiling(bash_timeout_seconds: int) -> bool:
-    """Whether a stamp is passable on a Bash call of the active target."""
-    return HARNESS_BASH_CEILING_SECONDS is None or bash_timeout_seconds <= HARNESS_BASH_CEILING_SECONDS
+def _within_foreground_window(bash_timeout_seconds: int) -> bool:
+    """Whether a stamp stays foreground on a Bash call of the active target.
+
+    An unestablished window (``None``) is within nothing: the fail-closed
+    reading, never an assumed pass.
+    """
+    return HARNESS_FOREGROUND_WINDOW_SECONDS is not None and bash_timeout_seconds <= HARNESS_FOREGROUND_WINDOW_SECONDS
 
 
 def _compute_narrow_unit_tier_fields(
@@ -552,7 +610,7 @@ def _compute_narrow_unit_tier_fields(
     parent_lookup = _lookup_bash_timeout(tool_name, parent_command_args, project_dir)
     if parent_lookup is not None:
         parent_stamp, parent_measured = parent_lookup
-        if parent_measured and _within_bash_ceiling(parent_stamp):
+        if parent_measured and _within_foreground_window(parent_stamp):
             # The parent module's stamp IS a measurement; the unit inherits it.
             return _bounded_tier_fields(parent_stamp, BOUND_SOURCE_MODULE, measured=True)
 
