@@ -197,13 +197,19 @@ resolution").
 
 The bound covers a total CI wait budget of 2276 s (about 38 minutes) per HEAD
 — held as `_TOTAL_CI_WAIT_BUDGET_SECONDS` in
-`scripts/ci_complete_precondition.py`. The per-call clamp follows the
+`scripts/ci_complete_precondition.py`. Each pending lapse records its consumed
+wait seconds beside the HEAD and the count in the HEAD's lapse record; the
+resolver answers `wait_pending` while the cumulative consumed wait is below
+that budget and `wait_failed` / `ci_final_status: timeout` once it reaches the
+budget or the record cannot be written. The per-call clamp follows the
 foreground window (149 s on the Claude target's 180 s window, 89 s on
-OpenCode's 120 s window), so the re-wait count follows the clamp
-(`MAX_PENDING_REWAITS`: 15 on Claude, 25 on OpenCode, 3 on a 569 s clamp) and
-the total is never shortened. The resolver counts the lapses itself and resets
-the count when HEAD changes. The lapse after the bound returns `wait_failed`
-with `ci_final_status: timeout`. `strict` mode never returns `wait_pending`.
+OpenCode's 120 s window), so a smaller clamp or a changed request buys more
+re-waits without revaluing earlier lapses; `rewait_bound` reports the nominal
+count for the current clamp (`MAX_PENDING_REWAITS`: 15 on Claude, 25 on
+OpenCode, 3 on a 569 s clamp). The resolver counts the lapses itself and resets
+the count and consumed seconds when HEAD changes. The lapse after the budget is
+spent returns `wait_failed` with `ci_final_status: timeout`. `strict` mode
+never returns `wait_pending`.
 
 The flag flows from the dispatcher's resolver invocation:
 
