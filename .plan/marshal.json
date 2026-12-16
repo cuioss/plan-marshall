@@ -202,7 +202,7 @@
     },
     "parallelization_scope": 1,
     "use_worktree": true,
-    "decision_confidence_threshold": 69
+    "decision_confidence_threshold": 68
   },
   "build": {
     "queue": {
