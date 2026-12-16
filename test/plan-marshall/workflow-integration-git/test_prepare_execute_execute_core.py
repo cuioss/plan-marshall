@@ -48,6 +48,136 @@ prepare_execute = load_script_module(
 _REAL_GENERATE_WORKTREE_EXECUTOR = prepare_execute._generate_worktree_executor
 
 
+class _StaticGeneratorResult:
+    """A zero-exit generator result carrying ``stdout`` (never writes the slot)."""
+
+    returncode = 0
+    stderr = ''
+
+    def __init__(self, stdout: str) -> None:
+        self.stdout = stdout
+
+
+class TestIdenticalRegenerationOutcome:
+    """PLAN-LB-215 D6: an identical regeneration is a produced outcome, distinct from wrote-nothing.
+
+    The generator leaves a byte-identical executor untouched, mtime included
+    (``executor_action: unchanged``); the old read took the unchanged mtime as
+    "wrote nothing new", so a reused detached tree fell through to the
+    plugin-cache attempt and a consumer reuse reported ``executor_produced:
+    false``. The two outcomes are reported differently, and the cache fallback
+    runs only for the state that needs it.
+    """
+
+    _IDENTICAL = '#!/usr/bin/env python3\n# base-sha executor\n'
+    _CHANGED = '#!/usr/bin/env python3\n# regenerated executor\n'
+
+    @staticmethod
+    def _wire(env: dict, monkeypatch: pytest.MonkeyPatch, *, stdout: str, write: str | None = None) -> list[dict]:
+        calls: list[dict] = []
+        monkeypatch.setattr(prepare_execute, '_generate_worktree_executor', _REAL_GENERATE_WORKTREE_EXECUTOR)
+        monkeypatch.setattr(prepare_execute, '_GENERATE_EXECUTOR_PATH', env['main'] / 'fake_gen.py')
+        (env['main'] / 'fake_gen.py').write_text('# stub generator\n')
+
+        def run(argv: list[str], **kwargs: object) -> _StaticGeneratorResult:
+            calls.append({'argv': list(argv), 'cwd': kwargs.get('cwd')})
+            if write is not None:
+                target = Path(str(kwargs['cwd'])) / '.plan' / 'execute-script.py'
+                target.write_text(write)
+            return _StaticGeneratorResult(stdout)
+
+        monkeypatch.setattr(prepare_execute.subprocess, 'run', run)
+        return calls
+
+    def test_identical_regeneration_reports_produced_and_skips_the_cache_fallback(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env = isolated_env
+        worktree = TestDetachedBaseTreeExecutor._worktree_with_boundary(env)
+        slot = worktree / '.plan' / 'execute-script.py'
+        slot.write_text(self._IDENTICAL)
+        calls = self._wire(
+            env,
+            monkeypatch,
+            stdout='Generating executor...\nstatus: success\nexecutor_action: unchanged\n',
+        )
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'present', verdict
+        assert verdict['executor_produced'] is True
+        assert verdict['executor_source'] == 'marketplace_generation'
+        assert 'unchanged' in verdict['executor_detail']
+        assert 'wrote nothing' not in verdict['executor_detail']
+        assert len(calls) == 1, 'an identical regeneration must not trigger the plugin-cache fallback'
+        assert slot.read_text() == self._IDENTICAL
+
+    def test_identical_regeneration_reports_produced_on_a_non_detached_refresh(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env = isolated_env
+        worktree = TestDetachedBaseTreeExecutor._worktree_with_boundary(env)
+        slot = worktree / '.plan' / 'execute-script.py'
+        slot.write_text(self._IDENTICAL)
+        self._wire(env, monkeypatch, stdout='executor_action: unchanged\n')
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False)
+
+        assert verdict['executor_produced'] is True
+        assert verdict['executor_source'] == 'marketplace_generation'
+        assert slot.read_text() == self._IDENTICAL
+
+    def test_a_changed_regeneration_writes_the_new_content(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env = isolated_env
+        worktree = TestDetachedBaseTreeExecutor._worktree_with_boundary(env)
+        slot = worktree / '.plan' / 'execute-script.py'
+        slot.write_text(self._IDENTICAL)
+        calls = self._wire(env, monkeypatch, stdout='executor_action: written\n', write=self._CHANGED)
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_produced'] is True
+        assert verdict['executor_source'] == 'marketplace_generation'
+        assert slot.read_text() == self._CHANGED
+        assert len(calls) == 1
+
+    def test_identical_bytes_without_the_unchanged_declaration_is_wrote_nothing(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Matched control: an untouched slot with no unchanged result is still wrote-nothing."""
+        env = isolated_env
+        worktree = TestDetachedBaseTreeExecutor._worktree_with_boundary(env)
+        slot = worktree / '.plan' / 'execute-script.py'
+        slot.write_text(self._IDENTICAL)
+        calls = self._wire(env, monkeypatch, stdout='Generating executor...\n')
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'present'
+        assert verdict['executor_produced'] is False
+        assert 'executor_source' not in verdict
+        assert 'wrote nothing new' in verdict['executor_detail']
+        assert len(calls) == 2, 'the wrote-nothing state still takes the detached-tree cache fallback'
+        assert slot.read_text() == self._IDENTICAL
+
+    def test_absent_executor_with_an_identical_result_stays_not_produced(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Absent slot: an unchanged declaration cannot vouch for a file that is not there."""
+        env = isolated_env
+        worktree = TestDetachedBaseTreeExecutor._worktree_with_boundary(env)
+        self._wire(env, monkeypatch, stdout='executor_action: unchanged\n')
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'absent'
+        assert verdict['executor_produced'] is False
+        assert 'executor_source' not in verdict
+        assert not (worktree / '.plan' / 'execute-script.py').exists()
+
+
 # =============================================================================
 # Fixtures
 # =============================================================================
