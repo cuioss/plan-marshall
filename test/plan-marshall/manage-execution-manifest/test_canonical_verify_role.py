@@ -42,6 +42,7 @@ _EXPECTED_CANONICAL_ROLES = {
 #: Parametrized over every key the production table declares, so a newly added
 #: canonical is exercised by these resolution tests automatically.
 _CANONICALS = sorted(_mem._CANONICAL_TO_ROLE)
+assert _CANONICALS, 'the production canonical→role table must declare at least one canonical'
 
 
 class TestCanonicalVerifyRoleResolution:
