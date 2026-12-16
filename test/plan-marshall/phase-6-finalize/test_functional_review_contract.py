@@ -24,7 +24,10 @@ each assertion below pins one clause of it against an independent source:
   rides a bare word after that argument;
 * every advisory decision-log template in the recording step is followed by a
   halt rule before the ``mark-step-done`` that records the outcome, so a line
-  that was not written is never recorded over.
+  that was not written is never recorded over;
+* the shared review rubric states it is the only place the blocking line is
+  stated, and this step body cites its own rubric section instead of restating
+  that section's blocking line.
 
 Every extractor carries a control that proves it finds what it targets, so a
 broken parser fails here instead of passing vacuously. The quoting and halt
@@ -39,6 +42,7 @@ import re
 from pathlib import Path
 
 import _review_contract_scanners as scan
+import pytest
 import _review_support_validate as _val
 import extension_discovery
 import review_support
@@ -486,3 +490,103 @@ def test_freeze_section_has_no_language_token():
     section = _section(_FREEZE_HEADING).lower()
     named = [token for token in _LANGUAGE_TOKENS if re.search(rf'\b{token}\b', section)]
     assert not named, f'the freeze section names a language or build system: {named}'
+
+
+# ---------------------------------------------------------------------------
+# The shared rubric owns the blocking line
+# ---------------------------------------------------------------------------
+
+_RUBRIC_HEADING = '## 2. Functional grading — `default:functional-review`'
+_RUBRIC_CODE_HEADING = '## 3. Code-review grading — `default:code-review`'
+_RUBRIC_REVIEW = 'functional'
+_RUBRIC_SECTION_CITATION_RE = re.compile(r'review-rubric\.md[^\n]*§ 2')
+
+
+def _rubric_path() -> Path:
+    return _doc_path().parent.parent / 'standards' / 'review-rubric.md'
+
+
+def _rubric_text() -> str:
+    return _rubric_path().read_text(encoding='utf-8')
+
+
+def _functional_blocking_clauses() -> list[str]:
+    section = scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
+    bullets = scan.blocking_line_bullets(section, _RUBRIC_REVIEW)
+    return scan.blocking_line_distinguishing_clauses(bullets)
+
+
+def test_rubric_states_it_is_the_only_place_the_blocking_line_is_stated():
+    """The rubric pins itself as the sole home of the blocking line, and removing that clause fails."""
+    rubric = _rubric_text()
+    assert scan.states_only_place_blocking_line(rubric), (
+        'review-rubric.md must state that it is the only place the blocking line is stated'
+    )
+    without = rubric.replace('**only** place the blocking line is stated', 'sole source of the review rules')
+    assert not scan.states_only_place_blocking_line(without), (
+        'control: removing the only-place clause must fail this assertion'
+    )
+
+
+def test_functional_review_body_cites_the_functional_rubric_section():
+    """The functional-review body points at review-rubric.md § 2."""
+    assert _RUBRIC_SECTION_CITATION_RE.search(_body()), (
+        'workflow/functional-review.md must cite review-rubric.md § 2'
+    )
+
+
+def test_functional_review_body_does_not_restate_the_rubric_blocking_line():
+    """No copy of a § 2 blocking-line distinguishing clause sits beside a grade word in the body."""
+    clauses = _functional_blocking_clauses()
+    assert clauses, 'control: the § 2 blocking line must yield at least one distinguishing clause'
+    restated = scan.blocking_line_restatements(_body(), clauses)
+    assert not restated, f'workflow/functional-review.md restates the rubric § 2 blocking line: {restated}'
+
+
+def test_blocking_line_detector_passes_a_body_that_only_cites_the_section():
+    """A body that cites § 2 and states no blocking rule matches no distinguishing clause."""
+    clauses = _functional_blocking_clauses()
+    citing = 'Grade every finding by [review-rubric.md](../standards/review-rubric.md) § 2.\n'
+
+    assert scan.blocking_line_restatements(citing, clauses) == []
+
+
+def test_blocking_line_detector_flags_a_restated_clause():
+    """Matched control: the same citing body plus one § 2 blocking-line bullet is flagged."""
+    section = scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
+    bullets = scan.blocking_line_bullets(section, _RUBRIC_REVIEW)
+    clauses = scan.blocking_line_distinguishing_clauses(bullets)
+    citing = 'Grade every finding by [review-rubric.md](../standards/review-rubric.md) § 2.\n'
+    restated = f'{citing}\n{bullets[0]}\n'
+
+    assert clauses[0], 'control: the first bullet must yield a distinguishing clause'
+    assert scan.blocking_line_restatements(citing, clauses) == []
+    assert scan.blocking_line_restatements(restated, clauses) == [clauses[0]]
+
+
+def test_blocking_line_section_absent_or_renamed_fails_loudly():
+    """A missing section or label is an assertion failure, never a skipped or empty extraction."""
+    rubric = _rubric_text()
+
+    with pytest.raises(AssertionError, match='absent or renamed'):
+        scan.rubric_section(rubric, '## 2. Functional grading — renamed')
+    with pytest.raises(AssertionError, match='blocking line label'):
+        scan.blocking_line_bullets('## 2. Functional grading\n\nNo blocking line here.\n', _RUBRIC_REVIEW)
+    with pytest.raises(AssertionError, match='no bullet clauses'):
+        scan.blocking_line_bullets('The blocking line for the functional review:\n\nNothing here.\n', _RUBRIC_REVIEW)
+
+
+def test_the_two_review_steps_read_their_own_rubric_sections():
+    """The functional test reads § 2 and refuses the § 3 label; the sections are distinct."""
+    rubric = _rubric_text()
+    functional = scan.rubric_section(rubric, _RUBRIC_HEADING)
+    code = scan.rubric_section(rubric, _RUBRIC_CODE_HEADING)
+    functional_bullets = scan.blocking_line_bullets(functional, _RUBRIC_REVIEW)
+    code_bullets = scan.blocking_line_bullets(code, 'code')
+
+    assert functional_bullets != code_bullets
+    assert 'not_met' in functional_bullets[0]
+    assert 'failure scenario' not in ' '.join(functional_bullets)
+    assert 'failure scenario' in code_bullets[0]
+    with pytest.raises(AssertionError, match='blocking line label'):
+        scan.blocking_line_bullets(functional, 'code')
