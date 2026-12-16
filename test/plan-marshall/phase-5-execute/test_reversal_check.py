@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -1081,6 +1082,22 @@ def test_directory_path_preserved_control_with_one_file_changed_is_not_reversed(
     assert payload['findings'] == []
 
 
+def test_directory_path_preserved_control_with_mixed_delete_and_change_is_not_reversed(tmp_path, capsys):
+    """Deleting one file and changing another under the directory is not a reversal of the directory."""
+    check = {'kind': 'path_preserved', 'path': 'src/pkg'}
+    diff = _delete('src/pkg/a.py', ('a = 1',)) + _modify('src/pkg/b.py', ('b = 1',), ('b = 2',))
+    code, payload = _run(tmp_path, _decisions(_entry('UA-036', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['checkable_count'] == 1
+    assert payload['untouched_decided_path_count'] == 0
+    assert payload['touched_not_reversed_count'] == 1
+    assert payload['reversal_count'] == 0
+    assert payload['not_checkable'] == []
+    assert payload['findings'] == []
+
+
 def test_directory_path_preserved_untouched_is_untouched(tmp_path, capsys):
     """A diff that changes nothing under the directory leaves the decided path untouched."""
     check = {'kind': 'path_preserved', 'path': 'src/pkg'}
@@ -1195,20 +1212,43 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
     _git('config', 'user.email', 'test@example.com')
     _git('config', 'user.name', 'Test')
     _git('config', 'diff.mnemonicPrefix', 'true')
+    (repo / '.gitattributes').write_text('notes.txt diff=notesdriver\n', encoding='utf-8')
+    notes = repo / 'notes.txt'
+    notes.write_text('raw old\n', encoding='utf-8')
+    (repo / 'old_name.py').write_text('RENAMED = 1\n', encoding='utf-8')
     target = repo / 'parser.py'
     target.write_text('def parse_legacy(self):\n', encoding='utf-8')
-    _git('add', 'parser.py')
+    _git('add', '.gitattributes', 'notes.txt', 'old_name.py', 'parser.py')
     _git('commit', '-q', '-m', 'init')
+    first_commit = _git('rev-parse', 'HEAD').stdout.strip()
+    _git('update-index', '--add', '--cacheinfo', f'160000,{first_commit},sub')
+    _git('commit', '-q', '-m', 'add submodule')
+    second_commit = _git('rev-parse', 'HEAD').stdout.strip()
+    _git('update-index', '--cacheinfo', f'160000,{second_commit},sub')
     target.write_text('def parse(self):\n', encoding='utf-8')
+    notes.write_text('raw new\n', encoding='utf-8')
+    _git('mv', 'old_name.py', 'new_name.py')
 
     mnemonic = _git('diff', '--no-renames', 'HEAD').stdout
-    assert mnemonic.startswith('diff --git c/parser.py w/parser.py\n')
+    assert 'diff --git c/parser.py w/parser.py\n' in mnemonic
 
     _git('config', 'color.ui', 'always')
+    _git('config', 'diff.external', 'true')
+    _git('config', 'diff.notesdriver.textconv', 'echo TEXTCONV')
+    _git('config', 'diff.submodule', 'log')
     pinned = _git('diff', *_documented_diff_flags(), 'HEAD').stdout
 
     assert '\x1b[' not in pinned
-    assert pinned.startswith('diff --git a/parser.py b/parser.py\n')
+    assert 'diff --git a/parser.py b/parser.py\n' in pinned
+    assert 'TEXTCONV' not in pinned
+    assert '-raw old' in pinned
+    assert '+raw new' in pinned
+    assert 'rename from old_name.py' not in pinned
+    assert 'diff --git a/old_name.py b/old_name.py\n' in pinned
+    assert 'diff --git a/new_name.py b/new_name.py\n' in pinned
+    assert 'Submodule sub ' not in pinned
+    assert 'Subproject commit' in pinned
+    assert re.search(r'^index ([0-9a-f]{40})\.\.([0-9a-f]{40})', pinned, re.MULTILINE) is not None
 
     check = {'kind': 'line_preserved', 'path': 'parser.py', 'value': 'def parse_legacy('}
     code, payload = _run(tmp_path, _decisions(_entry('UA-015', check)), pinned, capsys)
