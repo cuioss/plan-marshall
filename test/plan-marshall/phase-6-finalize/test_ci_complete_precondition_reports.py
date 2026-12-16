@@ -18,8 +18,9 @@ the deliverable's Success Criteria:
 4. ``ci wait`` returns ``status: timeout`` → helper returns ``wait_failed``
    with ``ci_final_status: timeout``; no cache entry is written.
 5. The consumed inner ceiling is clamped so ``inner +
-   CI_WAIT_OUTER_BUFFER_SECONDS`` stays STRICTLY below
-   ``HARNESS_BASH_CEILING_SECONDS`` for every origin (explicit ``--timeout``,
+   CI_WAIT_OUTER_BUFFER_SECONDS`` stays STRICTLY below the active target's
+   foreground window (``HARNESS_FOREGROUND_WINDOW_SECONDS``, and therefore
+   ``HARNESS_BASH_CEILING_SECONDS``) for every origin (explicit ``--timeout``,
    the persisted ``ci:wait`` learned value, and the module default), while the
    upward ratchet keeps recording the TRUE observed / provider duration.
 
@@ -79,6 +80,7 @@ resolve = _resolver_mod.resolve
 DEFAULT_CI_WAIT_TIMEOUT_SECONDS = _resolver_mod.DEFAULT_CI_WAIT_TIMEOUT_SECONDS
 CI_WAIT_OUTER_BUFFER_SECONDS = _resolver_mod.CI_WAIT_OUTER_BUFFER_SECONDS
 HARNESS_BASH_CEILING_SECONDS = _resolver_mod.HARNESS_BASH_CEILING_SECONDS
+HARNESS_FOREGROUND_WINDOW_SECONDS = _resolver_mod.HARNESS_FOREGROUND_WINDOW_SECONDS
 _MAX_INNER_WAIT_SECONDS = _resolver_mod._MAX_INNER_WAIT_SECONDS
 _cache_path = _resolver_mod._cache_path
 _read_cache = _resolver_mod._read_cache
@@ -362,33 +364,33 @@ def test_deadline_exceeded_records_measured_elapsed_via_timeout_set(plan_context
     """A synthetic deadline envelope WITHOUT duration_sec records the
     measured elapsed-at-deadline (>= the ceiling) via the timeout_set seam.
 
-    Requested ceiling and injected elapsed stay strictly below
-    ``_MAX_INNER_WAIT_SECONDS`` so no clamping intervenes: the reported
-    elapsed is a genuinely reachable measurement, not a value the harness
-    ceiling could never produce.
+    REWRITTEN: requested ceiling and injected elapsed are derived below the
+    window-sized ``_MAX_INNER_WAIT_SECONDS`` (the old fixed 300 s request sat
+    above Claude's 149 s window clamp) so no clamping intervenes: the reported
+    elapsed is a genuinely reachable measurement.
     """
     plan_id = 'ci-precond-elapsed-record'
     git_stub = _StubGitHead(_SHA_A)
     timeout_set_stub = _StubTimeoutSet()
+    requested = max(1, _MAX_INNER_WAIT_SECONDS - 1)
+    elapsed = requested + 1
     # No duration_sec — the elapsed fallback drives the record.
     wait_stub = _StubCiWait([{'status': 'timeout', 'wait_outcome': 'deadline_exceeded'}])
-    # clock ticks [0, 301] → measured elapsed 301s, >= the 300s ceiling.
-    clock = _StubClock([0.0, 301.0])
 
     result = resolve(
         plan_id=plan_id,
         worktree_path=_WORKTREE,
         pr_number=_PR,
-        timeout_seconds=300,
+        timeout_seconds=requested,
         ci_wait_runner=wait_stub,
         git_head_resolver=git_stub,
         timeout_set_runner=timeout_set_stub,
-        monotonic_clock=clock,
+        monotonic_clock=_StubClock([0.0, float(elapsed)]),
     )
 
     assert result['status'] == 'wait_failed'
     assert result['ci_final_status'] == 'timeout'
-    assert timeout_set_stub.recorded == [301], (
+    assert timeout_set_stub.recorded == [elapsed], (
         'The measured elapsed-at-deadline must be recorded so the ci:wait ceiling ratchets upward'
     )
 
@@ -398,38 +400,41 @@ def test_repeated_deadline_exceeded_ratchets_upward(plan_context):
     as the run-config mechanism grows the ceiling between calls, the recorded
     observations grow with it — proving resolve feeds the upward ratchet.
 
-    Both rounds stay strictly below ``_MAX_INNER_WAIT_SECONDS`` so the
-    elapsed values are genuinely reachable (see the test above).
+    REWRITTEN: both rounds stay strictly below the window-sized
+    ``_MAX_INNER_WAIT_SECONDS`` (the old fixed 300/400 s rounds now exceed the
+    clamp), so the elapsed values are genuinely reachable.
     """
     git_stub = _StubGitHead(_SHA_A)
     timeout_set_stub = _StubTimeoutSet()
+    first = max(1, _MAX_INNER_WAIT_SECONDS // 2)
+    second = first + 10
 
-    # Finalize 1: ceiling 300, elapsed 301 → records 301.
+    # Finalize 1: smaller requested ceiling, elapsed just above it → records it.
     resolve(
         plan_id='ci-precond-ratchet',
         worktree_path=_WORKTREE,
         pr_number=_PR,
-        timeout_seconds=300,
+        timeout_seconds=first,
         ci_wait_runner=_StubCiWait([{'status': 'timeout', 'wait_outcome': 'deadline_exceeded'}]),
         git_head_resolver=git_stub,
         timeout_set_runner=timeout_set_stub,
-        monotonic_clock=_StubClock([0.0, 301.0]),
+        monotonic_clock=_StubClock([0.0, float(first + 1)]),
     )
 
-    # Finalize 2: the ceiling has grown to 400 (the run-config ratchet);
-    # a fresh deadline at elapsed 401 → records 401.
+    # Finalize 2: the ceiling has grown (the run-config ratchet);
+    # a fresh deadline at elapsed second + 1 → records it.
     resolve(
         plan_id='ci-precond-ratchet',
         worktree_path=_WORKTREE,
         pr_number=_PR,
-        timeout_seconds=400,
+        timeout_seconds=second,
         ci_wait_runner=_StubCiWait([{'status': 'timeout', 'wait_outcome': 'deadline_exceeded'}]),
         git_head_resolver=git_stub,
         timeout_set_runner=timeout_set_stub,
-        monotonic_clock=_StubClock([0.0, 401.0]),
+        monotonic_clock=_StubClock([0.0, float(second + 1)]),
     )
 
-    assert timeout_set_stub.recorded == [301, 401]
+    assert timeout_set_stub.recorded == [first + 1, second + 1]
     assert timeout_set_stub.recorded[1] > timeout_set_stub.recorded[0], (
         'The recorded elapsed observations must grow as the ceiling ratchets up'
     )
@@ -872,18 +877,19 @@ def test_signal_arm_cache_hit_settles_without_repolling(plan_context):
     assert len(empty_wait.calls) == 0, 'a cache hit must settle the arm without re-invoking ci wait'
 
 
-def test_clamp_constants_leave_the_outer_call_under_the_harness_ceiling():
-    """The derived maximum inner ceiling plus the outer buffer MUST be
-    strictly below the harness Bash ceiling — the invariant every other
-    clamp test depends on.
+def test_clamp_constants_leave_the_outer_call_under_the_harness_window():
+    """REWRITTEN: the derived maximum inner ceiling plus the outer buffer stays
+    strictly below the foreground window (and therefore the ceiling), one second
+    short of the buffer-adjusted window.
     """
-    assert _MAX_INNER_WAIT_SECONDS + CI_WAIT_OUTER_BUFFER_SECONDS < HARNESS_BASH_CEILING_SECONDS, (
+    assert _MAX_INNER_WAIT_SECONDS + CI_WAIT_OUTER_BUFFER_SECONDS < HARNESS_FOREGROUND_WINDOW_SECONDS, (
         f'{_MAX_INNER_WAIT_SECONDS} + {CI_WAIT_OUTER_BUFFER_SECONDS} must be '
-        f'strictly below {HARNESS_BASH_CEILING_SECONDS}'
+        f'strictly below the foreground window {HARNESS_FOREGROUND_WINDOW_SECONDS}'
     )
+    assert _MAX_INNER_WAIT_SECONDS + CI_WAIT_OUTER_BUFFER_SECONDS < HARNESS_BASH_CEILING_SECONDS
     # Strictly below, not merely at-or-below: the largest admissible inner
-    # ceiling is exactly one second short of the buffer-adjusted ceiling.
-    assert _MAX_INNER_WAIT_SECONDS == HARNESS_BASH_CEILING_SECONDS - CI_WAIT_OUTER_BUFFER_SECONDS - 1
+    # ceiling is exactly one second short of the buffer-adjusted window.
+    assert _MAX_INNER_WAIT_SECONDS == HARNESS_FOREGROUND_WINDOW_SECONDS - CI_WAIT_OUTER_BUFFER_SECONDS - 1
 
 
 def test_below_bound_ceiling_passes_through_the_clamp_unchanged(plan_context):
@@ -892,18 +898,19 @@ def test_below_bound_ceiling_passes_through_the_clamp_unchanged(plan_context):
     """
     plan_id = 'ci-precond-clamp-passthrough'
     wait_stub = _StubCiWait([{'status': 'success', 'final_status': 'success'}])
+    requested = max(1, _MAX_INNER_WAIT_SECONDS - 1)
 
     resolve(
         plan_id=plan_id,
         worktree_path=_WORKTREE,
         pr_number=_PR,
-        timeout_seconds=120,
+        timeout_seconds=requested,
         ci_wait_runner=wait_stub,
         git_head_resolver=_StubGitHead(_SHA_A),
         timeout_set_runner=_StubTimeoutSet(),
     )
 
-    assert wait_stub.calls[0][2] == 120
+    assert wait_stub.calls[0][2] == requested
 
 
 def test_clamped_deadline_still_returns_structured_wait_failed(plan_context):
