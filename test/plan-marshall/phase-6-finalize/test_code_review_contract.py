@@ -758,9 +758,12 @@ def test_code_review_body_does_not_restate_the_rubric_blocking_line():
 
 
 def test_blocking_line_detector_passes_a_body_that_only_cites_the_section():
-    """A body that cites § 3 and states no blocking rule matches no distinguishing clause."""
+    """A citing body that uses grade words matches no § 3 distinguishing clause."""
     clauses = _code_blocking_clauses()
-    citing = 'Grade every finding by [review-rubric.md](../standards/review-rubric.md) § 3.\n'
+    citing = (
+        'The rubric grades blocking and advisory findings; this body cites '
+        '[review-rubric.md](../standards/review-rubric.md) § 3.\n'
+    )
 
     assert scan.blocking_line_restatements(citing, clauses) == []
 
@@ -770,12 +773,31 @@ def test_blocking_line_detector_flags_a_restated_clause():
     section = scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
     bullets = scan.blocking_line_bullets(section, _RUBRIC_REVIEW)
     clauses = scan.blocking_line_distinguishing_clauses(bullets)
-    citing = 'Grade every finding by [review-rubric.md](../standards/review-rubric.md) § 3.\n'
+    citing = (
+        'The rubric grades blocking and advisory findings; this body cites '
+        '[review-rubric.md](../standards/review-rubric.md) § 3.\n'
+    )
     restated = f'{citing}\n{bullets[0]}\n'
 
     assert clauses[0], 'control: the first bullet must yield a distinguishing clause'
     assert scan.blocking_line_restatements(citing, clauses) == []
-    assert scan.blocking_line_restatements(restated, clauses) == [clauses[0]]
+    assert scan.blocking_line_restatements(restated, clauses) == sorted(
+        ['a wrong result', 'lost data', 'a fail-open path', 'a broken contract']
+    )
+
+
+def test_blocking_line_detector_flags_a_partial_restatement():
+    """Matched control: restating one failure-class clause is flagged."""
+    clauses = _code_blocking_clauses()
+    citing = (
+        'The rubric grades blocking and advisory findings; this body cites '
+        '[review-rubric.md](../standards/review-rubric.md) § 3.\n'
+    )
+    restated = f'{citing}\nA substantiated finding whose failure scenario produces lost data is blocking.\n'
+
+    assert 'lost data' in clauses
+    assert scan.blocking_line_restatements(citing, clauses) == []
+    assert scan.blocking_line_restatements(restated, clauses) == ['lost data']
 
 
 def test_blocking_line_section_absent_or_renamed_fails_loudly():

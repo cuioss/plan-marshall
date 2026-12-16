@@ -185,6 +185,7 @@ ONLY_PLACE_BLOCKING_LINE_CLAUSE = 'it is the only place the blocking line is sta
 _GRADE_WORD_RE = re.compile(r'\b(?:blocking|advisory)\b')
 _BOLD_SPAN_RE = re.compile(r'\*\*(.+?)\*\*')
 _LINK_RE = re.compile(r'\[([^\]]+)\]\([^)]+\)')
+_SECTION_REF_RE = re.compile(r'\s*\(\s*§\s*\d+\s*\)')
 
 
 def normalize_prose(text: str) -> str:
@@ -250,24 +251,38 @@ def blocking_line_bullets(section: str, review: str) -> list[str]:
     return bullets
 
 
+def _bold_span_clauses(bold: str) -> list[str]:
+    """Split a bold rule label into its distinguishing clause(s).
+
+    A relative clause after ``that`` is dropped, and a comma enumeration (the
+    code-review failure classes) contributes one clause per alternative so a
+    partial restatement naming one class still matches.
+    """
+    label = bold.split(' that ')[0].strip()
+    parts = [part.strip().removeprefix('or ').strip() for part in label.split(',')]
+    return [normalize_prose(part) for part in parts if part.strip()]
+
+
 def blocking_line_distinguishing_clauses(bullets: list[str]) -> list[str]:
     """The distinguishing clause of each blocking-line bullet, read from the rubric.
 
     A bullet's multi-word bold rule label is its distinguishing clause (a
-    leading relative clause after ``that`` is dropped); a single-word bold label
-    uses its subject clause instead, and a bullet with no bold span uses its
-    first sentence. Every clause is normalized prose, so the check is not tied
-    to markdown emphasis.
+    leading relative clause after ``that`` is dropped, a comma enumeration
+    splits into its alternatives); a single-word bold label uses its subject
+    clause instead, and a bullet with no bold span uses its first sentence with
+    section cross-references removed. Every clause is normalized prose, so the
+    check is not tied to markdown emphasis.
     """
     clauses: list[str] = []
     for bullet in bullets:
         bolds = _BOLD_SPAN_RE.findall(bullet)
         if not bolds:
-            clauses.append(normalize_prose(bullet.split('. ')[0].rstrip('.')))
+            sentence = _SECTION_REF_RE.sub('', bullet.split('. ')[0].rstrip('.'))
+            clauses.append(normalize_prose(sentence))
             continue
         for bold in bolds:
             if ' ' in bold.strip():
-                clauses.append(normalize_prose(bold.split(' that ')[0]))
+                clauses.extend(_bold_span_clauses(bold))
             else:
                 clauses.append(normalize_prose(bullet.split(' is ')[0]))
     return [clause for clause in clauses if clause]

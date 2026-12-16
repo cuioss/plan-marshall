@@ -542,9 +542,12 @@ def test_functional_review_body_does_not_restate_the_rubric_blocking_line():
 
 
 def test_blocking_line_detector_passes_a_body_that_only_cites_the_section():
-    """A body that cites § 2 and states no blocking rule matches no distinguishing clause."""
+    """A citing body that uses grade words matches no § 2 distinguishing clause."""
     clauses = _functional_blocking_clauses()
-    citing = 'Grade every finding by [review-rubric.md](../standards/review-rubric.md) § 2.\n'
+    citing = (
+        'The rubric grades blocking and advisory findings; this body cites '
+        '[review-rubric.md](../standards/review-rubric.md) § 2.\n'
+    )
 
     assert scan.blocking_line_restatements(citing, clauses) == []
 
@@ -554,12 +557,29 @@ def test_blocking_line_detector_flags_a_restated_clause():
     section = scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
     bullets = scan.blocking_line_bullets(section, _RUBRIC_REVIEW)
     clauses = scan.blocking_line_distinguishing_clauses(bullets)
-    citing = 'Grade every finding by [review-rubric.md](../standards/review-rubric.md) § 2.\n'
+    citing = (
+        'The rubric grades blocking and advisory findings; this body cites '
+        '[review-rubric.md](../standards/review-rubric.md) § 2.\n'
+    )
     restated = f'{citing}\n{bullets[0]}\n'
 
     assert clauses[0], 'control: the first bullet must yield a distinguishing clause'
     assert scan.blocking_line_restatements(citing, clauses) == []
     assert scan.blocking_line_restatements(restated, clauses) == [clauses[0]]
+
+
+def test_blocking_line_detector_flags_a_partial_restatement():
+    """Matched control: a restatement without the section cross-reference is still flagged."""
+    clauses = _functional_blocking_clauses()
+    citing = (
+        'The rubric grades blocking and advisory findings; this body cites '
+        '[review-rubric.md](../standards/review-rubric.md) § 2.\n'
+    )
+    restated = f'{citing}\nA success criterion that is unevidenced is blocking.\n'
+
+    assert 'a success criterion that is unevidenced is blocking' in clauses
+    assert scan.blocking_line_restatements(citing, clauses) == []
+    assert scan.blocking_line_restatements(restated, clauses) == ['a success criterion that is unevidenced is blocking']
 
 
 def test_blocking_line_section_absent_or_renamed_fails_loudly():
