@@ -27,7 +27,7 @@ _EXECUTOR_MARKER = 'execute-script.py'
 
 
 def _text() -> str:
-    return _BRANCH_CLEANUP.read_text(encoding='utf-8')
+    return str(_BRANCH_CLEANUP.read_text(encoding='utf-8'))
 
 
 def _section(text: str, title: str) -> str:

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 from conftest import get_skill_dir, load_script_module, parse_ns
@@ -89,7 +89,8 @@ def _verdict(read: dict[str, Any], *, plan_id: str | None = None) -> dict[str, A
     if plan_id is not None:
         argv += ['--plan-id', plan_id]
     with patch.object(lane, '_read_review_surfaces', return_value=read):
-        return lane.cmd_review_gate(parse_ns('plan-marshall', 'runbook-lane', 'runbook_lane.py', *argv))
+        result = lane.cmd_review_gate(parse_ns('plan-marshall', 'runbook-lane', 'runbook_lane.py', *argv))
+    return cast(dict[str, Any], result)
 
 
 def test_all_handled_body_findings_are_measured_and_admit_the_merge(plan_context):
