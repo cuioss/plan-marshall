@@ -1238,7 +1238,7 @@ Pure provider read — reports the bot's registry `completion_check_name` check-
 
 Both fields are present on every return of a call that supplied `--wait-seconds`, and absent from a single read. Three results end the wait at once, because waiting cannot change them: `no_check_name`, `unconfigured`, and `status: error` — a read that failed (a non-zero `gh` exit with no output, other than its own "no checks reported" answer) or whose output could not be parsed. An unreadable check-run is never reported as completed. `not_found` does not end it — the check may not be posted yet — so a check that never appears returns `status: not_found` with `timed_out: true`.
 
-The bound is clamped to 480 seconds per call, whatever value is passed, so the call returns before the host's per-call ceiling can cut it off mid-wait (see [`plan-marshall/standards/waiting.md`](../plan-marshall/standards/waiting.md) § "The inner ceiling must margin-clear the outer one"). A caller with a longer budget re-issues the call; `waited_seconds` is what it subtracts from that budget.
+The bound is the verb's per-call hold, derived from the target's foreground window (`foreground_window_seconds` from the `harness bash-timeout-ceiling` seam) minus a full read and a serialisation margin, so one call returns inside the foreground path rather than relying on the host ceiling (see [`plan-marshall/standards/waiting.md`](../plan-marshall/standards/waiting.md) § "The inner ceiling must margin-clear the outer one"). A caller with a longer budget re-issues the call; `waited_seconds` is what it subtracts from that budget.
 
 ### github_pr pull_request_runs
 

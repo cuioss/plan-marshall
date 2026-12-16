@@ -195,11 +195,15 @@ nothing to classify and no finding to file. The dispatcher re-issues the
 resolver instead (see [`../SKILL.md`](../SKILL.md) § "Precondition
 resolution").
 
-The bound is three re-waits per HEAD — four waits in total — held as
-`MAX_PENDING_REWAITS` in `scripts/ci_complete_precondition.py`. The
-resolver counts the lapses itself and resets the count when HEAD changes.
-The lapse after the bound returns `wait_failed` with `ci_final_status:
-timeout`. `strict` mode never returns `wait_pending`.
+The bound covers a total CI wait budget of 2276 s (about 38 minutes) per HEAD
+— held as `_TOTAL_CI_WAIT_BUDGET_SECONDS` in
+`scripts/ci_complete_precondition.py`. The per-call clamp follows the
+foreground window (149 s on the Claude target's 180 s window, 89 s on
+OpenCode's 120 s window), so the re-wait count follows the clamp
+(`MAX_PENDING_REWAITS`: 15 on Claude, 25 on OpenCode, 3 on a 569 s clamp) and
+the total is never shortened. The resolver counts the lapses itself and resets
+the count when HEAD changes. The lapse after the bound returns `wait_failed`
+with `ci_final_status: timeout`. `strict` mode never returns `wait_pending`.
 
 The flag flows from the dispatcher's resolver invocation:
 
