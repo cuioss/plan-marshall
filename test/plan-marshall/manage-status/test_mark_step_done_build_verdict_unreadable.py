@@ -617,6 +617,26 @@ def test_an_unknown_flag_value_before_the_arm_never_manufactures_the_arm(plan_co
     assert _persisted_step(plan_id) is None
 
 
+def test_a_maven_lax_checksums_boolean_does_not_misread_the_goal_as_its_value(plan_context, monkeypatch):
+    """``-c verify test-compile`` must not treat ``verify`` as a value of ``-c``."""
+    plan_id = 'mark-step-maven-lax-checksums-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='-c verify test-compile', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='test-compile'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
 def test_a_maven_value_taking_option_before_the_arm_still_recovers_the_arm(plan_context, monkeypatch):
     """``-P pre-commit verify`` skips ``-P`` and its value, recovering arm ``verify``."""
     plan_id = 'mark-step-maven-option-before-arm'
