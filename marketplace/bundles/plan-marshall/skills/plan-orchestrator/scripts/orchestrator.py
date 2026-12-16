@@ -5771,6 +5771,10 @@ _DELIVERABLE_CHILD = '   '
 #: three, so the check must too.
 _ANY_BULLET_RE = re.compile(r'^[ \t]*[-+*][ \t]+')
 
+#: Markdown blocks that interrupt a list item's paragraph instead of continuing it.
+_THEMATIC_BREAK_RE = re.compile(r'^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
+_BLOCKQUOTE_RE = re.compile(r'^ {0,3}>')
+
 
 def _load_deliverable_payload(file_path: Path) -> tuple[dict[str, Any] | None, str]:
     """Read and validate the staged deliverable file, returning ``(payload, reason)``.
@@ -5912,9 +5916,12 @@ def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int,
     indentation, so a nested bullet's deeper indent never demotes the new
     clause into that nested item. Any other opening — prose, a heading,
     masked (fenced) content, or nothing — means the block is not bulleted and
-    ``None`` is returned. A heading (at any allowed indentation) or masked
+    ``None`` is returned. A heading (at any allowed indentation), an
+    interrupting block (thematic break or blockquote) or a top-level masked
     line ends the walk, so content in a later section is never swallowed as a
-    continuation.
+    continuation. Masked content indented under the list item (a fenced or
+    indented code block owned by the last bullet) is traversed as that item's
+    content and left byte-identical, so the new bullet is inserted after it.
     """
     index = _bullet_block_opener(lines, masked, start, bound)
     if index is None or not _ANY_BULLET_RE.match(lines[index]):
@@ -5925,9 +5932,16 @@ def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int,
     probe = index + 1
     while probe < bound:
         if masked[probe]:
-            break
+            if lines[probe][:1] not in (' ', '\t'):
+                break
+            end = probe
+            while end < bound and masked[end]:
+                end += 1
+            last = end - 1
+            probe = end
+            continue
         line = lines[probe]
-        if _HEADING_RE.match(line):
+        if _HEADING_RE.match(line) or _THEMATIC_BREAK_RE.match(line) or _BLOCKQUOTE_RE.match(line):
             break
         if line.strip():
             # A bullet, a nested bullet, an indented continuation or a lazy
@@ -5935,16 +5949,17 @@ def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int,
             last = probe
         else:
             nxt = probe + 1
-            while nxt < bound and not lines[nxt].strip():
+            while nxt < bound and not lines[nxt].strip() and not masked[nxt]:
                 nxt += 1
-            if (
-                nxt < bound
-                and not masked[nxt]
-                and not _HEADING_RE.match(lines[nxt])
-                and (_ANY_BULLET_RE.match(lines[nxt]) or lines[nxt][:1] in (' ', '\t'))
-            ):
-                probe = nxt
-                continue
+            if nxt < bound and not _HEADING_RE.match(lines[nxt]):
+                nxt_line = lines[nxt]
+                if masked[nxt]:
+                    if nxt_line[:1] in (' ', '\t'):
+                        probe = nxt
+                        continue
+                elif _ANY_BULLET_RE.match(nxt_line) or nxt_line[:1] in (' ', '\t'):
+                    probe = nxt
+                    continue
             break
         probe += 1
     return last + 1, opener_indent

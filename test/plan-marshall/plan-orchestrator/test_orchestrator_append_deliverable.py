@@ -786,6 +786,39 @@ def test_append_keeps_a_lazy_continuation_with_its_bullet(plan_context, tmp_path
     assert '- the second clause holds\nholds on every head\n- the appended clause holds at the merge head\n' in text
 
 
+def test_append_keeps_an_indented_fence_with_its_existing_bullet(plan_context, tmp_path):
+    """A fenced block indented under a bullet stays with that bullet; the new bullet follows it."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _TEMPLATE_BODY.replace(
+        '- the first clause holds\n- the second clause holds\n',
+        '- the first clause holds\n- the second clause holds\n  ```text\n  example\n  ```\n',
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert (
+        '- the second clause holds\n  ```text\n  example\n  ```\n- the appended clause holds at the merge head\n'
+        in text
+    )
+
+
+def test_append_stops_the_bulleted_walk_at_a_thematic_break(plan_context, tmp_path):
+    """A thematic break right after the bullets interrupts the list; the clause lands before it."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _TEMPLATE_BODY.replace(
+        '- the first clause holds\n- the second clause holds\n',
+        '- the first clause holds\n- the second clause holds\n---\n',
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert '- the second clause holds\n- the appended clause holds at the merge head\n---\n' in text
+
+
 def test_append_to_an_empty_done_when_heading_does_not_crash(plan_context, tmp_path):
     """A spec ending right after ``## Done when`` still appends instead of raising."""
     _seed(plan_context, [_row('PLAN-01')])
