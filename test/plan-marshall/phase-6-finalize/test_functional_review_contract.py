@@ -42,9 +42,9 @@ import re
 from pathlib import Path
 
 import _review_contract_scanners as scan
-import pytest
 import _review_support_validate as _val
 import extension_discovery
+import pytest
 import review_support
 from _manifest_lanes import _read_frontmatter_lane
 from extension_discovery import find_implementors
@@ -530,9 +530,7 @@ def test_rubric_states_it_is_the_only_place_the_blocking_line_is_stated():
 
 def test_functional_review_body_cites_the_functional_rubric_section():
     """The functional-review body points at review-rubric.md § 2."""
-    assert _RUBRIC_SECTION_CITATION_RE.search(_body()), (
-        'workflow/functional-review.md must cite review-rubric.md § 2'
-    )
+    assert _RUBRIC_SECTION_CITATION_RE.search(_body()), 'workflow/functional-review.md must cite review-rubric.md § 2'
 
 
 def test_functional_review_body_does_not_restate_the_rubric_blocking_line():

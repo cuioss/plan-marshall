@@ -746,9 +746,7 @@ def test_rubric_states_it_is_the_only_place_the_blocking_line_is_stated():
 
 def test_code_review_body_cites_the_code_review_rubric_section():
     """The code-review body points at review-rubric.md § 3."""
-    assert _RUBRIC_SECTION_CITATION_RE.search(_body()), (
-        'workflow/code-review.md must cite review-rubric.md § 3'
-    )
+    assert _RUBRIC_SECTION_CITATION_RE.search(_body()), 'workflow/code-review.md must cite review-rubric.md § 3'
 
 
 def test_code_review_body_does_not_restate_the_rubric_blocking_line():
