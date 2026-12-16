@@ -624,3 +624,118 @@ def test_each_malformed_payload_shape_is_named(plan_context, tmp_path, reason, p
     assert result['status'] == 'error'
     assert result['error'] == 'invalid_deliverable_file'
     assert reason in result['message']
+
+
+# ---------------------------------------------------------------------------
+# Bulleted Done-when blocks: follow the block's own form
+# ---------------------------------------------------------------------------
+
+_TEMPLATE_BODY = f"""# PLAN-01: Fixture
+
+## Deliverables
+
+1. first deliverable
+   - Skills: plan-marshall:ref-code-quality
+   - Persona: implementer
+
+**Done when:**
+
+- the first clause holds
+- the second clause holds
+
+## Expected Surface
+
+- OBSERVED: `{EXISTING_PATH}`
+
+## Dependencies and Sequencing
+
+- Depends on: none
+"""
+
+
+def test_append_to_a_template_bulleted_done_when_adds_a_bullet_after_the_last_bullet(plan_context, tmp_path):
+    """A label, blank line, then bullets gains `- clause` after the last bullet, never on the label."""
+    _seed(plan_context, [_row('PLAN-01')])
+    spec = _write_spec(plan_context, body=_TEMPLATE_BODY)
+
+    result = cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert result['status'] == 'success'
+    assert result['deliverable_count'] == 2
+    assert '- the appended clause holds at the merge head' in text
+    assert text.index('- the second clause holds') < text.index('- the appended clause holds at the merge head')
+    assert '**Done when:**;' not in text
+    assert '**Done when:**\n\n- the first clause holds\n- the second clause holds\n' in text
+    assert result['entries_added'] == [ADDED_PATH]
+
+
+def test_append_to_label_plus_bullets_without_a_blank_line_adds_a_bullet(plan_context, tmp_path):
+    """Label immediately followed by bullets gains a bullet; the bullets are not glued to."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _TEMPLATE_BODY.replace('**Done when:**\n\n- the first', '**Done when:**\n- the first')
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert '**Done when:**\n- the first clause holds\n- the second clause holds\n- the appended clause' in text
+    assert '; the appended clause' not in text
+
+
+def test_append_after_a_bullet_continuation_line_lands_after_the_continuation(plan_context, tmp_path):
+    """A wrapped last bullet keeps its continuation; the new bullet follows the whole bullet."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _TEMPLATE_BODY.replace(
+        '- the second clause holds\n', '- the second clause\n  holds on every head\n'
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert 'holds on every head\n- the appended clause holds at the merge head' in text
+
+
+def test_append_to_a_prose_done_when_joins_with_a_semicolon(plan_context, tmp_path):
+    """Matched control: a single prose sentence is joined with ``; ``, unchanged."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _SPEC_BODY.replace('Done when: the first clause holds.', '**Done when:** the first clause holds.')
+    spec = _write_spec(plan_context, body=body)
+
+    result = cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert result['deliverable_count'] == 2
+    assert '**Done when:** the first clause holds; the appended clause holds at the merge head' in text
+    assert '\n- the appended clause' not in text
+
+
+def test_append_to_a_heading_form_bulleted_block_adds_a_bullet(plan_context, tmp_path):
+    """A heading-form block written as bullets gains a bullet after its last bullet."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _TEMPLATE_BODY.replace(
+        '**Done when:**\n\n- the first clause holds\n- the second clause holds\n',
+        '## Done when\n\n- the first clause holds\n- the second clause holds\n',
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert '- the second clause holds\n- the appended clause holds at the merge head' in text
+
+
+def test_append_to_a_heading_form_prose_block_joins_with_a_semicolon(plan_context, tmp_path):
+    """A heading-form prose block keeps the ``; `` join on its last prose line."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _TEMPLATE_BODY.replace(
+        '**Done when:**\n\n- the first clause holds\n- the second clause holds\n',
+        '## Done when\n\nThe first clause holds.\n',
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert 'The first clause holds; the appended clause holds at the merge head' in text
