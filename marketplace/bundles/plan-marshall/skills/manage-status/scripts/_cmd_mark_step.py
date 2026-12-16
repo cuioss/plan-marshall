@@ -234,7 +234,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from _cmd_halt import RESOLUTION_OUTCOMES, read_halt_record, record_halt, unanswered_escalation
+from _cmd_halt import (
+    ANSWERED_BY_LEAF,
+    RESOLUTION_OUTCOMES,
+    halt_answer_context,
+    read_halt_record,
+    record_halt,
+    unanswered_escalation,
+)
 
 # The operator-answer comparison is the merge-authorization grant's own, imported
 # rather than re-implemented: one normalization rule means a label/answer pair that
@@ -1683,6 +1690,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # `loop_back` stay writable: they are progress, not a completion claim, and a
     # step that fails again while an escalation is open must still be able to say so.
     # No --force override: --force governs outcome conflicts, not authority to resolve.
+    answer_context_warning: str | None = None
     if outcome in RESOLUTION_OUTCOMES:
         escalation = unanswered_escalation(status, phase, step)
         if escalation is not None and escalation.get('malformed'):
@@ -1719,6 +1727,51 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     f'{phase} --step {step} --selected "<option>"`, then record the outcome.'
                 ),
             }
+        # The recorded answer's dispatch source: a leaf-sourced answer is refused
+        # and an unreadable context fails closed. ``unknown`` (the value the seam
+        # declares today, and how an older answer without the field reads — never
+        # ``main``) is admitted WITH a report that the gate cannot enforce that an
+        # operator rather than a leaf gave it.
+        answer_context = halt_answer_context(status, phase, step)
+        if answer_context is not None:
+            if answer_context['state'] == ANSWERED_BY_LEAF:
+                return {
+                    'status': 'error',
+                    'plan_id': args.plan_id,
+                    'error': 'halt_answer_leaf_sourced',
+                    'phase': phase,
+                    'step': step,
+                    'requested_outcome': outcome,
+                    'answered_by': answer_context['answered_by'],
+                    'message': (
+                        f'Step {step!r} in phase {phase!r} halted with an escalation whose recorded '
+                        "answer is leaf-sourced (answered_by=leaf), so it is not an operator's "
+                        f'selection and the {outcome!r} resolution was refused; nothing was written. '
+                        'Ask the operator and record their selection with `manage-status halt answer`.'
+                    ),
+                }
+            if answer_context['state'] == 'unreadable':
+                return {
+                    'status': 'error',
+                    'plan_id': args.plan_id,
+                    'error': 'halt_answer_context_unreadable',
+                    'phase': phase,
+                    'step': step,
+                    'requested_outcome': outcome,
+                    'answered_by': answer_context['answered_by'],
+                    'message': (
+                        f'Step {step!r} in phase {phase!r} halted with an escalation whose recorded '
+                        'answer carries an unreadable dispatch context, so the '
+                        f'{outcome!r} resolution was refused; nothing was written. Repair the '
+                        "halt answer's `answered_by` field and retry."
+                    ),
+                }
+            if answer_context['state'] == 'unknown':
+                answer_context_warning = (
+                    'the recorded halt answer has answered_by=unknown: the platform-runtime seam '
+                    'cannot distinguish a leaf from the main context, so this gate cannot enforce '
+                    'that the answer came from the operator'
+                )
 
     # Loop-back target validation: required for loop_back outcomes, forbidden otherwise.
     # This is a breaking-change validation per Deliverable 3 of the finalize-loopback
@@ -2027,7 +2080,10 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # success record; neither blocks the write. The build-gated step set is NOT
     # in this join: its underivable state refused above, because there the
     # absence would disable a check rather than withhold an extra one.
-    combined_warning = '; '.join(warning for warning in (roster_warning, head_derivation_warning) if warning) or None
+    combined_warning = (
+        '; '.join(warning for warning in (roster_warning, head_derivation_warning, answer_context_warning) if warning)
+        or None
+    )
 
     metadata: dict[str, Any] = status.setdefault('metadata', {})
     phase_steps: dict[str, Any] = metadata.setdefault('phase_steps', {})
