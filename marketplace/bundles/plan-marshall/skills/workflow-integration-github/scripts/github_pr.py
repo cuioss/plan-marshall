@@ -3135,10 +3135,11 @@ def _bot_completion_wait_hold() -> int:
 
     Derived from the active target's foreground window minus the read-and-
     serialisation margin, so the hold plus a last started read and the TOON
-    serialisation fit inside the window. An unestablished window fails closed to
-    the bound the smallest target window can hold; a window too small to hold
-    even the margin yields a zero hold — one read per call, never a negative
-    bound. A caller with a longer budget re-issues the call
+    serialisation fit inside the window. (The ``gh auth status`` check runs
+    before the poll clock and outside this hold.) An unestablished window
+    fails closed to the bound the smallest target window can hold; a window
+    too small to hold even the margin yields a zero hold — one read per call,
+    never a negative bound. A caller with a longer budget re-issues the call
     (``plan-marshall/standards/waiting.md`` § "The inner ceiling must margin-clear
     the outer one").
     """
@@ -3174,9 +3175,11 @@ def cmd_bot_completion(args, *, sleep=time.sleep, clock=time.monotonic):
     result additionally carries ``timed_out`` and ``waited_seconds``. The bound is
     clamped to the verb's per-call hold (:func:`_bot_completion_wait_hold`),
     derived from the active target's foreground window minus the read-and-
-    serialisation margin, so the call returns inside the window it is issued
-    through; a caller with a longer budget re-issues the call. Three results end
-    the wait at once, because waiting cannot change
+    serialisation margin, so the bounded wait plus its last read and TOON
+    serialisation fit inside the window it is issued through; the
+    ``gh auth status`` check runs before the poll clock. A caller with a
+    longer budget re-issues the call. Three results end the wait at once,
+    because waiting cannot change
     them: ``no_check_name`` (there is no check to observe), ``unconfigured``, and a
     read that failed or whose output could not be parsed (``status: error``, with
     both flags absent — an unreadable check is never reported as completed).

@@ -71,7 +71,7 @@ Outcome semantics:
   ``ci_final_status: timeout`` instead. ``strict`` mode and the per-signal
   arms never return ``wait_pending``.
 
-Harness-ceiling clamp:
+Foreground-window clamp:
 
 The resolver's *consumed* inner ceiling is clamped against the active target's
 foreground window (resolved through the platform-runtime
@@ -344,7 +344,7 @@ _CI_WAIT_TIMEOUT_KEY: str = 'ci:wait'
 
 
 # ---------------------------------------------------------------------------
-# Harness-ceiling clamp
+# Foreground-window clamp
 # ---------------------------------------------------------------------------
 
 
@@ -903,7 +903,7 @@ def resolve(
         print(
             'Warning: active target foreground window could not be established — '
             'bounding ci wait to the finite unknown-window fail-closed inner ceiling '
-            f'({_MAX_INNER_WAIT_SECONDS}s, the smallest target window less the outer buffer); '
+            f'({_MAX_INNER_WAIT_SECONDS}s, the smallest target window less the outer buffer and one second); '
             'a still-running CI resolves to deadline_exceeded re-poll inside the clamp.',
             file=sys.stderr,
         )
