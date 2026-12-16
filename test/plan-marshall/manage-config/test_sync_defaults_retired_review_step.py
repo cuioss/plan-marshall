@@ -34,6 +34,15 @@ _LEGACY_BARE = 'pre-submission-self-review'
 _FUNCTIONAL = 'default:functional-review'
 _CODE = 'default:code-review'
 _REMOVED_KEY = 'removed_steps'
+_PREFIX = 'plan.phase-6-finalize.steps'
+
+
+def _mapped(legacy: str, target: str) -> str:
+    return f'{_PREFIX}.{legacy} -> {target}'
+
+
+def _dropped(legacy: str, target: str) -> str:
+    return f'{_PREFIX}.{legacy} (dropped duplicate of {target})'
 
 
 def _sync_ns() -> Namespace:
@@ -81,8 +90,7 @@ def test_retired_self_review_expands_onto_both_reviews_in_place(legacy_key):
     assert steps[_FUNCTIONAL] == {'lane': 'standard'}
     assert steps[_CODE] == {'lane': 'standard'}
     assert legacy_key not in steps
-    assert any(legacy_key in entry and _FUNCTIONAL in entry for entry in report)
-    assert any(legacy_key in entry and _CODE in entry for entry in report)
+    assert report == [_mapped(legacy_key, _FUNCTIONAL), _mapped(legacy_key, _CODE)]
 
 
 def test_retired_self_review_beside_one_canonical_adds_only_the_missing_one():
@@ -95,7 +103,7 @@ def test_retired_self_review_beside_one_canonical_adds_only_the_missing_one():
     assert list(steps) == [_FUNCTIONAL, _CODE]
     assert steps[_FUNCTIONAL] == {'lane': 'full'}
     assert steps[_CODE] == {'lane': 'off'}
-    assert any(_CODE in entry for entry in report)
+    assert report == [_dropped(_LEGACY, _FUNCTIONAL), _mapped(_LEGACY, _CODE)]
 
 
 def test_retired_self_review_with_both_canonicals_present_is_dropped():
@@ -107,7 +115,7 @@ def test_retired_self_review_with_both_canonicals_present_is_dropped():
     assert steps == control_steps
     assert list(steps) == [_FUNCTIONAL, _CODE]
     assert _LEGACY not in steps
-    assert report and all('dropped duplicate' in entry for entry in report)
+    assert report == [_dropped(_LEGACY, _FUNCTIONAL), _dropped(_LEGACY, _CODE)]
 
 
 def test_retired_self_review_absent_leaves_steps_untouched_and_report_empty():
@@ -116,7 +124,7 @@ def test_retired_self_review_absent_leaves_steps_untouched_and_report_empty():
     migrated, migrated_report = _migrate({**base, _LEGACY: {'lane': 'off'}})
     control, control_report = _migrate(base)
 
-    assert migrated_report
+    assert migrated_report == [_mapped(_LEGACY, _FUNCTIONAL), _mapped(_LEGACY, _CODE)]
     assert migrated != base
     assert control == base
     assert control_report == []
@@ -127,7 +135,7 @@ def test_retired_self_review_migration_is_idempotent():
     first_steps, first_report = _migrate({_LEGACY: {'lane': 'standard'}})
     second_steps, second_report = _migrate(first_steps)
 
-    assert first_report
+    assert first_report == [_mapped(_LEGACY, _FUNCTIONAL), _mapped(_LEGACY, _CODE)]
     assert second_report == []
     assert second_steps == first_steps
 
@@ -139,11 +147,21 @@ def test_retired_self_review_without_knob_block_adds_both_canonicals_bare():
 
     assert steps == {_FUNCTIONAL: {}, _CODE: {}}
     assert control_steps == {_FUNCTIONAL: {'lane': 'off'}, _CODE: {'lane': 'off'}}
-    assert report
+    assert report == [_mapped(_LEGACY, _FUNCTIONAL), _mapped(_LEGACY, _CODE)]
+
+
+def test_retired_self_review_carries_only_the_lane_not_retired_params():
+    """The knob block carried verbatim is the lane; other retired params are not carried onto the canonicals."""
+    control_steps, _ = _migrate({_LEGACY: {'lane': 'minimal'}})
+    steps, _ = _migrate({_LEGACY: {'lane': 'minimal', 'self_review': 'never', 'drop_review_on_scope_gate': False}})
+
+    assert control_steps == {_FUNCTIONAL: {'lane': 'minimal'}, _CODE: {'lane': 'minimal'}}
+    assert steps == control_steps
 
 
 def test_retired_self_review_in_removed_steps_is_rewritten_by_the_pass():
-    """The pass rewrites a retired id in ``removed_steps`` onto both canonicals."""
+    """The pass rewrites a retired id in ``removed_steps`` onto both canonicals; a live id is untouched."""
+    control = {'plan': {'phase-6-finalize': {_REMOVED_KEY: ['default:adr-propose']}}}
     live = {
         'plan': {
             'phase-6-finalize': {
@@ -153,9 +171,23 @@ def test_retired_self_review_in_removed_steps_is_rewritten_by_the_pass():
         }
     }
 
+    _sync_mod._migrate_retired_step_keys(control, [])
     _sync_mod._migrate_retired_step_keys(live, [])
 
+    assert control['plan']['phase-6-finalize'][_REMOVED_KEY] == ['default:adr-propose']
     assert live['plan']['phase-6-finalize'][_REMOVED_KEY] == ['default:adr-propose', _FUNCTIONAL, _CODE]
+
+
+def test_retired_self_review_in_removed_steps_without_a_steps_map_is_rewritten():
+    """A phase carrying removed_steps but no steps map still rewrites the retired id."""
+    control = {'plan': {'phase-6-finalize': {_REMOVED_KEY: ['default:adr-propose']}}}
+    live = {'plan': {'phase-6-finalize': {_REMOVED_KEY: [_LEGACY_BARE]}}}
+
+    _sync_mod._migrate_retired_step_keys(control, [])
+    _sync_mod._migrate_retired_step_keys(live, [])
+
+    assert control['plan']['phase-6-finalize'][_REMOVED_KEY] == ['default:adr-propose']
+    assert live['plan']['phase-6-finalize'][_REMOVED_KEY] == [_FUNCTIONAL, _CODE]
 
 
 def test_sync_defaults_end_to_end_migrates_retired_self_review_and_reports_it(plan_context):
@@ -183,13 +215,13 @@ def test_sync_defaults_end_to_end_migrates_retired_self_review_and_reports_it(pl
     assert steps[_FUNCTIONAL] == {'lane': 'off'}
     assert steps[_CODE] == {'lane': 'off'}
     assert _LEGACY not in steps
-    assert any(_LEGACY in entry and _FUNCTIONAL in entry for entry in result['renamed'])
-    assert any(_LEGACY in entry and _CODE in entry for entry in result['renamed'])
+    assert result['renamed'] == sorted([_mapped(_LEGACY, _FUNCTIONAL), _mapped(_LEGACY, _CODE)])
     assert result['retired'] == []
 
     rerun = cmd_sync_defaults(_sync_ns())
 
     assert rerun['renamed'] == []
+    assert rerun['retired'] == []
     assert _read_steps(plan_context.fixture_dir) == steps
 
 
@@ -228,12 +260,29 @@ def test_sync_defaults_end_to_end_leaves_config_without_retired_id_alone(plan_co
 
     assert result['status'] == 'success'
     assert result['renamed'] == []
+    assert result['retired'] == []
     assert _read_steps(plan_context.fixture_dir) == initial
 
 
+def test_sync_defaults_end_to_end_materializes_lanes_on_a_bare_retired_migration(plan_context):
+    """A bare retired entry migrates without carrying knobs; the later lane pass fills the effective lane."""
+    _write_marshal(
+        plan_context.fixture_dir,
+        {'plan': {'phase-6-finalize': {'steps': {_LEGACY: {}}}}},
+    )
+
+    result = cmd_sync_defaults(_sync_ns())
+
+    steps = _read_steps(plan_context.fixture_dir)
+    assert result['status'] == 'success'
+    assert steps == {_FUNCTIONAL: {'lane': 'standard'}, _CODE: {'lane': 'standard'}}
+    assert _LEGACY not in steps
+
+
 def test_sync_defaults_refuses_an_unreadable_config_without_writing(plan_context):
-    """A corrupt marshal.json is refused and left byte-identical; the pass writes nothing."""
+    """Matched pair: a valid config succeeds; a corrupt one is refused and left byte-identical."""
     marshal = _write_marshal(plan_context.fixture_dir, {'plan': {}})
+    assert cmd_sync_defaults(_sync_ns())['status'] == 'success'
     marshal.write_text('{not valid json', encoding='utf-8')
     before = marshal.read_bytes()
 

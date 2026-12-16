@@ -51,10 +51,11 @@ from command_forms import STEWARD_COMMAND
 
 # Retired step keys and their canonical replacements. Each entry maps a step id
 # that a prior release emitted (and which live consumer configs may still carry)
-# to the canonical id in use today. The table is the single, explicit, extensible
-# rename set: future renames add rows here. The first (and currently only) rename
-# collapses both the built-in-prefixed and bare legacy forms of the review step to
-# the promoted bundle:skill canonical.
+# to the canonical id in use today. This table holds one-id-to-one-id renames:
+# future one-to-one renames add rows here; one-id-to-several splits use the
+# companion :data:`RETIRED_STEP_KEY_EXPANSIONS` table below. The first (and
+# currently only) rename collapses both the built-in-prefixed and bare legacy
+# forms of the review step to the promoted bundle:skill canonical.
 # SHIM(A): retired step ids a prior release emitted (renamed to their canonical ids and dropped).
 # shim-owner: manage-config
 # shim-floor: the RETIRED_STEP_KEY_RENAMES table that collapses default:automated-review / automated-review onto the plan-marshall:automatic-review canonical step id
@@ -142,11 +143,12 @@ def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str]) -> dict:
     for step_id, params in steps_map.items():
         expanded = RETIRED_STEP_KEY_EXPANSIONS.get(step_id)
         if expanded is not None:
+            carried = {'lane': params['lane']} if isinstance(params, dict) and 'lane' in params else {}
             for target in expanded:
                 if target in original_keys or target in new_map:
                     renamed.append(f'{prefix}.{step_id} (dropped duplicate of {target})')
                     continue
-                new_map[target] = copy.deepcopy(params)
+                new_map[target] = copy.deepcopy(carried)
                 renamed.append(f'{prefix}.{step_id} -> {target}')
             continue
         canonical = RETIRED_STEP_KEY_RENAMES.get(step_id)
@@ -171,9 +173,10 @@ def _migrate_retired_step_keys(live: dict, renamed: list[str]) -> dict:
     BEFORE the deep-merge so the canonical is already present when the merge
     inspects the map — the merge then never re-adds a default canonical alongside a
     surviving retired key (which would produce a double review step). The phase's
-    ``removed_steps`` list is canonicalized through the same table (deduped,
-    order-preserving) so a removal recorded under a retired id keeps constraining
-    the map it was recorded against. Mutates ``live`` in place and returns it.
+    ``removed_steps`` list is canonicalized through the same rename and expansion
+    tables (deduped, order-preserving) so a removal recorded under a retired id
+    keeps constraining the map it was recorded against — even when the phase
+    carries no ``steps`` map yet. Mutates ``live`` in place and returns it.
     """
     plan = live.get('plan')
     if not isinstance(plan, dict):
@@ -183,10 +186,9 @@ def _migrate_retired_step_keys(live: dict, renamed: list[str]) -> dict:
         if not isinstance(phase, dict):
             continue
         steps_map = phase.get(map_key)
-        if not isinstance(steps_map, dict):
-            continue
-        prefix = f'plan.{phase_key}.{map_key}'
-        phase[map_key] = _rename_in_map(steps_map, prefix, renamed)
+        if isinstance(steps_map, dict):
+            prefix = f'plan.{phase_key}.{map_key}'
+            phase[map_key] = _rename_in_map(steps_map, prefix, renamed)
         raw_removed = phase.get(OPERATOR_REMOVED_STEPS_KEY)
         if isinstance(raw_removed, list):
             seen: dict[str, None] = {}

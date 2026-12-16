@@ -104,7 +104,8 @@ Migration semantics (idempotent, knob-preserving):
   key's position and its nested knob block byte-identically, so both the params and
   the surrounding insertion order are preserved.
 - **Expand in place** for an expansion row: each canonical takes the retired key's
-  position (in the table's order) with its own copy of the knob block.
+  position (in the table's order) with the retired entry's `lane` knob carried
+  verbatim (other retired params are not carried).
 - **Drop the retired duplicate** when a canonical is already present: the
   canonical's own knob block wins and it is never inserted twice.
 - A retired id in the phase's `removed_steps` list is rewritten onto every
