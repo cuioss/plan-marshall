@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-210",
+  "slug": "landing-review-counts-and-required-queue-merge-route",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-210-landing-review-counts-and-required-queue-merge-route",
+  "pr": "2141",
+  "landing": "landings/PLAN-LB-210.md",
+  "seq": 210
+}

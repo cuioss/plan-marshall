@@ -1690,3 +1690,37 @@ Covered clusters, so a later sweep recognises them: invented verbs and flags (`-
 | project-only | 3 |
 | covered | 79 |
 | **total** | **141** |
+
+## Sweep 2026-12-16 (`drain`) — inbox, 15 messages
+
+Machine: Linux (`/home/oliver/git`). The ledger worktree was fast-forwarded onto `origin/main` (`cfbffc478`, 2 behind, 0 ahead) first, with two untracked `live-blockers` landing messages of another session left untouched; `live-blockers` held two queued landings and no undrained `lessons-routing` filing, and its highest filing number was `-125`. Input: 15 live, valid `candidate-lesson` messages, none a landing, all from `client-framework-aspects` (`-073`..`-087`: nine written 2026-12-14 from plan `pending-authorization-store`, PR cuioss/TokenSheriff#995; six written 2026-12-15 from `refresh-disposition-logout-step` (PR #997) and `session-module-core` (PR #998)). Graded in the orchestrator session at `cfbffc478`; no leaf was dispatched. Message bodies stay verbatim in `inbox/archive/client-framework-aspects/`; no second copy was made.
+
+### Filed to `live-blockers` (1 filing, 2 messages)
+
+| Filing | Grade | Sources | Subject |
+|---|---|---|---|
+| `lessons-routing-126` | high (operator, borderline medium/high) | `client-framework-aspects-075`, `-083` | The post-merge `checks wait --adaptive` waits on every check, including a long JMH benchmark, while the merge mutex is still held: the lock is released only after `switch-and-pull`; `branch-cleanup.md:1961-1976`, `:2118-2120` (read, not run). Observed on two plans, one with the lock held about 18 minutes (consumer's title-token timestamps) |
+
+### Operator ruling
+
+`-075` and `-083` were put as borderline medium/high and graded **high**. The earlier medium grade of TokenSheriff `2026-11-09-16-013` ("cost only; the wait warns and continues") did not name the lock hold, which this filing rests on.
+
+### Archived (13 messages, not filed)
+
+| Level | Count | Messages |
+|---|---:|---|
+| medium | 2 | `-073` (a formatter commit after the reviews closed moves HEAD, so `pre_merge_gate` refuses `merge_candidate_not_gated` and all three reviews re-run for a two-line test change; the cost family of the 2026-11-24 `pm2-014`/`-019`/`-030` cluster and `-085`; the formatter's constant-in-expected-slot swap is the consumer's own build and stays with the project), `-085` (pending phase-5 `scope_creep_warning` Q-Gate findings are not listed at finalize entry, which queries `--phase 6-finalize` only, `SKILL.md:322`; the first sign is `pre_merge_gate merge` refusing `blocking_findings_present` with the PR already enqueued; the refusal is correct, only its lateness is the cost) |
+| low | 1 | `-076` (a review-fix commit added an unrequested ADR bullet; the functional review caught it and cost one loop-back, an advisory-scope practice) |
+| covered | 10 | `-074` and `-086` (a bot's in-place summary or walkthrough edit reopens a handled finding: `-050`, `PLAN-LB-132`, `-123`); `-077` and `-082` ("must fail at `<commit>`" criteria with no recorded red run; the criteria-evidence medium cluster, pm 289 and `2026-11-09-16-001`/`-16-004`); `-078` (affected files with no success criterion; the outline gate caught it, `2026-11-09-16-008`..`-16-010`); `-079` and `-080` (invented `qgate query`, `list --severity` and `--findings-file`: `-044`/`-100`); `-081` (`trigger-bot` uncaught traceback, again with no top-level handler; recurrence of `pm2-105`, cause still unreproduced; the truncated-stderr remark adds no defect); `-084` (the squash message is the PR body plus the bot summary and stale trailers: the 2026-11-24 `-044`/`-045`/`-065` rows; the repository default-message change is an operator decision by the message's own account); `-087` (a pair token on the bare-name `--finished-review-bots` flag: `a02-082` item 4 and `client-framework-aspects-040`; the call fails closed) |
+
+### Dispositions
+
+| Disposition | Count |
+|---|---|
+| filed (1 filing) | 2 |
+| medium | 2 |
+| low | 1 |
+| covered | 10 |
+| **total** | **15** |
+
+Checked at `cfbffc478`: `branch-cleanup.md:1961-1976` and `:2118-2120` (the wait precedes the lock release), `phase-6-finalize/SKILL.md:322` (the entry query is `--phase 6-finalize`). Everything else rests on the message text and the earlier indexes. Not landed by this run.

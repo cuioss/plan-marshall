@@ -807,6 +807,19 @@ Operator rulings this run: six borderline medium/high items — `client-framewor
 
 Open evidence the filings rest on: `-123`'s matching marker was not identified and the gate was not re-run; `-119`'s second half (whether CodeRabbit's one-comment review was also counted as a refusal) is unverified; `-124` and `-125` rest on the leaves' search of the domain bundles. Not landed by this run.
 
+### 2026-12-16 — inbox drain (15 messages, the `drain` action)
+
+Machine: Linux (`/home/oliver/git`). The ledger worktree was fast-forwarded onto `origin/main` (`cfbffc478`) first (2 behind, 0 ahead; two untracked `live-blockers` landing messages of another session left alone), per Multi-Machine Operation rules 3 and 4; `live-blockers` was open (`phase: orchestrating`), held no undrained `lessons-routing` filing, and its highest filing was `-125`, so the next number was `-126`. Input: 15 live, valid `candidate-lesson` messages from `client-framework-aspects` (`-073`..`-087`, from TokenSheriff PRs #995, #997 and #998), none a landing. Graded in the orchestrator session under RULING 2026-10-09, with no leaf dispatched. Per-message record: `lessons-archive/INDEX.md` § Sweep 2026-12-16.
+
+| Disposition | Messages | Where |
+|---|---|---|
+| high (operator), filed to `live-blockers` | 2 in `lessons-routing-126` (`-075`, `-083`: the post-merge CI wait runs over every check while the merge mutex is still held) | `live-blockers/inbox/` |
+| medium, archived | 2 (`-073`, `-085`) | `inbox/archive/client-framework-aspects/` |
+| low, archived | 1 (`-076`) | the same |
+| already covered, archived | 10 | the same |
+
+Operator ruling: `-075` and `-083` were put as borderline medium/high and graded **high**. Checked at `cfbffc478`: `branch-cleanup.md:1961-1976` (the wait is `checks wait --adaptive` over all checks) and `:2118-2120` (the lock is released only after `switch-and-pull`), and `phase-6-finalize/SKILL.md:322` (the finalize entry reads `--phase 6-finalize` only). The other grades rest on the message text and the earlier indexes. Not landed by this run.
+
 ## START HERE
 
 ### Annotations
