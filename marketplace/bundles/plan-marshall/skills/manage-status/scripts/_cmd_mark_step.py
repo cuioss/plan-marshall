@@ -164,8 +164,8 @@ would retire a later red row — and applies ONE rule to the rows stamped agains
 the plan worktree's current currency hash
 (``worktree_sha.compute_worktree_sha``): a READABLE row is superseded only by a
 LATER row of the SAME arm, scope and goal set, an UNREADABLE row (one whose command
-arguments name no arm or scope) only by a later READABLE success that covers the
-WHOLE TREE, and every row not superseded must carry a readable ``success``. Every
+arguments name no arm or scope) only by a later READABLE whole-tree success of the
+SAME ARM, and every row not superseded must carry a readable ``success``. Every
 row at the tree is inspected, so a scoped red is not hidden
 behind a newer narrower green (see :func:`_unsuperseded_failure`). The row is selected
 by the tree it observed, the arm it ran, the scope it claimed and the goals it ran,
@@ -213,10 +213,9 @@ row and is judged by it. One narrow exemption covers the item-5f
 auto-fixes, so the anchor moved to a commit no build could have observed — and it
 is scoped to this plan's own build history: an already-``done`` record is admitted
 over a ``build_verdict_other_head`` only when this plan's newest gate evidence row
-carries ``status: success`` and every own observation the tie reads — the rows after
-that one, or every own row where the ledger holds no whole-tree gate row — not
-superseded by a later own row of the same arm, scope and goal set is green, and such
-an observation refuses
+carries ``status: success`` and every own observation the tie reads — EVERY own
+row, including one before the newest gate evidence row — not superseded by a later
+own row of the same arm, scope and goal set is green, and such an observation refuses
 with ``build_verdict_restamp_not_success`` / ``build_verdict_restamp_unreadable``. The
 exemption is never "the record already says done", and another plan's row never
 stands in for this plan's gate.
@@ -960,7 +959,8 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         #   1. this plan's newest own WHOLE-TREE GATE row is green — the gate's own last
         #      verdict over the whole tree, since a module-scoped gate row is a scoped
         #      green and cannot stand in for it; and
-        #   2. nothing this plan observed AFTER that row is red or unreadable —
+        #   2. nothing this plan observed — EVERY own row, including one before
+        #      the newest gate evidence row — is red or unreadable:
         #      ``module-tests``, ``test-compile`` and ``coverage`` rows are observations
         #      too, and a newer red narrower row of the same plan refuses the anchor move
         #      exactly as it refuses a first completion. Reading only the gate arms let a
@@ -1253,10 +1253,10 @@ def _override_provenance(
             the same override values at a different anchor is a NEW completion, not an
             idempotent re-call, so the spent answer cannot admit it.
 
-    Returns:
-        ``(refusal, None)`` when the recorded answer does not hold, or
-        ``(None, answer)`` with the halt's own ``{selected, answered_at}`` when it
-        does, so the caller records exactly what the operator's answer stored.
+        Returns:
+            ``(refusal, None)`` when the recorded answer does not hold, or
+            ``(None, answer)`` with the halt's own ``{selected, answered_at, answered_by}``
+            when it does, so the caller records exactly what the operator's answer stored.
     """
     record = read_halt_record(status, phase, step)
     if record is not None and record.get('malformed'):
