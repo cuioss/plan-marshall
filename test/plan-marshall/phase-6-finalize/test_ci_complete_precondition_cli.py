@@ -18,8 +18,9 @@ the deliverable's Success Criteria:
 4. ``ci wait`` returns ``status: timeout`` → helper returns ``wait_failed``
    with ``ci_final_status: timeout``; no cache entry is written.
 5. The consumed inner ceiling is clamped so ``inner +
-   CI_WAIT_OUTER_BUFFER_SECONDS`` stays STRICTLY below
-   ``HARNESS_BASH_CEILING_SECONDS`` for every origin (explicit ``--timeout``,
+   CI_WAIT_OUTER_BUFFER_SECONDS`` stays STRICTLY below the active target's
+   foreground window (``HARNESS_FOREGROUND_WINDOW_SECONDS``, and therefore
+   ``HARNESS_BASH_CEILING_SECONDS``) for every origin (explicit ``--timeout``,
    the persisted ``ci:wait`` learned value, and the module default), while the
    upward ratchet keeps recording the TRUE observed / provider duration.
 
@@ -79,6 +80,7 @@ resolve = _resolver_mod.resolve
 DEFAULT_CI_WAIT_TIMEOUT_SECONDS = _resolver_mod.DEFAULT_CI_WAIT_TIMEOUT_SECONDS
 CI_WAIT_OUTER_BUFFER_SECONDS = _resolver_mod.CI_WAIT_OUTER_BUFFER_SECONDS
 HARNESS_BASH_CEILING_SECONDS = _resolver_mod.HARNESS_BASH_CEILING_SECONDS
+HARNESS_FOREGROUND_WINDOW_SECONDS = _resolver_mod.HARNESS_FOREGROUND_WINDOW_SECONDS
 _MAX_INNER_WAIT_SECONDS = _resolver_mod._MAX_INNER_WAIT_SECONDS
 _cache_path = _resolver_mod._cache_path
 _read_cache = _resolver_mod._read_cache
@@ -480,9 +482,14 @@ def test_resolve_reads_timeout_from_run_config_entry(plan_context):
     """(a) When run-configuration.json carries a ci:wait entry, resolve()
     MUST forward that persisted value as the ci wait --timeout ceiling
     rather than the hard-coded DEFAULT_CI_WAIT_TIMEOUT_SECONDS.
+
+    REWRITTEN: the seeded value is chosen BELOW the window-sized clamp — the
+    old fixed 420 s request reaches the 149 s Claude clamp, so a seeded value
+    at 420 could no longer prove the run-config value was the one forwarded.
     """
     plan_id = 'ci-precond-runconfig-seeded'
-    get_stub = _StubTimeoutGetSeeded(seeded_value=420)
+    seeded = max(1, min(420, _MAX_INNER_WAIT_SECONDS - 1))
+    get_stub = _StubTimeoutGetSeeded(seeded_value=seeded)
     set_stub = _StubTimeoutSet()
     wait_stub = _StubCiWait([{'status': 'success', 'final_status': 'success'}])
 
@@ -501,8 +508,9 @@ def test_resolve_reads_timeout_from_run_config_entry(plan_context):
     assert get_stub.calls == [DEFAULT_CI_WAIT_TIMEOUT_SECONDS]
     # The seeded value (not the default) reached the ci wait runner.
     assert len(wait_stub.calls) == 1
+    assert seeded != DEFAULT_CI_WAIT_TIMEOUT_SECONDS
     # _StubCiWait records (plan_id, pr_number, timeout_seconds, worktree).
-    assert wait_stub.calls[0][2] == 420
+    assert wait_stub.calls[0][2] == seeded
 
 
 def test_resolve_explicit_timeout_overrides_run_config_lookup(plan_context):
@@ -790,6 +798,7 @@ def test_learned_ceiling_above_the_harness_bound_is_clamped(plan_context):
         f'{_MAX_INNER_WAIT_SECONDS}s, got {consumed}s — an unclamped value '
         'lets the harness kill the call before the resolver can return'
     )
+    assert consumed + CI_WAIT_OUTER_BUFFER_SECONDS < HARNESS_FOREGROUND_WINDOW_SECONDS
     assert consumed + CI_WAIT_OUTER_BUFFER_SECONDS < HARNESS_BASH_CEILING_SECONDS
 
 
@@ -858,11 +867,15 @@ def test_ratchet_records_measured_elapsed_when_request_fits_under_the_clamp(
     """The upward ratchet is NOT starved for a requested ceiling that fits
     under the clamp: a wait that consumed the full requested window still
     feeds the measured elapsed into ``timeout_set``.
+
+    REWRITTEN: the requested ceiling is derived below the window-sized
+    ``_MAX_INNER_WAIT_SECONDS`` (the old fixed 300 s request sat above the
+    149 s Claude window clamp).
     """
     plan_id = 'ci-precond-ratchet-elapsed-under-clamp'
     set_stub = _StubTimeoutSet()
     wait_stub = _StubCiWait([{'status': 'timeout', 'wait_outcome': 'deadline_exceeded'}])
-    requested = 300
+    requested = max(1, _MAX_INNER_WAIT_SECONDS - 10)
     elapsed = requested + 5
 
     resolve(
