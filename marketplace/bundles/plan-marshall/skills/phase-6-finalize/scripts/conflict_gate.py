@@ -18,13 +18,18 @@ gate question, and it owns the authorization vocabulary the push consults:
 ``gate``
     Decide the gate from the classifier verdict and render the prompt. A
     ``needs_user`` verdict produces a question that NAMES the conflicting files
-    and the base, and forbids the merge-queue wait outright
-    (``queue_wait: forbidden``): on the content-conflict path a queue wait asks
-    the operator to wait for something that cannot rebase their conflict, which
-    is precisely the prompt that was answered "yes" while the rebase happened
-    elsewhere. A content-conflict verdict with no conflicting files to name is
-    refused (``conflict_files_required``) — a question that cannot state the
-    conflict is not the question this gate exists to produce.
+    and the base. Only a content conflict forbids the merge-queue wait outright
+    (``queue_wait: forbidden``): there a queue wait asks the operator to wait for
+    something that cannot rebase their conflict, which is precisely the prompt
+    that was answered "yes" while the rebase happened elsewhere. Every other
+    ``needs_user`` verdict (an overlap without a content conflict, or an
+    unclassified bypass) keeps its own in-workflow exit — the same operator
+    question — carries ``queue_wait: permitted`` and routes by the queue setting
+    (``merge-queue`` when a queue is required, ``safe-merge`` otherwise), never a
+    direct merge beside a required queue. A content-conflict verdict with no
+    conflicting files to name is refused (``conflict_files_required``) — a
+    question that cannot state the conflict is not the question this gate exists
+    to produce.
 
 ``push-authorization``
     Decide whether a rebase or a force-push is authorized by the option the
@@ -119,7 +124,8 @@ NEEDS_USER = 'needs_user'
 AUTHORIZABLE_ACTIONS: tuple[str, ...] = ('rebase', 'force-push')
 
 #: ``queue_wait`` values. ``forbidden`` means no merge-queue wait may follow this
-#: gate; ``permitted`` means the run is on the ordinary auto-proceed route.
+#: gate — scoped to the content-conflict question; ``permitted`` means the route
+#: follows the queue setting (including a non-content ``needs_user`` question).
 QUEUE_WAIT_PERMITTED = 'permitted'
 QUEUE_WAIT_FORBIDDEN = 'forbidden'
 
@@ -402,7 +408,12 @@ def evaluate_gate(
     }
 
     if state == 'open':
-        queue_wait = QUEUE_WAIT_FORBIDDEN if question_required else QUEUE_WAIT_PERMITTED
+        # The stop fires ONLY for a content conflict beside a required queue (or
+        # an unreadable queue setting, which fails closed). Every other
+        # ``needs_user`` keeps its own in-workflow operator question and routes
+        # by the queue setting — merge-queue when one is required, safe-merge
+        # otherwise — never a direct merge beside a required queue.
+        queue_wait = QUEUE_WAIT_FORBIDDEN if classification == CONTENT_CONFLICT else QUEUE_WAIT_PERMITTED
         outcome = resolve_merge_route(queue_wait, use_merge_queue)
         if outcome['route'] == MERGE_ROUTE_STOP:
             payload['question_required'] = False
@@ -422,8 +433,11 @@ def evaluate_gate(
         return payload
 
     payload['plan_actions'] = []
-    payload['queue_wait'] = QUEUE_WAIT_FORBIDDEN
-    payload['queue_wait_reason'] = _QUEUE_WAIT_FORBIDDEN_REASON
+    if state == 'open' and classification != CONTENT_CONFLICT:
+        payload['queue_wait'] = QUEUE_WAIT_PERMITTED
+    else:
+        payload['queue_wait'] = QUEUE_WAIT_FORBIDDEN
+        payload['queue_wait_reason'] = _QUEUE_WAIT_FORBIDDEN_REASON
     if state == 'open':
         _add_merge_route(payload, use_merge_queue)
     if state == 'merged':
@@ -456,14 +470,17 @@ def _add_merge_route(payload: dict[str, Any], use_merge_queue: bool | None) -> N
 def resolve_merge_route(queue_wait: str | None, use_merge_queue: bool | None) -> dict[str, Any]:
     """Decide the merge route from the conflict gate's ``queue_wait`` and the queue setting.
 
-    The pre-rebase verdict forbids a merge-queue wait on the asked path; when the
-    base requires the merge queue (``use_merge_queue is True``) the two constraints
-    conflict and no route is safe: choosing ``safe-merge`` violates the required
-    queue, choosing ``merge-queue`` violates the forbidden verdict. The outcome is
+    A content-conflict verdict forbids a merge-queue wait; when the base requires
+    the merge queue (``use_merge_queue is True``) the two constraints conflict and
+    no route is safe: choosing ``safe-merge`` violates the required queue,
+    choosing ``merge-queue`` violates the forbidden verdict. The outcome is
     therefore ``stop`` with a reason naming the conflict. A forbidden verdict on a
-    base that does not require the queue keeps the unchanged ``safe-merge`` route,
-    and a permitted verdict routes by the queue setting exactly as before. An
-    unreadable queue setting fails closed to ``stop``, never to a direct merge.
+    base that does not require the queue keeps the unchanged ``safe-merge`` route.
+    A permitted verdict (an auto-proceed route, or a non-content ``needs_user``
+    keeping its own operator question) routes by the queue setting — ``safe-merge``
+    without a required queue and ``merge-queue`` with one — never a direct merge
+    beside a required queue. An unreadable queue setting fails closed to ``stop``,
+    never to a direct merge.
     """
     if use_merge_queue is None:
         return {
