@@ -539,6 +539,21 @@ def test_a_negated_acknowledgement_does_not_discharge_a_concern() -> None:
     assert intervening['merge_allowed'] is False, intervening
     assert intervening['reason'] == 'thread_concern_remains'
 
+    # A negation AFTER the acknowledgement in its own statement vetoes it too:
+    # quoting the discharge phrase and then denying it is not a discharge.
+    after = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This concern still applies. "Addressed in `abc1234def`" is not correct.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert after['merge_allowed'] is False, after
+    assert after['reason'] == 'thread_concern_remains'
+
 
 def test_a_resolved_thread_with_no_bot_comment_carries_no_concern() -> None:
     """No reviewer word in the thread is no reviewer concern to remain."""

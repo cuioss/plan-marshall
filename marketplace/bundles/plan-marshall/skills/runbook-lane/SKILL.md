@@ -404,7 +404,10 @@ Record the re-read in the progress file with its timestamp and what triggered it
 1. Read the progress file.
 2. Check it against `git -C {worktree} log --oneline origin/{base_branch}..HEAD` and, if a PR is recorded,
    `ci pr view --pr-number {N}`.
-3. Continue at the **first step not recorded as done**. Never redo a recorded step.
+3. Continue at the **first step not recorded as done**. Never redo a recorded step. On a fresh
+   session (restart or compaction), a `loaded` global-skill row does not mean the standard is
+   still in context: re-load every global skill whose `global-skill:` row says `loaded` before
+   continuing, and record the re-load.
 4. If git or the PR contradicts an entry, trust git and the PR, and record the correction.
 5. If the worktree or branch exists but there is no progress file, rebuild the file from git and
    the PR before continuing.

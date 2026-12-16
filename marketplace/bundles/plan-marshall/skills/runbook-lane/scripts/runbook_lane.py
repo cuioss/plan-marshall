@@ -4650,17 +4650,21 @@ def _acknowledgement_end(body: str) -> int | None:
     """The end offset of the body's last discharge acknowledgement, or ``None``.
 
     A match negated in the same statement — "not addressed in `<sha>`", "has
-    not been fixed in …" — states that the concern remains, so it is skipped: a
-    negated acknowledgement does not discharge a concern marker. The negation
-    window is the text since the last sentence boundary before the match,
-    tokenised, so a "not" in the defect sentence the appendage answers (an
-    earlier statement) does not veto a genuine appendage below it, while a
-    negation anywhere in the acknowledgement's own statement does.
+    not been fixed in …", or a negation AFTER it in that statement ("Addressed
+    in `<sha>` is not correct") — states that the concern remains, so it is
+    skipped: a negated acknowledgement does not discharge a concern marker. The
+    negation window is the acknowledgement's whole statement, from the last
+    sentence boundary before it to the next sentence end after it, tokenised,
+    so a "not" in the defect sentence the appendage answers (an earlier
+    statement) does not veto a genuine appendage below it, while a negation
+    anywhere in the acknowledgement's own statement does.
     """
     end: int | None = None
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
         boundary = max(body.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
-        statement = body[boundary + 1 : match.start()].lower()
+        stops = [body.find(mark, match.end()) for mark in ('.', '!', '?')]
+        stop = min((pos for pos in stops if pos != -1), default=len(body))
+        statement = body[boundary + 1 : stop].lower()
         tokens = re.findall(r"[a-z']+", statement)
         negated = any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)
         if negated:

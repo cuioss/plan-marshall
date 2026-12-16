@@ -285,12 +285,19 @@ def standing_constraint_skills(spec: Path) -> list[str]:
         lines = spec.read_text(encoding='utf-8').splitlines()
     except (OSError, UnicodeDecodeError) as error:
         raise ValueError('spec_unreadable') from error
-    start = next((i for i, line in enumerate(lines) if line.strip() == STANDING_CONSTRAINTS_HEADING), None)
-    if start is None:
-        return []
     from epic_spec_parser import _fenced_mask
 
     fenced = _fenced_mask(lines)
+    # The heading is selected OUTSIDE fenced blocks, like every line the scan
+    # then reads: a fenced example quoting the heading must not become the
+    # section start, or the scan stops at the real heading below it and reads
+    # no declarations at all.
+    start = next(
+        (i for i, line in enumerate(lines) if not fenced[i] and line.strip() == STANDING_CONSTRAINTS_HEADING),
+        None,
+    )
+    if start is None:
+        return []
     names: list[str] = []
     index = start + 1
     while index < len(lines):

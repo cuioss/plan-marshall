@@ -1478,6 +1478,28 @@ def test_a_wrapped_global_skill_bullet_probes_its_continuation_line(tmp_path: Pa
     ]
 
 
+def test_a_fenced_example_heading_does_not_shadow_the_real_standing_constraints(tmp_path: Path) -> None:
+    """A fenced block quoting the heading is an example, never the section start."""
+    spec_text = (
+        '## Deliverables\n\n'
+        '1. **First**\n'
+        '   - Skills: none\n'
+        '\n'
+        '```text\n'
+        '## Standing Constraints\n'
+        '- Skills: plan-marshall:no-such-fenced-skill\n'
+        '```\n'
+        '\n'
+        '## Standing Constraints\n\n'
+        '- Skills: plan-marshall:runbook-lane\n'
+    )
+    spec = _seed_fixture(tmp_path, executable=_PYPROJECT_EXEC, required_bots='x', spec_text=spec_text)
+    data = _run_resolve(spec, tmp_path)
+
+    assert data['status'] == 'success', data
+    assert data['global_skills'] == [{'skill': 'plan-marshall:runbook-lane', 'loaded': True}]
+
+
 def test_the_lane_skill_states_the_global_skill_form_and_its_progress_record() -> None:
     """The recognised form and the per-skill record are stated once, beside the probe."""
     setup = _section('## 2. Set up the worktree')
@@ -1489,6 +1511,8 @@ def test_the_lane_skill_states_the_global_skill_form_and_its_progress_record() -
     assert 'global-skill:' in progress
     assert 'loaded' in progress
     assert 'not loaded' in progress
+    # A resumed session re-establishes the loaded global skills before continuing.
+    assert 're-load every global skill' in progress
 
 
 # =============================================================================
