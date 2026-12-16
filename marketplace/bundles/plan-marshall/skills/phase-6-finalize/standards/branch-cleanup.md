@@ -333,11 +333,11 @@ Two things this path does NOT do, because both were observed on a real run:
 - **It never describes preparation the run will not perform.** A prompt may not state that nothing will happen while an unresolved content conflict is in fact hand-rebased and force-pushed later; the gate's `prompt_description` states the conflict instead.
 - **It never offers, or takes, a merge-queue wait on the content-conflict path** (`queue_wait: forbidden` there). Waiting for a queue is not an action the operator can choose for a content conflict; a non-content `needs_user` keeps its own route (`merge-queue` when a queue is required, `safe-merge` otherwise), never a direct merge beside a required queue.
 
-**Authorization binds both actions.** The selected option is checked against the action BEFORE the action runs — `push-authorization --action rebase` before the rebase and `--action force-push` before the push (§ "Rebase Branch onto Base"). An answer that authorizes neither (the "Stop" option) ends the run here: log it, release the merge admission per § "Merge-Mutex Hold Window" invariant 4, and return. A refusal from that check is a STOP, never a reason to proceed on a separate consent given at the question.
+**Authorization binds both actions — on the route that performs them.** On the `safe-merge` route the selected option is checked against the action BEFORE the action runs — `push-authorization --action rebase` before the rebase and `--action force-push` before the push (§ "Rebase Branch onto Base"). An answer that authorizes neither (the "Stop" option) ends the run here: log it, release the merge admission per § "Merge-Mutex Hold Window" invariant 4, and return. On the `merge-queue` route no local rebase or force-push runs, so no `push-authorization` check is issued: the selected option label itself decides — "Proceed through the required merge queue" continues to the CI gate and the queue route, "Stop — do not enqueue the pull request" ends the run here. A refusal from that check on the safe-merge route is a STOP, never a reason to proceed on a separate consent given at the question.
 
-**A content conflict changes the routing, and ONLY the routing.** On the conflict path the selected option is checked per action (§ "Rebase Branch onto Base"): an answer that names neither action ends the run, because nothing may be rebased or pushed on it. On the merged-cleanup path there is no remote action to authorize at all, so the branch taken is the selected LABEL itself — "Yes, clean up the local branch" runs the local cleanup, "No, skip" ends the run — never the emptiness of an `authorizes` list. A refusal from the per-action check is a STOP, never a reason to proceed on a separate consent given at the question.
+**A content conflict changes the routing, and ONLY the routing.** On the conflict path the selected option is checked per action (§ "Rebase Branch onto Base"): an answer that names neither action ends the run, because nothing may be rebased or pushed on it. On the merged-cleanup path there is no remote action to authorize at all, so the branch taken is the selected LABEL itself — "Yes, clean up the local branch" runs the local cleanup, "No, skip" ends the run — never the emptiness of an `authorizes` list. The non-content merge-queue question is likewise label-decided, because its "Proceed through the required merge queue" option authorizes no local push. A refusal from the per-action check is a STOP, never a reason to proceed on a separate consent given at the question.
 
-**If the operator declines** — "Stop — leave the branch and PR as they stand" or "Resolve the conflicts myself, then re-run finalize" on the conflict path, "No, skip" on the merged-cleanup path:
+**If the operator declines** — "Stop — leave the branch and PR as they stand" or "Resolve the conflicts myself, then re-run finalize" on the conflict path, "Stop — do not enqueue the pull request" on the non-content merge-queue path, "No, skip" on the merged-cleanup path:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup skipped: user declined at pre-rebase gate"
@@ -1960,7 +1960,7 @@ This failure path is a bounded, honest stop — not an error. The enqueue succee
 
 ### Wait for Merge CI
 
-**Release the merge mutex first.** The merge has landed, so the merge-to-main critical section is complete and the hold ends at the merge. Release the cross-plan merge mutex BEFORE the post-merge CI wait, so this plan's wait never blocks another plan's merge. The release is idempotent and foreign-safe; its outcome is read from the TOON `status`:
+**Release the merge mutex first — only if this run holds it.** The merge has landed, so the merge-to-main critical section is complete and the hold ends at the merge. If this run holds the lock — acquired early via § "Acquire the Merge Mutex" under `full_window_release_at_waits`, or at the Pre-Merge Gate under the legacy `pre_merge_only` hold, on the `state == open` path — release the cross-plan merge mutex BEFORE the post-merge CI wait, so this plan's wait never blocks another plan's merge. A path that never acquired the lock — the `state == merged` re-entry path, which skips the acquire section — must NOT call `merge_lock release`: `release` unlinks the lock whenever its recorded holder equals `{plan_id}`, including a lock a concurrent same-plan session holds, so a non-holder path gives up any admission with `merge_lock dequeue` when it returns and issues no release here. The release is idempotent and foreign-safe; its outcome is read from the TOON `status`:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-locks:merge_lock release \
@@ -1974,7 +1974,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   work --plan-id {plan_id} --level WARNING --message "[WARNING] (plan-marshall:phase-6-finalize) Branch cleanup: merge_lock release failed - {error} — the post-merge CI wait still runs and the mutex is not re-acquired"
 ```
 
-The post-merge CI wait STILL runs when the release fails, and the release failure is reported (never swallowed). Neither a wait that passes, a wait that fails, nor a wait that times out re-acquires the mutex silently: the mutex stays released, and a CI failure or timeout follows the existing warning / loop-back path below without touching the lock.
+The post-merge CI wait STILL runs when the release fails, and the release failure is reported (never swallowed). Neither a wait that passes, a wait that fails, nor a wait that times out re-acquires the mutex silently: the mutex stays released, and a CI failure or timeout follows the existing post-merge warning path below without touching the lock.
 
 **Only if PR was just merged** (state was open). Pass `--adaptive` so this post-merge wait also seeds from — and records into — the persisted `ci:wait` budget (the same #849 ratchet), rather than the fixed `DEFAULT_CI_TIMEOUT`:
 
@@ -1985,7 +1985,7 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci --project-
 
 **Bash tool timeout**: pass the seam-resolved host cap (`harness bash-timeout-ceiling` — 600s on the Claude target) as the outer Bash timeout; `--adaptive` seeds the inner `ci:wait` budget (which may run longer than the Bash cap) from the persisted budget so the wait converges on observed CI durations rather than the fixed baseline.
 
-If CI fails or the wait times out → log warning but continue (PR is already merged); the existing warning / loop-back path applies and the mutex is never re-acquired:
+If CI fails or the wait times out → log warning but continue (PR is already merged); the mutex is never re-acquired:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   work --plan-id {plan_id} --level WARNING --message "[WARNING] (plan-marshall:phase-6-finalize) Branch cleanup: post-merge CI failed — continuing with branch cleanup"

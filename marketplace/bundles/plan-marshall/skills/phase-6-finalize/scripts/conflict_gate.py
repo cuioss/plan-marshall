@@ -237,10 +237,37 @@ _MERGED_OPTIONS: tuple[dict[str, Any], ...] = (
     },
 )
 
+#: The option population for a non-content ``needs_user`` beside a required merge
+#: queue. That route skips the local rebase and force-push (the queue rebases and
+#: re-tests as the authoritative gate), so promising a rebase or force-push here
+#: would describe preparation the run will not perform. Neither option authorizes a
+#: local push: the label itself decides whether the run proceeds through the queue.
+_QUEUE_OVERLAP_OPTIONS: tuple[dict[str, Any], ...] = (
+    {
+        'label': 'Proceed through the required merge queue',
+        'description': (
+            'Enqueues the pull request in the platform merge queue, which rebases and re-tests it '
+            'against the latest base as the authoritative gate. No local rebase or force-push is '
+            'performed.'
+        ),
+        'authorizes': [],
+    },
+    {
+        'label': 'Stop — do not enqueue the pull request',
+        'description': (
+            'No enqueue, no rebase and no push. The branch, the pull request and your checkout are '
+            'left exactly as they are.'
+        ),
+        'authorizes': [],
+    },
+)
+
 #: Every option population, for answer matching. Labels are unique across the
 #: populations, so a selection resolves without the caller having to say which
 #: question it answered — and a label that is not here authorizes nothing.
-_ALL_OPTIONS: tuple[dict[str, Any], ...] = _CONFLICT_OPTIONS + _OVERLAP_OPTIONS + _MERGED_OPTIONS
+_ALL_OPTIONS: tuple[dict[str, Any], ...] = (
+    _CONFLICT_OPTIONS + _OVERLAP_OPTIONS + _QUEUE_OVERLAP_OPTIONS + _MERGED_OPTIONS
+)
 
 #: Why a queue wait is refused on the ``needs_user`` path. Rendered beside the
 #: verdict so the refusal is explained, not merely stated.
@@ -264,20 +291,26 @@ def _normalize_answer(answer: str) -> str:
     return _WHITESPACE_RE.sub(' ', answer).strip().casefold()
 
 
-def _options_for(state: str, classification: str) -> tuple[dict[str, Any], ...]:
-    """The option population for one gate state AND one classifier verdict.
+def _options_for(
+    state: str,
+    classification: str,
+    use_merge_queue: bool | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """The option population for one gate state, verdict and queue requirement.
 
-    Three populations, chosen by what the operator is actually being asked: the
+    Four populations, chosen by what the operator is actually being asked: the
     local-cleanup pair on a merged PR, the conflict pair when a content conflict
-    was reported, and the plain rebase pair otherwise (an overlap without a
-    conflict, or an unclassified bypass). The labels are the authorization
-    vocabulary, so a label that names a conflict must never be offered where no
-    conflict exists.
+    was reported, the queue pair when a required merge queue will rebase and
+    re-test instead of a local rebase/force-push, and the plain rebase pair
+    otherwise. The labels are the authorization vocabulary, so a label that names
+    an action the route skips must never be offered on that route.
     """
     if state == 'merged':
         return _MERGED_OPTIONS
     if classification == CONTENT_CONFLICT:
         return _CONFLICT_OPTIONS
+    if use_merge_queue is True:
+        return _QUEUE_OVERLAP_OPTIONS
     return _OVERLAP_OPTIONS
 
 
@@ -312,6 +345,7 @@ def _description_lines(
     head_branch: str | None,
     pr_url: str | None,
     classification: str,
+    use_merge_queue: bool | None = None,
 ) -> list[str]:
     """Compose the question's description, naming the conflict and its files."""
     lines: list[str] = []
@@ -335,10 +369,21 @@ def _description_lines(
     else:
         if classification == 'unclassified':
             lines.append('**Classification: not run** — the threshold or the classifier declined,')
-            lines.append('which is not evidence that the rebase is safe.')
+            if use_merge_queue is True:
+                lines.append('which is not evidence that the merge queue can merge it cleanly.')
+            else:
+                lines.append('which is not evidence that the rebase is safe.')
         else:
             lines.append(f'**Overlap against {base}** — no content conflict was reported, but the')
-            lines.append('rebase threshold asks before proceeding.')
+            if use_merge_queue is True:
+                lines.append('rebase threshold asks before proceeding through the required merge queue.')
+            else:
+                lines.append('rebase threshold asks before proceeding.')
+        if use_merge_queue is True:
+            lines.append(
+                'The required merge queue rebases and re-tests the branch as its authoritative gate; '
+                'no local rebase or force-push is performed.'
+            )
     return lines
 
 
@@ -446,6 +491,16 @@ def evaluate_gate(
     elif classification == CONTENT_CONFLICT:
         payload['prompt_header'] = _CONFLICT_HEADER
         payload['prompt_question'] = f'Resolve the content conflict with {base} before proceeding?'
+    elif use_merge_queue is True:
+        payload['prompt_header'] = 'Branch Cleanup — Merge queue'
+        if classification == 'unclassified':
+            payload['prompt_question'] = (
+                f'The branch could not be classified. Proceed through the required merge queue for {base}?'
+            )
+        else:
+            payload['prompt_question'] = (
+                f'Proceed through the required merge queue onto {base}? (the overlap threshold asks)'
+            )
     elif classification == 'unclassified':
         payload['prompt_header'] = 'Branch Cleanup — Rebase'
         payload['prompt_question'] = f'The branch could not be classified. Rebase onto {base} before proceeding?'
@@ -453,9 +508,9 @@ def evaluate_gate(
         payload['prompt_header'] = 'Branch Cleanup — Rebase'
         payload['prompt_question'] = f'Rebase onto {base} before proceeding? (the overlap threshold asks)'
     payload['prompt_description'] = BlockScalar(
-        '\n'.join(_description_lines(state, base, conflicts, head_branch, pr_url, classification))
+        '\n'.join(_description_lines(state, base, conflicts, head_branch, pr_url, classification, use_merge_queue))
     )
-    payload['options'] = [dict(option) for option in _options_for(state, classification)]
+    payload['options'] = [dict(option) for option in _options_for(state, classification, use_merge_queue)]
     return payload
 
 

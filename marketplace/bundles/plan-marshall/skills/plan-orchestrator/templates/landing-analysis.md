@@ -114,10 +114,13 @@ collisions observed here feed the next pairing decision.}
 - Review: {bots, actionable findings, dispositions}. Read the landing's three review numbers back
   against the provider: `unresolved_review_threads` (the head's open review threads) and
   `review_body_findings_total` (what the reviewers' bodies declared) are reproduced by
-  `runbook_lane review-gate --pr-number {N}`; `review_body_findings_handled`
-  counts findings that carry a disposition, so re-read it from the run's own `finding:` lines where
-  those are still available and record it as **not re-verified** where they are not — never as a
-  difference, because a missing disposition record is not evidence that the landing lied. A number the
+  `runbook_lane review-gate --pr-number {N}`; `review_body_findings_handled` counts findings that
+  carry a disposition, so re-read it from the producer's own disposition record — for a lifecycle
+  landing the plan's `pr-comment` findings store via
+  `runbook_lane review-gate --pr-number {N} --plan-id {plan_id}`, for a runbook-lane landing the
+  progress file's `finding:` lines — where that record is still available, and record it as
+  **not re-verified** where it is not — never as a difference, because a missing disposition record
+  is not evidence that the landing lied. A number the
   re-read contradicts is classified by the time of the record that explains it, under
   [`../standards/landing-payload-spec.md`](../standards/landing-payload-spec.md) § "Re-reading a
   landing's review numbers" — that section owns the rule; do not restate its answers here. Worked
