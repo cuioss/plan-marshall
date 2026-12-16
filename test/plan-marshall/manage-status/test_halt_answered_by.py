@@ -8,6 +8,8 @@ the answer's source for an unknown context, refuses a leaf-sourced answer, and
 reads an answer recorded before the field existed as `unknown`, never as `main`.
 """
 
+from typing import Any
+
 import pytest
 from _mark_step_done_fixtures import (
     _args,
@@ -41,7 +43,7 @@ def _record_escalation(plan_id: str) -> None:
     write_status(plan_id, status)
 
 
-def _answer_via_production(plan_id: str) -> dict:
+def _answer_via_production(plan_id: str) -> Any:
     args = conftest.parse_ns(
         'plan-marshall',
         'manage-status',
@@ -67,7 +69,7 @@ def _set_answer(plan_id: str, answer: dict) -> None:
     write_status(plan_id, status)
 
 
-def _stored_answer(plan_id: str) -> dict:
+def _stored_answer(plan_id: str) -> Any:
     status = read_status(plan_id)
     return status['metadata']['halts']['6-finalize'][_STEP]['answer']
 
@@ -77,7 +79,7 @@ def _recorded_step(plan_id: str):
     return ((metadata.get('phase_steps') or {}).get('6-finalize') or {}).get(_STEP)
 
 
-def _mark_done(plan_id: str) -> dict:
+def _mark_done(plan_id: str) -> Any:
     return _mark_step.cmd_mark_step_done(_args(plan_id, '6-finalize', _STEP, 'done', display_detail='step complete'))
 
 
