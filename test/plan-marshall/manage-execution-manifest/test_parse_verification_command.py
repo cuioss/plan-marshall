@@ -592,6 +592,32 @@ class TestResolveCommandTierUsesCanonicalIdentity:
 
         assert _resolve_command_tier(self._MODULE_LIST_E2E_CMD, 'any-plan') is None
 
+    def test_module_selectors_normalize_to_valid_architecture_module_names(self):
+        """Every normalized selector passes the validator the real resolve enforces."""
+        from input_validation import validate_module_name
+
+        modules = _mem._modules_from_command_args('verify -Pe2e -pl web-a,web-b -am')
+        nested = _mem._modules_from_command_args('verify -Pe2e -pl parent/child-module -am')
+        assert modules == ('web-a', 'web-b')
+        assert nested == ('child-module',)
+        for module in (*modules, *nested):
+            assert validate_module_name(module) == module
+        with pytest.raises(ValueError):
+            validate_module_name('web-a,web-b')
+        with pytest.raises(ValueError):
+            validate_module_name('parent/child-module')
+
+    def test_an_invalid_normalized_module_fails_closed_without_resolving(self, monkeypatch):
+        calls = []
+        cmd = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            '--command-args "verify -Pe2e -pl Web.Bad -am" --canonical e2e'
+        )
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', lambda argv, pid: calls.append(argv) or {})
+
+        assert _resolve_command_tier(cmd, 'any-plan') is None
+        assert calls == []
+
     def test_command_without_a_module_resolves_without_module(self, monkeypatch):
         """A command with no ``-pl`` (and no positional module) stays module-less."""
         calls = []

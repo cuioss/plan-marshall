@@ -177,6 +177,40 @@ class TestIdenticalRegenerationOutcome:
         assert 'executor_source' not in verdict
         assert not (worktree / '.plan' / 'execute-script.py').exists()
 
+    def test_detached_consumer_reuse_accepts_an_identical_cache_regeneration(
+        self, isolated_env: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Marketplace attempt wrote nothing; the cache attempt's unchanged result is the evidence."""
+        env = isolated_env
+        worktree = TestDetachedBaseTreeExecutor._worktree_with_boundary(env)
+        slot = worktree / '.plan' / 'execute-script.py'
+        slot.write_text('# cache-safe executor\n')
+        monkeypatch.setattr(prepare_execute, '_generate_worktree_executor', _REAL_GENERATE_WORKTREE_EXECUTOR)
+        monkeypatch.setattr(prepare_execute, '_GENERATE_EXECUTOR_PATH', env['main'] / 'fake_gen.py')
+        (env['main'] / 'fake_gen.py').write_text('# stub generator\n')
+        attempts: list[bool] = []
+
+        def run(argv: list[str], **kwargs: object) -> _StaticGeneratorResult:
+            anchored = '--marketplace-root' in argv
+            attempts.append(anchored)
+            return _StaticGeneratorResult(
+                'Generating executor...\nstatus: success\n'
+                if anchored
+                else 'executor_action: unchanged\nstatus: success\n'
+            )
+
+        monkeypatch.setattr(prepare_execute.subprocess, 'run', run)
+
+        verdict = prepare_execute.produce_worktree_executor(worktree, env['plan_id'], allow_copy=False, detached=True)
+
+        assert verdict['executor_in_worktree'] == 'present', verdict
+        assert verdict['executor_produced'] is True
+        assert verdict['executor_source'] == 'plugin_cache_generation'
+        assert 'installed plugin cache' in verdict['executor_detail']
+        assert 'unchanged' in verdict['executor_detail']
+        assert attempts == [True, False]
+        assert slot.read_text() == '# cache-safe executor\n'
+
 
 # =============================================================================
 # Fixtures
