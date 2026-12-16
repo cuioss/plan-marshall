@@ -1154,4 +1154,7 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
             'see not_accepted, state_error, waiver_refusals, override_head_error, '
             'accepted_removals_error and accepted_scope_error for what did not land.'
         )
+    completion_warning = marked.get('warning')
+    if isinstance(completion_warning, str) and completion_warning:
+        result['warning'] = completion_warning
     return result

@@ -121,7 +121,7 @@ from _manifest_rules import (
     _command_args_change_build,
     _footprint_has_role,
     _has_declared_lane_override,  # noqa: F401
-    _module_from_command_args,
+    _modules_from_command_args,
     _parse_canonical_flag,
     _parse_verification_command,
     _read_ci_provider,
@@ -186,6 +186,7 @@ from input_validation import (
     add_plan_id_arg,
     parse_args_with_toon_errors,
     require_valid_plan_id,
+    validate_module_name,
 )
 from marketplace_paths import (
     resolve_project_skill_path,
@@ -1200,32 +1201,8 @@ def _invoke_architecture_resolve(
     return _invoke_architecture_resolve_cached(tuple(argv_extra), plan_id, top_level_plan_id)
 
 
-def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
-    """Resolve a verification command's canonical identity via ``architecture resolve``.
-
-    The canonical identity is the command's ``--canonical`` flag when it carries
-    one (a resolved build command names the canonical its argv belongs to),
-    otherwise a canonical derived from a ``-P`` profile when the command's args
-    change the build, otherwise the parsed verb. A module argument is passed
-    only when it is a plain positional token — a flag such as ``-Pe2e`` is not a
-    module name. When the canonical-specific resolve yields no execution tier
-    (for example a project without that profile), the verb resolves as a
-    fallback so the classifier still sees the command's tier.
-
-    Returns the resolve dict, or ``None`` on any failure — the composer
-    treats ``None`` as "non-build / unresolvable" and leaves the command
-    unrouted. See :func:`_invoke_architecture_resolve` for the shared
-    subprocess/parse contract.
-    """
-    parsed = _parse_verification_command(cmd)
-    if parsed is None:
-        return None
-    verb, command_args = parsed
-    module = _module_from_command_args(command_args)
-    canonical = _parse_canonical_flag(cmd)
-    if canonical is None and _command_args_change_build(command_args):
-        canonical = _canonical_from_profile_args(command_args)
-    canonical = canonical or verb
+def _resolve_one_module_tier(verb: str, canonical: str, module: str | None, plan_id: str) -> dict[str, Any] | None:
+    """Resolve one module's command tier through ``architecture resolve``."""
     argv_extra = ['--command', canonical]
     if module:
         argv_extra.extend(['--module', module])
@@ -1240,6 +1217,87 @@ def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
         if fallback is not None:
             return fallback
     return result
+
+
+def _tier_timeout(result: dict[str, Any]) -> int:
+    """The result's integer timeout bound, or -1 when it carries none."""
+    value = result.get('bash_timeout_seconds')
+    return value if isinstance(value, int) else -1
+
+
+def _combine_module_tier_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine per-module tier resolutions into the aggregate command's decision.
+
+    A command that names several modules runs over all of them: if ANY selected
+    module resolves ``orchestrator`` the aggregate command must leave the leaf,
+    and the largest timeout bound among the selected modules wins; otherwise the
+    per_task result with the largest timeout wins.
+    """
+    timeouts = [timeout for result in results if (timeout := _tier_timeout(result)) >= 0]
+    orchestrator_results = [result for result in results if result.get('execution_tier') == 'orchestrator']
+    if orchestrator_results:
+        combined = dict(orchestrator_results[0])
+        combined['execution_tier'] = 'orchestrator'
+        if timeouts:
+            combined['bash_timeout_seconds'] = max(timeouts)
+        if any('exceeds_bash_ceiling' in result for result in results):
+            combined['exceeds_bash_ceiling'] = any(result.get('exceeds_bash_ceiling') is True for result in results)
+        return combined
+    best = results[0]
+    best_timeout = _tier_timeout(best)
+    for result in results[1:]:
+        timeout = _tier_timeout(result)
+        if timeout > best_timeout:
+            best, best_timeout = result, timeout
+    return dict(best)
+
+
+def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
+    """Resolve a verification command's canonical identity via ``architecture resolve``.
+
+    The canonical identity is the command's ``--canonical`` flag when it carries
+    one (a resolved build command names the canonical its argv belongs to),
+    otherwise a canonical derived from a ``-P`` profile when the command's args
+    change the build, otherwise the parsed verb. Module selectors are read by
+    :func:`_modules_from_command_args` — a plain positional token or Maven's
+    ``-pl`` / ``--projects`` list, normalized to architecture module names. Each
+    selected module is resolved individually; a selected module that cannot be
+    resolved fails closed (``None``), while a multi-module command resolves to
+    orchestrator when any selected module needs it (see
+    :func:`_combine_module_tier_results`). When the canonical-specific resolve
+    yields no execution tier (for example a project without that profile), the
+    verb resolves as a fallback so the classifier still sees the command's tier.
+
+    Returns the resolve dict, or ``None`` on any failure — the composer
+    treats ``None`` as "non-build / unresolvable" and leaves the command
+    unrouted. See :func:`_invoke_architecture_resolve` for the shared
+    subprocess/parse contract.
+    """
+    parsed = _parse_verification_command(cmd)
+    if parsed is None:
+        return None
+    verb, command_args = parsed
+    modules = _modules_from_command_args(command_args)
+    for module in modules:
+        try:
+            validate_module_name(module)
+        except ValueError:
+            return None
+    canonical = _parse_canonical_flag(cmd)
+    if canonical is None and _command_args_change_build(command_args):
+        canonical = _canonical_from_profile_args(command_args)
+    canonical = canonical or verb
+    if not modules:
+        return _resolve_one_module_tier(verb, canonical, None, plan_id)
+    if len(modules) == 1:
+        return _resolve_one_module_tier(verb, canonical, modules[0], plan_id)
+    results: list[dict[str, Any]] = []
+    for module in modules:
+        result = _resolve_one_module_tier(verb, canonical, module, plan_id)
+        if not isinstance(result, dict):
+            return None
+        results.append(result)
+    return _combine_module_tier_results(results)
 
 
 # =============================================================================
@@ -3447,6 +3505,7 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
         list(body['phase_6'].get('steps', [])),
         live_footprint_paths,
         _command_free_build_verdict(plan_id),
+        routed_steps=routed_step_ids,
     )
     if verdict_error is not None:
         _emit_decision_log(

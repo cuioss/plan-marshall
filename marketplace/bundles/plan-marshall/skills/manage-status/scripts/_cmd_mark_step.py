@@ -247,7 +247,7 @@ from _cmd_halt import (
 # rather than re-implemented: one normalization rule means a label/answer pair that
 # proves a selection there proves the same selection here.
 from _cmd_merge_authorization import normalize_option
-from _freshness_crosscheck import parse_row_scope
+from _freshness_crosscheck import _SCOPE_FLAGS, _SCOPE_NEUTRAL_FLAGS, _row_payload_tokens, parse_row_scope
 from _ledger_core import KIND_BUILD, LedgerReadError, read_entries_strict
 from _status_core import require_status, write_status
 from _step_completion_marker import format_completion_marker
@@ -566,6 +566,30 @@ def _build_current_tree_sha(plan_id: str) -> str | None:
     return compute_worktree_sha(worktree_root)
 
 
+def _row_with_routing_payload(entry: dict[str, Any]) -> dict[str, Any]:
+    """Adapt a terminal-route ``kind=build`` row to the shared scope reader's shape.
+
+    ``_append_gate_build_row`` records ``args = '{command_args} [route={route}]'``
+    with no ``command_args`` field, so the shared reader sees no payload marker.
+    Stripping the trailing route tag yields the payload the reader parses, which
+    keeps the arm and scope (including a scoped failure) readable; the row is
+    returned unchanged when the field is present or the shape does not match.
+    """
+    if isinstance(entry.get('command_args'), str):
+        return entry
+    args = entry.get('args')
+    if not isinstance(args, str):
+        return entry
+    tokens = args.split()
+    if tokens and tokens[-1].startswith('[route=') and tokens[-1].endswith(']'):
+        payload = tokens[:-1]
+        if payload:
+            adapted = dict(entry)
+            adapted['command_args'] = ' '.join(payload)
+            return adapted
+    return entry
+
+
 def _build_row_arm(entry: dict[str, Any]) -> str | None:
     """Return the build arm a ``kind=build`` row ran, or ``None`` when unreadable.
 
@@ -576,7 +600,7 @@ def _build_row_arm(entry: dict[str, Any]) -> str | None:
     arm: a row whose arm cannot be read cannot show that the build gate ran, and
     reading it as some arm would manufacture the verdict this tie exists to refuse.
     """
-    scope = parse_row_scope(entry)
+    scope = parse_row_scope(_row_with_routing_payload(entry))
     return None if scope is None else scope.canonical
 
 
@@ -585,31 +609,30 @@ def _build_row_arm_token(entry: dict[str, Any]) -> str | None:
 
     :func:`parse_row_scope` returns ``None`` for a row carrying an unknown flag
     (``verify -Ppre-commit``, from the ``plan-marshall:build-maven`` issuer), losing
-    the arm it ran too. The payload's first non-flag token still names that arm
-    (``verify``), so a later whole-tree success of the SAME arm can supersede the
-    unreadable row while another arm's success cannot. ``None`` when the row carries
-    no payload token at all — the arm is then unknown and nothing supersedes it.
+    the arm it ran too. The payload's first positional token — after recognized
+    scope flags and their value tokens, using the shared scope-flag grammar — still
+    names that arm (``verify``), so a later whole-tree success of the SAME arm can
+    supersede the unreadable row while another arm's success cannot. ``None`` when
+    the row carries no payload token at all — the arm is then unknown and nothing
+    supersedes it.
     """
-    payload: str | None = None
-    recorded = entry.get('command_args')
-    if isinstance(recorded, str):
-        payload = recorded
-    else:
-        args = entry.get('args')
-        if isinstance(args, str):
-            tokens = args.split()
-            for index, token in enumerate(tokens):
-                if token == '--command-args' and index + 1 < len(tokens):
-                    payload = tokens[index + 1]
-                    break
-                if token.startswith('--command-args='):
-                    payload = token.split('=', 1)[1]
-                    break
-    if not isinstance(payload, str):
+    tokens = _row_payload_tokens(_row_with_routing_payload(entry))
+    if tokens is None:
         return None
-    for token in payload.split():
-        if token and not token.startswith('-'):
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in _SCOPE_NEUTRAL_FLAGS:
+            index += 1
+            continue
+        if token.startswith('-'):
+            name, separator, _inline = token.partition('=')
+            arity = _SCOPE_FLAGS.get(name)
+            index += 1 + arity if arity is not None and not separator else 1
+            continue
+        if token:
             return token
+        index += 1
     return None
 
 
@@ -633,7 +656,7 @@ def _build_row_covers_whole_tree(entry: dict[str, Any]) -> bool:
     holds no whole-tree gate row at all, which is the shape a project whose
     whole-tree arm cannot run leaves behind.
     """
-    scope = parse_row_scope(entry)
+    scope = parse_row_scope(_row_with_routing_payload(entry))
     return scope is not None and not scope.scope_tokens
 
 
@@ -649,7 +672,7 @@ def _build_row_identity(entry: dict[str, Any]) -> tuple[str, tuple[str, ...], tu
     shared scope reader cannot parse has no identity at all — it asserts neither an
     arm nor a blast radius.
     """
-    scope = parse_row_scope(entry)
+    scope = parse_row_scope(_row_with_routing_payload(entry))
     if scope is None:
         return None
     return (scope.canonical, tuple(sorted(set(scope.scope_tokens))), scope.goal_tokens)
@@ -779,7 +802,8 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
       records command arguments whose arm or scope cannot be read AND carries no
       readable ``success`` (the unreadable arm may conceal a failed build; a readable
       success rules that out). The degraded shape applies the same rule, so an
-      unreadable row is cleared only by a later readable whole-tree success.
+      unreadable row is cleared only by a later readable whole-tree success of the
+      same arm.
     * ``build_verdict_not_success`` — an observation of this tree not superseded by a
       later row of the same arm, scope and goal set carries a readable status that is
       not ``success`` (a red, timed-out, killed or undetermined build). A same-scope
@@ -1897,8 +1921,8 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # build-gated phase-6 step says the tree passed its build gate, so it is refused
     # unless every change-ledger build row for the CURRENT tree that no later row of
     # the same arm, scope and goal set supersedes — an unreadable row only by a later
-    # readable whole-tree success — carries a readable ``success`` and the tree has
-    # gate evidence. The set is the manifest validation's own declaration, reused
+    # readable whole-tree success of the same arm — carries a readable ``success`` and
+    # the tree has gate evidence. The set is the manifest validation's own declaration, reused
     # rather than restated. Every unknown — an unreadable ledger, no row, an
     # unreadable row, a row for another tree, a row whose tree is unrecorded, a
     # non-success status, and an UNDERIVABLE gated set (which would let no step be
@@ -1924,7 +1948,8 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # was green at its newest point: its newest GATE EVIDENCE row is green and every
     # own observation NOT superseded must be green — a readable one by a later own row
     # of the same arm, scope and goal set, an unreadable one only by a later readable
-    # whole-tree success (the supersession rule the first-completion path applies). A
+    # whole-tree success of the same arm (the supersession rule the first-completion
+    # path applies). A
     # red, status-less or hashless unsuperseded row refuses with its own code, because
     # neither another plan's row nor "an older green row" is an observation of the tree
     # being staked, and a newer red narrower arm of this plan describes its build

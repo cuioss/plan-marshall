@@ -16,17 +16,7 @@ canonicals:
 
 Single **parameterized** built-in verification step that backs every canonical command. The step ID encodes the canonical as its trailing segment — `default:verify:{canonical}` — e.g. `default:verify:quality-gate`, `default:verify:module-tests`, `default:verify:coverage`. The step reads the canonical from the ID, resolves it via `architecture --plan-id {plan_id} resolve --command {canonical}`, honours the returned `execution_tier` / `bash_timeout_seconds`, runs the resolved executable, and reports pass/fail.
 
-The `canonicals:` frontmatter (`quality-gate`, `module-tests`, `coverage`) is the machine-readable source for discovery-backed seeding — `find_implementors()` expands this list into the built-in `default:verify:{canonical}` step IDs that `verification_steps` seeds. The canonical is a **parameter**, never a hardcoded branch — there is no per-canonical doc and no per-canonical `role:` frontmatter file. The step has **no `role:` frontmatter line**: the matrix role is derived from the trailing canonical segment by the composer (`manage-execution-manifest._role_of` — see [`../../manage-execution-manifest/standards/decision-rules.md`](../../manage-execution-manifest/standards/decision-rules.md)), keyed on this table:
-
-| canonical segment | derived `role:` |
-|-------------------|-----------------|
-| `quality-gate` | `quality-gate` |
-| `verify` / `module-tests` | `module-tests` |
-| `coverage` | `coverage` |
-| `compile` | `compile` |
-| `test-compile` | `test-compile` |
-| `integration-tests` | `integration` |
-| `e2e` | `e2e` |
+The `canonicals:` frontmatter (`quality-gate`, `module-tests`, `coverage`) is the machine-readable source for discovery-backed seeding — `find_implementors()` expands this list into the built-in `default:verify:{canonical}` step IDs that `verification_steps` seeds. The canonical is a **parameter**, never a hardcoded branch — there is no per-canonical doc and no per-canonical `role:` frontmatter file. The step has **no `role:` frontmatter line**: the matrix role is derived from the trailing canonical segment by the composer (`manage-execution-manifest._role_of`) from the single authoritative canonical→role table, `_CANONICAL_TO_ROLE` in `manage-execution-manifest/scripts/_manifest_core.py` — read the mapping there rather than a second list here (see [`../../manage-execution-manifest/standards/decision-rules.md`](../../manage-execution-manifest/standards/decision-rules.md) § "Role derivation for canonical-verify steps").
 
 Ordering among canonical-verify entries comes from the persisted list order (the `verification_steps` / `per_deliverable_build` list as written by `manage-config`); this doc's `order` field positions the parameterized step within the built-in dispatch table, not the canonicals relative to one another.
 

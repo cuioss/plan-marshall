@@ -556,7 +556,7 @@ The `order`-resolution verdicts backing the gate live in `_manifest_validation._
 | Input | Source | Type |
 |-------|--------|------|
 | `verification.commands` | `{plan_dir}/tasks/TASK-*.json` | list[string] |
-| Resolve TOON | `architecture resolve --command {canonical-or-verb} [--module {module}]` (subprocessed via the executor; the canonical identity is the command's `--canonical` flag, falling back to a `-P` profile mapped through `PROFILE_PATTERNS` when the args change the build, otherwise the parsed verb; `--module` is passed only for a plain positional module token) | dict — see [the augmented resolve contract](../../manage-architecture/standards/resolve-command.md) |
+| Resolve TOON | `architecture resolve --command {canonical-or-verb} [--module {module}]` (subprocessed via the executor; the canonical identity is the command's `--canonical` flag, falling back to a `-P` profile mapped through `PROFILE_PATTERNS` when the args change the build, otherwise the parsed verb; `--module` is passed for a plain positional module token or each Maven `-pl` / `--projects` selector normalized to its architecture module name, with each selected module resolved individually and the aggregate classified orchestrator when any selected module needs it) | dict — see [the augmented resolve contract](../../manage-architecture/standards/resolve-command.md) |
 
 **Routing predicate** (per command):
 
@@ -609,17 +609,7 @@ This decouples canonical names from intersection logic. The composer never compa
 
 ### Role derivation for canonical-verify steps
 
-The single parameterized canonical-verify step (`default:verify:{canonical}`; see [`phase-5-execute/standards/canonical_verify.md`](../../phase-5-execute/standards/canonical_verify.md)) has **no per-canonical role-file**. Its matrix `role:` is derived by `_role_of` from the trailing `{canonical}` segment via the `_CANONICAL_TO_ROLE` table — the composer's copy of the canonical→role mapping owned by `canonical_verify.md`:
-
-| canonical segment | derived `role:` |
-|-------------------|-----------------|
-| `quality-gate` | `quality-gate` |
-| `verify` / `module-tests` | `module-tests` |
-| `coverage` | `coverage` |
-| `compile` | `compile` |
-| `test-compile` | `test-compile` |
-| `integration-tests` | `integration` |
-| `e2e` | `e2e` |
+The single parameterized canonical-verify step (`default:verify:{canonical}`; see [`phase-5-execute/standards/canonical_verify.md`](../../phase-5-execute/standards/canonical_verify.md)) has **no per-canonical role-file**. Its matrix `role:` is derived by `_role_of` from the trailing `{canonical}` segment via the single authoritative mapping, `_CANONICAL_TO_ROLE` in `scripts/_manifest_core.py`; the mapping is not restated here, so the two cannot drift.
 
 A `default:verify:{canonical}` (or its bare `verify:{canonical}`) ID is recognized before the role-file read path; an unrecognized canonical resolves to `role = None` (and is therefore never role-selected), preserving the "missing data → step is never role-selected" convention. This is the generalization that lets the role intersection (Rows 2/4/5) operate on the parameterized canonical-verify vocabulary without a per-canonical role-file for each command.
 
@@ -725,7 +715,7 @@ An **assertion**, not a pre-filter. The distinction is load-bearing: every pre-f
 
 **What it rejects**: the composed manifest carries a step that can only pass by producing build evidence, while `build-decision` has ruled a build `not_necessary` for the plan's live footprint. Concretely:
 
-* a `phase_5.verification_steps` entry whose derived role is `module-tests`, `coverage`, `integration`, or `e2e`; or
+* a `phase_5.verification_steps` entry whose derived role is `module-tests`, `coverage`, `integration`, `e2e`, `compile`, or `test-compile` — except a step appended by the `execution_tier` routing pass from a task's declared command, which is exempt because the task declared it rather than the footprint inferring it; or
 * a `phase_6.steps` entry that gates on `kind=build` evidence (`pre-push-quality-gate`).
 
 `quality-gate` is deliberately NOT in the rejected set — structural lint runs no build and stamps no `kind=build` ledger entry, so composing it beside a `not_necessary` verdict is consistent, not contradictory.

@@ -1162,33 +1162,60 @@ def _verb_to_phase_5_step(verb: str) -> str | None:
     return _VERB_TO_PHASE_5_STEP.get(verb)
 
 
-def _module_from_command_args(command_args: str) -> str | None:
-    """Return the module identity a build command's arguments name, or ``None``.
+def _architecture_module_name(selector: str) -> str | None:
+    """Map one Maven module selector to the architecture module name it names.
 
-    Two shapes name a module: a plain positional token after the verb
+    ``-pl`` / ``--projects`` accepts a relative path (``parent/child-module``), a
+    plain directory name (``core``) or a coordinate selector (``:artifactId`` /
+    ``groupId:artifactId``). The architecture module name is the last path or
+    coordinate segment; an empty selector names no module.
+    """
+    value = selector.strip()
+    if not value:
+        return None
+    if ':' in value:
+        value = value.rsplit(':', 1)[-1]
+    if '/' in value:
+        value = value.rstrip('/').rsplit('/', 1)[-1]
+    return value.strip() or None
+
+
+def _modules_from_command_args(command_args: str) -> tuple[str, ...]:
+    """Return the architecture module names a build command's arguments select.
+
+    Two shapes select modules: a plain positional token after the verb
     (``verify plan-marshall`` — pyproject's canonical shape), and Maven's
-    ``-pl`` / ``--projects`` scope flag (``test -pl core -am``), in either the
-    space-separated or the ``=`` spelling. The flag's value is carried verbatim,
-    a comma-separated list included (``-pl a,b``), so the tier resolve probes
-    the command's own module identity rather than mistaking the flag for a
-    module-less root command (the root's canonical then classified a sub-module
-    command).
+    ``-pl`` / ``--projects`` scope flag (``test -pl core -am``) in its
+    space-separated or ``=`` spelling. A comma-separated selector names several
+    modules, and each selector is normalized to its architecture module name
+    (:func:`_architecture_module_name`) — a Maven path or coordinate is never
+    passed verbatim as ``--module``, whose validator accepts a single bare name.
     """
     parts = command_args.strip().split()
+    raw: list[str] = []
     if len(parts) >= 2 and not parts[1].startswith('-'):
-        return parts[1]
-    index = 1
-    while index < len(parts):
-        name, separator, inline = parts[index].partition('=')
-        if name in ('-pl', '--projects'):
-            if separator:
-                value = inline.strip()
+        raw = [parts[1]]
+    else:
+        index = 1
+        while index < len(parts):
+            name, separator, inline = parts[index].partition('=')
+            if name in ('-pl', '--projects'):
+                if separator:
+                    value = inline.strip()
+                elif index + 1 < len(parts) and not parts[index + 1].startswith('-'):
+                    value = parts[index + 1].strip()
+                else:
+                    value = ''
                 if value:
-                    return value
-            elif index + 1 < len(parts) and not parts[index + 1].startswith('-'):
-                return parts[index + 1]
-        index += 1
-    return None
+                    raw = [part.strip() for part in value.split(',') if part.strip()]
+                    break
+            index += 1
+    modules: list[str] = []
+    for selector in raw:
+        module = _architecture_module_name(selector)
+        if module and module not in modules:
+            modules.append(module)
+    return tuple(modules)
 
 
 def _parse_canonical_flag(cmd: str) -> str | None:
