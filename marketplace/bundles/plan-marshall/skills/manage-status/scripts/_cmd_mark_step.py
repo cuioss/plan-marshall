@@ -1062,7 +1062,7 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     # ONE rule decides which rows count, at first completion and at the re-stamp (see
     # :func:`_unsuperseded_failure`): a row is superseded only by a LATER row of the
     # same arm, scope and goal set, an unreadable row only by a later readable
-    # whole-tree success, and every row not superseded must carry a readable
+    # whole-tree success of the same arm, and every row not superseded must carry a readable
     # ``success``. Every row at the tree is inspected, so a scoped red is not hidden
     # behind a newer narrower green. The degraded shape, whose gate evidence IS the
     # scoped rows, applies the same rule rather than a stricter one.
