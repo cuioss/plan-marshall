@@ -28,17 +28,20 @@ _mem = load_script_module(
 _role_of = _mem._role_of
 
 
-# The canonical → role expectations the composer must honor. Sourced from the
-# ``_CANONICAL_TO_ROLE`` table so the parametrization tracks the production
-# table by construction: both ``verify`` and ``module-tests`` map to the
-# ``module-tests`` role (running the full module-test suite); ``quality-gate``
-# maps to ``quality-gate``; ``coverage`` to ``coverage``; the whole-tree gates
-# map to their own roles.
+# The canonical → role expectations the composer must honor. ``_CANONICAL_ROLE_CASES``
+# is asserted against the production ``_CANONICAL_TO_ROLE`` keys below, so the
+# parametrization cannot drift from the table: both ``verify`` and ``module-tests``
+# map to the ``module-tests`` role (running the full module-test suite);
+# ``quality-gate`` maps to ``quality-gate``; ``coverage`` to ``coverage``;
+# ``compile`` / ``test-compile`` to their own roles; the whole-tree gates map to
+# their own roles.
 _CANONICAL_ROLE_CASES = [
     ('quality-gate', 'quality-gate'),
     ('verify', 'module-tests'),
     ('module-tests', 'module-tests'),
     ('coverage', 'coverage'),
+    ('compile', 'compile'),
+    ('test-compile', 'test-compile'),
     ('integration-tests', 'integration'),
     ('e2e', 'e2e'),
 ]
@@ -72,6 +75,10 @@ class TestCanonicalVerifyRoleResolution:
         cache: dict[str, str | None] = {}
         assert _role_of('default:verify:verify', cache) == 'module-tests'
         assert _role_of('default:verify:module-tests', cache) == 'module-tests'
+
+    def test_cases_cover_every_registered_canonical(self):
+        """The parametrization covers every key of the production role table."""
+        assert {canonical for canonical, _role in _CANONICAL_ROLE_CASES} == set(_mem._CANONICAL_TO_ROLE)
 
     def test_canonical_verify_result_is_cached(self):
         """The per-compose cache short-circuits the second lookup for the same step."""

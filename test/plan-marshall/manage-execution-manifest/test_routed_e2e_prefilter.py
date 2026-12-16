@@ -99,6 +99,17 @@ class TestRoutedE2eStepSurvivesPreFilter:
         assert kept == []
         assert dropped == ['verify:e2e']
 
+    def test_prefixed_routed_e2e_step_is_kept_when_routed_steps_is_bare(self, monkeypatch):
+        """The exemption canonicalizes the step key on both sides."""
+        _patch_footprint(monkeypatch, ['docs/guide.md'])
+
+        kept, dropped = _mem._apply_canonical_verify_inactive(
+            ['default:verify:e2e'], 'X', {}, routed_steps={'verify:e2e'}
+        )
+
+        assert kept == ['default:verify:e2e']
+        assert dropped == []
+
     def test_routed_non_e2e_gated_step_is_still_prefiltered(self, monkeypatch, tmp_path):
         """A routed non-e2e gated step goes through the pre-filter unchanged."""
         _write_task(tmp_path / 'tasks', 1, [_INTEGRATION_CMD])

@@ -577,3 +577,41 @@ def test_a_scoped_routing_row_failure_keeps_its_scoped_supersession_rule(plan_co
     assert result['status'] == 'error', result
     assert result['error'] == 'build_verdict_not_success'
     assert _persisted_step(plan_id) is None
+
+
+def test_a_routing_row_without_a_payload_is_cleared_by_nothing(plan_context, monkeypatch):
+    """A routing row naming no command args has no readable arm and is never superseded."""
+    plan_id = 'mark-step-routing-row-no-payload'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _routing_row(plan_id, '[route=in_process]', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def test_an_unknown_flag_value_before_the_arm_never_manufactures_the_arm(plan_context, monkeypatch):
+    """``-P verify quality-gate`` fails closed on the arm instead of reading ``verify``."""
+    plan_id = 'mark-step-unknown-flag-before-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='-P verify quality-gate', status='error'),
+            _build_row(plan_id, command_args='verify'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
