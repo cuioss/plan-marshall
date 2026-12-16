@@ -9,6 +9,8 @@ live ``.plan/marshal.json`` so existing projects (which never re-run ``init``)
 pick up new default rows without losing user-set overrides.
 """
 
+import copy
+
 from _cmd_quality_phases import (
     _find_dead_step_ids,
     _resolve_finalize_step_lane,
@@ -62,6 +64,20 @@ RETIRED_STEP_KEY_RENAMES: dict[str, str] = {
     'automated-review': 'plan-marshall:automatic-review',
 }
 
+# Retired step keys that split into several canonical successors. Kept apart from
+# :data:`RETIRED_STEP_KEY_RENAMES` so its one-id-to-one-id value type and callers
+# stay unchanged: each entry expands in place into every canonical, carrying the
+# retired knob block to each, and a canonical already present is kept without
+# duplication.
+# SHIM(A): retired pre-submission-self-review step ids (expanded onto both review steps and dropped).
+# shim-owner: manage-config
+# shim-floor: the split of the retired pre-submission-self-review step into default:functional-review and default:code-review, each taking the retired step's position and knob block
+# shim-remove-when: no live marshal.json carries a pre-submission-self-review step id (idempotent: a re-run reports no renames)
+RETIRED_STEP_KEY_EXPANSIONS: dict[str, tuple[str, ...]] = {
+    'default:pre-submission-self-review': ('default:functional-review', 'default:code-review'),
+    'pre-submission-self-review': ('default:functional-review', 'default:code-review'),
+}
+
 # The two keyed-map step containers a rename pass walks: (phase key, map key).
 # Derived from the single source in :mod:`_config_defaults` — never restated
 # as a literal here.
@@ -77,6 +93,17 @@ def _canonical_step_id(step_id: str) -> str:
     removal matching the map it constrains.
     """
     return RETIRED_STEP_KEY_RENAMES.get(step_id, step_id)
+
+
+def _canonical_step_ids(step_id: str) -> tuple[str, ...]:
+    """Return every canonical id ``step_id`` migrates onto.
+
+    An expansion entry maps one retired id onto several canonicals; a one-to-one
+    rename entry (or an id that is not retired) yields a one-element tuple.
+    """
+    if step_id in RETIRED_STEP_KEY_EXPANSIONS:
+        return RETIRED_STEP_KEY_EXPANSIONS[step_id]
+    return (_canonical_step_id(step_id),)
 
 
 def _is_operator_step_map(prefix: str, key: str) -> bool:
@@ -99,6 +126,9 @@ def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str]) -> dict:
     - A retired key whose canonical is ABSENT from the map is renamed in place:
       the canonical takes the retired key's position and its knob block verbatim,
       so surrounding insertion order and the nested params are preserved.
+    - An expanding retired key is replaced in place by each of its canonicals in
+      the table's order, each carrying its own copy of the knob block; a
+      canonical already PRESENT anywhere in the map is kept and not duplicated.
     - A retired key whose canonical is already PRESENT (anywhere in the original
       map, or already emitted by an earlier retired form) is dropped as a
       duplicate — the canonical's own knob block wins; no double step is produced.
@@ -110,6 +140,15 @@ def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str]) -> dict:
     original_keys = set(steps_map)
     new_map: dict = {}
     for step_id, params in steps_map.items():
+        expanded = RETIRED_STEP_KEY_EXPANSIONS.get(step_id)
+        if expanded is not None:
+            for target in expanded:
+                if target in original_keys or target in new_map:
+                    renamed.append(f'{prefix}.{step_id} (dropped duplicate of {target})')
+                    continue
+                new_map[target] = copy.deepcopy(params)
+                renamed.append(f'{prefix}.{step_id} -> {target}')
+            continue
         canonical = RETIRED_STEP_KEY_RENAMES.get(step_id)
         if canonical is None:
             new_map[step_id] = params
@@ -153,7 +192,8 @@ def _migrate_retired_step_keys(live: dict, renamed: list[str]) -> dict:
             seen: dict[str, None] = {}
             for entry in raw_removed:
                 if isinstance(entry, str) and entry:
-                    seen.setdefault(_canonical_step_id(entry))
+                    for canonical in _canonical_step_ids(entry):
+                        seen.setdefault(canonical)
             phase[OPERATOR_REMOVED_STEPS_KEY] = list(seen)
     return live
 
@@ -471,7 +511,12 @@ def _deep_merge_missing(
             if isinstance(live, dict):
                 raw_removed = live.get(OPERATOR_REMOVED_STEPS_KEY, [])
                 if isinstance(raw_removed, list):
-                    removed = [_canonical_step_id(s) for s in raw_removed if isinstance(s, str)]
+                    removed = [
+                        canonical
+                        for entry in raw_removed
+                        if isinstance(entry, str)
+                        for canonical in _canonical_step_ids(entry)
+                    ]
             for step_id, step_default in default_value.items():
                 dotted = f'{path}.{step_id}'
                 if step_id not in live_map:
@@ -749,7 +794,8 @@ def cmd_sync_defaults(args) -> dict:
     """Handle sync-defaults command.
 
     Reads the live marshal.json, migrates any retired step keys to their
-    canonicals (see :data:`RETIRED_STEP_KEY_RENAMES`), deep-merges any missing keys
+    canonicals (see :data:`RETIRED_STEP_KEY_RENAMES` and
+    :data:`RETIRED_STEP_KEY_EXPANSIONS`), deep-merges any missing keys
     from ``get_default_config()`` into it (preserving every existing value), writes
     the merged config back, and reports the added and renamed keys.
 

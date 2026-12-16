@@ -88,19 +88,27 @@ python3 .plan/execute-script.py plan-marshall:manage-config:manage-config sync-d
 `sync-defaults` first migrates any *retired* step key in the two keyed-map step
 containers — `plan.phase-5-execute.verification_steps` and
 `plan.phase-6-finalize.steps` — to its canonical id via the explicit
-`RETIRED_STEP_KEY_RENAMES` table. The table is the single, extensible rename set;
-its first (and currently only) entry maps both the built-in-prefixed and the bare
-legacy review-step forms — `default:automated-review` and `automated-review` — to
-the promoted `bundle:skill` canonical `plan-marshall:automatic-review`. Future
-renames add rows to the same table.
+`RETIRED_STEP_KEY_RENAMES` table. Each row maps a retired id one-to-one; the
+current rows map both the built-in-prefixed and the bare legacy review-step forms
+— `default:automated-review` and `automated-review` — to the promoted
+`bundle:skill` canonical `plan-marshall:automatic-review`.
+
+A retired id that split into several canonicals is expressed in the companion
+`RETIRED_STEP_KEY_EXPANSIONS` table. Its rows map both forms of
+`pre-submission-self-review` onto BOTH `default:functional-review` and
+`default:code-review`. Future renames add rows to the matching table.
 
 Migration semantics (idempotent, knob-preserving):
 
 - **Rename in place** when the canonical is absent: the canonical takes the retired
   key's position and its nested knob block byte-identically, so both the params and
   the surrounding insertion order are preserved.
-- **Drop the retired duplicate** when the canonical is already present: the
-  canonical's own knob block wins; no duplicate (double-review) step is produced.
+- **Expand in place** for an expansion row: each canonical takes the retired key's
+  position (in the table's order) with its own copy of the knob block.
+- **Drop the retired duplicate** when a canonical is already present: the
+  canonical's own knob block wins and it is never inserted twice.
+- A retired id in the phase's `removed_steps` list is rewritten onto every
+  canonical it expands to, so an operator removal stays removed under the new ids.
 - A second run reports no renames (idempotent).
 
 Running the migration *before* the deep-merge is load-bearing: with the canonical
