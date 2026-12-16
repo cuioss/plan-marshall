@@ -59,7 +59,7 @@ def _release_wait_order_defects(text: str) -> list[str]:
     if not wait_section.strip():
         return ['Wait for Merge CI section not found']
     blocks = _executed_blocks(wait_section)
-    release_blocks = [block for block in blocks if 'merge_lock release' in block]
+    release_blocks = [block for block in blocks if 'manage-locks:merge_lock release' in block]
     wait_blocks = [block for block in blocks if 'checks wait' in block]
     defects: list[str] = []
     if not release_blocks:
@@ -99,7 +99,7 @@ def test_release_precedes_the_post_merge_ci_wait():
     """The release dispatch appears before the post-merge wait in § Wait for Merge CI."""
     wait_section = _section(_text(), 'Wait for Merge CI')
     blocks = _executed_blocks(wait_section)
-    release = next(block for block in blocks if 'merge_lock release' in block)
+    release = next(block for block in blocks if 'manage-locks:merge_lock release' in block)
     wait = next(block for block in blocks if 'checks wait' in block)
 
     assert 'merge_lock release' in release
