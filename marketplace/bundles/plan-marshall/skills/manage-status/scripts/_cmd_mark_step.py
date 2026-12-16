@@ -164,8 +164,9 @@ would retire a later red row — and applies ONE rule to the rows stamped agains
 the plan worktree's current currency hash
 (``worktree_sha.compute_worktree_sha``): a READABLE row is superseded only by a
 LATER row of the SAME arm, scope and goal set, an UNREADABLE row (one whose command
-arguments name no arm or scope) only by a later READABLE whole-tree success of the
-SAME ARM, and every row not superseded must carry a readable ``success``. Every
+arguments the shared scope reader cannot parse into an arm/scope identity) only by a
+later READABLE whole-tree success of the SAME ARM, and every row not superseded must
+carry a readable ``success``. Every
 row at the tree is inspected, so a scoped red is not hidden
 behind a newer narrower green (see :func:`_unsuperseded_failure`). The row is selected
 by the tree it observed, the arm it ran, the scope it claimed and the goals it ran,
