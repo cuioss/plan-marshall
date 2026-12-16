@@ -51,12 +51,17 @@ class TestUnresolvableStepProvenance:
         absent from a map that WAS read. The two are different situations: this one
         holds no key map to answer the question from. Naming the indeterminacy is
         what separates them, and it is the only claim this branch can honestly make.
+
+        REWRITTEN (PLAN-LB-215 D2): the exemplar was ``verify:compile``; compile is
+        a resolvable verify canonical now, so an unknown canonical
+        (``verify:bogus-canonical``) carries the same unresolvable branch.
         """
-        result = _mem.check_emitted_steps_resolvable(['verify:compile'], [], None, None)
+        result = _mem.check_emitted_steps_resolvable(['verify:bogus-canonical'], [], None, None)
 
         assert result is not None
         message = result['message']
         assert 'origin (authored vs routed) could not be determined' in message
+        assert 'names an unknown canonical' in message
         # It is an indeterminacy, not a marshal.json origin claim.
         assert 'in marshal.json is unresolvable' not in message
         assert 'NOT authored in marshal.json' not in message
