@@ -5878,6 +5878,89 @@ def _done_when_span(lines: list[str], masked: list[bool]) -> tuple[int, int] | N
     return None
 
 
+def _is_bare_done_when_label(line: str) -> bool:
+    """Whether ``line`` is a Done-when label carrying no clause of its own.
+
+    ``**Done when:**`` is bare; ``**Done when:** the first clause holds.`` is
+    not. A clause may never be joined onto a bare label, which is how the
+    template shape (label, blank line, budget) used to corrupt the label.
+    """
+    match = _APPEND_DONE_WHEN_LABEL_RE.match(line)
+    if match is None:
+        return False
+    return not line[match.end() :].strip('*_ \t:')
+
+
+def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int, bound: int) -> tuple[int, int] | None:
+    """Locate a bulleted Done-when block, returning ``(insert_at, bullet_index)``.
+
+    The block opens at the first non-blank, unmasked line at or after
+    ``start``: when that line is a bullet, the block is bulleted and the
+    insertion point is one past its last bullet (including indented
+    continuation lines of that bullet). Any other opening — prose, a
+    heading, masked (fenced) content, or nothing — means the block is not
+    bulleted and ``None`` is returned.
+    """
+    index = start
+    while index < bound and not lines[index].strip():
+        index += 1
+    if index >= bound or masked[index] or _HEADING_RE.match(lines[index]) or not _ANY_BULLET_RE.match(lines[index]):
+        return None
+    last_bullet = index
+    last = index
+    probe = index + 1
+    while probe < bound:
+        if masked[probe]:
+            break
+        line = lines[probe]
+        if _ANY_BULLET_RE.match(line):
+            last_bullet = probe
+            last = probe
+        elif line.strip() and line[:1] in (' ', '\t'):
+            last = probe
+        elif not line.strip():
+            nxt = probe + 1
+            while nxt < bound and not lines[nxt].strip():
+                nxt += 1
+            if nxt < bound and not masked[nxt] and (_ANY_BULLET_RE.match(lines[nxt]) or lines[nxt][:1] in (' ', '\t')):
+                probe = nxt
+                continue
+            break
+        else:
+            break
+        probe += 1
+    return last + 1, last_bullet
+
+
+def _prose_paragraph_after(lines: list[str], masked: list[bool], start: int) -> int | None:
+    """Last line of the prose paragraph opening at the first non-blank after ``start``.
+
+    Blank lines between the label and the paragraph are crossed — that is
+    the template's bare-label shape — but a heading, masked content or the
+    end of the spec ends the search with ``None``.
+    """
+    index = start
+    while index < len(lines) and not lines[index].strip():
+        index += 1
+    if index >= len(lines) or masked[index] or _HEADING_RE.match(lines[index]):
+        return None
+    last = index
+    probe = index + 1
+    while probe < len(lines) and lines[probe].strip() and not masked[probe] and not _HEADING_RE.match(lines[probe]):
+        last = probe
+        probe += 1
+    return last
+
+
+def _joined_done_when(current: str, clause: str) -> str:
+    """Join ``clause`` onto a prose line with ``; ``, as the append has always done."""
+    text = current.rstrip()
+    if text.endswith('.'):
+        text = text[:-1]
+    separator = ' ' if text.endswith(';') else '; '
+    return f'{text}{separator}{clause}'
+
+
 def _last_item_block_end(lines: list[str], start: int, end: int, last_item: int) -> int:
     """The index one past the LAST numbered item's full block.
 
@@ -6126,19 +6209,43 @@ def _append_deliverable_locked(
 
     if done_span is not None:
         done_start, done_end = done_span
-        anchor = None
-        for index in range(done_end - 1, done_start - 1, -1):
-            if lines[index].strip() and not masked[index]:
-                anchor = index
-                break
-        if anchor is not None:
-            current = lines[anchor].rstrip()
-            if current.endswith('.'):
-                current = current[:-1]
-            separator = ' ' if current.endswith(';') else '; '
-            replacements.append((anchor, f'{current}{separator}{payload["done_when"]}'))
+        clause = payload['done_when']
+        is_label_form = bool(_APPEND_DONE_WHEN_LABEL_RE.match(lines[done_start]))
+        # A bulleted block gains a bullet after its last bullet, whatever
+        # the label's own line carries. For a label form the span stops at
+        # the blank line the template puts after the label, so the bullet
+        # search crosses blank lines from just after the label; for a
+        # heading form the span already runs to the next heading. Masked
+        # (fenced) content is never read as bullets.
+        bullet_search = (done_start + 1, len(lines)) if is_label_form else (done_start, done_end)
+        bullet_insert = _bulleted_done_when_insert(lines, masked, *bullet_search)
+        if bullet_insert is not None:
+            insert_at, bullet_index = bullet_insert
+            bullet_line = lines[bullet_index]
+            indent = bullet_line[: len(bullet_line) - len(bullet_line.lstrip(' \t'))]
+            edits.append((insert_at, [f'{indent}- {clause}']))
+        elif is_label_form and _is_bare_done_when_label(lines[done_start]):
+            # A bare label is never joined onto, even when what follows it
+            # is a prose paragraph rather than bullets: the clause joins
+            # that paragraph's last line, or becomes the block's first
+            # bullet when nothing followable stands after the label.
+            prose_anchor = _prose_paragraph_after(lines, masked, done_start + 1)
+            if prose_anchor is not None and not _ANY_BULLET_RE.match(lines[prose_anchor]):
+                replacements.append((prose_anchor, _joined_done_when(lines[prose_anchor], clause)))
+            elif prose_anchor is not None:
+                edits.append((prose_anchor + 1, [f'- {clause}']))
+            else:
+                edits.append((done_start + 1, [f'- {clause}']))
         else:
-            edits.append((done_start, [f'Done when: {payload["done_when"]}', '']))
+            anchor = None
+            for index in range(done_end - 1, done_start - 1, -1):
+                if lines[index].strip() and not masked[index]:
+                    anchor = index
+                    break
+            if anchor is not None:
+                replacements.append((anchor, _joined_done_when(lines[anchor], clause)))
+            else:
+                edits.append((done_start, [f'Done when: {clause}', '']))
 
     new_lines = _apply_edits(lines, edits, replacements)
     new_text = '\n'.join(new_lines) + ('\n' if text.endswith('\n') else '')

@@ -686,9 +686,7 @@ def test_append_to_label_plus_bullets_without_a_blank_line_adds_a_bullet(plan_co
 def test_append_after_a_bullet_continuation_line_lands_after_the_continuation(plan_context, tmp_path):
     """A wrapped last bullet keeps its continuation; the new bullet follows the whole bullet."""
     _seed(plan_context, [_row('PLAN-01')])
-    body = _TEMPLATE_BODY.replace(
-        '- the second clause holds\n', '- the second clause\n  holds on every head\n'
-    )
+    body = _TEMPLATE_BODY.replace('- the second clause holds\n', '- the second clause\n  holds on every head\n')
     spec = _write_spec(plan_context, body=body)
 
     cmd_append(_args(tmp_path))
