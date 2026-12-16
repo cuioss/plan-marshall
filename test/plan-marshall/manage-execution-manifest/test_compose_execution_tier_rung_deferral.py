@@ -202,10 +202,13 @@ class TestTheUnchangedArms:
         _run_routing()
 
         assert 'owed_rung' not in _read(paths[0])['verification']
-        # Neither the stamp nor the recorded rung survives: the decision is gone,
-        # and the rung command itself was routed away by today's routing.
+        # Rewritten assertion: the routed command is now recorded as provenance
+        # (`verification.routed_commands`) and restored to `commands` when its live
+        # tier moves back to per_task, so the verification source is preserved
+        # instead of dropped. The deferral stamp and rung decision are still gone.
         assert 'owed_rung_command' not in _read(paths[0])['verification']
-        assert _read(paths[0])['verification']['commands'] == []
+        assert 'routed_commands' not in _read(paths[0])['verification']
+        assert _read(paths[0])['verification']['commands'] == [_MODULE_TESTS_COMMAND]
 
 
 class TestTheManifestKeepsOneTailCommandPerDeliverable:
