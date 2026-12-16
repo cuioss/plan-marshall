@@ -403,7 +403,7 @@ class TestOrchestratorCommandArgsComposeMatchingStep:
 
 
 class TestResolveCommandTierUsesCanonicalIdentity:
-    """The tier resolve identifies an e2e command by its canonical, not by a flag as module."""
+    """The tier resolve identifies an e2e command by its canonical and carries its module."""
 
     _E2E_CMD = (
         'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
@@ -417,8 +417,19 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
         '--command-args "verify -Pe2e -pl web-e2e -am"'
     )
+    _MODULE_LIST_E2E_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -Pe2e -pl web-a,web-b -am" --canonical e2e'
+    )
+    _NO_MODULE_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "coverage" --canonical coverage'
+    )
 
-    def test_e2e_command_resolves_the_canonical_with_no_module(self, monkeypatch):
+    def test_e2e_command_carries_the_pl_module_identity(self, monkeypatch):
+        # REWRITTEN (PLAN-LB-215 D1): the previous case asserted the module-less call
+        # (``['--command', 'e2e']``), which classified a sub-module command by the root
+        # module's canonical. The tier resolve now carries the ``-pl`` module identity.
         calls = []
 
         def fake_resolve(argv_extra, plan_id):
@@ -430,7 +441,7 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         result = _resolve_command_tier(self._E2E_CMD, 'any-plan')
 
         assert result == {'execution_tier': 'orchestrator'}
-        assert calls == [['--command', 'e2e']]
+        assert calls == [['--command', 'e2e', '--module', 'web-e2e']]
 
     def test_plain_verify_keeps_the_positional_module(self, monkeypatch):
         calls = []
@@ -446,7 +457,9 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         assert result == {'execution_tier': 'orchestrator'}
         assert calls == [['--command', 'verify', '--module', 'plan-marshall']]
 
-    def test_profile_only_e2e_command_resolves_the_profile_canonical(self, monkeypatch):
+    def test_profile_only_e2e_command_carries_the_module(self, monkeypatch):
+        # REWRITTEN (PLAN-LB-215 D1): the module-less expectation pinned the defect;
+        # the profile-only e2e command now resolves at its ``-pl`` module as well.
         calls = []
 
         def fake_resolve(argv_extra, plan_id):
@@ -458,4 +471,34 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         result = _resolve_command_tier(self._PROFILE_ONLY_E2E_CMD, 'any-plan')
 
         assert result == {'execution_tier': 'orchestrator'}
-        assert calls == [['--command', 'e2e']]
+        assert calls == [['--command', 'e2e', '--module', 'web-e2e']]
+
+    def test_pl_module_list_is_carried_verbatim(self, monkeypatch):
+        """A comma-separated ``-pl a,b`` list is one module identity, never truncated."""
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._MODULE_LIST_E2E_CMD, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [['--command', 'e2e', '--module', 'web-a,web-b']]
+
+    def test_command_without_a_module_resolves_without_module(self, monkeypatch):
+        """A command with no ``-pl`` (and no positional module) stays module-less."""
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._NO_MODULE_CMD, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [['--command', 'coverage']]
