@@ -15,6 +15,9 @@ phase_5:
   verification_steps[N]:
     - <step-id>
     ...
+  routed_verification_steps[N]:
+    - <step-id>
+    ...
   step_execution_tier[N]{step_id,tier}:
     <step-id>,per_task | orchestrator
     ...
@@ -40,6 +43,8 @@ execution_log[N]{step_id,phase,outcome,total_tokens,tool_uses,duration_ms,timest
 ```
 
 The in-manifest `verification_steps` / `steps` arrays carry the ordered step-id list (a `list[str]`); the sibling `step_params` map carries each selected step's resolved per-step params alongside it, keyed by the same (bare) step id.
+
+`phase_5.routed_verification_steps` names the subset of `phase_5.verification_steps` appended by the composer's `execution_tier` routing pass from a task-declared verification command. Those steps are task-declared, not footprint-inferred; the phase-5 whole-tree footprint gate (`phase-5-execute/standards/canonical_verify.md` § Footprint gate) runs them even when the live footprint verdict is `not_necessary`, so a declared build is never silently skipped after leaving its task. The list is empty for a plan with no routed commands.
 
 `phase_6.candidate_steps` is the candidate set `compose` selected **from**, snapshotted before any pre-filter or decision-matrix row subtracted from it. It exists solely for [`reconcile`](../SKILL.md#reconcile), which diffs it against live `marshal.json` to distinguish a candidate that is NEW since compose (owed a backfill) from one the matrix considered and deliberately dropped (must stay dropped) — a distinction the post-subtraction `steps` array cannot express. A manifest composed before the field existed omits it, and `reconcile` then reports `backfill_determinable: false` rather than guessing.
 

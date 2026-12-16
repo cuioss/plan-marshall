@@ -1229,28 +1229,21 @@ def _tier_timeout(result: dict[str, Any]) -> int:
 def _combine_module_tier_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     """Combine per-module tier resolutions into the aggregate command's decision.
 
-    A command that names several modules runs over all of them: if ANY selected
-    module resolves ``orchestrator`` the aggregate command must leave the leaf,
-    and the largest timeout bound among the selected modules wins; otherwise the
-    per_task result with the largest timeout wins.
+    A multi-module command runs every selected module in one invocation, and no
+    per-module measurement covers the combined run's duration: the aggregate is
+    therefore classified ``orchestrator`` until a measurement of the combined
+    command exists, carrying the largest module timeout when one was reported. A
+    single selected module keeps its own resolved result (the caller does not
+    reach this helper for one module).
     """
+    combined = dict(results[0])
+    combined['execution_tier'] = 'orchestrator'
     timeouts = [timeout for result in results if (timeout := _tier_timeout(result)) >= 0]
-    orchestrator_results = [result for result in results if result.get('execution_tier') == 'orchestrator']
-    if orchestrator_results:
-        combined = dict(orchestrator_results[0])
-        combined['execution_tier'] = 'orchestrator'
-        if timeouts:
-            combined['bash_timeout_seconds'] = max(timeouts)
-        if any('exceeds_bash_ceiling' in result for result in results):
-            combined['exceeds_bash_ceiling'] = any(result.get('exceeds_bash_ceiling') is True for result in results)
-        return combined
-    best = results[0]
-    best_timeout = _tier_timeout(best)
-    for result in results[1:]:
-        timeout = _tier_timeout(result)
-        if timeout > best_timeout:
-            best, best_timeout = result, timeout
-    return dict(best)
+    if timeouts:
+        combined['bash_timeout_seconds'] = max(timeouts)
+    if any('exceeds_bash_ceiling' in result for result in results):
+        combined['exceeds_bash_ceiling'] = any(result.get('exceeds_bash_ceiling') is True for result in results)
+    return combined
 
 
 def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
@@ -1263,8 +1256,8 @@ def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
     :func:`_modules_from_command_args` — a plain positional token or Maven's
     ``-pl`` / ``--projects`` list, normalized to architecture module names. Each
     selected module is resolved individually; a selected module that cannot be
-    resolved fails closed (``None``), while a multi-module command resolves to
-    orchestrator when any selected module needs it (see
+    resolved fails closed (``None``), while a multi-module command is classified
+    orchestrator (no per-module measurement covers the combined run; see
     :func:`_combine_module_tier_results`). When the canonical-specific resolve
     yields no execution tier (for example a project without that profile), the
     verb resolves as a fallback so the classifier still sees the command's tier.
@@ -1279,6 +1272,8 @@ def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
         return None
     verb, command_args = parsed
     modules = _modules_from_command_args(command_args)
+    if modules is None:
+        return None
     for module in modules:
         try:
             validate_module_name(module)
@@ -3224,6 +3219,19 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
                 'early_terminate set to False',
             )
         body['phase_5']['verification_steps'] = composed_gates
+
+    # Persist which final verification steps were appended by the execution_tier
+    # routing pass from a task-declared command. The phase-5 whole-tree footprint
+    # gate consults this marker (canonical_verify.md § Footprint gate): a routed
+    # step is governed by its task declaration and runs even when the live
+    # footprint verdict is not_necessary, while footprint-inferred steps stay
+    # skippable.
+    routed_canonical_steps = {canonicalize_step_key(step) for step in routed_step_ids if isinstance(step, str)}
+    body['phase_5']['routed_verification_steps'] = [
+        step
+        for step in body['phase_5'].get('verification_steps', [])
+        if isinstance(step, str) and canonicalize_step_key(step) in routed_canonical_steps
+    ]
 
     # Per-step execution_tier stamping. Runs AFTER the final phase-5 verification
     # list is settled (six-row matrix, execution_tier COMMAND routing, and the

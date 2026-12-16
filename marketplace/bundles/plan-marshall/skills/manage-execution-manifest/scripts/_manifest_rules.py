@@ -1180,7 +1180,7 @@ def _architecture_module_name(selector: str) -> str | None:
     return value.strip() or None
 
 
-def _modules_from_command_args(command_args: str) -> tuple[str, ...]:
+def _modules_from_command_args(command_args: str) -> tuple[str, ...] | None:
     """Return the architecture module names a build command's arguments select.
 
     Two shapes select modules: a plain positional token after the verb
@@ -1190,9 +1190,13 @@ def _modules_from_command_args(command_args: str) -> tuple[str, ...]:
     modules, and each selector is normalized to its architecture module name
     (:func:`_architecture_module_name`) — a Maven path or coordinate is never
     passed verbatim as ``--module``, whose validator accepts a single bare name.
+    An explicitly supplied selector that yields no module (``-pl ,,,`` or a
+    selector like ``:``) returns ``None`` — fail closed, never read as the
+    module-less root selection; ``()`` means no selector was supplied at all.
     """
     parts = command_args.strip().split()
     raw: list[str] = []
+    selector_present = False
     # Prefer an explicit Maven ``-pl`` / ``--projects`` selection anywhere in the
     # payload: a multi-goal command such as ``clean install -pl a,b -am`` has
     # goal positionals before the flag, and those are not module names.
@@ -1200,6 +1204,7 @@ def _modules_from_command_args(command_args: str) -> tuple[str, ...]:
     while index < len(parts):
         name, separator, inline = parts[index].partition('=')
         if name in ('-pl', '--projects'):
+            selector_present = True
             if separator:
                 value = inline.strip()
             elif index + 1 < len(parts) and not parts[index + 1].startswith('-'):
@@ -1208,16 +1213,23 @@ def _modules_from_command_args(command_args: str) -> tuple[str, ...]:
                 value = ''
             if value:
                 raw = [part.strip() for part in value.split(',') if part.strip()]
-                break
+            break
         index += 1
-    if not raw and len(parts) >= 2 and not parts[1].startswith('-'):
+    if not selector_present and len(parts) >= 2 and not parts[1].startswith('-'):
+        selector_present = True
         raw = [parts[1]]
+    if not selector_present:
+        return ()
+    if not raw:
+        return None
     modules: list[str] = []
     for selector in raw:
         module = _architecture_module_name(selector)
-        if module and module not in modules:
+        if not module:
+            return None
+        if module not in modules:
             modules.append(module)
-    return tuple(modules)
+    return tuple(modules) if modules else None
 
 
 def _parse_canonical_flag(cmd: str) -> str | None:

@@ -674,7 +674,10 @@ def _accepted_scope_refusal(
             'code': 'accepted_scope_tree_unreadable',
             'message': 'The graded tree could not be inspected, so the accepted scope is not bound to reviewed content.',
         }
-    root, _kind = integrity._evidence_root(plan_id)
+    try:
+        root, _kind = integrity._evidence_root(plan_id)
+    except Exception:
+        root = None
     if root is None:
         return {
             'code': 'accepted_scope_tree_unreadable',
@@ -740,7 +743,10 @@ def _accepted_scope_entries_for_accept(
         import _review_support_integrity as integrity
     except ImportError:
         return [], 'the graded tree could not be resolved, so no accepted scope was recorded'
-    root, _kind = integrity._evidence_root(plan_id)
+    try:
+        root, _kind = integrity._evidence_root(plan_id)
+    except Exception:
+        root = None
     if root is None:
         return [], 'the graded tree could not be resolved, so no accepted scope was recorded'
     entries: list[dict[str, Any]] = []

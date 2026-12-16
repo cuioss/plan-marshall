@@ -837,14 +837,15 @@ def produce_worktree_executor(
     ``_executor_slot`` states for where the slot lives and what counts as
     landed.
 
-    **The slot is only writable inside a real worktree.** Every mechanism below
-    derives its target from ``worktree_path``, and the copy fallback creates
-    missing parents — so a stale recorded path (the directory already removed)
-    would be re-created as an empty "worktree" that a later ``worktree-create``
-    then refuses. A ``.plan/local`` that is a SYMLINK is refused for the same
-    class of reason the generator's cwd pin exists: the walk behind it resolves
-    into another tree, and generating through it writes there. A caller gets
-    ``absent`` with the reason instead of a write in the wrong place.
+    **The slot is only writable inside a directory carrying a real, non-symlink
+    ``.plan/local``.** Every mechanism below derives its target from
+    ``worktree_path``, and the copy fallback creates missing parents — so a stale
+    recorded path (the directory already removed) would be re-created as an empty
+    "worktree" that a later ``worktree-create`` then refuses. A ``.plan/local``
+    that is a SYMLINK is refused for the same class of reason the generator's cwd
+    pin exists: the walk behind it resolves into another tree, and generating
+    through it writes there. A caller gets ``absent`` with the reason instead of a
+    write in the wrong place.
 
     ``allow_copy`` is the caller's statement about what the slot is FOR. Creation
     uses the copy (main's executor is byte-equivalent and the goal is only that

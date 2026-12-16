@@ -604,22 +604,37 @@ def _build_row_arm(entry: dict[str, Any]) -> str | None:
     return None if scope is None else scope.canonical
 
 
+_MAVEN_BUILD_NOTATION = 'plan-marshall:build-maven:maven'
+
+
+def _maven_value_taking_options() -> frozenset[str]:
+    """The Maven executor's own value-taking-option grammar, or an empty set if unavailable."""
+    try:
+        from _maven_execute import _VALUE_TAKING_OPTIONS
+    except Exception:
+        return frozenset()
+    return frozenset(_VALUE_TAKING_OPTIONS)
+
+
 def _build_row_arm_token(entry: dict[str, Any]) -> str | None:
     """Best-effort arm token for a row whose full scope could not be read.
 
     :func:`parse_row_scope` returns ``None`` for a row carrying an unknown flag
     (``verify -Ppre-commit``, from the ``plan-marshall:build-maven`` issuer), losing
     the arm it ran too. The payload's first positional token — after recognized
-    scope flags and their value tokens, using the shared scope-flag grammar — still
+    scope flags and their value tokens using the shared scope-flag grammar, plus
+    the Maven executor's own value-taking-option grammar for a Maven row — still
     names that arm (``verify``), so a later whole-tree success of the SAME arm can
     supersede the unreadable row while another arm's success cannot. An unknown flag
     before the arm returns ``None`` rather than guessing whether the next token is a
     flag value; ``None`` when the row carries no payload token at all — the arm is
-    then unknown and nothing supersedes it.
+    then unknown and nothing supersedes it. Recovery never grants whole-tree
+    coverage: :func:`parse_row_scope` still decides that and remains unreadable.
     """
     tokens = _row_payload_tokens(_row_with_routing_payload(entry))
     if tokens is None:
         return None
+    maven_options = _maven_value_taking_options() if entry.get('notation') == _MAVEN_BUILD_NOTATION else frozenset()
     index = 0
     while index < len(tokens):
         token = tokens[index]
@@ -629,13 +644,19 @@ def _build_row_arm_token(entry: dict[str, Any]) -> str | None:
         if token.startswith('-'):
             name, separator, _inline = token.partition('=')
             arity = _SCOPE_FLAGS.get(name)
-            if arity is None:
-                # An unrecognized flag before the arm could consume the next token
-                # as its value (``-P pre-commit verify``), so the arm is unknown
-                # rather than guessed from a token that may be a flag's value.
-                return None
-            index += 1 + arity if not separator else 1
-            continue
+            if arity is not None:
+                index += 1 + arity if not separator else 1
+                continue
+            if name in maven_options:
+                index += 1 if separator else 2
+                continue
+            if maven_options and (separator or (len(token) > 2 and (token.startswith('-P') or token.startswith('-D')))):
+                index += 1
+                continue
+            # An unrecognized flag before the arm could consume the next token
+            # as its value, so the arm is unknown rather than guessed from a
+            # token that may be a flag's value.
+            return None
         if token:
             return token
         index += 1
