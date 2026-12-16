@@ -470,3 +470,110 @@ def test_the_tie_is_stated_once_and_the_others_link():
             f'{doc.name} restates the supersession rule instead of linking to it'
         )
         assert 'newest whole-tree gate row is green' not in text, f'{doc.name} restates the re-anchor rule'
+
+
+def test_scope_flag_values_are_skipped_when_reading_an_unreadable_rows_arm(plan_context, monkeypatch):
+    """A leading ``-pl`` and its value are not the arm; the next positional is."""
+    plan_id = 'mark-step-unreadable-pl-scope-flag'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='-pl module-a verify -Ppre-commit', status='error'),
+            _build_row(plan_id, command_args='verify'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_scope_flag_row_arm_control_a_different_arm_does_not_clear(plan_context, monkeypatch):
+    """Matched control: the same row is not cleared by a different whole-tree arm."""
+    plan_id = 'mark-step-unreadable-pl-scope-flag-control'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='-pl module-a verify -Ppre-commit', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def _routing_row(plan_id: str, route_args: str, *, status: str) -> dict:
+    """A terminal-route ``kind=build`` row as ``_append_gate_build_row`` writes it.
+
+    Those rows record ``args = '{command_args} [route={route}]'`` and carry NO
+    ``command_args`` field; the re-stamp must still be able to read the arm and scope.
+    """
+    row = _build_row(plan_id, status=status, args=route_args, outcome={'route': 'in_process'})
+    row.pop('command_args', None)
+    return row
+
+
+def test_a_failed_in_process_routing_row_is_cleared_by_a_same_arm_whole_tree_success(plan_context, monkeypatch):
+    """Pre-field routing row: a later readable whole-tree success supersedes it."""
+    plan_id = 'mark-step-routing-row-cleared'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _routing_row(plan_id, 'quality-gate [route=in_process]', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_a_failed_routing_row_does_not_block_the_restamp_when_the_same_arm_recovered(plan_context, monkeypatch):
+    """The re-stamp reads every own row; a superseded routing failure is not an open red."""
+    plan_id = 'mark-step-routing-row-restamp-cleared'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _routing_row(plan_id, 'quality-gate [route=in_process]', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+        current_sha=_MOVED_TREE_SHA,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the moved head')
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['display_detail'] == 'gate green at the moved head'
+
+
+def test_a_scoped_routing_row_failure_keeps_its_scoped_supersession_rule(plan_context, monkeypatch):
+    """A whole-tree green never supersedes a scoped routing failure."""
+    plan_id = 'mark-step-routing-row-scoped-failure'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _routing_row(plan_id, 'quality-gate bundle-a [route=in_process]', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_not_success'
+    assert _persisted_step(plan_id) is None
