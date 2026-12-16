@@ -555,8 +555,9 @@ def _executor_generation_attempt(
 
     The attempt is BOUNDED (``_GENERATOR_TIMEOUT_SECONDS``): a generator stalled
     while scanning an unavailable cache would otherwise make a non-fatal
-    production step hang the caller that asked for it. A FAILED attempt puts the
-    slot back to its pre-attempt bytes: the generator writes the executor before
+    production step hang the caller that asked for it. A FAILED attempt restores
+    the slot to its pre-attempt bytes on a best-effort basis (the restore
+    suppresses a write error): the generator writes the executor before
     it updates its state file, so a late failure can leave a partial artifact
     behind, and a reused tree's working executor must survive a failed retry.
 
