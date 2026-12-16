@@ -1104,6 +1104,9 @@ def test_needs_profile_enrichment_edges():
     assert needs('quality-gate', {'verify': _QG_VERIFY_EXECUTABLE}) is False
     assert needs('quality-gate', plain) is True
     assert needs('quality-gate', {'verify': _QG_VERIFY_EXECUTABLE, 'quality-gate': _QG_PROFILE_EXECUTABLE}) is False
-    assert needs('quality-gate', {'verify': _QG_OTHER_MODULE_VERIFY_EXECUTABLE, 'quality-gate': _QG_PLAIN_EXECUTABLE}) is False
+    assert (
+        needs('quality-gate', {'verify': _QG_OTHER_MODULE_VERIFY_EXECUTABLE, 'quality-gate': _QG_PLAIN_EXECUTABLE})
+        is False
+    )
     for verb in ('compile', 'verify', 'test', 'package', 'clean', 'install'):
         assert needs(verb, plain) is False
