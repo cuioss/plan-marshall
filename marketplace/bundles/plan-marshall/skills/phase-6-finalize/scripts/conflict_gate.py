@@ -23,13 +23,14 @@ gate question, and it owns the authorization vocabulary the push consults:
     something that cannot rebase their conflict, which is precisely the prompt
     that was answered "yes" while the rebase happened elsewhere. Every other
     ``needs_user`` verdict (an overlap without a content conflict, or an
-    unclassified bypass) keeps its own in-workflow exit — the same operator
-    question — carries ``queue_wait: permitted`` and routes by the queue setting
-    (``merge-queue`` when a queue is required, ``safe-merge`` otherwise), never a
-    direct merge beside a required queue. A content-conflict verdict with no
-    conflicting files to name is refused (``conflict_files_required``) — a
-    question that cannot state the conflict is not the question this gate exists
-    to produce.
+    unclassified bypass) keeps its own in-workflow exit — an operator question
+    composed from the verdict, queue-specific when a required merge queue rebases
+    and re-tests instead of a local rebase/force-push — carries
+    ``queue_wait: permitted`` and routes by the queue setting (``merge-queue``
+    when a queue is required, ``safe-merge`` otherwise), never a direct merge
+    beside a required queue. A content-conflict verdict with no conflicting files
+    to name is refused (``conflict_files_required``) — a question that cannot
+    state the conflict is not the question this gate exists to produce.
 
 ``push-authorization``
     Decide whether a rebase or a force-push is authorized by the option the
@@ -201,8 +202,10 @@ _CONFLICT_OPTIONS: tuple[dict[str, Any], ...] = (
 )
 
 #: The option population for a ``needs_user`` gate over an overlap WITHOUT a
-#: content conflict (the default ``no_overlap_only`` threshold, and the
-#: ``auto_resolvable`` opt-out). Its labels name the actions that actually happen:
+#: content conflict on the queue-less (``safe-merge``) route (the default
+#: ``no_overlap_only`` threshold, and the ``auto_resolvable`` opt-out). A required
+#: merge queue uses ``_QUEUE_OVERLAP_OPTIONS`` instead because that route skips the
+#: local rebase and force-push. Its labels name the actions that actually happen:
 #: offering "resolving the conflicts" here would describe work there is none of.
 _OVERLAP_OPTIONS: tuple[dict[str, Any], ...] = (
     {
