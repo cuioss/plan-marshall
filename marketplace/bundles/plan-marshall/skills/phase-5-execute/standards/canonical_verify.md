@@ -23,6 +23,8 @@ The `canonicals:` frontmatter (`quality-gate`, `module-tests`, `coverage`) is th
 | `quality-gate` | `quality-gate` |
 | `verify` / `module-tests` | `module-tests` |
 | `coverage` | `coverage` |
+| `compile` | `compile` |
+| `test-compile` | `test-compile` |
 | `integration-tests` | `integration` |
 | `e2e` | `e2e` |
 

@@ -1049,10 +1049,8 @@ def _apply_unresolved_ask_provider_drop(
     return kept, dropped
 
 
-# Build verb → phase-5 step ID mapping. The four canonical verbs are the
-# ones registered by every build skill's ``_CONFIG`` (verify / quality-gate /
-# coverage / module-tests). This map is the canonical FAST PATH only: for
-# orchestrator-tier commands, verbs not in this map generalize to the bare
+# Build verb → phase-5 step ID mapping. This is the canonical FAST PATH only:
+# for orchestrator-tier commands, verbs not in this map generalize to the bare
 # ``verify:{verb}`` step ID at the composer's routing pass
 # (``_route_task_verification_commands``), so most orchestrator-tier build
 # commands are hoisted rather than left in a task's ``verification.commands``
@@ -1067,11 +1065,11 @@ def _apply_unresolved_ask_provider_drop(
 # That carve-out's membership is the PREDICATE
 # ``verb in ALL_CANONICAL_COMMANDS and not
 # _check_step_resolvable(f'verify:{verb}', 'phase_5')['resolvable']``, evaluated
-# per verb at compose time — never a list. ``compile`` and ``test-compile`` are
-# the verbs that motivated it and are cited elsewhere as ILLUSTRATIONS, not as
-# the complete set: the current membership is whatever executing that predicate
-# over ``ALL_CANONICAL_COMMANDS`` at HEAD returns, and it moves whenever a
-# canonical gains or loses a phase-5 verify gate.
+# per verb at compose time — never a list. The current membership is whatever
+# executing that predicate over ``ALL_CANONICAL_COMMANDS`` at HEAD returns, and
+# it moves whenever a canonical gains or loses a phase-5 verify gate.
+# ``compile`` and ``test-compile`` are resolvable verify canonicals now, so they
+# route through the fast path below like every other build.
 #
 # The step IDs are BARE (no ``default:`` prefix) per the boundary-
 # normalization contract: the candidate lists are stripped to bare names at
@@ -1089,6 +1087,8 @@ _VERB_TO_PHASE_5_STEP: dict[str, str] = {
     'verify': 'verify:module-tests',
     'module-tests': 'verify:module-tests',
     'coverage': 'verify:coverage',
+    'compile': 'verify:compile',
+    'test-compile': 'verify:test-compile',
 }
 
 

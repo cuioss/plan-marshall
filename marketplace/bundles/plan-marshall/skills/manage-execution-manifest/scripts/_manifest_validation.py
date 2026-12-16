@@ -1003,7 +1003,7 @@ def check_emitted_steps_ascending_order(phase_6_steps: list[Any]) -> dict[str, A
 # alongside a ``not_necessary`` verdict is not a contradiction. Composing any of
 # the roles below IS: the verdict says nothing here can be built, while the step
 # demands build evidence that can never exist.
-_BUILD_EVIDENCE_ROLES = frozenset({'module-tests', 'coverage', 'integration', 'e2e'})
+_BUILD_EVIDENCE_ROLES = frozenset({'module-tests', 'coverage', 'integration', 'e2e', 'compile', 'test-compile'})
 
 # Phase-6 steps that gate on ``kind=build`` evidence. ``pre-push-quality-gate``
 # is the one such gate today; it is already dropped by its own pre-filter on a

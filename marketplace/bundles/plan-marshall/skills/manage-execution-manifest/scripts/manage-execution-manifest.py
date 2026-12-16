@@ -1480,19 +1480,19 @@ def _route_task_verification_commands(
       task's ``verification.commands`` while recording it in
       ``verification.routed_commands`` so a later compose re-derives the step
       from live resolution — no leaf ever runs an orchestrator-tier command
-      inline. A recorded command whose tier drops to per_task or fails to
-      resolve is restored to ``verification.commands``. Three kinds of command
-      stay with the task: the defensive raw-shell /
+      inline. ``compile`` and ``test-compile`` are resolvable verify canonicals
+      and route like every other build. A recorded command whose tier drops to
+      per_task or fails to resolve is restored to ``verification.commands``.
+      Three kinds of command stay with the task: the defensive raw-shell /
       non-``plan-marshall:build-`` case (verb unparseable); a changed-args
       command with no single derivable canonical, an unresolvable derived step
       or one that does not resolve for the project, or a canonical that maps
       only to the verb-only step the restriction would lose; and a verb that is
-      a KNOWN canonical build command with no phase-5 verify gate (``compile``
-      / ``test-compile`` — the build-phase canonicals the deriver legitimately
-      emits, whose ``verify:{verb}`` generalization does not resolve). Routing
-      the carve-out would append an unresolvable step and fail the whole
-      compose (``unresolvable_step``); keeping these with the task is the
-      per_task fallback the leaf re-resolves live.
+      a KNOWN canonical build command with no phase-5 verify gate (one whose
+      ``verify:{verb}`` generalization does not resolve). Routing the carve-out
+      would append an unresolvable step and fail the whole compose
+      (``unresolvable_step``); keeping these with the task is the per_task
+      fallback the leaf re-resolves live.
     - ``per_task`` → set ``verification.bash_timeout_seconds`` on the task
       (overwriting any prior value so re-compose is deterministic). When
       multiple ``per_task`` commands share a task, the maximum
@@ -1517,8 +1517,7 @@ def _route_task_verification_commands(
     e2e step the task asked for after the command has left the task.
     """
     # The canonical build-command vocabulary registry — the single source of
-    # truth the build-phase-canonical carve-out below derives from (never a
-    # hand-listed copy of ``{compile, test-compile}``).
+    # truth the build-phase-canonical carve-out below derives from.
     from extension_base import ALL_CANONICAL_COMMANDS
 
     tasks_dir = get_plan_dir(plan_id) / 'tasks'
@@ -1727,17 +1726,16 @@ def _route_task_verification_commands(
                     continue
                 if step_id is None:
                     candidate = f'verify:{verb}'
-                    # A build-phase canonical the deriver legitimately emits
-                    # (``compile`` / ``test-compile``) is a registered canonical
-                    # command with NO phase-5 verify gate, so its
-                    # ``verify:{verb}`` generalization does not resolve. Routing
-                    # it would append an unresolvable step and fail the WHOLE
-                    # compose (``unresolvable_step``) — the derive-verification →
-                    # compose routing mismatch this guard closes. Keep such a
-                    # command with the task (the per_task fallback the leaf
-                    # re-resolves live) rather than routing it to a nonexistent
-                    # gate. Restricted to KNOWN canonical commands so a genuinely
-                    # custom / typo'd verb still routes and fails loud, as before.
+                    # A KNOWN canonical build command with no phase-5 verify
+                    # gate would have an unresolvable ``verify:{verb}``
+                    # generalization. Routing it would append an unresolvable
+                    # step and fail the WHOLE compose (``unresolvable_step``),
+                    # so keep such a command with the task (the per_task
+                    # fallback the leaf re-resolves live) rather than routing it
+                    # to a nonexistent gate. Restricted to KNOWN canonical
+                    # commands so a genuinely custom / typo'd verb still routes
+                    # and fails loud, as before. ``compile`` and
+                    # ``test-compile`` resolve now and route normally.
                     if verb in ALL_CANONICAL_COMMANDS and not _check_step_resolvable(candidate, 'phase_5').get(
                         'resolvable'
                     ):

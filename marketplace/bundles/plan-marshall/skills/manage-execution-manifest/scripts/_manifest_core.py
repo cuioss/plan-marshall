@@ -468,11 +468,16 @@ _CANONICAL_VERIFY_PREFIX = 'verify:'
 # ``verify`` and ``module-tests`` map to the ``module-tests`` role (running the
 # full module-test suite); ``quality-gate`` maps to ``quality-gate``;
 # ``coverage`` maps to ``coverage``; whole-tree gates map to their own roles.
+# ``compile`` and ``test-compile`` are resolvable verify canonicals (routed from
+# an orchestrator-tier task command) with roles no matrix row selects and no
+# footprint gate covers.
 _CANONICAL_TO_ROLE: dict[str, str] = {
     'quality-gate': 'quality-gate',
     'verify': 'module-tests',
     'module-tests': 'module-tests',
     'coverage': 'coverage',
+    'compile': 'compile',
+    'test-compile': 'test-compile',
     'integration-tests': 'integration',
     'e2e': 'e2e',
 }
