@@ -17,7 +17,8 @@ directly)::
     failing_checks: [str, ...]      # present on wait_failed (may be empty)
     running_checks: [str, ...]      # present on wait_pending (may be empty)
     rewait_number: <int>            # present on wait_pending
-    rewait_bound: <int>             # present on wait_pending
+    rewait_bound: <int>             # nominal re-waits at the consumed clamp
+    consumed_seconds: <int>         # cumulative wait consumed this HEAD
     wait_outcome: completed | deadline_exceeded   # present on wait_failed
                                                   # and wait_pending
     mode: strict | consume-failures               # present on wait_failed
@@ -60,16 +61,19 @@ Outcome semantics:
   conclusion: CI is still running, so nothing has failed and no finding is
   owed. ``ci_final_status`` is ``null``, ``running_checks`` carries the checks
   the wait envelope reported at the deadline, ``rewait_number`` says which
-  re-wait the caller is about to issue and ``rewait_bound`` is
-  :data:`MAX_PENDING_REWAITS`. The caller re-issues the resolver. The count of
-  lapses is kept per HEAD in ``work/ci-precondition-lapses.toon``; a new HEAD
-  starts at zero. The re-wait bound follows the per-call clamp so the total CI
-  time the bound covers stays about 38 minutes
-  (:data:`_TOTAL_CI_WAIT_BUDGET_SECONDS`): a smaller window-sized clamp buys
-  more re-waits, never a shorter total. Once the count passes the bound, or
-  cannot be written, the same lapse returns ``wait_failed`` /
-  ``ci_final_status: timeout`` instead. ``strict`` mode and the per-signal
-  arms never return ``wait_pending``.
+  re-wait the caller is about to issue, ``rewait_bound`` is the nominal count
+  for the current clamp (:data:`MAX_PENDING_REWAITS`) and ``consumed_seconds``
+  is the cumulative wait recorded for this HEAD. The caller re-issues the
+  resolver. The record in ``work/ci-precondition-lapses.toon`` keeps the lapse
+  count and the cumulative consumed seconds per HEAD; a new HEAD starts at
+  zero. The resolver answers ``wait_pending`` while the cumulative consumed
+  wait is below the ~38 minute total budget
+  (:data:`_TOTAL_CI_WAIT_BUDGET_SECONDS`) and ``wait_failed`` /
+  ``ci_final_status: timeout`` once it reaches the budget, or when the record
+  cannot be written. A smaller window-sized clamp or a changing requested
+  timeout therefore buys more re-waits, never a shorter total, because the
+  budget check follows consumed seconds rather than the current clamp's count.
+  ``strict`` mode and the per-signal arms never return ``wait_pending``.
 
 Foreground-window clamp:
 
@@ -78,10 +82,12 @@ foreground window (resolved through the platform-runtime
 ``harness bash-timeout-ceiling`` seam): ``_MAX_INNER_WAIT_SECONDS`` is
 ``foreground_window_seconds - CI_WAIT_OUTER_BUFFER_SECONDS - 1``, whatever the
 inner value's origin — an explicit ``--timeout``, the persisted ``ci:wait``
-learned value, or :data:`DEFAULT_CI_WAIT_TIMEOUT_SECONDS` — so
-``inner + CI_WAIT_OUTER_BUFFER_SECONDS`` stays STRICTLY below the window (and
-therefore its ceiling) and the host keeps the result-bearing call in the
-foreground. A target whose seam read is ``status: no-op`` declares NO ceiling
+learned value, or :data:`DEFAULT_CI_WAIT_TIMEOUT_SECONDS` — so the ``ci wait``
+subprocess's outer deadline (inner + buffer) stays STRICTLY below the window
+(and therefore its ceiling). This bound covers only that wait subprocess: the
+configuration lookup, HEAD resolution and cache reads/writes around it are
+separate steps outside this subprocess budget. A target whose seam read is
+``status: no-op`` declares NO ceiling
 (and no window): the consumed ceiling is bounded by the finite
 :data:`NO_CEILING_FALLBACK_INNER_SECONDS`, and the engagement is loud — a
 stderr warning plus ``clamp_state: no-ceiling-fallback`` on the returned
@@ -299,31 +305,34 @@ NO_CEILING_FALLBACK_INNER_SECONDS: int = DEFAULT_CI_WAIT_TIMEOUT_SECONDS
 #: Cache file path relative to the plan directory.
 _CACHE_RELATIVE_PATH: str = 'work/ci-precondition-cache.toon'
 
-#: Lapse-count file path relative to the plan directory, beside the cache.
+#: Lapse record path relative to the plan directory, beside the cache: the
+#: HEAD's lapse count and cumulative consumed wait seconds.
 _LAPSE_RELATIVE_PATH: str = 'work/ci-precondition-lapses.toon'
 
-#: Total CI wall-clock the re-wait bound covers for one HEAD: 2276 s (about 38
-#: minutes — four waits of 569 s). The per-call clamp follows the foreground
-#: window, so the re-wait count is derived from this total instead of fixed at
-#: three: a smaller clamp buys more re-waits (15 on Claude's 149 s clamp, 25 on
-#: OpenCode's 89 s clamp), never a shorter total.
+#: Total CI wall-clock the cumulative re-wait budget covers for one HEAD: 2276
+#: s (about 38 minutes — four waits of 569 s). Each lapse records its consumed
+#: seconds, and a new re-wait is granted while the cumulative total is below
+#: this budget, so a smaller window clamp or a changed request cannot revalue
+#: earlier lapses or shorten the total.
 _TOTAL_CI_WAIT_BUDGET_SECONDS: int = 4 * 569
 
 
 def _max_pending_rewails(clamped_wait_seconds: int) -> int:
-    """Re-waits of ``clamped_wait_seconds`` needed to cover :data:`_TOTAL_CI_WAIT_BUDGET_SECONDS`.
+    """Nominal re-wait count for ``clamped_wait_seconds`` at :data:`_TOTAL_CI_WAIT_BUDGET_SECONDS`.
 
-    The four-wait baseline budget needs three re-waits at a 569 s clamp; a
-    smaller window-sized clamp (149 s on Claude, 89 s on OpenCode) buys
-    respectively 15 or 25 re-waits so the same total CI time is covered.
+    Used for the reported ``rewait_bound`` / module constant at the active
+    clamp: the four-wait baseline budget needs three re-waits at a 569 s clamp;
+    a smaller window-sized clamp (149 s on Claude, 89 s on OpenCode) reports
+    respectively 15 or 25. The live budget gate is cumulative consumed seconds,
+    not this count.
     """
     per_wait = max(int(clamped_wait_seconds), 1)
     waits = math.ceil(_TOTAL_CI_WAIT_BUDGET_SECONDS / per_wait)
     return max(waits - 1, 3)
 
 
-#: Re-wait bound for the active target's effective clamp (derived, never fixed
-#: at three); the resolver recomputes it from the consumed clamp on each call.
+#: Nominal re-wait count for the active target's effective clamp (reported
+#: ``rewait_bound``; the budget gate itself follows cumulative consumed seconds).
 MAX_PENDING_REWAITS: int = _max_pending_rewails(
     NO_CEILING_FALLBACK_INNER_SECONDS if _MAX_INNER_WAIT_SECONDS is None else _MAX_INNER_WAIT_SECONDS
 )
@@ -356,10 +365,11 @@ def _clamp_wait_ceiling(inner_seconds: int) -> int:
     :data:`_MAX_INNER_WAIT_SECONDS` (the foreground window minus that buffer
     and one second) guarantees that outer bound stays STRICTLY below the
     active target's window — and therefore its ceiling — so the resolver
-    always gets to return a structured envelope rather than being killed
-    mid-call or backgrounded by the host platform. The same bound applies
-    when the seam cannot establish a window (fail-closed to the smallest
-    target window).
+    gets to receive a structured envelope rather than the host killing the
+    wait mid-call or backgrounding it. This clamp bounds the ``ci wait``
+    subprocess only; configuration reads/writes and HEAD resolution around
+    it lie outside this subprocess budget. The same bound applies when the
+    seam cannot establish a window (fail-closed to the smallest target window).
 
     The clamp also bounds from BELOW at one second. ``subprocess.run`` raises
     an uncaught :class:`ValueError` on a zero or negative ``timeout`` (only
@@ -434,10 +444,11 @@ def _run_ci_wait(
     (``resolve`` does this at the single point where the ceiling is settled),
     so the outer ``subprocess.run`` deadline of ``timeout_seconds +
     CI_WAIT_OUTER_BUFFER_SECONDS`` stays strictly below the active target's
-    foreground window (and therefore its per-call Bash ceiling). We invoke
-    with ``--plan-id`` so the executor's two-state contract resolves the
-    worktree path itself; passing both ``--plan-id`` and ``--project-dir``
-    would trigger ``mutually_exclusive_args``.
+    foreground window (and therefore its per-call Bash ceiling); this bounds
+    the wait subprocess only, not resolver work around it. We invoke with
+    ``--plan-id`` so the executor's two-state contract resolves the worktree
+    path itself; passing both ``--plan-id`` and ``--project-dir`` would trigger
+    ``mutually_exclusive_args``.
     """
     try:
         executor = get_executor_path()
@@ -650,53 +661,69 @@ def _write_cache(plan_id: str, head_sha: str, ci_final_status: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Lapse count (the re-wait bound's only input)
+# Lapse record (count + consumed seconds — the re-wait budget's input)
 # ---------------------------------------------------------------------------
 
 
 def _lapse_path(plan_id: str) -> Path:
-    """Return the absolute path of the per-plan lapse-count file."""
+    """Return the absolute path of the per-plan lapse record."""
     return get_plan_dir(plan_id) / _LAPSE_RELATIVE_PATH
 
 
-def _read_lapse_count(plan_id: str, head_sha: str) -> int:
-    """Return the lapses already counted for ``head_sha``.
+def _read_lapse(plan_id: str, head_sha: str) -> tuple[int, int]:
+    """Return ``(lapse_count, consumed_seconds)`` recorded for ``head_sha``.
 
     A missing, unreadable or unparseable file, a record for another HEAD, and a
-    count that is not a non-negative integer all read as zero: the count starts
-    over, and the next lapse rewrites the file.
+    count or consumed-seconds value that is not a non-negative integer all read
+    as ``(0, 0)``: the re-wait budget starts over, and the next lapse rewrites
+    the file.
     """
     path = _lapse_path(plan_id)
     if not path.is_file():
-        return 0
+        return 0, 0
     try:
         recorded = parse_toon(path.read_text(encoding='utf-8'))
     except Exception:
-        return 0
+        return 0, 0
     if recorded.get('head_sha') != head_sha:
-        return 0
+        return 0, 0
     try:
         count = int(recorded.get('lapse_count'))  # type: ignore[arg-type]
+        consumed_seconds = int(recorded.get('consumed_seconds'))  # type: ignore[arg-type]
     except (TypeError, ValueError):
-        return 0
-    return max(0, count)
+        return 0, 0
+    return max(0, count), max(0, consumed_seconds)
 
 
-def _record_lapse(plan_id: str, head_sha: str) -> int | None:
-    """Count one more lapse for ``head_sha`` and return the new total.
+def _record_lapse(plan_id: str, head_sha: str, consumed_seconds: int) -> tuple[int, int] | None:
+    """Record one more lapse for ``head_sha`` and return ``(count, consumed_seconds)``.
 
-    Returns ``None`` when the new total could not be written. The caller then
-    answers ``wait_failed``: a count that is not on disk cannot bound anything,
-    and a ``wait_pending`` that nothing bounds would never end.
+    ``consumed_seconds`` is added to the cumulative consumed wait for this HEAD,
+    so the budget check follows real elapsed wait across changing clamps and
+    requested timeouts instead of a count revalued by the current clamp. Returns
+    ``None`` when the record could not be written. The caller then answers
+    ``wait_failed``: a budget that is not on disk cannot bound anything, and a
+    ``wait_pending`` that nothing bounds would never end.
     """
-    count = _read_lapse_count(plan_id, head_sha) + 1
+    count, consumed = _read_lapse(plan_id, head_sha)
+    new_count = count + 1
+    new_consumed = consumed + max(0, int(consumed_seconds))
     path = _lapse_path(plan_id)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(serialize_toon({'head_sha': head_sha, 'lapse_count': count}), encoding='utf-8')
+        path.write_text(
+            serialize_toon(
+                {
+                    'head_sha': head_sha,
+                    'lapse_count': new_count,
+                    'consumed_seconds': new_consumed,
+                }
+            ),
+            encoding='utf-8',
+        )
     except OSError:
         return None
-    return count
+    return new_count, new_consumed
 
 
 def _is_lapse_over_running_checks(wait_outcome: str, failing_checks: list) -> bool:
@@ -808,10 +835,10 @@ def resolve(
             elapsed-at-deadline can be measured deterministically in tests.
         mode: ``'strict'`` (the default) or ``'consume-failures'``. Only
             ``'consume-failures'`` can return ``wait_pending``, for a wait
-            that lapsed over a still-running CI run, at most the re-wait bound
-            derived from :data:`_TOTAL_CI_WAIT_BUDGET_SECONDS` and the
-            consumed clamp (:data:`MAX_PENDING_REWAITS` for the active target)
-            times per HEAD.
+            that lapsed over a still-running CI run, while the cumulative
+            wait consumed for this HEAD is below
+            :data:`_TOTAL_CI_WAIT_BUDGET_SECONDS` (``rewait_bound`` reports
+            :data:`MAX_PENDING_REWAITS` for the current clamp).
         signal_arm: Producer arm to gate on. ``None`` (the default) or
             ``'ci'`` resolves the legacy global ``ci-complete`` precondition,
             honouring ``mode``. ``'review'`` or ``'sonar'`` resolve the
@@ -1035,25 +1062,32 @@ def resolve(
 
     # A lapse over a run that is simply still going is not a failure. In
     # consume-failures mode it is answered wait_pending so the caller waits
-    # again and no timeout finding is filed, up to the re-wait bound the
-    # consumed clamp covers per HEAD and only while the lapse can be counted.
+    # again and no timeout finding is filed, while the cumulative wait consumed
+    # for this HEAD is below the total budget and only while the record can be
+    # written. A deadline wait consumed at least the clamped timeout it was
+    # issued; if the measured elapsed overran it, record the real overrun so a
+    # changed window or requested timeout cannot revalue earlier lapses.
     # Strict mode, and so the per-signal arms that delegate here in strict
     # mode, keep the wait_failed answer below.
     if mode == 'consume-failures' and _is_lapse_over_running_checks(wait_outcome, failing_checks):
         rewait_bound = _max_pending_rewails(timeout_seconds)
-        lapse_count = _record_lapse(plan_id, head_sha)
-        if lapse_count is not None and lapse_count <= rewait_bound:
-            return {
-                'status': 'wait_pending',
-                'head_sha': head_sha,
-                'ci_final_status': None,
-                'running_checks': failing_checks,
-                'rewait_number': lapse_count,
-                'rewait_bound': rewait_bound,
-                'wait_outcome': wait_outcome,
-                'mode': mode,
-                **clamp_state,
-            }
+        consumed_this_lapse = max(elapsed_at_deadline, timeout_seconds)
+        recorded = _record_lapse(plan_id, head_sha, consumed_this_lapse)
+        if recorded is not None:
+            lapse_count, consumed_seconds = recorded
+            if consumed_seconds < _TOTAL_CI_WAIT_BUDGET_SECONDS:
+                return {
+                    'status': 'wait_pending',
+                    'head_sha': head_sha,
+                    'ci_final_status': None,
+                    'running_checks': failing_checks,
+                    'rewait_number': lapse_count,
+                    'rewait_bound': rewait_bound,
+                    'consumed_seconds': consumed_seconds,
+                    'wait_outcome': wait_outcome,
+                    'mode': mode,
+                    **clamp_state,
+                }
 
     return {
         'status': 'wait_failed',
@@ -1261,8 +1295,9 @@ def build_parser() -> argparse.ArgumentParser:
             "'consume-failures' is used by ci-verify — wait_failed threads "
             'the envelope through to the consumer body without short-'
             'circuiting, and a wait that lapses over a still-running CI run '
-            f'returns wait_pending for up to {MAX_PENDING_REWAITS} re-waits per '
-            'HEAD. See phase-6-finalize/standards/ci-verify.md.'
+            f'returns wait_pending while the cumulative consumed wait for the '
+            f'HEAD is below the ~38 min budget (nominal bound: {MAX_PENDING_REWAITS} '
+            're-waits at the current clamp). See phase-6-finalize/standards/ci-verify.md.'
         ),
     )
     resolve_parser.add_argument(

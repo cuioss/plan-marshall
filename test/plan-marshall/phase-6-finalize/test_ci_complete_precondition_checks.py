@@ -1264,6 +1264,53 @@ def test_lapse_after_the_bound_returns_wait_failed_timeout(plan_context):
     assert 'running_checks' not in past_bound
     # Past the bound the answer stays wait_failed; it does not wrap around.
     assert _resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS)['status'] == 'wait_failed'
+    # The cumulative consumed wait crossed the total budget at the failing lapse.
+    recorded = _parse_toon(_lapse_path(plan_id).read_text(encoding='utf-8'))
+    assert int(recorded['consumed_seconds']) >= _resolver_mod._TOTAL_CI_WAIT_BUDGET_SECONDS
+
+
+def test_lapse_budget_tracks_cumulative_consumed_seconds_across_changed_requests(plan_context):
+    """REWRITTEN budget model: a changed request cannot revalue earlier lapses.
+
+    The count can exceed the nominal bound for the final clamp while the
+    cumulative consumed wait is still below the ~38 minute total; the resolver
+    must stay ``wait_pending`` in that case (the old count-vs-current-clamp
+    check returned ``wait_failed`` early).
+    """
+    clamp = _MAX_INNER_WAIT_SECONDS
+    half = max(1, clamp // 2)
+    plan_id = 'ci-precond-lapse-budget-mixed'
+    bound = MAX_PENDING_REWAITS
+
+    for _ in range(bound):
+        result = resolve(
+            plan_id=plan_id,
+            worktree_path=_WORKTREE,
+            pr_number=_PR,
+            timeout_seconds=half,
+            mode='consume-failures',
+            ci_wait_runner=_StubCiWait([_lapse_envelope(_RUNNING_CHECKS)]),
+            git_head_resolver=_StubGitHead(_SHA_A),
+            timeout_set_runner=_StubTimeoutSet(),
+        )
+        assert result['status'] == 'wait_pending'
+
+    extra = resolve(
+        plan_id=plan_id,
+        worktree_path=_WORKTREE,
+        pr_number=_PR,
+        timeout_seconds=clamp,
+        mode='consume-failures',
+        ci_wait_runner=_StubCiWait([_lapse_envelope(_RUNNING_CHECKS)]),
+        git_head_resolver=_StubGitHead(_SHA_A),
+        timeout_set_runner=_StubTimeoutSet(),
+    )
+
+    assert extra['status'] == 'wait_pending'
+    assert extra['rewait_number'] == bound + 1
+    assert extra['rewait_bound'] == bound
+    assert extra['consumed_seconds'] == bound * half + clamp
+    assert extra['consumed_seconds'] < _resolver_mod._TOTAL_CI_WAIT_BUDGET_SECONDS
 
 
 def test_head_change_resets_the_lapse_count(plan_context):
@@ -1340,9 +1387,13 @@ def test_signal_arm_lapse_stays_arm_pending(plan_context):
 
 
 def test_lapse_whose_count_cannot_be_written_returns_wait_failed(plan_context, monkeypatch):
-    """A count that is not on disk bounds nothing, so the lapse is not pending."""
+    """A count that is not on disk bounds nothing, so the lapse is not pending.
+
+    REWRITTEN: ``_record_lapse`` now takes the lapse's consumed seconds as a
+    third argument; the stub accepts any arguments.
+    """
     plan_id = 'ci-precond-lapse-unwritable'
-    monkeypatch.setattr(_resolver_mod, '_record_lapse', lambda _plan_id, _head_sha: None)
+    monkeypatch.setattr(_resolver_mod, '_record_lapse', lambda *_args, **_kwargs: None)
 
     result = _resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS)
 
