@@ -46,12 +46,19 @@ A ``check`` names one of three readable forms:
     containing ``value`` to ``path`` reverses it.
 ``path_preserved``
     The decision keeps ``path`` in the tree. A diff that deletes ``path``
-    reverses it.
+    reverses it. A ``path`` naming a directory is read as a prefix (a trailing
+    slash is normalized away): deleting every changed file under it reverses
+    the decision, changing a file under it without deleting every changed file
+    is touched-not-reversed, and a diff that changes nothing under it leaves it
+    untouched.
 
 ``path`` is the repository-relative path exactly as Git writes it (a leading
-``./`` is normalized away) and, for the two line kinds, ``value`` is required
-beside ``kind``. A multiline ``value`` cannot be matched against a line and is
-``not_checkable``. A line check on a path whose diff is binary is
+``./`` and a trailing ``/`` are normalized away) and, for the two line kinds,
+``value`` is required beside ``kind``. A multiline ``value`` cannot be matched
+against a line and is ``not_checkable``. A line kind whose ``path`` names a
+directory rather than a changed file is ``not_checkable``: a directory has no
+lines of its own. A ``path`` matching a changed file is that file whatever
+other paths share its prefix. A line check on a path whose diff is binary is
 ``not_checkable``: a binary change carries no lines the check can compare. A
 ``check`` that does not carry a readable kind and its fields is
 ``not_checkable``, never a pass.
@@ -735,8 +742,11 @@ def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) 
 
     A decision whose ``check`` this function cannot read — or whose diff the
     check cannot read (a binary change under a line kind, an ambiguous
-    remove-and-re-add) — is named in ``not_checkable`` and is never counted as a
-    pass. Every decision is counted in exactly one of ``not_checkable``,
+    remove-and-re-add, a line kind over a directory path) — is named in
+    ``not_checkable`` and is never counted as a pass. A ``path_preserved``
+    decision whose path names a directory is read as a prefix: deleting every
+    changed file under it is a reversal, otherwise it is touched-not-reversed.
+    Every decision is counted in exactly one of ``not_checkable``,
     ``untouched_decided_path_count``, ``touched_not_reversed_count`` or
     ``reversal_count`` (the findings), and ``checkable_count`` is the sum of the
     last three.
@@ -767,9 +777,32 @@ def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) 
             continue
 
         path = raw_path[2:] if raw_path.startswith('./') else raw_path
+        path = path.rstrip('/')
+        if not path:
+            not_checkable.append(decision_id)
+            continue
         value = str(raw_value) if kind in LINE_KINDS else ''
         change = changes.get(path)
         if change is None:
+            directory_paths = sorted(key for key in changes if key.startswith(path + '/'))
+            if directory_paths:
+                if kind == KIND_PATH_PRESERVED:
+                    checkable_count += 1
+                    if all(changes[key].deleted for key in directory_paths):
+                        findings.append(
+                            _Finding(
+                                decision_id,
+                                path,
+                                f'deleted every changed file under the preserved directory {path}',
+                            )
+                        )
+                    else:
+                        touched_not_reversed += 1
+                else:
+                    # A directory carries no lines of its own, so a line kind
+                    # over it is unreadable rather than a pass.
+                    not_checkable.append(decision_id)
+                continue
             # The diff does not touch the decided path: nothing was reversed,
             # and the diff carries no evidence either way.
             checkable_count += 1
