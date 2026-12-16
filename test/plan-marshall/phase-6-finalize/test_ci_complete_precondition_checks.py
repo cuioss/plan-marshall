@@ -1007,6 +1007,70 @@ def test_build_parser_signal_arm_defaults_none():
     assert args.signal_arm is None
 
 
+def test_requested_wait_below_at_and_above_the_clamp(plan_context):
+    """A requested wait below, at and above the clamp settles at the clamp."""
+    clamp = _MAX_INNER_WAIT_SECONDS
+    assert clamp is not None
+    cases = ((clamp - 1, clamp - 1), (clamp, clamp), (clamp + 1, clamp))
+
+    for index, (requested, expected) in enumerate(cases):
+        wait_stub = _StubCiWait([{'status': 'success', 'final_status': 'success'}])
+        result = resolve(
+            plan_id=f'ci-precond-clamp-edge-{index}',
+            worktree_path=_WORKTREE,
+            pr_number=_PR,
+            timeout_seconds=requested,
+            ci_wait_runner=wait_stub,
+            git_head_resolver=_StubGitHead(_SHA_A),
+            timeout_set_runner=_StubTimeoutSet(),
+        )
+
+        assert result['status'] == 'wait_succeeded'
+        assert wait_stub.calls[0][2] == expected
+
+
+def test_rewait_bound_keeps_the_total_ci_wait_budget_across_window_clamps():
+    """The re-wait count follows the clamp so the ~38 min total is never shortened.
+
+    Four waits of 569 s on the 600 s reference ceiling (three re-waits) is the
+    budget; a window-sized clamp (149 s on Claude, 89 s on OpenCode) takes more
+    re-waits to cover it, never fewer.
+    """
+    total = _resolver_mod._TOTAL_CI_WAIT_BUDGET_SECONDS
+    assert total == 4 * 569
+
+    for clamp, expected_bound in ((600, 3), (569, 3), (149, 15), (89, 25)):
+        bound = _resolver_mod._max_pending_rewails(clamp)
+        assert bound == expected_bound
+        assert bound >= 3
+        assert (bound + 1) * clamp >= total
+        assert bound * clamp < total
+
+
+def test_unknown_window_fallback_is_loud_and_bounded(plan_context, monkeypatch, capsys):
+    """An unreadable window is not a no-ceiling target: bounded to the smallest window."""
+    monkeypatch.setattr(_resolver_mod, '_MAX_INNER_WAIT_SECONDS', 89)
+    monkeypatch.setattr(_resolver_mod, '_UNKNOWN_WINDOW_FALLBACK_ENGAGED', True, raising=False)
+    wait_stub = _StubCiWait([_lapse_envelope(_RUNNING_CHECKS)])
+
+    result = resolve(
+        plan_id='ci-precond-unknown-window-fallback',
+        worktree_path=_WORKTREE,
+        pr_number=_PR,
+        ci_wait_runner=wait_stub,
+        git_head_resolver=_StubGitHead(_SHA_A),
+        timeout_set_runner=_StubTimeoutSet(),
+    )
+
+    assert wait_stub.calls[0][2] == 89
+    assert result['status'] == 'wait_failed'
+    assert result['ci_final_status'] == 'timeout'
+    assert result['clamp_state'] == 'unknown-window-fallback'
+    captured = capsys.readouterr()
+    assert 'foreground window' in captured.err
+    assert '89' in captured.err
+
+
 # ---------------------------------------------------------------------------
 # D2 — no-ceiling fallback: bounded loud clamp with deadline_exceeded re-poll
 # ---------------------------------------------------------------------------
@@ -1174,15 +1238,22 @@ def test_lapse_over_only_running_checks_returns_wait_pending(plan_context):
 
 
 def test_lapse_after_the_bound_returns_wait_failed_timeout(plan_context):
-    """The bound is three re-waits; the fourth lapse is today's timeout."""
-    plan_id = 'ci-precond-lapse-past-bound'
-    assert MAX_PENDING_REWAITS == 3
+    """The lapse after the re-wait bound is today's timeout.
 
-    pending = [_resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS) for _ in range(MAX_PENDING_REWAITS)]
+    REWRITTEN: the re-wait count is no longer fixed at three — it follows the
+    foreground-window clamp so the ~38 minute total CI time is kept (15 on the
+    Claude 149 s clamp, 25 on OpenCode's 89 s clamp, 3 on a 569 s clamp).
+    """
+    plan_id = 'ci-precond-lapse-past-bound'
+    bound = MAX_PENDING_REWAITS
+    assert bound >= 3
+
+    pending = [_resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS) for _ in range(bound)]
     past_bound = _resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS)
 
-    assert [r['status'] for r in pending] == ['wait_pending'] * MAX_PENDING_REWAITS
-    assert [r['rewait_number'] for r in pending] == [1, 2, 3]
+    assert [r['status'] for r in pending] == ['wait_pending'] * bound
+    assert [r['rewait_number'] for r in pending] == list(range(1, bound + 1))
+    assert all(r['rewait_bound'] == bound for r in pending)
     assert past_bound['status'] == 'wait_failed'
     assert past_bound['ci_final_status'] == 'timeout'
     assert past_bound['wait_outcome'] == 'deadline_exceeded'

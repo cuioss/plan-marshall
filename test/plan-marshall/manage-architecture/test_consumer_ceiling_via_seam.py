@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import platform_runtime
 import pytest
-from platform_runtime import ClaudeRuntime, OpenCodeRuntime
+from platform_runtime import AntigravityRuntime, ClaudeRuntime, OpenCodeRuntime
 from toon_parser import parse_toon, serialize_toon
 
 from conftest import load_script_module
@@ -38,6 +38,12 @@ def _ceiling_seconds(runtime) -> int:
     """Read the active ceiling straight from the op, no consumer involvement."""
     parsed = parse_toon(runtime.harness_bash_timeout_ceiling())
     return int(parsed['ceiling_seconds'])
+
+
+def _window_seconds(runtime) -> int:
+    """Read the active foreground window straight from the op, no consumer involvement."""
+    parsed = parse_toon(runtime.harness_bash_timeout_ceiling())
+    return int(parsed['foreground_window_seconds'])
 
 
 def _patched_module(monkeypatch, bundle, skill, script_file, module_name, runtime):
@@ -106,20 +112,25 @@ def test_arch_exceeds_flag_tracks_the_seam_bound(monkeypatch):
 
 
 def test_ci_wait_clamp_tracks_default_target_via_seam():
-    """Default target -> clamp derives from the seam-reported ceiling."""
+    """Default target -> clamp derives from the seam-reported foreground window.
+
+    REWRITTEN: ``_MAX_INNER_WAIT_SECONDS`` now derives from the foreground
+    window, not the ceiling (the ceiling keeps its name and value).
+    """
+    runtime = platform_runtime._runtime_for_target()
     mod = load_script_module(
         'plan-marshall',
         'phase-6-finalize',
         'ci_complete_precondition.py',
         '_ci_complete_precondition_seam_default',
     )
-    claude_ceiling = _ceiling_seconds(ClaudeRuntime())
-    assert mod.HARNESS_BASH_CEILING_SECONDS == claude_ceiling
-    assert mod._MAX_INNER_WAIT_SECONDS == claude_ceiling - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1
+    assert mod.HARNESS_BASH_CEILING_SECONDS == _ceiling_seconds(runtime)
+    assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS == _window_seconds(runtime)
+    assert mod._MAX_INNER_WAIT_SECONDS == _window_seconds(runtime) - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1
 
 
 def test_ci_wait_clamp_tracks_opencode_via_seam(monkeypatch):
-    """OpenCode target -> the clamp tightens with the seam, never hard-codes 600."""
+    """OpenCode target -> the clamp tightens with its 120 s window, never hard-codes 600."""
     mod = _patched_module(
         monkeypatch,
         'plan-marshall',
@@ -129,7 +140,48 @@ def test_ci_wait_clamp_tracks_opencode_via_seam(monkeypatch):
         OpenCodeRuntime(),
     )
     assert mod.HARNESS_BASH_CEILING_SECONDS == 120
-    assert mod._MAX_INNER_WAIT_SECONDS == 120 - 30 - 1
+    assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS == 120
+    assert mod._MAX_INNER_WAIT_SECONDS == 120 - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1
+    assert mod.MAX_PENDING_REWAITS == 25
+    assert (mod.MAX_PENDING_REWAITS + 1) * mod._MAX_INNER_WAIT_SECONDS >= 4 * 569
+
+
+def test_ci_wait_clamp_tracks_window_with_ceiling_held_constant(monkeypatch):
+    """Matched control: same 600 s ceiling, window 180 vs 600 -> clamp 149 vs 569.
+
+    Claude reports a 180 s foreground window beside its 600 s ceiling;
+    Antigravity reports 600 s as both. Only the window differs, so only the
+    window-derived clamp (and the re-wait count keeping the ~38 min total)
+    moves: Claude's 149 s clamp takes 15 re-waits, Antigravity's 569 s clamp
+    takes the familiar 3.
+    """
+    claude_mod = _patched_module(
+        monkeypatch,
+        'plan-marshall',
+        'phase-6-finalize',
+        'ci_complete_precondition.py',
+        '_ci_complete_precondition_window_claude',
+        ClaudeRuntime(),
+    )
+    antigravity_mod = _patched_module(
+        monkeypatch,
+        'plan-marshall',
+        'phase-6-finalize',
+        'ci_complete_precondition.py',
+        '_ci_complete_precondition_window_antigravity',
+        AntigravityRuntime(),
+    )
+
+    assert claude_mod.HARNESS_BASH_CEILING_SECONDS == antigravity_mod.HARNESS_BASH_CEILING_SECONDS == 600
+    assert claude_mod.HARNESS_FOREGROUND_WINDOW_SECONDS == 180
+    assert antigravity_mod.HARNESS_FOREGROUND_WINDOW_SECONDS == 600
+    assert claude_mod._MAX_INNER_WAIT_SECONDS == 180 - claude_mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1 == 149
+    assert antigravity_mod._MAX_INNER_WAIT_SECONDS == 600 - antigravity_mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1 == 569
+    assert claude_mod._MAX_INNER_WAIT_SECONDS != antigravity_mod._MAX_INNER_WAIT_SECONDS
+    assert claude_mod.MAX_PENDING_REWAITS == 15
+    assert antigravity_mod.MAX_PENDING_REWAITS == 3
+    assert (claude_mod.MAX_PENDING_REWAITS + 1) * claude_mod._MAX_INNER_WAIT_SECONDS >= 4 * 569
+    assert (antigravity_mod.MAX_PENDING_REWAITS + 1) * antigravity_mod._MAX_INNER_WAIT_SECONDS >= 4 * 569
 
 
 # ---------------------------------------------------------------------------
@@ -261,7 +313,13 @@ def test_arch_tier_fails_closed_when_the_seam_read_raises(monkeypatch):
 
 
 def test_ci_wait_clamp_bounded_when_the_seam_read_is_an_error(monkeypatch):
-    """The phase-6 consumer reads an ``error`` seam as no ceiling (fallback bound)."""
+    """REWRITTEN: an ``error`` seam read is NOT "no ceiling" and not the 600 s fallback.
+
+    The old expectation pinned the error read to the 600 s fallback (and a
+    630 s outer bound, above even the 600 s ceiling). An error read
+    establishes no window, so the wait fails closed to the bound the smallest
+    target window (120 s) holds: 89 s inner, 119 s outer — strictly below 120 s.
+    """
     mod = _patched_module(
         monkeypatch,
         'plan-marshall',
@@ -271,8 +329,11 @@ def test_ci_wait_clamp_bounded_when_the_seam_read_is_an_error(monkeypatch):
         _ErrorRuntime(),
     )
     assert mod.HARNESS_BASH_CEILING_SECONDS is None
-    assert mod._MAX_INNER_WAIT_SECONDS is None
-    assert mod._clamp_wait_ceiling(999999) == mod.NO_CEILING_FALLBACK_INNER_SECONDS
+    assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS is None
+    assert mod._MAX_INNER_WAIT_SECONDS == 120 - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1 == 89
+    assert mod._clamp_wait_ceiling(999999) == mod._MAX_INNER_WAIT_SECONDS
+    assert mod._clamp_wait_ceiling(999999) != mod.NO_CEILING_FALLBACK_INNER_SECONDS
+    assert mod._MAX_INNER_WAIT_SECONDS + mod.CI_WAIT_OUTER_BUFFER_SECONDS < 120
 
 
 def test_arch_window_follows_default_target_via_seam():
@@ -358,6 +419,53 @@ def test_ci_wait_clamp_bounded_when_target_has_no_ceiling(monkeypatch):
         _NoCeilingRuntime(),
     )
     assert mod.HARNESS_BASH_CEILING_SECONDS is None
+    assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS is None
     assert mod._MAX_INNER_WAIT_SECONDS is None
     assert mod._clamp_wait_ceiling(999999) == mod.NO_CEILING_FALLBACK_INNER_SECONDS
     assert mod._clamp_wait_ceiling(0) == 1
+
+
+def test_ci_wait_seam_error_is_bounded_where_noop_uses_the_fallback(monkeypatch):
+    """Matched control: same seam shape, error vs no-op (bounded vs fallback).
+
+    A ``status: error`` read establishes no window and takes the unknown-window
+    bound (89 s inner), while a ``status: no-op`` target declares no ceiling and
+    keeps the unchanged 600 s no-ceiling fallback. Failing closed must not
+    collapse those two reads into one.
+    """
+    error_mod = _patched_module(
+        monkeypatch,
+        'plan-marshall',
+        'phase-6-finalize',
+        'ci_complete_precondition.py',
+        '_ci_complete_precondition_pair_error',
+        _ErrorRuntime(),
+    )
+    noop_mod = _patched_module(
+        monkeypatch,
+        'plan-marshall',
+        'phase-6-finalize',
+        'ci_complete_precondition.py',
+        '_ci_complete_precondition_pair_noop',
+        _NoCeilingRuntime(),
+    )
+
+    assert error_mod._clamp_wait_ceiling(999999) == 89
+    assert noop_mod._clamp_wait_ceiling(999999) == noop_mod.NO_CEILING_FALLBACK_INNER_SECONDS == 600
+    assert error_mod._clamp_wait_ceiling(999999) < noop_mod._clamp_wait_ceiling(999999)
+
+
+def test_ci_wait_clamp_fails_closed_when_window_is_missing_from_success_read(monkeypatch):
+    """A success read with no window fails closed like an unreadable seam, never ceiling-based."""
+    mod = _patched_module(
+        monkeypatch,
+        'plan-marshall',
+        'phase-6-finalize',
+        'ci_complete_precondition.py',
+        '_ci_complete_precondition_missing_window',
+        _NoWindowRuntime(),
+    )
+    assert mod.HARNESS_BASH_CEILING_SECONDS == 600
+    assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS is None
+    assert mod._MAX_INNER_WAIT_SECONDS == 120 - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1 == 89
+    assert mod._clamp_wait_ceiling(999999) == 89
