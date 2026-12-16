@@ -265,7 +265,10 @@ thread exists (`unresolved_review_threads`); a body finding carries no dispositi
 a stated reason (`body_findings_undisposed`); a resolved thread whose last BOT
 comment says the concern remains (`thread_concern_remains` — the bot's last word is
 the finding's, so a lane or human reply below it never discharges the concern, and
-a lane reply can itself contain the vocabulary);
+a lane reply can itself contain the vocabulary); an acknowledgement the bot appends by editing
+its original comment in place discharges only the markers BEFORE it — a marker written after the
+last unnegated acknowledgement (`Addressed in \`<sha>\``, `fixed in …`) remains a concern, and a
+negated acknowledgement (`not addressed in …`) does not discharge a concern marker;
 a disposition line names no real evidence
 (`disposition_unparsable` — a commit sha or a stated reason; a placeholder such as `TBD`, `-` or
 `n/a` is not evidence); or the read is undecidable (`undecidable_read`) — a failed or truncated
@@ -350,6 +353,7 @@ The result supplies, and nothing below is spelled from anywhere else:
 | build timeout (seconds) | `build_timeout_seconds` |
 | runtime stamp reason | `runtime_stamp_reason`, present when a stamp fact could not be measured |
 | required and optional reviewers, with their trigger comments | `required_bots`, `optional_bots` |
+| global skills declared under `## Standing Constraints`, one `{skill, loaded}` row each (presence-gated: absent when none is declared) | `global_skills` |
 | commit trailer | `commit_trailer` |
 | `inbox write` command | `inbox_write_command` |
 | harness, guard and the landing's runtime stamp | `harness`, `guard`, `model`, `effort`, `plugin_version`, and `executor_version` when it was read |
@@ -400,7 +404,13 @@ Record the re-read in the progress file with its timestamp and what triggered it
 1. Read the progress file.
 2. Check it against `git -C {worktree} log --oneline origin/{base_branch}..HEAD` and, if a PR is recorded,
    `ci pr view --pr-number {N}`.
-3. Continue at the **first step not recorded as done**. Never redo a recorded step.
+3. Continue at the **first step not recorded as done**. Never redo a recorded step. On a fresh
+   session (restart or compaction), a `loaded` global-skill row does not mean the standard is
+   still in context, nor that the current spec selects the same set: reconcile the recorded
+   `global-skill:` rows against a fresh `resolve` result and load its `global_skills` rows before
+   continuing, recording any row the record lacked. The recorded rows are evidence of past work,
+   not the authority for the current set — an added standard the current resolve reports must be
+   loaded, a removed one is not — and absent rows are not evidence that no standards apply.
 4. If git or the PR contradicts an entry, trust git and the PR, and record the correction.
 5. If the worktree or branch exists but there is no progress file, rebuild the file from git and
    the PR before continuing.
@@ -413,6 +423,7 @@ setup: worktree {worktree}, branch {branch}, pushed
 build-server: {ready|disabled|down}{ (reason)}; builds: {mechanism: count, …}; fallbacks: {one entry per build that fell back or retried — {step}: {degraded|launch-fault-retry}, {reason or none}; `none` when every build was submitted and no retry was needed}
 re-read: lane text loaded at {timestamp} ({session start|compaction|restart|idle gap})
 commit-order: {required|none} — {the spec's Standing Constraints clause, or `no commit-order constraint in the spec`}
+global-skill: {notation} — {loaded|not loaded}
 D{n} hypothesis: {claim} — confirmed|refuted, {file:line}
 D{n} test: {test name} — order {test-first|mutation-after|none}; failing run {commit} {output identifier}; passed at {sha}
 D{n} done: commit {sha}
@@ -638,6 +649,19 @@ All commands run from the main checkout (the repository root).
      not name, load that module's domain skills too, through the same configuration source the
      orchestrator uses. Record the addition in the landing report as `skills added: …, reason: …`.
      Never drop a skill the spec named.
+   - **Global skills.** Beside the per-deliverable `Skills:` lines, a spec may declare global
+     skills the whole run loads: the recognised form is a `Skill:`/`Skills:` bullet under the
+     spec's `## Standing Constraints` (outside fenced blocks), carrying the same comma-separated
+     `bundle:skill` notations — a bare name beside one resolves in the lane's own bundle, and
+     `none` is an answered absence. `resolve` probes each declared global skill and reports one
+     `global_skills` row per skill (`{skill, loaded}`; no declaration, no rows, no stop). Record
+     one progress line per row at lane start — `global-skill: {notation} — loaded` for a row that
+     loaded, `— not loaded` for one that did not — and load every loaded global skill as a
+     standard before working. An unresolvable global skill stops the run with
+     `named_skill_not_found`, reporting the missing names and probed paths AND every row, so a
+     mixed declaration states both outcomes. A skill merely named in a standing-constraint
+     bullet's prose — no `Skill:`/`Skills:` declaration — is not probed. The probing of the
+     per-deliverable `Skills:` lines is unchanged.
 
 All edits, staging, commits and pushes target the worktree (`git -C {worktree} …`). The main
 checkout stays untouched.
