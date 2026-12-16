@@ -650,13 +650,19 @@ def _accepted_scope_paths(accept: set[str], findings: list[dict[str, Any]]) -> l
     return paths
 
 
-def _accepted_scope_refusal(plan_id: str, accept: set[str], findings: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _accepted_scope_refusal(
+    plan_id: str, accept: set[str], findings: list[dict[str, Any]], head: str
+) -> dict[str, Any] | None:
     """The named refusal when an accepted scope's live content is not the reviewed content.
 
-    The acceptance is bound to the bytes the functional review graded. A named file
-    with uncommitted changes is those bytes no longer, so the close is refused
-    rather than recording content nobody reviewed; a tree that cannot be inspected
-    is refused the same way, never read as clean.
+    The acceptance is bound to the bytes the functional review graded. The live
+    hash is taken from the evidence root's working tree, so that tree must be
+    checked out AT the closing (review-validated) head: a commit made after the
+    review would otherwise have its bytes accepted as the reviewed content. An
+    unreadable checkout HEAD fails closed, and a named file with uncommitted
+    changes is the reviewed bytes no longer, so both are refused rather than
+    recording content nobody reviewed; a tree that cannot be inspected is refused
+    the same way, never read as clean.
     """
     paths = _accepted_scope_paths(accept, findings)
     if not paths:
@@ -673,6 +679,25 @@ def _accepted_scope_refusal(plan_id: str, accept: set[str], findings: list[dict[
         return {
             'code': 'accepted_scope_tree_unreadable',
             'message': 'The graded tree could not be resolved, so the accepted scope is not bound to reviewed content.',
+        }
+    try:
+        checkout_head = integrity._rev_parse(root, 'HEAD')
+    except Exception:
+        checkout_head = None
+    if not isinstance(checkout_head, str) or not checkout_head.strip():
+        return {
+            'code': 'accepted_scope_head_unreadable',
+            'message': 'The checkout HEAD could not be read, so the accepted scope is not bound to the reviewed head.',
+        }
+    if checkout_head.strip().lower() != head.strip().lower():
+        return {
+            'code': 'accepted_scope_head_mismatch',
+            'message': (
+                f'The checkout HEAD is {checkout_head}, not the closing head {head}; the accepted scope would be '
+                'bound to content the review did not grade. Check out the reviewed head and close again.'
+            ),
+            'checkout_head': checkout_head,
+            'closing_head': head,
         }
     try:
         dirty = integrity.dirty_paths(root, paths)
@@ -968,7 +993,7 @@ def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
             review_validated_head=review_validated_head,
             closing_head=head,
         )
-    scope_refusal = _accepted_scope_refusal(plan_id, set(accept), list(pending['findings']))
+    scope_refusal = _accepted_scope_refusal(plan_id, set(accept), list(pending['findings']), head)
     if scope_refusal is not None:
         error_code = str(scope_refusal['code'])
         message = str(scope_refusal['message'])
