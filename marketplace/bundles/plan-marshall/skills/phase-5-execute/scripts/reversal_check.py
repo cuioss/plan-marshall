@@ -60,22 +60,18 @@ The diff
 --------
 ``--diff`` names a unified diff of the TASK's changes, including its uncommitted
 working-tree edits — a leaf's edits are not committed until the deliverable's
-chain-tail. Produce it against the task's recorded baseline, without rename
-detection and without ``-C`` / ``--find-copies``, so a rename or copy shows as a
-delete plus an add, and with the path prefixes pinned, so a local
-``diff.mnemonicPrefix`` or ``diff.noprefix`` cannot change the header shape::
-
-    git diff --no-renames --no-ext-diff --no-textconv --full-index --submodule=short --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
-
-A single-operand diff omits untracked files; stage each new path with
-``git add -N -- {path}`` first. When the task carries no ``task_start_sha`` yet
-(a single-step task checked before its closing ``finalize-step``), use ``git diff
---no-renames --no-ext-diff --no-textconv --full-index --submodule=short
---src-prefix=a/ --dst-prefix=b/ HEAD`` instead — the leaf's edits are
-uncommitted, so HEAD is the task's start state. ``--full-index`` makes every
-index side a full object name, which is what lets a created or deleted empty
-file be identified exactly; ``--submodule=short`` keeps a deleted submodule a
-normal block.
+chain-tail. Its one producer recipe, with the flag list stated once and its
+producer exit status checked before this check runs, is in
+``../standards/workflow.md`` § "Reversal Check": it produces the diff against
+the task's recorded baseline (or ``HEAD`` when no baseline is recorded) without
+rename or copy detection, so a rename or copy shows as a delete plus an add,
+with the path prefixes pinned so a local ``diff.mnemonicPrefix`` or
+``diff.noprefix`` cannot change the header shape, and with color off so
+``color.ui=always`` cannot change the line shape. A single-operand diff omits
+untracked files; stage each new path with ``git add -N -- {path}`` first.
+``--full-index`` makes every index side a full object name, which is what lets a
+created or deleted empty file be identified exactly; ``--submodule=short`` keeps
+a deleted submodule a normal block.
 
 Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
