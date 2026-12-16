@@ -69,6 +69,7 @@ conflicting signals a stated, safe outcome.
 - OBSERVED: `branch-cleanup.md:405` and `:1741` state that a `queue_wait: forbidden` verdict overrides the queue skip and
   that the merge goes through `pre_merge_gate merge --route safe-merge` even when `use_merge_queue == true`; no branch
   handles a base that requires the queue (re-read at `cba678aa6`).
+  - verdict: corroborated | checked_at: cfbffc478ea35c2ebe1b2d0f38fbcce13fcacbd3 | by: live-blockers/analyze | rescoped: n/a | evidence: emit-landing.md pre-change text said the lifecycle producer records none of the review counts; the merge diff removes that sentence (diff of cfbffc478)
 - OBSERVED: `use_merge_queue` is read by `conflict_gate.py`, `_cmd_quality_phases.py`, `ci_base.py` and the two provider
   scripts, and `queue_wait` is carried by `conflict_gate.py`, `pre_merge_gate.py`, `merge_lock.py` and
   `_config_defaults.py` (content sweep over the script inventory at `cba678aa6`).
@@ -81,8 +82,10 @@ conflicting signals a stated, safe outcome.
 - HYPOTHESIS: one TokenSheriff landing (PLAN-11, #987) arrived complete because a different producer filled the counts —
   confirm/refute at outline by reading which producer wrote that landing's `landing-facts`; it is a working
   counter-example worth reusing if it exists.
+  - verdict: contradicted | checked_at: cfbffc478ea35c2ebe1b2d0f38fbcce13fcacbd3 | by: live-blockers/analyze | rescoped: n/a | evidence: pre_merge_gate.py takes --route from the caller (ROUTES at :133, refusal at :2317) and never reads queue_wait; the routing lived in branch-cleanup.md prose
 - Verify-first clause: settle at outline whether a required queue plus `forbidden` takes the queue route or stops; the
   choice must be stated in the decision log line the routing already writes.
+  - verdict: unverifiable | checked_at: cfbffc478ea35c2ebe1b2d0f38fbcce13fcacbd3 | by: live-blockers/analyze | rescoped: n/a | evidence: the TokenSheriff landing is a consumer artefact outside this repository; no file here bears on which producer filled its counts
 
 ## Expected Surface
 

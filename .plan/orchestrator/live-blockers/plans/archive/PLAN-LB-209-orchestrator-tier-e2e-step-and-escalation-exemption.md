@@ -83,8 +83,10 @@ plan composes the e2e step and exempts a pending escalation the way a verificati
 - HYPOTHESIS: the e2e step needs no new canonical in the resolver vocabulary — confirm/refute at outline by reading
   `manage-execution-manifest.py` § the orchestrator-tier branch (`:1565-1641`) and `_manifest_rules.py` § the verb map
   (verify-at-outline).
+  - verdict: corroborated | checked_at: 11137cc577f328bf38c1659b52cbf7095c88b410 | by: live-blockers/analyze | rescoped: n/a | evidence: manage-tasks.py:487-506 declares --operator-escalation and --operator-escalation-questions beside --verification-handback; _tasks_query.py:671-706 consumes them
 - Verify-first clause: settle at outline whether a prompt-required return is its own termination cause or stays
   `voluntary_checkpoint` with an exemption flag; either keeps the closed cause list's existing members unchanged.
+  - verdict: corroborated | checked_at: 11137cc577f328bf38c1659b52cbf7095c88b410 | by: live-blockers/analyze | rescoped: n/a | evidence: e2e is already in _CANONICAL_TO_ROLE (_manifest_core.py:471-478), ALL_CANONICAL_COMMANDS and PROFILE_PATTERNS; the diff adds no resolver vocabulary (leaf read, vocabulary files not re-read by the orchestrator)
 
 ## Expected Surface
 
