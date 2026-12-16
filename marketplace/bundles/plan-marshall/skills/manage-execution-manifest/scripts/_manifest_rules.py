@@ -1193,23 +1193,25 @@ def _modules_from_command_args(command_args: str) -> tuple[str, ...]:
     """
     parts = command_args.strip().split()
     raw: list[str] = []
-    if len(parts) >= 2 and not parts[1].startswith('-'):
+    # Prefer an explicit Maven ``-pl`` / ``--projects`` selection anywhere in the
+    # payload: a multi-goal command such as ``clean install -pl a,b -am`` has
+    # goal positionals before the flag, and those are not module names.
+    index = 1
+    while index < len(parts):
+        name, separator, inline = parts[index].partition('=')
+        if name in ('-pl', '--projects'):
+            if separator:
+                value = inline.strip()
+            elif index + 1 < len(parts) and not parts[index + 1].startswith('-'):
+                value = parts[index + 1].strip()
+            else:
+                value = ''
+            if value:
+                raw = [part.strip() for part in value.split(',') if part.strip()]
+                break
+        index += 1
+    if not raw and len(parts) >= 2 and not parts[1].startswith('-'):
         raw = [parts[1]]
-    else:
-        index = 1
-        while index < len(parts):
-            name, separator, inline = parts[index].partition('=')
-            if name in ('-pl', '--projects'):
-                if separator:
-                    value = inline.strip()
-                elif index + 1 < len(parts) and not parts[index + 1].startswith('-'):
-                    value = parts[index + 1].strip()
-                else:
-                    value = ''
-                if value:
-                    raw = [part.strip() for part in value.split(',') if part.strip()]
-                    break
-            index += 1
     modules: list[str] = []
     for selector in raw:
         module = _architecture_module_name(selector)

@@ -1261,8 +1261,9 @@ def _override_provenance(
 
     Returns:
         ``(refusal, None)`` when the recorded answer does not hold, or
-        ``(None, answer)`` with the halt's own ``{selected, answered_at, answered_by}``
-        when it does, so the caller records exactly what the operator's answer stored.
+        ``(None, answer)`` with the halt's recorded answer dict (``selected``,
+        ``answered_at``, ``answered_by``) when it does; ``_recorded_override``
+        persists ``operator_answer`` and ``answered_at`` from it.
     """
     record = read_halt_record(status, phase, step)
     if record is not None and record.get('malformed'):
