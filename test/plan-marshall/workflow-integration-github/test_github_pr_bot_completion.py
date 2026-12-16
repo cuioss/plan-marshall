@@ -749,6 +749,37 @@ def test_bot_completion_wait_is_clamped_to_the_window_derived_hold(monkeypatch):
     assert sum(fake_time.sleeps) == hold
 
 
+def test_bot_completion_call_budget_starts_before_auth_and_caps_reads(monkeypatch):
+    """The whole call is budgeted inside the window: auth time caps the next read.
+
+    On OpenCode's 120 s window the call budget before serialisation is 90 s.
+    After a 59 s auth check only 31 s remains, so the read is issued with a
+    31 s timeout (not 60 s); auth + read = 90 s plus 30 s serialisation = 120 s.
+    """
+    monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 120, raising=False)
+    fake_time = _FakeTime()
+
+    def slow_auth():
+        fake_time.now += 59
+        return (True, '')
+
+    timeouts: list[int] = []
+
+    def timed_read(args, capture_json=False, timeout=60):
+        timeouts.append(timeout)
+        fake_time.now += timeout
+        return (0, _checks_json(('CodeRabbit', 'IN_PROGRESS', 'pending')), '')
+
+    monkeypatch.setattr(github_pr._github, 'check_auth', slow_auth)
+    monkeypatch.setattr(github_pr._github, 'run_gh', timed_read)
+
+    result = _run_bot_completion_waiting(200, 'coderabbit', fake_time, wait_seconds=300)
+
+    assert result['timed_out'] is True
+    assert timeouts == [31]
+    assert result['waited_seconds'] == 90
+
+
 class _ErrorWindowRuntime:
     """Stub runtime whose seam read refuses its window/ceiling pair."""
 

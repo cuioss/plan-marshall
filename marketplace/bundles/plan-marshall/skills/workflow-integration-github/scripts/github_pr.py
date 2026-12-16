@@ -3130,23 +3130,39 @@ def _resolve_foreground_window() -> int | None:
 HARNESS_FOREGROUND_WINDOW_SECONDS: int | None = _resolve_foreground_window()
 
 
-def _bot_completion_wait_hold() -> int:
-    """The longest a single ``bot_completion`` call holds its wait, whatever was asked.
-
-    Derived from the active target's foreground window minus the read-and-
-    serialisation margin, so the hold plus a last started read and the TOON
-    serialisation fit inside the window. (The ``gh auth status`` check runs
-    before the poll clock and outside this hold.) An unestablished window
-    fails closed to the bound the smallest target window can hold; a window
-    too small to hold even the margin yields a zero hold — one read per call,
-    never a negative bound. A caller with a longer budget re-issues the call
-    (``plan-marshall/standards/waiting.md`` § "The inner ceiling must margin-clear
-    the outer one").
-    """
+def _bot_completion_window_seconds() -> int:
+    """The foreground window the whole call is budgeted against (smallest target if unknown)."""
     window = HARNESS_FOREGROUND_WINDOW_SECONDS
     if window is None:
         window = _SMALLEST_FOREGROUND_WINDOW_SECONDS
-    return max(0, window - _BOT_COMPLETION_WAIT_MARGIN_SECONDS)
+    return window
+
+
+def _bot_completion_wait_hold() -> int:
+    """The poll deadline from the call's start, one read and serialisation below the window.
+
+    Derived from the active target's foreground window minus the read-and-
+    serialisation margin, so the hold plus a last started read and the TOON
+    serialisation fit inside the window. The deadline is measured from before
+    the ``gh auth status`` check, so authentication time is consumed inside the
+    window; each read is capped to the call budget that remains. An
+    unestablished window fails closed to the bound the smallest target window
+    can hold; a window too small to hold even the margin yields a zero hold —
+    one read per call, never a negative bound. A caller with a longer budget
+    re-issues the call (``plan-marshall/standards/waiting.md`` § "The inner
+    ceiling must margin-clear the outer one").
+    """
+    return max(0, _bot_completion_window_seconds() - _BOT_COMPLETION_WAIT_MARGIN_SECONDS)
+
+
+def _bot_completion_call_budget() -> int:
+    """Wall-clock seconds the whole call may spend before envelope serialisation.
+
+    The foreground window minus the serialisation margin covers authentication,
+    every poll read and every pause between them; each read's timeout is capped
+    to the remaining budget so the call ends inside the window.
+    """
+    return max(0, _bot_completion_window_seconds() - _BOT_COMPLETION_SERIALISATION_MARGIN_SECONDS)
 
 
 def cmd_bot_completion(args, *, sleep=time.sleep, clock=time.monotonic):
@@ -3176,14 +3192,16 @@ def cmd_bot_completion(args, *, sleep=time.sleep, clock=time.monotonic):
     clamped to the verb's per-call hold (:func:`_bot_completion_wait_hold`),
     derived from the active target's foreground window minus the read-and-
     serialisation margin, so the bounded wait plus its last read and TOON
-    serialisation fit inside the window it is issued through; the
-    ``gh auth status`` check runs before the poll clock. A caller with a
-    longer budget re-issues the call. Three results end the wait at once,
-    because waiting cannot change
-    them: ``no_check_name`` (there is no check to observe), ``unconfigured``, and a
-    read that failed or whose output could not be parsed (``status: error``, with
-    both flags absent — an unreadable check is never reported as completed).
-    ``not_found`` does NOT end it — the check may simply not be posted yet.
+    serialisation fit inside the window it is issued through. The call clock
+    starts BEFORE the ``gh auth status`` check, and every read's timeout is
+    capped to the remaining call budget (:func:`_bot_completion_call_budget`),
+    so authentication plus the poll stay inside the window. A caller with a
+    longer budget re-issues the call. Three results end the wait at once, because
+    waiting cannot change them: ``no_check_name`` (there is no check to observe),
+    ``unconfigured``, and a read that failed or whose output could not be parsed
+    (``status: error``, with both flags absent — an unreadable check is never
+    reported as completed). ``not_found`` does NOT end it — the check may simply
+    not be posted yet.
 
     ``timed_out: true`` says only that the bound lapsed before the check concluded.
     It is a bound, not a verdict: the accompanying ``in_progress`` / ``completed``
@@ -3211,14 +3229,17 @@ def cmd_bot_completion(args, *, sleep=time.sleep, clock=time.monotonic):
             result['waited_seconds'] = int(waited)
         return result
 
+    started = clock() if waiting else 0.0
     is_auth, auth_err = _github.check_auth()
     if not is_auth:
-        return _with_wait_fields(_unconfigured_result('bot_completion', auth_err), timed_out=False, waited=0)
+        elapsed = clock() - started if waiting else 0.0
+        return _with_wait_fields(_unconfigured_result('bot_completion', auth_err), timed_out=False, waited=elapsed)
 
     # A bot with no completion check-run has an empty registry marker. Report
     # neither flag so the caller does not spin polling a check that never appears
     # — it falls back to the review_bot_buffer_seconds wait instead.
     if not check_name:
+        elapsed = clock() - started if waiting else 0.0
         return _with_wait_fields(
             {
                 'status': 'no_check_name',
@@ -3231,7 +3252,7 @@ def cmd_bot_completion(args, *, sleep=time.sleep, clock=time.monotonic):
                 'completed': False,
             },
             timed_out=False,
-            waited=0,
+            waited=elapsed,
         )
 
     if not waiting:
@@ -3239,15 +3260,34 @@ def cmd_bot_completion(args, *, sleep=time.sleep, clock=time.monotonic):
 
     bound = min(max(int(wait_seconds), 0), _bot_completion_wait_hold())
     interval = max(int(getattr(args, 'interval_seconds', None) or _BOT_COMPLETION_DEFAULT_INTERVAL_SECONDS), 1)
-    started = clock()
+    wait_deadline = started + bound
+    call_deadline = started + _bot_completion_call_budget()
     while True:
-        result = _read_bot_completion(pr_number, bot_kind, check_name)
+        remaining_call = call_deadline - clock()
+        if remaining_call <= 0:
+            # The foreground budget was exhausted (e.g. by a slow auth check)
+            # before another read could start; report the timeout without
+            # starting a read the window cannot hold.
+            exhausted = {
+                'status': 'error',
+                'operation': 'bot_completion',
+                'provider': 'github',
+                'pr_number': pr_number,
+                'bot_kind': bot_kind,
+                'check_name': check_name,
+                'in_progress': False,
+                'completed': False,
+                'error': 'foreground window exhausted before check-run read',
+            }
+            return _with_wait_fields(exhausted, timed_out=True, waited=clock() - started)
+        read_timeout = min(_BOT_COMPLETION_READ_TIMEOUT_SECONDS, max(1, int(remaining_call)))
+        result = _read_bot_completion(pr_number, bot_kind, check_name, timeout=read_timeout)
         waited = clock() - started
         # A completed check is the awaited terminal state; a failed or unparseable
         # read is one that further reads cannot be expected to improve.
         if result.get('completed') or result.get('status') == 'error':
             return _with_wait_fields(result, timed_out=False, waited=waited)
-        remaining = bound - waited
+        remaining = wait_deadline - clock()
         if remaining <= 0:
             return _with_wait_fields(result, timed_out=True, waited=waited)
         sleep(min(interval, remaining))
@@ -3258,12 +3298,20 @@ def cmd_bot_completion(args, *, sleep=time.sleep, clock=time.monotonic):
 _GH_NO_CHECKS_REPORTED = 'no checks reported'
 
 
-def _read_bot_completion(pr_number: int, bot_kind: str, check_name: str) -> dict[str, Any]:
+def _read_bot_completion(
+    pr_number: int,
+    bot_kind: str,
+    check_name: str,
+    *,
+    timeout: int = _BOT_COMPLETION_READ_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
     """Read ``check_name``'s state on the PR ONCE and report it.
 
     The single provider read behind :func:`cmd_bot_completion`, which calls it once
     for a plain read and repeatedly under ``--wait-seconds``. ``check_name`` is
     non-empty: the markerless-bot case is settled by the caller before any read.
+    ``timeout`` is the ``run_gh`` timeout: the wait loop caps it to the call
+    budget remaining inside the foreground window.
 
     A read that could not be made — a non-zero exit with no output that is not gh's
     own "no checks reported" answer — and output that could not be parsed both
@@ -3272,7 +3320,7 @@ def _read_bot_completion(pr_number: int, bot_kind: str, check_name: str) -> dict
     """
     rc, stdout, stderr = _github.run_gh(
         ['pr', 'checks', str(pr_number), '--json', 'name,state,bucket'],
-        timeout=_BOT_COMPLETION_READ_TIMEOUT_SECONDS,
+        timeout=timeout,
     )
 
     # gh emits the JSON array whenever checks exist (regardless of the rollup
