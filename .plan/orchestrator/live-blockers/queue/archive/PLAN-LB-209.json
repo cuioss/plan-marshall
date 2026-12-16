@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-209",
+  "slug": "orchestrator-tier-e2e-step-and-escalation-exemption",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-209-orchestrator-tier-e2e-step-and-escalation-exemption",
+  "pr": "2142",
+  "landing": "landings/PLAN-LB-209.md",
+  "seq": 209
+}
