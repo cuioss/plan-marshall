@@ -112,21 +112,23 @@ def test_arch_exceeds_flag_tracks_the_seam_bound(monkeypatch):
 
 
 def test_ci_wait_clamp_tracks_default_target_via_seam():
-    """Default target -> clamp derives from the seam-reported foreground window.
+    """Default target (Claude) -> module bindings equal the seam's 180 s window / 600 s ceiling.
 
     REWRITTEN: ``_MAX_INNER_WAIT_SECONDS`` now derives from the foreground
-    window, not the ceiling (the ceiling keeps its name and value).
+    window (180 - 30 - 1 = 149), not the ceiling, and the re-wait bound
+    follows that clamp (15 re-waits covering the ~38 min total).
     """
-    runtime = platform_runtime._runtime_for_target()
+    claude_window = _window_seconds(ClaudeRuntime())
     mod = load_script_module(
         'plan-marshall',
         'phase-6-finalize',
         'ci_complete_precondition.py',
         '_ci_complete_precondition_seam_default',
     )
-    assert mod.HARNESS_BASH_CEILING_SECONDS == _ceiling_seconds(runtime)
-    assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS == _window_seconds(runtime)
-    assert mod._MAX_INNER_WAIT_SECONDS == _window_seconds(runtime) - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1
+    assert mod.HARNESS_BASH_CEILING_SECONDS == _ceiling_seconds(ClaudeRuntime())
+    assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS == claude_window == 180
+    assert mod._MAX_INNER_WAIT_SECONDS == claude_window - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1 == 149
+    assert mod.MAX_PENDING_REWAITS == 15
 
 
 def test_ci_wait_clamp_tracks_opencode_via_seam(monkeypatch):
@@ -141,7 +143,8 @@ def test_ci_wait_clamp_tracks_opencode_via_seam(monkeypatch):
     )
     assert mod.HARNESS_BASH_CEILING_SECONDS == 120
     assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS == 120
-    assert mod._MAX_INNER_WAIT_SECONDS == 120 - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1
+    assert mod.CI_WAIT_OUTER_BUFFER_SECONDS == 30
+    assert mod._MAX_INNER_WAIT_SECONDS == 120 - 30 - 1 == 89
     assert mod.MAX_PENDING_REWAITS == 25
     assert (mod.MAX_PENDING_REWAITS + 1) * mod._MAX_INNER_WAIT_SECONDS >= 4 * 569
 
@@ -469,3 +472,68 @@ def test_ci_wait_clamp_fails_closed_when_window_is_missing_from_success_read(mon
     assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS is None
     assert mod._MAX_INNER_WAIT_SECONDS == 120 - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1 == 89
     assert mod._clamp_wait_ceiling(999999) == 89
+
+
+class _NonPositiveWindowRuntime:
+    """Stub runtime stating a zero foreground window."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'success',
+                'operation': 'harness bash-timeout-ceiling',
+                'ceiling_seconds': 600,
+                'foreground_window_seconds': 0,
+            }
+        )
+
+
+class _WindowAboveCeilingRuntime:
+    """Stub runtime stating a window above its own ceiling."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'success',
+                'operation': 'harness bash-timeout-ceiling',
+                'ceiling_seconds': 600,
+                'foreground_window_seconds': 900,
+            }
+        )
+
+
+class _UnparseableBoundsRuntime:
+    """Stub runtime stating an unparseable bounds pair."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'success',
+                'operation': 'harness bash-timeout-ceiling',
+                'ceiling_seconds': 'not-a-number',
+                'foreground_window_seconds': 180,
+            }
+        )
+
+
+def test_ci_wait_clamp_fails_closed_on_every_malformed_seam_shape(monkeypatch):
+    """Non-positive, above-ceiling, unparseable and raising reads all fail closed to 89 s."""
+    malformed = (
+        ('nonpositive', _NonPositiveWindowRuntime()),
+        ('above_ceiling', _WindowAboveCeilingRuntime()),
+        ('unparseable', _UnparseableBoundsRuntime()),
+        ('raising', _RaisingRuntime()),
+    )
+    for label, runtime in malformed:
+        mod = _patched_module(
+            monkeypatch,
+            'plan-marshall',
+            'phase-6-finalize',
+            'ci_complete_precondition.py',
+            f'_ci_complete_precondition_malformed_{label}',
+            runtime,
+        )
+        assert mod.HARNESS_FOREGROUND_WINDOW_SECONDS is None
+        assert mod._MAX_INNER_WAIT_SECONDS == 120 - mod.CI_WAIT_OUTER_BUFFER_SECONDS - 1 == 89
+        assert mod._clamp_wait_ceiling(999999) == 89
+        assert mod._clamp_wait_ceiling(999999) != mod.NO_CEILING_FALLBACK_INNER_SECONDS

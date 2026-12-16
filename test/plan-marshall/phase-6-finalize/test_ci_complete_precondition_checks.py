@@ -18,8 +18,9 @@ the deliverable's Success Criteria:
 4. ``ci wait`` returns ``status: timeout`` → helper returns ``wait_failed``
    with ``ci_final_status: timeout``; no cache entry is written.
 5. The consumed inner ceiling is clamped so ``inner +
-   CI_WAIT_OUTER_BUFFER_SECONDS`` stays STRICTLY below
-   ``HARNESS_BASH_CEILING_SECONDS`` for every origin (explicit ``--timeout``,
+   CI_WAIT_OUTER_BUFFER_SECONDS`` stays STRICTLY below the active target's
+   foreground window (``HARNESS_FOREGROUND_WINDOW_SECONDS``, and therefore
+   ``HARNESS_BASH_CEILING_SECONDS``) for every origin (explicit ``--timeout``,
    the persisted ``ci:wait`` learned value, and the module default), while the
    upward ratchet keeps recording the TRUE observed / provider duration.
 
@@ -570,9 +571,9 @@ def test_run_ci_wait_returns_timeout_envelope_on_subprocess_timeout(monkeypatch)
 def test_resolve_uses_default_timeout_when_no_run_config_entry(plan_context):
     """(b) With no ci:wait entry, the run-config helper echoes the supplied
     default, so resolve() falls back to DEFAULT_CI_WAIT_TIMEOUT_SECONDS —
-    which the harness-ceiling clamp then reduces to _MAX_INNER_WAIT_SECONDS,
+    which the foreground-window clamp then reduces to _MAX_INNER_WAIT_SECONDS,
     because the raw 600s default plus the outer buffer would reach the
-    harness's per-call Bash ceiling.
+    target's foreground window.
     """
     plan_id = 'ci-precond-runconfig-missing'
     get_stub = _StubTimeoutGetMissing()
@@ -1246,7 +1247,8 @@ def test_lapse_after_the_bound_returns_wait_failed_timeout(plan_context):
     """
     plan_id = 'ci-precond-lapse-past-bound'
     bound = MAX_PENDING_REWAITS
-    assert bound >= 3
+    assert bound == _resolver_mod._max_pending_rewails(_MAX_INNER_WAIT_SECONDS)
+    assert (bound + 1) * _MAX_INNER_WAIT_SECONDS >= 4 * 569
 
     pending = [_resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS) for _ in range(bound)]
     past_bound = _resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS)

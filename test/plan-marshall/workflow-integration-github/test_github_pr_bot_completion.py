@@ -789,6 +789,41 @@ class _WindowAboveCeilingRuntime:
         )
 
 
+class _NonPositiveWindowRuntime:
+    """Stub runtime stating a zero foreground window (invalid shape)."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'success',
+                'operation': 'harness bash-timeout-ceiling',
+                'ceiling_seconds': 600,
+                'foreground_window_seconds': 0,
+            }
+        )
+
+
+class _UnparseableWindowRuntime:
+    """Stub runtime stating an unparseable bounds pair."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'success',
+                'operation': 'harness bash-timeout-ceiling',
+                'ceiling_seconds': 'not-a-number',
+                'foreground_window_seconds': 180,
+            }
+        )
+
+
+class _RaisingSeamRuntime:
+    """Stub runtime whose seam read raises (unregistered target shape)."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        raise RuntimeError('unknown target')
+
+
 def test_bot_completion_window_follows_the_seam_per_target(monkeypatch):
     """The verb's hold reads ``foreground_window_seconds`` from the same seam.
 
@@ -883,7 +918,15 @@ def test_bot_completion_hold_when_window_is_too_small_reads_once_never_negative(
 
 def test_bot_completion_hold_fails_closed_when_the_seam_is_unreadable(monkeypatch):
     """An unreadable seam gets the smallest window's bound (30 s), never 480 s."""
-    for runtime in (_ErrorWindowRuntime(), _NoWindowRuntime(), _WindowAboveCeilingRuntime()):
+    malformed = (
+        _ErrorWindowRuntime(),
+        _NoWindowRuntime(),
+        _WindowAboveCeilingRuntime(),
+        _NonPositiveWindowRuntime(),
+        _UnparseableWindowRuntime(),
+        _RaisingSeamRuntime(),
+    )
+    for runtime in malformed:
         monkeypatch.setattr(platform_runtime, '_runtime_for_target', lambda *_a, _r=runtime, **_k: _r)
         assert github_pr._resolve_foreground_window() is None
 
@@ -901,6 +944,25 @@ def test_bot_completion_hold_fails_closed_when_the_seam_is_unreadable(monkeypatc
     assert result['timed_out'] is True
     assert result['waited_seconds'] == hold
     assert sum(fake_time.sleeps) == hold
+
+
+def test_bot_completion_read_uses_the_sixty_second_timeout_inside_the_hold(monkeypatch):
+    """The provider read runs with the 60 s timeout, which fits inside Claude's 90 s hold."""
+    monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 180, raising=False)
+    monkeypatch.setattr(github_pr._github, 'check_auth', lambda: (True, ''))
+    captured: dict[str, int] = {}
+
+    def recording_run_gh(args, capture_json=False, timeout=60):
+        captured['timeout'] = timeout
+        return (0, _checks_json(('CodeRabbit', 'SUCCESS', 'pass')), '')
+
+    monkeypatch.setattr(github_pr._github, 'run_gh', recording_run_gh)
+
+    result = _run_bot_completion(200, 'coderabbit')
+
+    assert result['completed'] is True
+    assert captured['timeout'] == github_pr._BOT_COMPLETION_READ_TIMEOUT_SECONDS == 60
+    assert captured['timeout'] < github_pr._bot_completion_wait_hold() == 90
 
 
 @pytest.mark.parametrize('bot_kind', CURRENCY_SUBJECT_BOTS)

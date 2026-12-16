@@ -895,6 +895,9 @@ def test_clamp_constants_leave_the_outer_call_under_the_harness_window():
 def test_below_bound_ceiling_passes_through_the_clamp_unchanged(plan_context):
     """The clamp is a ceiling, not a rewrite: a value that already fits
     reaches the wait subprocess verbatim.
+
+    REWRITTEN: the requested value is derived below the window-sized clamp;
+    the old fixed 120 s request exceeds OpenCode's 89 s clamp.
     """
     plan_id = 'ci-precond-clamp-passthrough'
     wait_stub = _StubCiWait([{'status': 'success', 'final_status': 'success'}])
