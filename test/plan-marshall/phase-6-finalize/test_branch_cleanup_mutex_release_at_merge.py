@@ -153,6 +153,18 @@ def test_the_waiting_second_plan_observes_the_mutex_free_while_the_wait_runs():
     assert "next plan's `acquire` is admitted" in wait_section
 
 
+def test_the_post_merge_release_is_guarded_to_a_path_that_holds_the_lock():
+    """A ``state == merged`` re-entry never acquired the lock, so it must issue no release."""
+    wait_section = _section(_text(), 'Wait for Merge CI')
+    release = next(block for block in _executed_blocks(wait_section) if 'manage-locks:merge_lock release' in block)
+
+    assert 'only if this run holds it' in wait_section
+    assert wait_section.find('only if this run holds it') < wait_section.find(release)
+    assert 'must NOT call `merge_lock release`' in wait_section
+    assert 'state == merged' in wait_section
+    assert 'merge_lock dequeue' in wait_section
+
+
 def test_the_terminal_release_is_an_idempotent_reassertion_not_after_switch_and_pull():
     """The terminal section no longer claims the release waits for switch-and-pull."""
     text = _text()

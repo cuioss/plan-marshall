@@ -13,6 +13,7 @@ undisposed finding stays ``unknown``/incomplete — never reported handled.
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 from unittest.mock import patch
 
@@ -107,14 +108,17 @@ def test_all_handled_body_findings_are_measured_and_admit_the_merge(plan_context
 def test_the_same_review_without_the_store_disposition_is_undisposed_and_incomplete(plan_context):
     """Matched control: the only variable is the lifecycle disposition record."""
     read = _read(_review_body(_OUTSIDE_DIFF_BODY))
+    without_record = _verdict(read, plan_id=plan_context.plan_id)
+    _write_finding(plan_context, plan_context.plan_id, fix_commit_sha='abc1234')
+    with_record = _verdict(read, plan_id=plan_context.plan_id)
 
-    control = _verdict(read)
-    with_store = _verdict(read, plan_id=plan_context.plan_id)
-
-    assert control['review_body_findings_total'] == with_store['review_body_findings_total'] == 1
-    assert control['review_body_findings_handled_complete'] is False
-    assert control['merge_allowed'] is False
-    assert control['reason'] == 'body_findings_undisposed'
+    assert without_record['review_body_findings_total'] == with_record['review_body_findings_total'] == 1
+    assert without_record['review_body_findings_handled_complete'] is False
+    assert without_record['merge_allowed'] is False
+    assert without_record['reason'] == 'body_findings_undisposed'
+    assert with_record['review_body_findings_handled_complete'] is True
+    assert with_record['merge_allowed'] is True
+    assert with_record['reason'] == 'all_handled'
 
 
 def test_a_stated_reason_resolution_is_real_evidence(plan_context):
@@ -126,7 +130,8 @@ def test_a_stated_reason_resolution_is_real_evidence(plan_context):
     assert verdict['review_body_findings_handled'] == 1
 
 
-def test_one_undisposed_body_finding_stays_incomplete_and_never_reports_handled(plan_context):
+def test_one_undisposed_body_finding_stays_incomplete_and_the_landing_claims_no_handled_count(plan_context):
+    """A partial count is never a handled claim: the landing writes unknown while incomplete."""
     _write_finding(
         plan_context,
         plan_context.plan_id,
@@ -220,6 +225,46 @@ def test_the_drained_landing_completes_when_handled_is_measured_and_stays_incomp
     incomplete, gap = _inbox.check_landing_completeness(_facts_landing('unknown'))
     assert incomplete is False
     assert gap == ['review_body_findings_handled']
+
+
+def test_an_import_failure_of_the_findings_reader_is_reported_and_incomplete(plan_context, monkeypatch):
+    monkeypatch.setitem(sys.modules, '_findings_core', None)
+
+    verdict = _verdict(_read(_review_body(_OUTSIDE_DIFF_BODY)), plan_id=plan_context.plan_id)
+
+    assert 'could not be imported' in verdict['plan_findings_read_error']
+    assert verdict['review_body_findings_handled_complete'] is False
+    assert verdict['merge_allowed'] is False
+
+
+def test_a_raised_findings_read_error_is_classified_and_incomplete(plan_context, monkeypatch):
+    import _findings_core
+
+    def _raise(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise OSError('store read exploded')
+
+    monkeypatch.setattr(_findings_core, 'query_findings', _raise)
+
+    verdict = _verdict(_read(_review_body(_OUTSIDE_DIFF_BODY)), plan_id=plan_context.plan_id)
+
+    assert 'store read exploded' in verdict['plan_findings_read_error']
+    assert verdict['review_body_findings_handled_complete'] is False
+    assert verdict['merge_allowed'] is False
+
+
+def test_a_finding_record_without_a_comment_id_is_ignored_not_treated_as_handled(plan_context):
+    _write_finding(
+        plan_context,
+        plan_context.plan_id,
+        detail='pr_number: 7\nkind: review_body\n',
+        fix_commit_sha='abc1234',
+    )
+
+    verdict = _verdict(_read(_review_body(_OUTSIDE_DIFF_BODY)), plan_id=plan_context.plan_id)
+
+    assert 'plan_findings_read_error' not in verdict
+    assert verdict['review_body_findings_handled_complete'] is False
+    assert verdict['merge_allowed'] is False
 
 
 def test_emit_landing_documents_the_plan_id_source_and_all_edges():

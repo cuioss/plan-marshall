@@ -119,6 +119,27 @@ def test_non_content_needs_user_beside_a_required_queue_keeps_its_question_and_r
     assert 'options' in payload
 
 
+@pytest.mark.parametrize(
+    'classification',
+    ['overlap_no_content_conflict', 'unclassified'],
+    ids=['overlap-without-conflict', 'unclassified'],
+)
+def test_non_content_needs_user_beside_a_required_queue_offers_no_local_rebase_options(classification: str):
+    """The queue route skips the local rebase/force-push, so the prompt must not promise it."""
+    queue_route = _non_content_needs_user_gate(classification, use_merge_queue=True)
+    local_route = _non_content_needs_user_gate(classification, use_merge_queue=False)
+
+    queue_labels = [option['label'] for option in queue_route['options']]
+    assert any('Proceed through the required merge queue' in label for label in queue_labels)
+    assert all('rebase' not in label.lower() and 'force-push' not in label.lower() for label in queue_labels)
+    assert all(option['authorizes'] == [] for option in queue_route['options'])
+    assert 'merge queue' in queue_route['prompt_question'].lower()
+    assert 'merge queue' in str(queue_route['prompt_description']).lower()
+
+    local_labels = [option['label'] for option in local_route['options']]
+    assert any('Rebase and force-push onto the base' in label for label in local_labels)
+
+
 def test_a_non_content_needs_user_without_the_queue_keeps_safe_merge():
     """Matched control on the queue axis: without a required queue the route is unchanged."""
     payload = _non_content_needs_user_gate('overlap_no_content_conflict', use_merge_queue=False)
