@@ -5,7 +5,7 @@
 ``plan.phase-6-finalize.steps`` carrying the retired
 ``default:pre-submission-self-review`` step (or its bare form) is expanded onto
 both ``default:functional-review`` and ``default:code-review``: each canonical
-takes the retired key's position and its knob block verbatim, the retired key
+takes the retired key's position and its ``lane`` knob verbatim, the retired key
 is dropped, a canonical already present is kept without duplication, and a
 re-run reports nothing further.
 """

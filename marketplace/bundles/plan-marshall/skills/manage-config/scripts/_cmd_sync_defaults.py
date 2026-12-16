@@ -68,11 +68,11 @@ RETIRED_STEP_KEY_RENAMES: dict[str, str] = {
 # Retired step keys that split into several canonical successors. Kept apart from
 # :data:`RETIRED_STEP_KEY_RENAMES` so its one-id-to-one-id value type and callers
 # stay unchanged: each entry expands in place into every canonical, carrying the
-# retired knob block to each, and a canonical already present is kept without
-# duplication.
+# retired entry's ``lane`` knob to each, and a canonical already present is kept
+# without duplication.
 # SHIM(A): retired pre-submission-self-review step ids (expanded onto both review steps and dropped).
 # shim-owner: manage-config
-# shim-floor: the split of the retired pre-submission-self-review step into default:functional-review and default:code-review, each taking the retired step's position and knob block
+# shim-floor: the split of the retired pre-submission-self-review step into default:functional-review and default:code-review, each taking the retired step's position and its lane knob
 # shim-remove-when: no live marshal.json carries a pre-submission-self-review step id (idempotent: a re-run reports no renames)
 RETIRED_STEP_KEY_EXPANSIONS: dict[str, tuple[str, ...]] = {
     'default:pre-submission-self-review': ('default:functional-review', 'default:code-review'),
@@ -128,8 +128,9 @@ def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str]) -> dict:
       the canonical takes the retired key's position and its knob block verbatim,
       so surrounding insertion order and the nested params are preserved.
     - An expanding retired key is replaced in place by each of its canonicals in
-      the table's order, each carrying its own copy of the knob block; a
-      canonical already PRESENT anywhere in the map is kept and not duplicated.
+      the table's order, each carrying its own copy of the retired entry's
+      ``lane`` knob (other retired params are not carried); a canonical already
+      PRESENT anywhere in the map is kept and not duplicated.
     - A retired key whose canonical is already PRESENT (anywhere in the original
       map, or already emitted by an earlier retired form) is dropped as a
       duplicate — the canonical's own knob block wins; no double step is produced.
@@ -803,9 +804,10 @@ def cmd_sync_defaults(args) -> dict:
 
     The retired-key migration runs BEFORE the deep-merge: renaming a retired key to
     its canonical first means the deep-merge sees the canonical already present and
-    does not re-add it, so no duplicate (double-review) step is produced. The
-    migration preserves each step's nested knob block byte-identically and its
-    insertion order, and is idempotent (a re-run reports no renames).
+    does not re-add it, so no duplicate (double-review) step is produced. A
+    one-to-one rename preserves the step's nested knob block byte-identically and
+    its insertion order; an expansion carries the retired entry's ``lane`` knob to
+    each canonical. Both are idempotent (a re-run reports no renames).
 
     A second migration pass (:func:`_migrate_run_at_all_to_lane`) runs alongside
     the retired-key migration (also BEFORE the deep-merge): it moves the three
