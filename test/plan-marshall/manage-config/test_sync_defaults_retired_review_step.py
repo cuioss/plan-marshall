@@ -57,7 +57,9 @@ def _write_marshal(fixture_dir: Path, config: dict) -> Path:
 
 
 def _read_steps(fixture_dir: Path) -> dict:
-    return json.loads((fixture_dir / 'marshal.json').read_text(encoding='utf-8'))['plan']['phase-6-finalize']['steps']
+    data: dict = json.loads((fixture_dir / 'marshal.json').read_text(encoding='utf-8'))
+    steps: dict = data['plan']['phase-6-finalize']['steps']
+    return steps
 
 
 def _migrate(steps: dict, removed: list[str] | None = None) -> tuple[dict, list[str]]:
