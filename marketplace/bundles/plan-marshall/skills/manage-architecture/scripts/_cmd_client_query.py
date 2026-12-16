@@ -874,6 +874,23 @@ def _resolved_command_dict(
     return result
 
 
+def _without_canonical_suffix(executable: str) -> str:
+    """Return ``executable`` without a trailing ``--canonical {name}`` suffix.
+
+    The builder appends that suffix to every stored command string (its
+    identity, which the ``--command-args`` cannot express), so two commands
+    with identical arguments still differ as strings. Comparing the
+    suffix-less forms compares the arguments themselves. A string with no
+    trailing suffix — a raw shape such as ``mvn verify -pl core`` — is
+    returned unchanged apart from trailing whitespace.
+    """
+    stripped = executable.rstrip()
+    head, separator, tail = stripped.rpartition(' --canonical ')
+    if separator and tail and ' ' not in tail and '\t' not in tail:
+        return head
+    return stripped
+
+
 def _needs_profile_enrichment(command_name: str, commands: dict[str, Any]) -> bool:
     """Whether requesting ``command_name`` warrants a lazy profile enrich.
 
@@ -891,7 +908,15 @@ def _needs_profile_enrichment(command_name: str, commands: dict[str, Any]) -> bo
         verify_exec = _command_executable(commands, 'verify') if 'verify' in commands else None
         # Cheap quality-gate == verify base means no in-pom profile has been
         # mapped onto it yet; an enrich might surface a profile-bearing one.
-        return verify_exec is not None and executable == verify_exec
+        # The builder compares the pre-suffix forms (`cmd_map`'s
+        # `quality-gate` against `verify{pl_arg}`) before
+        # `build_canonical_commands` appends each canonical's own
+        # `--canonical {name}` suffix, so the stored strings are compared
+        # here with that suffix removed — otherwise the two are never equal
+        # and the enrichment this check exists to request never runs.
+        return verify_exec is not None and _without_canonical_suffix(executable) == _without_canonical_suffix(
+            verify_exec
+        )
     return False
 
 
