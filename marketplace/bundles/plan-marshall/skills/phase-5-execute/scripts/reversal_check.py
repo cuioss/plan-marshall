@@ -619,6 +619,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
         if raw.startswith('new file mode'):
             block_marker = True
             block_creation_marker = True
+            if current is not None:
+                current.deleted = False
             continue
         if raw.startswith('old mode '):
             block_marker = True
