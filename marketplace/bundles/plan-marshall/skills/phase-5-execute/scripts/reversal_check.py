@@ -55,13 +55,14 @@ A ``check`` names one of three readable forms:
 ``path`` is the repository-relative path exactly as Git writes it (a leading
 ``./`` and a trailing ``/`` are normalized away) and, for the two line kinds,
 ``value`` is required beside ``kind``. A multiline ``value`` cannot be matched
-against a line and is ``not_checkable``. A line kind whose ``path`` names a
-directory rather than a changed file is ``not_checkable``: a directory has no
-lines of its own. A ``path`` matching a changed file is that file whatever
-other paths share its prefix. A line check on a path whose diff is binary is
-``not_checkable``: a binary change carries no lines the check can compare. A
-``check`` that does not carry a readable kind and its fields is
-``not_checkable``, never a pass.
+against a line and is ``not_checkable``. A line kind whose ``path`` matches no
+changed file but has changed files under it (``path/``) is ``not_checkable``: a
+directory has no lines of its own. A ``path`` matching a changed file is that
+file whatever other paths share its prefix; a path the diff does not touch is
+untouched, which is also how an untouched directory path is reported. A line
+check on a path whose diff is binary is ``not_checkable``: a binary change
+carries no lines the check can compare. A ``check`` that does not carry a
+readable kind and its fields is ``not_checkable``, never a pass.
 
 The diff
 --------
@@ -745,7 +746,9 @@ def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) 
     remove-and-re-add, a line kind over a directory path) — is named in
     ``not_checkable`` and is never counted as a pass. A ``path_preserved``
     decision whose path names a directory is read as a prefix: deleting every
-    changed file under it is a reversal, otherwise it is touched-not-reversed.
+    changed file under it is a reversal, changing a file under it without
+    deleting every changed file is touched-not-reversed, and a diff that
+    changes nothing under it leaves it untouched.
     Every decision is counted in exactly one of ``not_checkable``,
     ``untouched_decided_path_count``, ``touched_not_reversed_count`` or
     ``reversal_count`` (the findings), and ``checkable_count`` is the sum of the
