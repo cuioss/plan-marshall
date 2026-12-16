@@ -16,10 +16,26 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 import reversal_check as rc
 from toon_parser import parse_toon
+
+_WORKFLOW_MD = (
+    Path(__file__).resolve().parents[3]
+    / 'marketplace/bundles/plan-marshall/skills/phase-5-execute/standards/workflow.md'
+)
+
+
+def _documented_diff_flags() -> list[str]:
+    """Read the producer command's flag list from workflow.md."""
+    for line in _WORKFLOW_MD.read_text(encoding='utf-8').splitlines():
+        stripped = line.strip()
+        if stripped.startswith('git diff '):
+            command = stripped.split('>', 1)[0]
+            return [token for token in command.split() if token.startswith('--')]
+    raise AssertionError('workflow.md carries no git diff producer recipe')
 
 
 def _decisions(*entries: dict) -> dict:
@@ -498,43 +514,60 @@ def test_dot_slash_path_is_normalized(tmp_path, capsys):
 _KEPT = {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'def parse_legacy('}
 
 _EDGE_CASES = [
-    pytest.param(_decisions(), _modify('src/x.py', ('a',), ()), (0, 0, 0, 0), id='no-decisions'),
-    pytest.param(_decisions(_entry('UA-001')), _modify('src/x.py', ('a',), ()), (0, 0, 0, 0), id='prose-only'),
+    pytest.param(_decisions(), _modify('src/x.py', ('a',), ()), (0, 0, 0, 0), 0, [], id='no-decisions'),
+    pytest.param(
+        _decisions(_entry('UA-001')),
+        _modify('src/x.py', ('a',), ()),
+        (0, 0, 0, 0),
+        1,
+        ['UA-001'],
+        id='prose-only',
+    ),
     pytest.param(
         _decisions(_entry('UA-002', _KEPT)),
         _modify('src/other.py', ('a',), ('b',)),
         (1, 1, 0, 0),
+        1,
+        [],
         id='untouched-decided-path',
     ),
     pytest.param(
         _decisions(_entry('UA-002', _KEPT)),
         _modify('src/parser.py', ('unrelated',), ('other',)),
         (1, 0, 1, 0),
+        1,
+        [],
         id='touched-not-reversed',
     ),
     pytest.param(
         _decisions(_entry('UA-003', {'kind': 'line_absent', 'path': 'src/config.py', 'value': 'legacy_flag'})),
         _modify('src/config.py', ('other = 1',), ('other = 2',)),
         (1, 0, 1, 0),
+        1,
+        [],
         id='touched-not-reversed-line-absent',
     ),
     pytest.param(
         _decisions(_entry('UA-004', {'kind': 'path_preserved', 'path': 'src/keep.py'})),
         _modify('src/keep.py', ('KEEP = 1',), ('KEEP = 2',)),
         (1, 0, 1, 0),
+        1,
+        [],
         id='touched-not-reversed-path-preserved',
     ),
     pytest.param(
         _decisions(_entry('UA-002', _KEPT)),
         _modify('src/parser.py', ('    def parse_legacy(self, text):',), ()),
         (1, 0, 0, 1),
+        1,
+        [],
         id='reversal',
     ),
 ]
 
 
-@pytest.mark.parametrize(('decisions', 'diff', 'counts'), _EDGE_CASES)
-def test_each_edge_has_its_own_count(tmp_path, capsys, decisions, diff, counts):
+@pytest.mark.parametrize(('decisions', 'diff', 'counts', 'decisions_count', 'not_checkable'), _EDGE_CASES)
+def test_each_edge_has_its_own_count(tmp_path, capsys, decisions, diff, counts, decisions_count, not_checkable):
     """Every named edge is readable from the counts, with one count per edge."""
     checkable, untouched, touched_not_reversed, reversals = counts
 
@@ -542,10 +575,12 @@ def test_each_edge_has_its_own_count(tmp_path, capsys, decisions, diff, counts):
 
     assert code == 0
     assert payload['status'] == 'success'
+    assert payload['decisions_count'] == decisions_count
     assert payload['checkable_count'] == checkable
     assert payload['untouched_decided_path_count'] == untouched
     assert payload['touched_not_reversed_count'] == touched_not_reversed
     assert payload['reversal_count'] == reversals
+    assert payload['not_checkable'] == not_checkable
 
 
 def test_the_counts_partition_every_decision(tmp_path, capsys):
@@ -572,11 +607,23 @@ def test_the_counts_partition_every_decision(tmp_path, capsys):
 # Refused diff shapes (deliverable 1), each beside its well-formed control
 # ---------------------------------------------------------------------------
 
-_MNEMONIC_DIFF = 'diff --git c/src/x.py w/src/x.py\n--- c/src/x.py\n+++ w/src/x.py\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+_MNEMONIC_DIFF = (
+    _modify('src/x.py', ('old',), ('new',)).replace('a/src/x.py', 'c/src/x.py').replace('b/src/x.py', 'w/src/x.py')
+)
 
 _NOPREFIX_DIFF = 'diff --git src/x.py src/x.py\n--- src/x.py\n+++ src/x.py\n@@ -1,1 +1,1 @@\n-old\n+new\n'
 
 _COPY_DIFF = 'diff --git a/src/old.py b/src/new.py\nsimilarity index 100%\ncopy from src/old.py\ncopy to src/new.py\n'
+
+_COPY_DIFF_WITHOUT_COPY_DETECTION_CONTROL = (
+    'diff --git a/src/new.py b/src/new.py\n'
+    'new file mode 100644\n'
+    'index 0000000000000000000000000000000000000000..d00491fd7e5bb6fa28c517a0bb32b8b506539d4d\n'
+    '--- /dev/null\n'
+    '+++ b/src/new.py\n'
+    '@@ -0,0 +1,1 @@\n'
+    '+old\n'
+)
 
 _QUOTED_MNEMONIC_DIFF = (
     'diff --git "c/caf\\303\\251.py" "w/caf\\303\\251.py"\n'
@@ -592,7 +639,11 @@ _DELETION_WITHOUT_HUNK_DIFF = (
 )
 
 _MISMATCHED_FILE_HEADER_DIFF = (
-    'diff --git a/src/x.py b/src/x.py\n--- a/src/other.py\n+++ b/src/other.py\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+    'diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/other.py\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+)
+
+_MISMATCHED_OLD_FILE_HEADER_DIFF = (
+    'diff --git a/src/x.py b/src/x.py\n--- a/src/other.py\n+++ b/src/x.py\n@@ -1,1 +1,1 @@\n-old\n+new\n'
 )
 
 _HALF_MODE_DIFF = 'diff --git a/src/tool.sh b/src/tool.sh\nold mode 100644\n'
@@ -669,6 +720,7 @@ _REFUSED_SHAPES = [
     pytest.param(_QUOTED_MNEMONIC_DIFF, 'cannot be split into one a/ b/ path', id='quoted-mnemonic-prefix'),
     pytest.param(_DELETION_WITHOUT_HUNK_DIFF, 'carries file headers but no hunk', id='textual-headers-without-hunk'),
     pytest.param(_MISMATCHED_FILE_HEADER_DIFF, 'file-header path does not match', id='mismatched-file-header'),
+    pytest.param(_MISMATCHED_OLD_FILE_HEADER_DIFF, 'file-header path does not match', id='mismatched-old-file-header'),
     pytest.param(_HALF_MODE_DIFF, 'mode change is missing one of its two halves', id='half-mode-change'),
     pytest.param(
         _NON_EMPTY_CREATION_WITHOUT_HUNK_DIFF, 'does not name the empty blob', id='non-empty-creation-without-hunk'
@@ -738,26 +790,58 @@ def test_the_same_shapes_are_read_when_the_unreadable_part_is_absent(
     assert payload['touched_not_reversed_count'] == touched_not_reversed
 
 
+def test_the_copy_refusal_control_without_copy_detection_is_read(tmp_path, capsys):
+    """The same change without -C is a new-file block, not the copy refusal."""
+    check = {'kind': 'line_absent', 'path': 'src/new.py', 'value': 'old'}
+    code, payload = _run(
+        tmp_path, _decisions(_entry('UA-025', check)), _COPY_DIFF_WITHOUT_COPY_DETECTION_CONTROL, capsys
+    )
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['reversal_count'] == 1
+    assert payload['findings'][0]['path'] == 'src/new.py'
+
+
+def test_the_mnemonic_prefix_refusal_control_changes_only_the_prefix(tmp_path, capsys):
+    """The same block with only c/w changed to a/b parses and finds the reversal."""
+    check = {'kind': 'line_preserved', 'path': 'src/x.py', 'value': 'old'}
+    decisions = _decisions(_entry('UA-026', check))
+    refusal_code, refusal_payload = _run(tmp_path, decisions, _MNEMONIC_DIFF, capsys)
+    control_code, control_payload = _run(tmp_path, decisions, _WELL_FORMED_BLOCK, capsys)
+
+    assert _MNEMONIC_DIFF.replace('c/src/x.py', 'a/src/x.py').replace('w/src/x.py', 'b/src/x.py') == _WELL_FORMED_BLOCK
+    assert refusal_code == control_code == 0
+    assert refusal_payload['status'] == 'error'
+    assert refusal_payload['error'] == rc.ERROR_DIFF_UNRECOGNIZED
+    assert control_payload['status'] == 'success'
+    assert control_payload['reversal_count'] == 1
+
+
 _SEPARATORS = ['\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029', '\r']
 
 
 def _fragmenting_diff(path: str, separator: str) -> str:
-    """Build a one-file diff whose content line carries ``separator`` then a header."""
+    """Build a one-file diff whose separator-carrying line sits before a later reversal."""
     return (
         f'diff --git a/{path} b/{path}\n'
         f'--- a/{path}\n'
         f'+++ b/{path}\n'
-        '@@ -1,2 +1,2 @@\n'
+        '@@ -1,3 +1,2 @@\n'
         ' context\n'
-        '+new\n'
         f'-old{separator}diff --git a/phantom.py b/phantom.py\n'
+        '-keep-me\n'
+        '+new\n'
     )
 
 
 @pytest.mark.parametrize('separator', _SEPARATORS, ids=[repr(character) for character in _SEPARATORS])
 def test_a_content_line_separator_is_refused(tmp_path, capsys, separator):
-    """No separator other than a newline may fragment a line, so a line carrying one is refused."""
-    code, payload = _run(tmp_path, _decisions(), _fragmenting_diff('src/sep.py', separator), capsys)
+    """A separator on a non-final line is refused before its phantom block can swallow the reversal."""
+    check = {'kind': 'line_preserved', 'path': 'src/sep.py', 'value': 'keep-me'}
+    code, payload = _run(
+        tmp_path, _decisions(_entry('UA-024', check)), _fragmenting_diff('src/sep.py', separator), capsys
+    )
 
     assert code == 0
     assert payload['status'] == 'error'
@@ -766,8 +850,8 @@ def test_a_content_line_separator_is_refused(tmp_path, capsys, separator):
 
 
 def test_the_same_content_line_without_a_separator_is_read(tmp_path, capsys):
-    """The matched control: the same line without a separator is read, and its content is captured."""
-    check = {'kind': 'line_preserved', 'path': 'src/sep.py', 'value': 'olddiff --git a/phantom.py b/phantom.py'}
+    """The matched control reads the same diff and finds the later reversal."""
+    check = {'kind': 'line_preserved', 'path': 'src/sep.py', 'value': 'keep-me'}
     code, payload = _run(tmp_path, _decisions(_entry('UA-024', check)), _fragmenting_diff('src/sep.py', ''), capsys)
 
     assert code == 0
@@ -960,6 +1044,123 @@ def test_invalid_utf8_diff_is_a_structured_error(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
+# Directory decision paths
+# ---------------------------------------------------------------------------
+
+
+def test_directory_path_preserved_reversal_when_every_changed_file_is_deleted(tmp_path, capsys):
+    """A directory path_preserved decision is a prefix: deleting every changed file under it reverses it."""
+    check = {'kind': 'path_preserved', 'path': 'src/pkg'}
+    diff = _delete('src/pkg/a.py', ('a = 1',)) + _delete('src/pkg/sub/b.py', ('b = 2',))
+    code, payload = _run(tmp_path, _decisions(_entry('UA-030', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['checkable_count'] == 1
+    assert payload['untouched_decided_path_count'] == 0
+    assert payload['touched_not_reversed_count'] == 0
+    assert payload['reversal_count'] == 1
+    assert payload['not_checkable'] == []
+    assert payload['findings'][0]['decision'] == 'UA-030'
+    assert payload['findings'][0]['path'] == 'src/pkg'
+
+
+def test_directory_path_preserved_control_with_one_file_changed_is_not_reversed(tmp_path, capsys):
+    """The matched control: changing one file under the directory without deleting every changed file is not reversed."""
+    check = {'kind': 'path_preserved', 'path': 'src/pkg'}
+    diff = _modify('src/pkg/a.py', ('a = 1',), ('a = 2',))
+    code, payload = _run(tmp_path, _decisions(_entry('UA-031', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['checkable_count'] == 1
+    assert payload['untouched_decided_path_count'] == 0
+    assert payload['touched_not_reversed_count'] == 1
+    assert payload['reversal_count'] == 0
+    assert payload['not_checkable'] == []
+    assert payload['findings'] == []
+
+
+def test_directory_path_preserved_untouched_is_untouched(tmp_path, capsys):
+    """A diff that changes nothing under the directory leaves the decided path untouched."""
+    check = {'kind': 'path_preserved', 'path': 'src/pkg'}
+    diff = _modify('src/other.py', ('a',), ('b',))
+    code, payload = _run(tmp_path, _decisions(_entry('UA-032', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['checkable_count'] == 1
+    assert payload['untouched_decided_path_count'] == 1
+    assert payload['touched_not_reversed_count'] == 0
+    assert payload['reversal_count'] == 0
+    assert payload['not_checkable'] == []
+
+
+@pytest.mark.parametrize('spelled', ['src/pkg', 'src/pkg/', './src/pkg/', 'src/pkg//'])
+def test_directory_path_trailing_slash_spelling_matches_the_same_directory(tmp_path, capsys, spelled):
+    """A trailing-slash spelling normalizes to the same directory path as the plain spelling."""
+    check = {'kind': 'path_preserved', 'path': spelled}
+    diff = _delete('src/pkg/a.py', ('a = 1',))
+    code, payload = _run(tmp_path, _decisions(_entry('UA-034', check)), diff, capsys)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['checkable_count'] == 1
+    assert payload['untouched_decided_path_count'] == 0
+    assert payload['touched_not_reversed_count'] == 0
+    assert payload['reversal_count'] == 1
+    assert payload['not_checkable'] == []
+    assert payload['findings'][0]['path'] == 'src/pkg'
+
+
+def test_a_file_path_decision_keeps_exact_file_behaviour(tmp_path, capsys):
+    """A path matching a changed file is that file and does not act as a prefix of a longer name."""
+    check = {'kind': 'path_preserved', 'path': 'src/keep.py'}
+    decisions = _decisions(_entry('UA-035', check))
+    exact_code, exact_payload = _run(tmp_path, decisions, _delete('src/keep.py', ('KEEP = 1',)), capsys)
+    longer_code, longer_payload = _run(tmp_path, decisions, _delete('src/keep.py.bak', ('KEEP = 1',)), capsys)
+
+    assert exact_code == longer_code == 0
+    assert exact_payload['status'] == 'success'
+    assert exact_payload['checkable_count'] == 1
+    assert exact_payload['reversal_count'] == 1
+    assert exact_payload['findings'][0]['path'] == 'src/keep.py'
+    assert longer_payload['status'] == 'success'
+    assert longer_payload['checkable_count'] == 1
+    assert longer_payload['untouched_decided_path_count'] == 1
+    assert longer_payload['reversal_count'] == 0
+
+
+@pytest.mark.parametrize(
+    ('kind', 'value', 'removed', 'added'),
+    [
+        ('line_preserved', 'keep-me', ('keep-me',), ('changed',)),
+        ('line_absent', 'forbidden', ('old',), ('forbidden',)),
+    ],
+    ids=['line-preserved', 'line-absent'],
+)
+def test_a_line_decision_over_a_directory_path_is_not_checkable(tmp_path, capsys, kind, value, removed, added):
+    """A line kind over a directory path has no lines of its own, so it is not_checkable; the file path control is read."""
+    directory_check = {'kind': kind, 'path': 'src/pkg', 'value': value}
+    file_check = {'kind': kind, 'path': 'src/pkg/a.py', 'value': value}
+    diff = _modify('src/pkg/a.py', removed, added)
+    directory_code, directory_payload = _run(tmp_path, _decisions(_entry('UA-040', directory_check)), diff, capsys)
+    file_code, file_payload = _run(tmp_path, _decisions(_entry('UA-041', file_check)), diff, capsys)
+
+    assert directory_code == file_code == 0
+    assert directory_payload['status'] == 'success'
+    assert directory_payload['not_checkable'] == ['UA-040']
+    assert directory_payload['checkable_count'] == 0
+    assert directory_payload['untouched_decided_path_count'] == 0
+    assert directory_payload['touched_not_reversed_count'] == 0
+    assert directory_payload['reversal_count'] == 0
+    assert file_payload['status'] == 'success'
+    assert file_payload['not_checkable'] == []
+    assert file_payload['checkable_count'] == 1
+    assert file_payload['reversal_count'] == 1
+
+
+# ---------------------------------------------------------------------------
 # The documented producer recipe
 # ---------------------------------------------------------------------------
 
@@ -1001,19 +1202,12 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
     target.write_text('def parse(self):\n', encoding='utf-8')
 
     mnemonic = _git('diff', '--no-renames', 'HEAD').stdout
-    pinned = _git(
-        'diff',
-        '--no-renames',
-        '--no-ext-diff',
-        '--no-textconv',
-        '--full-index',
-        '--submodule=short',
-        '--src-prefix=a/',
-        '--dst-prefix=b/',
-        'HEAD',
-    ).stdout
-
     assert mnemonic.startswith('diff --git c/parser.py w/parser.py\n')
+
+    _git('config', 'color.ui', 'always')
+    pinned = _git('diff', *_documented_diff_flags(), 'HEAD').stdout
+
+    assert '\x1b[' not in pinned
     assert pinned.startswith('diff --git a/parser.py b/parser.py\n')
 
     check = {'kind': 'line_preserved', 'path': 'parser.py', 'value': 'def parse_legacy('}
