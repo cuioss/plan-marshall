@@ -26,7 +26,7 @@ Verb surface::
     runbook_lane sonar-facts --state STATE [--count-status STATUS] [--open-count N] [--rules R1,R2]
                              [--gate-status STATUS]
                              [--carried-forward --analysed-revision SHA --carried-forward-head-revision SHA]
-    runbook_lane review-gate --pr-number N [--project-dir DIR] [--disposition TEXT ...]
+    runbook_lane review-gate --pr-number N [--project-dir DIR] [--plan-id PLAN_ID] [--disposition TEXT ...]
 
 ``--spec`` must name a staged spec, i.e. a file below
 ``.plan/orchestrator/{slug}/plans/``. Anything else is refused: the lane exists
@@ -4767,6 +4767,65 @@ def _parse_dispositions(values: list[str]) -> tuple[list[dict[str, str]], list[s
     return rows, refused
 
 
+def _plan_finding_comment_id(record: dict[str, Any]) -> str:
+    """Return the provider ``comment_id`` a lifecycle ``pr-comment`` finding records."""
+    for line in str(record.get('detail') or '').splitlines():
+        if line.startswith('comment_id:'):
+            return line.split(':', 1)[1].strip()
+    return ''
+
+
+def _plan_finding_reviewer(record: dict[str, Any]) -> str:
+    """Return the parser's reviewer key for a lifecycle ``pr-comment`` finding."""
+    bot_kind = str(record.get('bot_kind') or '').strip()
+    if bot_kind:
+        return bot_kind
+    return str(record.get('author') or '').strip().lower()
+
+
+def _plan_finding_evidence(record: dict[str, Any]) -> str:
+    """Return the real evidence (a commit or stated reason) a finding's resolution carries."""
+    fix_sha = str(record.get('fix_commit_sha') or '').strip()
+    if fix_sha and _disposition_evidence_is_real(fix_sha):
+        return fix_sha
+    detail = str(record.get('resolution_detail') or '').strip()
+    return detail if _disposition_evidence_is_real(detail) else ''
+
+
+def _lifecycle_dispositions(plan_id: str) -> tuple[dict[tuple[str, str], bool], str | None]:
+    """Read the lifecycle's review-bot handling record as per-comment dispositions.
+
+    The lifecycle holds one ``pr-comment`` finding per provider comment in the
+    plan's findings store (``manage-findings``). A review-body comment's finding
+    carries the comment's own ``comment_id`` in its ``detail`` and its recorded
+    resolution; a terminal resolution with real evidence (a fix commit or a stated
+    reason) disposes every finding parsed from that review body. Returns the map
+    and a read-error string when the store could not be read (``None`` on success).
+    """
+    try:
+        from _findings_core import query_findings
+    except ImportError as exc:
+        return {}, f'the plan findings store reader could not be imported: {exc}'
+    try:
+        result = query_findings(plan_id, finding_type='pr-comment')
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+        return {}, f'the plan findings store could not be read: {exc}'
+    if result.get('status') != 'success':
+        return {}, str(result.get('error') or 'the plan findings store could not be read')
+    handled: dict[tuple[str, str], bool] = {}
+    for record in result.get('findings') or []:
+        if not isinstance(record, dict) or str(record.get('kind') or '') != 'review_body':
+            continue
+        comment_id = _plan_finding_comment_id(record)
+        reviewer = _plan_finding_reviewer(record)
+        if not comment_id or not reviewer:
+            continue
+        resolution = str(record.get('resolution') or '').strip().lower()
+        handles = bool(resolution and resolution != 'pending' and _plan_finding_evidence(record))
+        handled[(reviewer, comment_id)] = handles
+    return handled, None
+
+
 _REVIEW_READ_EXCEPTIONS = (OSError, RuntimeError, ValueError, TypeError, AttributeError, ImportError)
 """What the review read — its imports, its repo lookup and its fetch — may raise.
 
@@ -4876,6 +4935,8 @@ def _review_gate_verdict(
     dispositions: list[dict[str, str]],
     refused: list[str],
     required_reviewers: list[str] | None = None,
+    lifecycle_dispositions: dict[tuple[str, str], bool] | None = None,
+    lifecycle_error: str | None = None,
 ) -> dict[str, Any]:
     """Decide whether the review surfaces admit the merge (section 7's condition).
 
@@ -4966,6 +5027,7 @@ def _review_gate_verdict(
     unresolved, remains = _review_thread_rows(threads)
 
     findings: list[dict[str, str]] = []
+    finding_sources: dict[tuple[str, str, str], tuple[str, str]] = {}
     counters: dict[str, dict[str, int]] = {}
     # The parser reads the DISPLAY form for its structure, and the RAW body for the one fact
     # the flatten destroys: whether text continues on the heading's own LINE. Both views come
@@ -4988,6 +5050,7 @@ def _review_gate_verdict(
                 'reason': 'undecidable_read',
                 'detail': 'a review body carries no attributable author',
             }
+        before = len(findings)
         body_findings, undecidable = _body_findings(
             reviewer,
             str(comment.get('body') or ''),
@@ -4998,8 +5061,13 @@ def _review_gate_verdict(
         if undecidable is not None:
             return {**base, 'merge_allowed': False, 'reason': 'undecidable_read', 'detail': undecidable}
         findings.extend(body_findings)
+        source = (reviewer, str(comment.get('id') or ''))
+        for finding in findings[before:]:
+            finding_sources[(finding['reviewer'], finding['section'], finding['id'])] = source
 
     disposed = {(row['reviewer'], row['section'], row['id']) for row in dispositions}
+    if lifecycle_dispositions:
+        disposed |= {key for key, source in finding_sources.items() if lifecycle_dispositions.get(source) is True}
     undisposed = [
         finding for finding in findings if (finding['reviewer'], finding['section'], finding['id']) not in disposed
     ]
@@ -5009,8 +5077,11 @@ def _review_gate_verdict(
         'unresolved_review_threads': len(unresolved),
         'review_body_findings_total': len(findings),
         'review_body_findings_handled': len(findings) - len(undisposed),
+        'review_body_findings_handled_complete': not undisposed,
         'unresolved_threads': unresolved,
     }
+    if lifecycle_error is not None:
+        verdict['plan_findings_read_error'] = lifecycle_error
     missing_reviews: list[str] = []
     if required_reviewers:
         verdict['required_reviewers'] = list(required_reviewers)
@@ -5051,8 +5122,21 @@ def cmd_review_gate(args: argparse.Namespace) -> dict[str, Any]:
     required_reviewers = [
         str(bot).strip() for bot in (getattr(args, 'required_reviewer', None) or []) if str(bot).strip()
     ]
+    plan_id = str(getattr(args, 'plan_id', None) or '').strip()
+    lifecycle_dispositions: dict[tuple[str, str], bool] | None = None
+    lifecycle_error: str | None = None
+    if plan_id:
+        lifecycle_dispositions, lifecycle_error = _lifecycle_dispositions(plan_id)
     read = _read_review_surfaces(pr_number, project_dir)
-    return _review_gate_verdict(pr_number, read, dispositions, refused, required_reviewers)
+    return _review_gate_verdict(
+        pr_number,
+        read,
+        dispositions,
+        refused,
+        required_reviewers,
+        lifecycle_dispositions=lifecycle_dispositions,
+        lifecycle_error=lifecycle_error,
+    )
 
 
 def cmd_resolve(args: argparse.Namespace) -> dict[str, Any]:
@@ -5481,6 +5565,15 @@ def main() -> int:
     )
     review_parser.add_argument('--pr-number', dest='pr_number', type=int, required=True, help='Pull request number')
     review_parser.add_argument('--project-dir', default='.', help='Project root (default: current directory)')
+    review_parser.add_argument(
+        '--plan-id',
+        dest='plan_id',
+        default=None,
+        help=(
+            'A plan id whose pr-comment findings store holds the lifecycle review-bot '
+            'handling record; its per-comment dispositions are mapped to the parsed findings'
+        ),
+    )
     review_parser.add_argument(
         '--disposition',
         action='append',
