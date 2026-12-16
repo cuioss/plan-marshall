@@ -16,6 +16,7 @@ import json
 import sys
 
 import bot_registry
+import platform_runtime
 import pytest
 from _bot_flag_derivation import derive_bot_flags
 from _github_pr_fixtures import (
@@ -30,6 +31,8 @@ from _github_pr_fixtures import (
     VacuousPopulationError,
     guard_non_empty,
 )
+from platform_runtime import AntigravityRuntime, ClaudeRuntime, OpenCodeRuntime
+from toon_parser import serialize_toon
 
 from conftest import get_script_path, get_skill_dir, load_script_module, run_script
 
@@ -721,12 +724,12 @@ def test_bot_completion_wait_returns_at_once_when_unconfigured(monkeypatch):
     assert fake_time.sleeps == []
 
 
-def test_bot_completion_wait_is_clamped_below_the_outer_ceiling(monkeypatch):
-    """A bound larger than one call can hold is clamped to the verb's own ceiling.
-
-    The caller's budget may exceed what one host call allows. The verb returns at
-    its ceiling with ``timed_out`` so the caller re-issues the call, instead of
-    being cut off mid-wait by the host.
+def test_bot_completion_wait_is_clamped_to_the_window_derived_hold(monkeypatch):
+    """REWRITTEN: the fixed 480 s reference-ceiling clamp was replaced by the
+    per-call hold derived from the foreground window minus the read-and-
+    serialisation margin. At the Claude window (180 s) that hold is 90 s; a
+    larger budget returns at the hold with ``timed_out`` so the caller
+    re-issues the call.
     """
     monkeypatch.setattr(github_pr._github, 'check_auth', lambda: (True, ''))
     monkeypatch.setattr(
@@ -734,14 +737,263 @@ def test_bot_completion_wait_is_clamped_below_the_outer_ceiling(monkeypatch):
         'run_gh',
         _CheckReads(_checks_json(('CodeRabbit', 'IN_PROGRESS', 'pending'))),
     )
+    monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 180, raising=False)
     fake_time = _FakeTime()
-    ceiling = github_pr._BOT_COMPLETION_WAIT_CEILING_SECONDS
+    hold = github_pr._bot_completion_wait_hold()
 
-    result = _run_bot_completion_waiting(200, 'coderabbit', fake_time, wait_seconds=ceiling * 10)
+    assert hold == 180 - github_pr._BOT_COMPLETION_WAIT_MARGIN_SECONDS == 90
+    result = _run_bot_completion_waiting(200, 'coderabbit', fake_time, wait_seconds=hold * 10)
 
     assert result['timed_out'] is True
-    assert result['waited_seconds'] == ceiling
-    assert sum(fake_time.sleeps) == ceiling
+    assert result['waited_seconds'] == hold
+    assert sum(fake_time.sleeps) == hold
+
+
+def test_bot_completion_call_budget_starts_before_auth_and_caps_reads(monkeypatch):
+    """The whole call is budgeted inside the window: auth time caps the next read.
+
+    On OpenCode's 120 s window the call budget before serialisation is 90 s.
+    After a 59 s auth check only 31 s remains, so the read is issued with a
+    31 s timeout (not 60 s); auth + read = 90 s plus 30 s serialisation = 120 s.
+    """
+    monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 120, raising=False)
+    fake_time = _FakeTime()
+
+    def slow_auth():
+        fake_time.now += 59
+        return (True, '')
+
+    timeouts: list[int] = []
+
+    def timed_read(args, capture_json=False, timeout=60):
+        timeouts.append(timeout)
+        fake_time.now += timeout
+        return (0, _checks_json(('CodeRabbit', 'IN_PROGRESS', 'pending')), '')
+
+    monkeypatch.setattr(github_pr._github, 'check_auth', slow_auth)
+    monkeypatch.setattr(github_pr._github, 'run_gh', timed_read)
+
+    result = _run_bot_completion_waiting(200, 'coderabbit', fake_time, wait_seconds=300)
+
+    assert result['timed_out'] is True
+    assert timeouts == [31]
+    assert result['waited_seconds'] == 90
+
+
+class _ErrorWindowRuntime:
+    """Stub runtime whose seam read refuses its window/ceiling pair."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'error',
+                'operation': 'harness bash-timeout-ceiling',
+                'error': 'foreground_window_exceeds_ceiling',
+            }
+        )
+
+
+class _NoWindowRuntime:
+    """Stub runtime answering a ceiling with no foreground window field."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'success',
+                'operation': 'harness bash-timeout-ceiling',
+                'ceiling_seconds': 600,
+            }
+        )
+
+
+class _WindowAboveCeilingRuntime:
+    """Stub runtime stating a window above its own ceiling (refused shape)."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'success',
+                'operation': 'harness bash-timeout-ceiling',
+                'ceiling_seconds': 600,
+                'foreground_window_seconds': 900,
+            }
+        )
+
+
+class _NonPositiveWindowRuntime:
+    """Stub runtime stating a zero foreground window (invalid shape)."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'success',
+                'operation': 'harness bash-timeout-ceiling',
+                'ceiling_seconds': 600,
+                'foreground_window_seconds': 0,
+            }
+        )
+
+
+class _UnparseableWindowRuntime:
+    """Stub runtime stating an unparseable bounds pair."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        return serialize_toon(
+            {
+                'status': 'success',
+                'operation': 'harness bash-timeout-ceiling',
+                'ceiling_seconds': 'not-a-number',
+                'foreground_window_seconds': 180,
+            }
+        )
+
+
+class _RaisingSeamRuntime:
+    """Stub runtime whose seam read raises (unregistered target shape)."""
+
+    def harness_bash_timeout_ceiling(self) -> str:
+        raise RuntimeError('unknown target')
+
+
+def test_bot_completion_window_follows_the_seam_per_target(monkeypatch):
+    """The verb's hold reads ``foreground_window_seconds`` from the same seam.
+
+    Claude reports 180 s beside its 600 s ceiling, OpenCode 120 s (equal to
+    its ceiling) and Antigravity 600 s.
+    """
+    for runtime, expected in ((ClaudeRuntime(), 180), (OpenCodeRuntime(), 120), (AntigravityRuntime(), 600)):
+        monkeypatch.setattr(platform_runtime, '_runtime_for_target', lambda *_a, _r=runtime, **_k: _r)
+        assert github_pr._resolve_foreground_window() == expected
+
+
+def test_bot_completion_hold_tracks_the_foreground_window_with_matched_control(monkeypatch):
+    """Matched control: same ceiling, wait request and reads; only the window differs.
+
+    The Claude target reports a 180 s window and Antigravity a 600 s window,
+    both beside a 600 s ceiling. The per-call hold is window minus the read-and-
+    serialisation margin (90 s vs 510 s), so the one-read-plus-serialisation
+    tail still fits inside each window.
+    """
+    observed: dict[int, int] = {}
+    for window in (180, 600):
+        monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', window, raising=False)
+        monkeypatch.setattr(github_pr._github, 'check_auth', lambda: (True, ''))
+        reads = _CheckReads(_checks_json(('CodeRabbit', 'IN_PROGRESS', 'pending')))
+        monkeypatch.setattr(github_pr._github, 'run_gh', reads)
+        fake_time = _FakeTime()
+
+        result = _run_bot_completion_waiting(200, 'coderabbit', fake_time, wait_seconds=5000)
+
+        assert result['timed_out'] is True
+        assert result['waited_seconds'] == window - github_pr._BOT_COMPLETION_WAIT_MARGIN_SECONDS
+        assert sum(fake_time.sleeps) == result['waited_seconds']
+        observed[window] = result['waited_seconds']
+
+    assert observed == {180: 90, 600: 510}
+    assert observed[600] - observed[180] == 420
+
+
+def test_bot_completion_hold_edges_below_at_and_above_the_window_bound(monkeypatch):
+    """``--wait-seconds`` below, at and above the hold settles at that bound."""
+    monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 180, raising=False)
+    hold = github_pr._bot_completion_wait_hold()
+    assert hold == 90
+
+    for requested, expected in ((hold - 30, hold - 30), (hold, hold), (hold + 210, hold)):
+        monkeypatch.setattr(github_pr._github, 'check_auth', lambda: (True, ''))
+        reads = _CheckReads(_checks_json(('CodeRabbit', 'IN_PROGRESS', 'pending')))
+        monkeypatch.setattr(github_pr._github, 'run_gh', reads)
+        fake_time = _FakeTime()
+
+        result = _run_bot_completion_waiting(200, 'coderabbit', fake_time, wait_seconds=requested)
+
+        assert result['timed_out'] is True
+        assert result['waited_seconds'] == expected
+        assert sum(fake_time.sleeps) == expected
+
+
+def test_bot_completion_hold_on_a_window_equal_to_its_ceiling(monkeypatch):
+    """OpenCode's window equals its 120 s ceiling: the hold fits inside it."""
+    monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 120, raising=False)
+    monkeypatch.setattr(github_pr._github, 'check_auth', lambda: (True, ''))
+    reads = _CheckReads(_checks_json(('CodeRabbit', 'IN_PROGRESS', 'pending')))
+    monkeypatch.setattr(github_pr._github, 'run_gh', reads)
+    fake_time = _FakeTime()
+
+    hold = github_pr._bot_completion_wait_hold()
+    result = _run_bot_completion_waiting(200, 'coderabbit', fake_time, wait_seconds=600)
+
+    assert hold == 30
+    assert result['timed_out'] is True
+    assert result['waited_seconds'] == hold
+    assert sum(fake_time.sleeps) == hold
+
+
+def test_bot_completion_hold_when_window_is_too_small_reads_once_never_negative(monkeypatch):
+    """A window smaller than the margin yields a zero hold: one read per call."""
+    monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 60, raising=False)
+    monkeypatch.setattr(github_pr._github, 'check_auth', lambda: (True, ''))
+    reads = _CheckReads(_checks_json(('CodeRabbit', 'IN_PROGRESS', 'pending')))
+    monkeypatch.setattr(github_pr._github, 'run_gh', reads)
+    fake_time = _FakeTime()
+
+    hold = github_pr._bot_completion_wait_hold()
+    result = _run_bot_completion_waiting(200, 'coderabbit', fake_time, wait_seconds=120)
+
+    assert hold == 0
+    assert reads.count == 1
+    assert result['timed_out'] is True
+    assert result['waited_seconds'] == 0
+    assert fake_time.sleeps == []
+
+
+def test_bot_completion_hold_fails_closed_when_the_seam_is_unreadable(monkeypatch):
+    """An unreadable seam gets the smallest window's bound (30 s), never 480 s."""
+    malformed = (
+        _ErrorWindowRuntime(),
+        _NoWindowRuntime(),
+        _WindowAboveCeilingRuntime(),
+        _NonPositiveWindowRuntime(),
+        _UnparseableWindowRuntime(),
+        _RaisingSeamRuntime(),
+    )
+    for runtime in malformed:
+        monkeypatch.setattr(platform_runtime, '_runtime_for_target', lambda *_a, _r=runtime, **_k: _r)
+        assert github_pr._resolve_foreground_window() is None
+
+    monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', None, raising=False)
+    monkeypatch.setattr(github_pr._github, 'check_auth', lambda: (True, ''))
+    reads = _CheckReads(_checks_json(('CodeRabbit', 'IN_PROGRESS', 'pending')))
+    monkeypatch.setattr(github_pr._github, 'run_gh', reads)
+    fake_time = _FakeTime()
+
+    hold = github_pr._bot_completion_wait_hold()
+    result = _run_bot_completion_waiting(200, 'coderabbit', fake_time, wait_seconds=5000)
+
+    assert hold == 120 - github_pr._BOT_COMPLETION_WAIT_MARGIN_SECONDS == 30
+    assert hold != 480
+    assert result['timed_out'] is True
+    assert result['waited_seconds'] == hold
+    assert sum(fake_time.sleeps) == hold
+
+
+def test_bot_completion_read_uses_the_sixty_second_timeout_inside_the_hold(monkeypatch):
+    """The provider read runs with the 60 s timeout, which fits inside Claude's 90 s hold."""
+    monkeypatch.setattr(github_pr, 'HARNESS_FOREGROUND_WINDOW_SECONDS', 180, raising=False)
+    monkeypatch.setattr(github_pr._github, 'check_auth', lambda: (True, ''))
+    captured: dict[str, int] = {}
+
+    def recording_run_gh(args, capture_json=False, timeout=60):
+        captured['timeout'] = timeout
+        return (0, _checks_json(('CodeRabbit', 'SUCCESS', 'pass')), '')
+
+    monkeypatch.setattr(github_pr._github, 'run_gh', recording_run_gh)
+
+    result = _run_bot_completion(200, 'coderabbit')
+
+    assert result['completed'] is True
+    assert captured['timeout'] == github_pr._BOT_COMPLETION_READ_TIMEOUT_SECONDS == 60
+    assert captured['timeout'] < github_pr._bot_completion_wait_hold() == 90
 
 
 @pytest.mark.parametrize('bot_kind', CURRENCY_SUBJECT_BOTS)

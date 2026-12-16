@@ -18,8 +18,9 @@ the deliverable's Success Criteria:
 4. ``ci wait`` returns ``status: timeout`` → helper returns ``wait_failed``
    with ``ci_final_status: timeout``; no cache entry is written.
 5. The consumed inner ceiling is clamped so ``inner +
-   CI_WAIT_OUTER_BUFFER_SECONDS`` stays STRICTLY below
-   ``HARNESS_BASH_CEILING_SECONDS`` for every origin (explicit ``--timeout``,
+   CI_WAIT_OUTER_BUFFER_SECONDS`` stays STRICTLY below the active target's
+   foreground window (``HARNESS_FOREGROUND_WINDOW_SECONDS``, and therefore
+   ``HARNESS_BASH_CEILING_SECONDS``) for every origin (explicit ``--timeout``,
    the persisted ``ci:wait`` learned value, and the module default), while the
    upward ratchet keeps recording the TRUE observed / provider duration.
 
@@ -570,9 +571,9 @@ def test_run_ci_wait_returns_timeout_envelope_on_subprocess_timeout(monkeypatch)
 def test_resolve_uses_default_timeout_when_no_run_config_entry(plan_context):
     """(b) With no ci:wait entry, the run-config helper echoes the supplied
     default, so resolve() falls back to DEFAULT_CI_WAIT_TIMEOUT_SECONDS —
-    which the harness-ceiling clamp then reduces to _MAX_INNER_WAIT_SECONDS,
+    which the foreground-window clamp then reduces to _MAX_INNER_WAIT_SECONDS,
     because the raw 600s default plus the outer buffer would reach the
-    harness's per-call Bash ceiling.
+    target's foreground window.
     """
     plan_id = 'ci-precond-runconfig-missing'
     get_stub = _StubTimeoutGetMissing()
@@ -1007,6 +1008,70 @@ def test_build_parser_signal_arm_defaults_none():
     assert args.signal_arm is None
 
 
+def test_requested_wait_below_at_and_above_the_clamp(plan_context):
+    """A requested wait below, at and above the clamp settles at the clamp."""
+    clamp = _MAX_INNER_WAIT_SECONDS
+    assert clamp is not None
+    cases = ((clamp - 1, clamp - 1), (clamp, clamp), (clamp + 1, clamp))
+
+    for index, (requested, expected) in enumerate(cases):
+        wait_stub = _StubCiWait([{'status': 'success', 'final_status': 'success'}])
+        result = resolve(
+            plan_id=f'ci-precond-clamp-edge-{index}',
+            worktree_path=_WORKTREE,
+            pr_number=_PR,
+            timeout_seconds=requested,
+            ci_wait_runner=wait_stub,
+            git_head_resolver=_StubGitHead(_SHA_A),
+            timeout_set_runner=_StubTimeoutSet(),
+        )
+
+        assert result['status'] == 'wait_succeeded'
+        assert wait_stub.calls[0][2] == expected
+
+
+def test_rewait_bound_keeps_the_total_ci_wait_budget_across_window_clamps():
+    """The re-wait count follows the clamp so the ~38 min total is never shortened.
+
+    Four waits of 569 s on the 600 s reference ceiling (three re-waits) is the
+    budget; a window-sized clamp (149 s on Claude, 89 s on OpenCode) takes more
+    re-waits to cover it, never fewer.
+    """
+    total = _resolver_mod._TOTAL_CI_WAIT_BUDGET_SECONDS
+    assert total == 4 * 569
+
+    for clamp, expected_bound in ((600, 3), (569, 3), (149, 15), (89, 25)):
+        bound = _resolver_mod._max_pending_rewails(clamp)
+        assert bound == expected_bound
+        assert bound >= 3
+        assert (bound + 1) * clamp >= total
+        assert bound * clamp < total
+
+
+def test_unknown_window_fallback_is_loud_and_bounded(plan_context, monkeypatch, capsys):
+    """An unreadable window is not a no-ceiling target: bounded to the smallest window."""
+    monkeypatch.setattr(_resolver_mod, '_MAX_INNER_WAIT_SECONDS', 89)
+    monkeypatch.setattr(_resolver_mod, '_UNKNOWN_WINDOW_FALLBACK_ENGAGED', True, raising=False)
+    wait_stub = _StubCiWait([_lapse_envelope(_RUNNING_CHECKS)])
+
+    result = resolve(
+        plan_id='ci-precond-unknown-window-fallback',
+        worktree_path=_WORKTREE,
+        pr_number=_PR,
+        ci_wait_runner=wait_stub,
+        git_head_resolver=_StubGitHead(_SHA_A),
+        timeout_set_runner=_StubTimeoutSet(),
+    )
+
+    assert wait_stub.calls[0][2] == 89
+    assert result['status'] == 'wait_failed'
+    assert result['ci_final_status'] == 'timeout'
+    assert result['clamp_state'] == 'unknown-window-fallback'
+    captured = capsys.readouterr()
+    assert 'foreground window' in captured.err
+    assert '89' in captured.err
+
+
 # ---------------------------------------------------------------------------
 # D2 — no-ceiling fallback: bounded loud clamp with deadline_exceeded re-poll
 # ---------------------------------------------------------------------------
@@ -1174,15 +1239,23 @@ def test_lapse_over_only_running_checks_returns_wait_pending(plan_context):
 
 
 def test_lapse_after_the_bound_returns_wait_failed_timeout(plan_context):
-    """The bound is three re-waits; the fourth lapse is today's timeout."""
-    plan_id = 'ci-precond-lapse-past-bound'
-    assert MAX_PENDING_REWAITS == 3
+    """The lapse after the re-wait bound is today's timeout.
 
-    pending = [_resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS) for _ in range(MAX_PENDING_REWAITS)]
+    REWRITTEN: the re-wait count is no longer fixed at three — it follows the
+    foreground-window clamp so the ~38 minute total CI time is kept (15 on the
+    Claude 149 s clamp, 25 on OpenCode's 89 s clamp, 3 on a 569 s clamp).
+    """
+    plan_id = 'ci-precond-lapse-past-bound'
+    bound = MAX_PENDING_REWAITS
+    assert bound == _resolver_mod._max_pending_rewails(_MAX_INNER_WAIT_SECONDS)
+    assert (bound + 1) * _MAX_INNER_WAIT_SECONDS >= 4 * 569
+
+    pending = [_resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS) for _ in range(bound)]
     past_bound = _resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS)
 
-    assert [r['status'] for r in pending] == ['wait_pending'] * MAX_PENDING_REWAITS
-    assert [r['rewait_number'] for r in pending] == [1, 2, 3]
+    assert [r['status'] for r in pending] == ['wait_pending'] * bound
+    assert [r['rewait_number'] for r in pending] == list(range(1, bound + 1))
+    assert all(r['rewait_bound'] == bound for r in pending)
     assert past_bound['status'] == 'wait_failed'
     assert past_bound['ci_final_status'] == 'timeout'
     assert past_bound['wait_outcome'] == 'deadline_exceeded'
@@ -1191,6 +1264,53 @@ def test_lapse_after_the_bound_returns_wait_failed_timeout(plan_context):
     assert 'running_checks' not in past_bound
     # Past the bound the answer stays wait_failed; it does not wrap around.
     assert _resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS)['status'] == 'wait_failed'
+    # The cumulative consumed wait crossed the total budget at the failing lapse.
+    recorded = _parse_toon(_lapse_path(plan_id).read_text(encoding='utf-8'))
+    assert int(recorded['consumed_seconds']) >= _resolver_mod._TOTAL_CI_WAIT_BUDGET_SECONDS
+
+
+def test_lapse_budget_tracks_cumulative_consumed_seconds_across_changed_requests(plan_context):
+    """REWRITTEN budget model: a changed request cannot revalue earlier lapses.
+
+    The count can exceed the nominal bound for the final clamp while the
+    cumulative consumed wait is still below the ~38 minute total; the resolver
+    must stay ``wait_pending`` in that case (the old count-vs-current-clamp
+    check returned ``wait_failed`` early).
+    """
+    clamp = _MAX_INNER_WAIT_SECONDS
+    half = max(1, clamp // 2)
+    plan_id = 'ci-precond-lapse-budget-mixed'
+    bound = MAX_PENDING_REWAITS
+
+    for _ in range(bound):
+        result = resolve(
+            plan_id=plan_id,
+            worktree_path=_WORKTREE,
+            pr_number=_PR,
+            timeout_seconds=half,
+            mode='consume-failures',
+            ci_wait_runner=_StubCiWait([_lapse_envelope(_RUNNING_CHECKS)]),
+            git_head_resolver=_StubGitHead(_SHA_A),
+            timeout_set_runner=_StubTimeoutSet(),
+        )
+        assert result['status'] == 'wait_pending'
+
+    extra = resolve(
+        plan_id=plan_id,
+        worktree_path=_WORKTREE,
+        pr_number=_PR,
+        timeout_seconds=clamp,
+        mode='consume-failures',
+        ci_wait_runner=_StubCiWait([_lapse_envelope(_RUNNING_CHECKS)]),
+        git_head_resolver=_StubGitHead(_SHA_A),
+        timeout_set_runner=_StubTimeoutSet(),
+    )
+
+    assert extra['status'] == 'wait_pending'
+    assert extra['rewait_number'] == bound + 1
+    assert extra['rewait_bound'] == bound
+    assert extra['consumed_seconds'] == bound * half + clamp
+    assert extra['consumed_seconds'] < _resolver_mod._TOTAL_CI_WAIT_BUDGET_SECONDS
 
 
 def test_head_change_resets_the_lapse_count(plan_context):
@@ -1267,9 +1387,13 @@ def test_signal_arm_lapse_stays_arm_pending(plan_context):
 
 
 def test_lapse_whose_count_cannot_be_written_returns_wait_failed(plan_context, monkeypatch):
-    """A count that is not on disk bounds nothing, so the lapse is not pending."""
+    """A count that is not on disk bounds nothing, so the lapse is not pending.
+
+    REWRITTEN: ``_record_lapse`` now takes the lapse's consumed seconds as a
+    third argument; the stub accepts any arguments.
+    """
     plan_id = 'ci-precond-lapse-unwritable'
-    monkeypatch.setattr(_resolver_mod, '_record_lapse', lambda _plan_id, _head_sha: None)
+    monkeypatch.setattr(_resolver_mod, '_record_lapse', lambda *_args, **_kwargs: None)
 
     result = _resolve_lapse(plan_id, _SHA_A, _RUNNING_CHECKS)
 
