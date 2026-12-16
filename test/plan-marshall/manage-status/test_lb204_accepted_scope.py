@@ -343,3 +343,101 @@ def test_a_partial_scope_record_is_reported_as_not_recorded(plan_context, tmp_pa
     assert closed['accepted_scope_recorded'] is False
     assert 'accepted_scope_warning' in closed
     assert [entry['path'] for entry in _snap.accepted_unrequested_changes(PLAN_ID)] == ['scripts/extra.sh']
+
+
+def _attempt_close(head: str, *hash_ids: str) -> dict[str, Any]:
+    closed = _loop_back.cmd_loop_back_close(
+        Namespace(
+            plan_id=PLAN_ID,
+            step=_loop_back.FUNCTIONAL_REVIEW_STEP,
+            head=head,
+            accept=list(hash_ids),
+            rationale='the operator asked for this file',
+            waive_refire=[],
+        )
+    )
+    assert closed is not None
+    return closed
+
+
+def test_an_acceptance_with_the_checkout_at_a_later_commit_is_refused(plan_context, tmp_path, monkeypatch) -> None:
+    """A commit after the review is content the review never graded: refuse the close."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _commit(repo, {'scripts/extra.sh': 'echo hi\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    head_a, hash_id = _prepare(plan_context, repo, 'scripts/extra.sh')
+    head_b = _commit(repo, {'doc/after-review.md': 'committed after the review\n'})
+
+    closed = _attempt_close(head_a, hash_id)
+
+    assert (closed['status'], closed['error']) == ('error', 'accepted_scope_head_mismatch')
+    assert closed['checkout_head'] == head_b
+    assert closed['closing_head'] == head_a
+    assert _snap.accepted_unrequested_changes(PLAN_ID) == []
+
+
+def test_an_acceptance_with_the_checkout_detached_at_the_reviewed_head_is_allowed(
+    plan_context, tmp_path, monkeypatch
+) -> None:
+    """A detached checkout AT the reviewed head still carries the reviewed content."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _commit(repo, {'scripts/extra.sh': 'echo hi\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    head_a, hash_id = _prepare(plan_context, repo, 'scripts/extra.sh')
+    _git(repo, 'checkout', '--quiet', '--detach', head_a)
+
+    closed = _attempt_close(head_a, hash_id)
+
+    assert closed['status'] == 'success', closed
+    assert closed['head'] == head_a
+    digest = _snap.file_content_hash(repo, 'scripts/extra.sh')
+    assert closed['accepted_scope'] == [{'path': 'scripts/extra.sh', 'content_hash': digest}]
+
+
+def test_an_acceptance_with_the_checkout_detached_at_another_commit_is_refused(
+    plan_context, tmp_path, monkeypatch
+) -> None:
+    """A detached checkout elsewhere is not the reviewed head either."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _commit(repo, {'scripts/extra.sh': 'echo hi\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    head_a, hash_id = _prepare(plan_context, repo, 'scripts/extra.sh')
+    head_b = _commit(repo, {'doc/after-review.md': 'committed after the review\n'})
+    _git(repo, 'checkout', '--quiet', '--detach', head_b)
+
+    closed = _attempt_close(head_a, hash_id)
+
+    assert (closed['status'], closed['error']) == ('error', 'accepted_scope_head_mismatch')
+    assert closed['checkout_head'] == head_b
+    assert closed['closing_head'] == head_a
+    assert _snap.accepted_unrequested_changes(PLAN_ID) == []
+
+
+def test_an_acceptance_with_an_unreadable_checkout_head_is_refused(plan_context, tmp_path, monkeypatch) -> None:
+    """An unreadable checkout HEAD fails closed: the acceptance is not recorded."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _commit(repo, {'scripts/extra.sh': 'echo hi\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    head_a, hash_id = _prepare(plan_context, repo, 'scripts/extra.sh')
+    monkeypatch.setattr(_integrity, '_rev_parse', lambda root, ref: None)
+
+    closed = _attempt_close(head_a, hash_id)
+
+    assert (closed['status'], closed['error']) == ('error', 'accepted_scope_head_unreadable')
+    assert _snap.accepted_unrequested_changes(PLAN_ID) == []
