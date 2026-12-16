@@ -579,6 +579,42 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         assert result['bash_timeout_seconds'] == 360
         assert result['exceeds_bash_ceiling'] is True
 
+    def test_a_multi_module_command_with_all_per_task_modules_stays_orchestrator(self, monkeypatch):
+        """Per-module bounds never cover the combined run, so the aggregate stays orchestrator."""
+
+        def fake_resolve(argv_extra, plan_id):
+            return {'execution_tier': 'per_task', 'bash_timeout_seconds': 120}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._MODULE_LIST_E2E_CMD, 'any-plan')
+
+        assert result['execution_tier'] == 'orchestrator'
+        assert result['bash_timeout_seconds'] == 120
+
+    @pytest.mark.parametrize(
+        'args',
+        [
+            'verify -Pe2e -pl ,,, -am',
+            'verify -Pe2e -pl=,,, -am',
+            'verify -Pe2e --projects=,,, -am',
+            'verify -Pe2e -pl : -am',
+            'verify -Pe2e --projects : -am',
+        ],
+        ids=['pl-commas', 'pl-inline-commas', 'projects-inline-commas', 'pl-colon', 'projects-colon'],
+    )
+    def test_an_explicit_empty_module_selector_fails_closed(self, monkeypatch, args):
+        """A selector that names no module never degrades to the root canonical."""
+        cmd = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            f'--command-args "{args}" --canonical e2e'
+        )
+        calls = []
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', lambda argv, pid: calls.append(argv) or {})
+
+        assert _resolve_command_tier(cmd, 'any-plan') is None
+        assert calls == []
+
     def test_an_unresolvable_selected_module_fails_closed(self, monkeypatch):
         """One selected module the architecture cannot resolve leaves the command unrouted."""
         by_module = {
@@ -624,6 +660,7 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         nested = _mem._modules_from_command_args('verify -Pe2e -pl parent/child-module -am')
         assert modules == ('web-a', 'web-b')
         assert nested == ('child-module',)
+        assert _mem._modules_from_command_args('verify -Pe2e -pl ,,, -am') is None
         for module in (*modules, *nested):
             assert validate_module_name(module) == module
         with pytest.raises(ValueError):

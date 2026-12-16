@@ -726,4 +726,5 @@ class TestWorktreeExecutorRefresh:
 
         assert payload['executor_regenerated'] is False
         assert payload['executor_in_worktree'] == 'absent'
+        assert payload['executor_reason'] == 'worktree_plan_local_absent'
         assert not (stray / '.plan' / 'execute-script.py').exists()

@@ -202,3 +202,4 @@ class TestBuildVerdictContradictionWiring:
         manifest = read_manifest(plan_id)
         assert manifest is not None
         assert manifest['phase_5']['verification_steps'] == ['verify:quality-gate', 'verify:e2e']
+        assert manifest['phase_5']['routed_verification_steps'] == ['verify:e2e']

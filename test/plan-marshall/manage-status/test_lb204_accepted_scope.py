@@ -463,3 +463,25 @@ def test_an_acceptance_with_a_raising_checkout_head_read_is_refused(plan_context
 
     assert (closed['status'], closed['error']) == ('error', 'accepted_scope_head_unreadable')
     assert _snap.accepted_unrequested_changes(PLAN_ID) == []
+
+
+def test_an_acceptance_with_a_raising_evidence_root_resolution_is_refused(plan_context, tmp_path, monkeypatch) -> None:
+    """An evidence-root lookup that raises fails closed before any HEAD read."""
+    repo = _repo(tmp_path)
+    _commit(repo, {'README.md': 'readme\n'})
+    _commit(repo, {'scripts/extra.sh': 'echo hi\n'})
+    _git(repo, 'checkout', '--quiet', '-b', 'feature')
+    monkeypatch.setattr(_integrity, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.setattr(_attr, 'resolve_live_worktree', lambda _plan_id: repo)
+    monkeypatch.chdir(repo)
+    head_a, hash_id = _prepare(plan_context, repo, 'scripts/extra.sh')
+
+    def _raising_evidence_root(_plan_id):
+        raise RuntimeError('git evidence root failed')
+
+    monkeypatch.setattr(_integrity, '_evidence_root', _raising_evidence_root)
+
+    closed = _attempt_close(head_a, hash_id)
+
+    assert (closed['status'], closed['error']) == ('error', 'accepted_scope_tree_unreadable')
+    assert _snap.accepted_unrequested_changes(PLAN_ID) == []
