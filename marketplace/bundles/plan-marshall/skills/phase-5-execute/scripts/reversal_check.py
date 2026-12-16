@@ -46,36 +46,40 @@ A ``check`` names one of three readable forms:
     containing ``value`` to ``path`` reverses it.
 ``path_preserved``
     The decision keeps ``path`` in the tree. A diff that deletes ``path``
-    reverses it.
+    reverses it. A ``path`` naming a directory is read as a prefix (a trailing
+    slash is normalized away): deleting every changed file under it reverses
+    the decision, changing a file under it without deleting every changed file
+    is touched-not-reversed, and a diff that changes nothing under it leaves it
+    untouched.
 
 ``path`` is the repository-relative path exactly as Git writes it (a leading
-``./`` is normalized away) and, for the two line kinds, ``value`` is required
-beside ``kind``. A multiline ``value`` cannot be matched against a line and is
-``not_checkable``. A line check on a path whose diff is binary is
-``not_checkable``: a binary change carries no lines the check can compare. A
-``check`` that does not carry a readable kind and its fields is
-``not_checkable``, never a pass.
+``./`` and a trailing ``/`` are normalized away) and, for the two line kinds,
+``value`` is required beside ``kind``. A multiline ``value`` cannot be matched
+against a line and is ``not_checkable``. A line kind whose ``path`` matches no
+changed file but has changed files under it (``path/``) is ``not_checkable``: a
+directory has no lines of its own. A ``path`` matching a changed file is that
+file whatever other paths share its prefix; a path the diff does not touch is
+untouched, which is also how an untouched directory path is reported. A line
+check on a path whose diff is binary is ``not_checkable``: a binary change
+carries no lines the check can compare. A ``check`` that does not carry a
+readable kind and its fields is ``not_checkable``, never a pass.
 
 The diff
 --------
 ``--diff`` names a unified diff of the TASK's changes, including its uncommitted
 working-tree edits — a leaf's edits are not committed until the deliverable's
-chain-tail. Produce it against the task's recorded baseline, without rename
-detection and without ``-C`` / ``--find-copies``, so a rename or copy shows as a
-delete plus an add, and with the path prefixes pinned, so a local
-``diff.mnemonicPrefix`` or ``diff.noprefix`` cannot change the header shape::
-
-    git diff --no-renames --no-ext-diff --no-textconv --full-index --submodule=short --src-prefix=a/ --dst-prefix=b/ {task_start_sha} > {diff_file}
-
-A single-operand diff omits untracked files; stage each new path with
-``git add -N -- {path}`` first. When the task carries no ``task_start_sha`` yet
-(a single-step task checked before its closing ``finalize-step``), use ``git diff
---no-renames --no-ext-diff --no-textconv --full-index --submodule=short
---src-prefix=a/ --dst-prefix=b/ HEAD`` instead — the leaf's edits are
-uncommitted, so HEAD is the task's start state. ``--full-index`` makes every
-index side a full object name, which is what lets a created or deleted empty
-file be identified exactly; ``--submodule=short`` keeps a deleted submodule a
-normal block.
+chain-tail. Its one producer recipe, with the flag list stated once and its
+producer exit status checked before this check runs, is in
+``../standards/workflow.md`` § "Reversal Check": it produces the diff against
+the task's recorded baseline (or ``HEAD`` when no baseline is recorded) without
+rename or copy detection, so a rename or copy shows as a delete plus an add,
+with the path prefixes pinned so a local ``diff.mnemonicPrefix`` or
+``diff.noprefix`` cannot change the header shape, and with color off so
+``color.ui=always`` cannot change the line shape. A single-operand diff omits
+untracked files; stage each new path with ``git add -N -- {path}`` first.
+``--full-index`` makes every index side a full object name, which is what lets a
+created or deleted empty file be identified exactly; ``--submodule=short`` keeps
+a deleted submodule a normal block.
 
 Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
@@ -615,6 +619,8 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
         if raw.startswith('new file mode'):
             block_marker = True
             block_creation_marker = True
+            if current is not None:
+                current.deleted = False
             continue
         if raw.startswith('old mode '):
             block_marker = True
@@ -739,8 +745,13 @@ def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) 
 
     A decision whose ``check`` this function cannot read — or whose diff the
     check cannot read (a binary change under a line kind, an ambiguous
-    remove-and-re-add) — is named in ``not_checkable`` and is never counted as a
-    pass. Every decision is counted in exactly one of ``not_checkable``,
+    remove-and-re-add, a line kind over a directory path) — is named in
+    ``not_checkable`` and is never counted as a pass. A ``path_preserved``
+    decision whose path names a directory is read as a prefix: deleting every
+    changed file under it is a reversal, changing a file under it without
+    deleting every changed file is touched-not-reversed, and a diff that
+    changes nothing under it leaves it untouched.
+    Every decision is counted in exactly one of ``not_checkable``,
     ``untouched_decided_path_count``, ``touched_not_reversed_count`` or
     ``reversal_count`` (the findings), and ``checkable_count`` is the sum of the
     last three.
@@ -771,9 +782,32 @@ def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) 
             continue
 
         path = raw_path[2:] if raw_path.startswith('./') else raw_path
+        path = path.rstrip('/')
+        if not path:
+            not_checkable.append(decision_id)
+            continue
         value = str(raw_value) if kind in LINE_KINDS else ''
         change = changes.get(path)
         if change is None:
+            directory_paths = sorted(key for key in changes if key.startswith(path + '/'))
+            if directory_paths:
+                if kind == KIND_PATH_PRESERVED:
+                    checkable_count += 1
+                    if all(changes[key].deleted for key in directory_paths):
+                        findings.append(
+                            _Finding(
+                                decision_id,
+                                path,
+                                f'deleted every changed file under the preserved directory {path}',
+                            )
+                        )
+                    else:
+                        touched_not_reversed += 1
+                else:
+                    # A directory carries no lines of its own, so a line kind
+                    # over it is unreadable rather than a pass.
+                    not_checkable.append(decision_id)
+                continue
             # The diff does not touch the decided path: nothing was reversed,
             # and the diff carries no evidence either way.
             checkable_count += 1
