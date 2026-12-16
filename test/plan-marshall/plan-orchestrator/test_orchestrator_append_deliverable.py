@@ -754,3 +754,55 @@ def test_append_to_a_bulleted_done_when_does_not_swallow_an_indented_heading(pla
     assert '- the second clause holds\n- the appended clause holds at the merge head\n\n  ## Expected Surface' in text
     done_section = text.split('## Expected Surface', 1)[0]
     assert 'the appended clause holds at the merge head' in done_section
+
+
+def test_append_keeps_the_opening_list_indentation_after_a_nested_bullet(plan_context, tmp_path):
+    """A nested bullet is content of the outer bullet; the new bullet keeps the outer indent."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _TEMPLATE_BODY.replace(
+        '- the first clause holds\n- the second clause holds\n',
+        '- the first clause holds\n- the second clause holds\n  - its detail\n',
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert '- the second clause holds\n  - its detail\n- the appended clause holds at the merge head\n' in text
+
+
+def test_append_keeps_a_lazy_continuation_with_its_bullet(plan_context, tmp_path):
+    """An unindented continuation line stays with its bullet, before the new bullet."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _TEMPLATE_BODY.replace(
+        '- the second clause holds\n',
+        '- the second clause holds\nholds on every head\n',
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert '- the second clause holds\nholds on every head\n- the appended clause holds at the merge head\n' in text
+
+
+def test_append_to_an_empty_done_when_heading_does_not_crash(plan_context, tmp_path):
+    """A spec ending right after ``## Done when`` still appends instead of raising."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = (
+        '# PLAN-01: Fixture\n\n'
+        '## Deliverables\n\n'
+        '1. first deliverable\n'
+        '   - Skills: plan-marshall:ref-code-quality\n'
+        '   - Persona: implementer\n\n'
+        '## Expected Surface\n\n'
+        f'- OBSERVED: `{EXISTING_PATH}`\n\n'
+        '## Done when\n'
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    result = cmd_append(_args(tmp_path))
+
+    assert result['status'] == 'success'
+    text = spec.read_text(encoding='utf-8')
+    assert 'the appended clause holds at the merge head' in text

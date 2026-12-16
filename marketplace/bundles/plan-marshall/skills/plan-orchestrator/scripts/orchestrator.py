@@ -5901,22 +5901,26 @@ def _bullet_block_opener(lines: list[str], masked: list[bool], start: int, bound
     return index
 
 
-def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int, bound: int) -> tuple[int, int] | None:
-    """Locate a bulleted Done-when block, returning ``(insert_at, bullet_index)``.
+def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int, bound: int) -> tuple[int, str] | None:
+    """Locate a bulleted Done-when block, returning ``(insert_at, opener_indent)``.
 
     The block opens at the first non-blank, unmasked line at or after
     ``start``: when that line is a bullet, the block is bulleted and the
-    insertion point is one past its last bullet (including indented
-    continuation lines of that bullet). Any other opening — prose, a
-    heading, masked (fenced) content, or nothing — means the block is not
-    bulleted and ``None`` is returned. A heading (at any allowed indentation)
-    or masked line ends the walk, so content in a later section is never
-    swallowed as a continuation.
+    insertion point is one past its last bullet — including nested bullets,
+    indented continuation lines and lazy unindented continuation lines of
+    that bullet. ``opener_indent`` is the opening list item's own
+    indentation, so a nested bullet's deeper indent never demotes the new
+    clause into that nested item. Any other opening — prose, a heading,
+    masked (fenced) content, or nothing — means the block is not bulleted and
+    ``None`` is returned. A heading (at any allowed indentation) or masked
+    line ends the walk, so content in a later section is never swallowed as a
+    continuation.
     """
     index = _bullet_block_opener(lines, masked, start, bound)
     if index is None or not _ANY_BULLET_RE.match(lines[index]):
         return None
-    last_bullet = index
+    opener_line = lines[index]
+    opener_indent = opener_line[: len(opener_line) - len(opener_line.lstrip(' \t'))]
     last = index
     probe = index + 1
     while probe < bound:
@@ -5925,12 +5929,11 @@ def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int,
         line = lines[probe]
         if _HEADING_RE.match(line):
             break
-        if _ANY_BULLET_RE.match(line):
-            last_bullet = probe
+        if line.strip():
+            # A bullet, a nested bullet, an indented continuation or a lazy
+            # unindented continuation all belong to the block up to here.
             last = probe
-        elif line.strip() and line[:1] in (' ', '\t'):
-            last = probe
-        elif not line.strip():
+        else:
             nxt = probe + 1
             while nxt < bound and not lines[nxt].strip():
                 nxt += 1
@@ -5943,10 +5946,8 @@ def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int,
                 probe = nxt
                 continue
             break
-        else:
-            break
         probe += 1
-    return last + 1, last_bullet
+    return last + 1, opener_indent
 
 
 def _prose_paragraph_after(lines: list[str], masked: list[bool], start: int) -> int | None:
@@ -6227,7 +6228,11 @@ def _append_deliverable_locked(
     if done_span is not None:
         done_start, done_end = done_span
         clause = payload['done_when']
-        is_label_form = bool(_APPEND_DONE_WHEN_LABEL_RE.match(lines[done_start]))
+        # A heading-form block that ends at end-of-file has an empty span
+        # (``done_start == len(lines)``): no opener line exists to classify,
+        # and the anchor-less fallback below inserts the clause.
+        opener_line = lines[done_start] if done_start < len(lines) else ''
+        is_label_form = bool(_APPEND_DONE_WHEN_LABEL_RE.match(opener_line))
         # A bulleted block gains a bullet after its last bullet, whatever
         # the label's own line carries. For a label form the span stops at
         # the blank line the template puts after the label, so the bullet
@@ -6237,9 +6242,7 @@ def _append_deliverable_locked(
         bullet_search = (done_start + 1, len(lines)) if is_label_form else (done_start, done_end)
         bullet_insert = _bulleted_done_when_insert(lines, masked, *bullet_search)
         if bullet_insert is not None:
-            insert_at, bullet_index = bullet_insert
-            bullet_line = lines[bullet_index]
-            indent = bullet_line[: len(bullet_line) - len(bullet_line.lstrip(' \t'))]
+            insert_at, indent = bullet_insert
             edits.append((insert_at, [f'{indent}- {clause}']))
         elif is_label_form and _is_bare_done_when_label(lines[done_start]):
             # A bare label is never joined onto, even when what follows it
