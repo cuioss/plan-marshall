@@ -2450,20 +2450,22 @@ so a cwd default would silently observe a deleted tree.
 ```bash
 python3 .plan/execute-script.py plan-marshall:phase-6-finalize:pre_merge_gate merge \
   --plan-id PLAN_ID --pr-number PR_NUMBER --route {safe-merge,merge-queue} \
-  --project-dir PROJECT_DIR \
+  --project-dir PROJECT_DIR [--conflict-merge-route {safe-merge,merge-queue,stop}] \
   [--strategy {squash,merge,rebase}] [--delete-branch] [--admin-merge-on-stuck-state]
 ```
 
 `--strategy` is required on the `safe-merge` route; `--strategy`, `--delete-branch`
-and `--admin-merge-on-stuck-state` are refused on the `merge-queue` route. Both
-rules are enforced by the gate itself, not by argparse: a call that breaks one
-returns exit `0` with an invocation refusal. Only a call argparse cannot parse
-(a missing required flag, a value outside a `choices` set) exits `2` with no TOON —
-a STOP, see `branch-cleanup.md`. Branch on `dispatched` first, then on
-`refusal_category`. `dispatched: false` with `refusal_category: invocation` is a
-malformed call (`strategy_required`, `flag_not_applicable_to_route`, `unknown_route`):
-nothing was evaluated or merged, and re-issuing the same call refuses again, so
-STOP. `dispatched: false` without that field carries the findings refusal
+and `--admin-merge-on-stuck-state` are refused on the `merge-queue` route. When
+`--conflict-merge-route` is supplied, `--route` must equal it and a `stop` outcome
+refuses the dispatch. These rules are enforced by the gate itself, not by argparse:
+a call that breaks one returns exit `0` with an invocation refusal. Only a call
+argparse cannot parse (a missing required flag, a value outside a `choices` set)
+exits `2` with no TOON — a STOP, see `branch-cleanup.md`. Branch on `dispatched`
+first, then on `refusal_category`. `dispatched: false` with
+`refusal_category: invocation` is a malformed call (`strategy_required`,
+`flag_not_applicable_to_route`, `unknown_route`, `unknown_conflict_merge_route`,
+`route_contradicts_conflict_gate`): nothing was evaluated or merged, and re-issuing
+the same call refuses again, so STOP. `dispatched: false` without that field carries the findings refusal
 (`blocking_findings_present`, `query_failed`, …) and nothing was merged. `true`
 carries the routed verb's payload verbatim plus `findings_gate: clean`.
 `--plan-id` scopes the manifest read, the per-step `assert-step-recorded` calls and the findings check, and is never forwarded to the CI router.

@@ -101,7 +101,8 @@ executor proxy::
 
     python3 .plan/execute-script.py plan-marshall:phase-6-finalize:pre_merge_gate \\
       merge --plan-id {plan_id} --pr-number {pr_number} --route {route} \\
-      --project-dir {worktree_path} [--strategy S] [--delete-branch] [--admin-merge-on-stuck-state]
+      --project-dir {worktree_path} [--conflict-merge-route {safe-merge|merge-queue|stop}] \\
+      [--strategy S] [--delete-branch] [--admin-merge-on-stuck-state]
 
 The findings check and the merge runner are injectable seams so the go/no-go
 logic is testable without a findings store, an executor, or a CI provider.
@@ -119,6 +120,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from _handshake_commands import cmd_findings_check
+from conflict_gate import MERGE_ROUTE_MERGE_QUEUE, MERGE_ROUTE_SAFE_MERGE, MERGE_ROUTE_STOP
 from file_ops import get_executor_path
 from toon_parser import parse_toon, serialize_toon
 
@@ -128,7 +130,7 @@ FINDINGS_PHASE = '6-finalize'
 #: The closed set of merge verbs this gate may dispatch, as ``--route`` values.
 #: ``ci pr merge`` and ``ci pr auto-merge`` are deliberately absent: they are not
 #: reachable from ``branch-cleanup`` under any condition.
-ROUTES: tuple[str, ...] = ('safe-merge', 'merge-queue')
+ROUTES: tuple[str, ...] = (MERGE_ROUTE_SAFE_MERGE, MERGE_ROUTE_MERGE_QUEUE)
 
 #: The ``--strategy`` values ``ci pr safe-merge`` accepts.
 STRATEGIES: tuple[str, ...] = ('squash', 'merge', 'rebase')
@@ -2245,10 +2247,9 @@ def record_merge(
         )
     if action is None and merge_mechanism == 'pr_safe_merge':
         # The mirror case, and the one that would render a FALSE clause: a direct merge
-        # always reaches the rebase (the default path and the ``queue_wait: forbidden``
-        # reroute alike), so an absent action would claim "rebase deferred to queue" on a
-        # path that never enqueued. Refuse rather than narrate a rebase that did not
-        # happen.
+        # always reaches the rebase (the ``use_merge_queue == false`` path), so an absent
+        # action would claim "rebase deferred to queue" on a path that never enqueued.
+        # Refuse rather than narrate a rebase that did not happen.
         return _refuse(
             'action_required_on_direct_route',
             'a direct merge reached the rebase, so its record must carry the action and '
@@ -2293,6 +2294,7 @@ def _invocation_refusal(
     strategy: str | None,
     delete_branch: bool,
     admin_merge_on_stuck_state: bool,
+    conflict_merge_route: str | None = None,
 ) -> dict[str, Any] | None:
     """Refuse an invocation whose flags do not fit its route, before any check runs.
 
@@ -2314,6 +2316,20 @@ def _invocation_refusal(
 
     if route not in ROUTES:
         return _refuse('unknown_route', f'--route must be one of {list(ROUTES)}, got {route!r}')
+    if conflict_merge_route is not None:
+        if conflict_merge_route not in (*ROUTES, MERGE_ROUTE_STOP):
+            return _refuse(
+                'unknown_conflict_merge_route',
+                f'--conflict-merge-route must be one of {[*ROUTES, MERGE_ROUTE_STOP]}, got {conflict_merge_route!r}',
+            )
+        if conflict_merge_route == MERGE_ROUTE_STOP or conflict_merge_route != route:
+            return _refuse(
+                'route_contradicts_conflict_gate',
+                (
+                    f'--route {route!r} contradicts the conflict gate outcome '
+                    f'{conflict_merge_route!r}; the conflict gate forbids that route and nothing was dispatched'
+                ),
+            )
     if route == 'safe-merge' and not strategy:
         return _refuse(
             'strategy_required',
@@ -2436,6 +2452,7 @@ def merge(
     strategy: str | None = None,
     delete_branch: bool = False,
     admin_merge_on_stuck_state: bool = False,
+    conflict_merge_route: str | None = None,
     findings_check: FindingsCheck | None = None,
     merge_runner: MergeRunner | None = None,
     status_reader: StatusReader | None = None,
@@ -2501,6 +2518,7 @@ def merge(
         strategy=strategy,
         delete_branch=delete_branch,
         admin_merge_on_stuck_state=admin_merge_on_stuck_state,
+        conflict_merge_route=conflict_merge_route,
     )
     if refusal is not None:
         return refusal
@@ -2635,6 +2653,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
         strategy=args.strategy,
         delete_branch=args.delete_branch,
         admin_merge_on_stuck_state=args.admin_merge_on_stuck_state,
+        conflict_merge_route=args.conflict_merge_route,
     )
     print(serialize_toon(result))
     return 0
@@ -2695,6 +2714,15 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         choices=ROUTES,
         help='Merge verb to dispatch on a clean store: safe-merge (immediate) or merge-queue (enqueue)',
+    )
+    merge_parser.add_argument(
+        '--conflict-merge-route',
+        default=None,
+        dest='conflict_merge_route',
+        help=(
+            'The conflict gate merge_route outcome (safe-merge, merge-queue or stop); when supplied, '
+            '--route must equal it and a stop outcome refuses the dispatch'
+        ),
     )
     merge_parser.add_argument(
         '--project-dir',
