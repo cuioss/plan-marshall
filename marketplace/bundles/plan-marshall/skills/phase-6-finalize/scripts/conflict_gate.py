@@ -41,12 +41,14 @@ Return shape (CLI emits TOON; programmatic callers consume the dict directly)::
     question_required: true | false
     state: open | merged
     base: <base branch>
-    use_merge_queue: true | false
+    use_merge_queue: true | false | unreadable
     threshold: <auto_rebase_threshold value>
     classification: <classifier verdict>
     conflicting_files[N]: [<repo-relative paths>]
     plan_actions[N]: [rebase | force-push | ci-wait | ci-snapshot | local-cleanup]
     queue_wait: permitted | forbidden
+    merge_route: safe-merge | merge-queue | stop       # state == open only
+    merge_stop_reason: <reason>                        # merge_route == stop only
     prompt_header: <AskUserQuestion header>            # question_required only
     prompt_question: <one-line question>               # question_required only
     prompt_description: <BlockScalar body>             # question_required only
@@ -85,7 +87,6 @@ import re
 import sys
 from typing import Any
 
-from input_validation import add_boolean_arg
 from toon_parser import BlockScalar, serialize_toon
 
 #: The classifier's closed verdict vocabulary (``baseline-reconcile``), plus the
@@ -121,6 +122,32 @@ AUTHORIZABLE_ACTIONS: tuple[str, ...] = ('rebase', 'force-push')
 #: gate; ``permitted`` means the run is on the ordinary auto-proceed route.
 QUEUE_WAIT_PERMITTED = 'permitted'
 QUEUE_WAIT_FORBIDDEN = 'forbidden'
+
+#: The route outcome. ``safe-merge`` and ``merge-queue`` are the two routes the
+#: pre-merge gate dispatches; ``stop`` selects neither and carries the reason.
+MERGE_ROUTE_SAFE_MERGE = 'safe-merge'
+MERGE_ROUTE_MERGE_QUEUE = 'merge-queue'
+MERGE_ROUTE_STOP = 'stop'
+UNREADABLE_QUEUE_SETTING = 'unreadable'
+
+_TRUE_TOKENS = frozenset({'true', '1', 'yes'})
+_FALSE_TOKENS = frozenset({'false', '0', 'no'})
+
+
+def parse_use_merge_queue_setting(value: str) -> bool | None:
+    """Parse the ``--use-merge-queue`` CLI value; an unrecognised token is unreadable.
+
+    A missing or malformed queue setting is never coerced to ``false`` (which
+    would route a direct merge): only the explicit false tokens are ``False``,
+    and every other value is the ``None`` unreadable state the route stops on.
+    """
+    token = str(value).strip().lower()
+    if token in _TRUE_TOKENS:
+        return True
+    if token in _FALSE_TOKENS:
+        return False
+    return None
+
 
 # Error codes.
 ERROR_INVALID_DECISION = 'invalid_decision'
@@ -248,15 +275,18 @@ def _options_for(state: str, classification: str) -> tuple[dict[str, Any], ...]:
     return _OVERLAP_OPTIONS
 
 
-def _planned_actions(use_merge_queue: bool, state: str) -> list[str]:
+def _planned_actions(use_merge_queue: bool | None, state: str) -> list[str]:
     """What the run would actually perform on the auto-proceed route.
 
     The two routes differ by design: the merge queue rebases and re-tests, so the
     local rebase and force-push are skipped and only a CI snapshot is taken; the
-    immediate-merge route performs both. Local cleanup is uniform.
+    immediate-merge route performs both. Local cleanup is uniform. An unreadable
+    queue setting plans no write action because the route stops fail-closed.
     """
     if state == 'merged':
         return ['local-cleanup']
+    if use_merge_queue is None:
+        return []
     if use_merge_queue:
         return ['ci-snapshot', 'local-cleanup']
     return ['rebase', 'force-push', 'ci-wait', 'local-cleanup']
@@ -312,7 +342,7 @@ def evaluate_gate(
     conflicts: list[str],
     base: str,
     threshold: str,
-    use_merge_queue: bool,
+    use_merge_queue: bool | None,
     state: str,
     head_branch: str | None = None,
     pr_url: str | None = None,
@@ -365,20 +395,37 @@ def evaluate_gate(
         'question_required': question_required,
         'state': state,
         'base': base,
-        'use_merge_queue': use_merge_queue,
+        'use_merge_queue': UNREADABLE_QUEUE_SETTING if use_merge_queue is None else use_merge_queue,
         'threshold': threshold,
         'classification': classification,
         'conflicting_files': conflicts,
     }
 
+    if state == 'open':
+        queue_wait = QUEUE_WAIT_FORBIDDEN if question_required else QUEUE_WAIT_PERMITTED
+        outcome = resolve_merge_route(queue_wait, use_merge_queue)
+        if outcome['route'] == MERGE_ROUTE_STOP:
+            payload['question_required'] = False
+            payload['plan_actions'] = []
+            payload['queue_wait'] = queue_wait
+            if queue_wait == QUEUE_WAIT_FORBIDDEN:
+                payload['queue_wait_reason'] = _QUEUE_WAIT_FORBIDDEN_REASON
+            payload['merge_route'] = outcome['route']
+            payload['merge_stop_reason'] = outcome['stop_reason']
+            return payload
+
     if not question_required:
         payload['plan_actions'] = _planned_actions(use_merge_queue, state)
         payload['queue_wait'] = QUEUE_WAIT_PERMITTED
+        if state == 'open':
+            _add_merge_route(payload, use_merge_queue)
         return payload
 
     payload['plan_actions'] = []
     payload['queue_wait'] = QUEUE_WAIT_FORBIDDEN
     payload['queue_wait_reason'] = _QUEUE_WAIT_FORBIDDEN_REASON
+    if state == 'open':
+        _add_merge_route(payload, use_merge_queue)
     if state == 'merged':
         payload['prompt_header'] = _MERGED_HEADER
         payload['prompt_question'] = f'Clean up the local branch for the already-merged pull request? (based on {base})'
@@ -396,6 +443,52 @@ def evaluate_gate(
     )
     payload['options'] = [dict(option) for option in _options_for(state, classification)]
     return payload
+
+
+def _add_merge_route(payload: dict[str, Any], use_merge_queue: bool | None) -> None:
+    """Attach the post-question merge route outcome to a gate payload."""
+    outcome = resolve_merge_route(payload.get('queue_wait'), use_merge_queue)
+    payload['merge_route'] = outcome['route']
+    if 'stop_reason' in outcome:
+        payload['merge_stop_reason'] = outcome['stop_reason']
+
+
+def resolve_merge_route(queue_wait: str | None, use_merge_queue: bool | None) -> dict[str, Any]:
+    """Decide the merge route from the conflict gate's ``queue_wait`` and the queue setting.
+
+    The pre-rebase verdict forbids a merge-queue wait on the asked path; when the
+    base requires the merge queue (``use_merge_queue is True``) the two constraints
+    conflict and no route is safe: choosing ``safe-merge`` violates the required
+    queue, choosing ``merge-queue`` violates the forbidden verdict. The outcome is
+    therefore ``stop`` with a reason naming the conflict. A forbidden verdict on a
+    base that does not require the queue keeps the unchanged ``safe-merge`` route,
+    and a permitted verdict routes by the queue setting exactly as before. An
+    unreadable queue setting fails closed to ``stop``, never to a direct merge.
+    """
+    if use_merge_queue is None:
+        return {
+            'route': MERGE_ROUTE_STOP,
+            'stop_reason': ('use_merge_queue could not be read; failing closed — no direct safe-merge is chosen'),
+        }
+    if queue_wait == QUEUE_WAIT_FORBIDDEN:
+        if use_merge_queue:
+            return {
+                'route': MERGE_ROUTE_STOP,
+                'stop_reason': (
+                    'queue_wait=forbidden conflicts with the required merge queue '
+                    '(use_merge_queue=true): the forbidden verdict forbids a merge-queue wait while '
+                    'the required queue forbids a direct merge — stopping with no --route selected'
+                ),
+            }
+        return {'route': MERGE_ROUTE_SAFE_MERGE}
+    if queue_wait == QUEUE_WAIT_PERMITTED:
+        return {'route': MERGE_ROUTE_MERGE_QUEUE if use_merge_queue else MERGE_ROUTE_SAFE_MERGE}
+    return {
+        'route': MERGE_ROUTE_STOP,
+        'stop_reason': (
+            f'queue_wait could not be read ({queue_wait!r}); failing closed — no direct safe-merge is chosen'
+        ),
+    }
 
 
 def authorize_push(answer: str, action: str, state: str = 'open') -> dict[str, Any]:
@@ -488,7 +581,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         conflicts=conflicts,
         base=args.base,
         threshold=args.threshold,
-        use_merge_queue=bool(args.use_merge_queue),
+        use_merge_queue=args.use_merge_queue,
         state=args.state,
         head_branch=args.head_branch,
         pr_url=args.pr_url,
@@ -547,10 +640,15 @@ def build_parser() -> argparse.ArgumentParser:
     gate_parser.add_argument('--state', choices=list(STATES), default='open', help='PR state. Defaults to open.')
     gate_parser.add_argument('--head-branch', dest='head_branch', default=None, help='Head branch (rendered only).')
     gate_parser.add_argument('--pr-url', dest='pr_url', default=None, help='PR URL (rendered only).')
-    add_boolean_arg(
-        gate_parser,
-        'use-merge-queue',
-        help_text='The use_merge_queue param value. Defaults to false (the immediate-merge route).',
+    gate_parser.add_argument(
+        '--use-merge-queue',
+        dest='use_merge_queue',
+        type=parse_use_merge_queue_setting,
+        default=False,
+        help=(
+            'The use_merge_queue param value: true or false. Defaults to false; any other '
+            'value (including unreadable/unknown) fails closed as an unreadable setting.'
+        ),
     )
     gate_parser.set_defaults(func=cmd_gate)
 
@@ -592,10 +690,16 @@ __all__ = [
     'CLASSIFICATIONS',
     'CONTENT_CONFLICT',
     'DECISIONS',
+    'MERGE_ROUTE_MERGE_QUEUE',
+    'MERGE_ROUTE_SAFE_MERGE',
+    'MERGE_ROUTE_STOP',
     'NEEDS_USER',
     'QUEUE_WAIT_FORBIDDEN',
     'QUEUE_WAIT_PERMITTED',
     'STATES',
+    'UNREADABLE_QUEUE_SETTING',
     'authorize_push',
     'evaluate_gate',
+    'parse_use_merge_queue_setting',
+    'resolve_merge_route',
 ]
