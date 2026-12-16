@@ -123,7 +123,7 @@ class TestParseVerificationCommandRejections:
 
 
 class TestVerbToPhase5Step:
-    """The four canonical build verbs map to their bare phase-5 step IDs."""
+    """The canonical build verbs map to their bare phase-5 step IDs."""
 
     @pytest.mark.parametrize(
         'verb,expected',
@@ -132,6 +132,8 @@ class TestVerbToPhase5Step:
             ('verify', 'verify:module-tests'),
             ('module-tests', 'verify:module-tests'),
             ('coverage', 'verify:coverage'),
+            ('compile', 'verify:compile'),
+            ('test-compile', 'verify:test-compile'),
         ],
     )
     def test_known_verbs_map(self, verb, expected):
@@ -591,6 +593,28 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
 
         assert _resolve_command_tier(self._MODULE_LIST_E2E_CMD, 'any-plan') is None
+
+    def test_maven_multi_goal_command_prefers_pl_over_its_first_goal(self, monkeypatch):
+        """``clean install -pl a,b`` selects the modules, never the ``install`` goal."""
+        cmd = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            '--command-args "clean install -pl web-a,web-b -am" --canonical clean-install'
+        )
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(cmd, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [
+            ['--command', 'clean-install', '--module', 'web-a'],
+            ['--command', 'clean-install', '--module', 'web-b'],
+        ]
 
     def test_module_selectors_normalize_to_valid_architecture_module_names(self):
         """Every normalized selector passes the validator the real resolve enforces."""

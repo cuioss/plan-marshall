@@ -6,7 +6,8 @@ the tree passed its build gate, so the handler reads the change-ledger's
 ``kind=build`` rows stamped against the plan worktree's CURRENT currency hash and
 applies ONE supersession rule: a readable row is superseded only by a later row of
 the same arm, scope and goal set, an unreadable row only by a later readable success
-that covers the whole tree, and every row not superseded must carry a readable
+of the SAME ARM that covers the whole tree, and every row not superseded must carry
+a readable
 ``success``. The row is selected by the tree it observed, the arm it ran, the scope
 it claimed and the goals it ran: a green narrower arm at the same tree is not a green
 gate, a gate scoped to one module is not a green whole tree, and ``clean compile`` is
@@ -20,9 +21,9 @@ operator's explicit ``--build-verdict-override`` admits the write, is recorded o
 entry, and requires a RECORDED operator answer on the step's answered halt — the
 label alone mints nothing. The item-5f re-stamp admits an anchor move over a tree no
 build observed only when this plan's newest gate evidence row is green and every own
-observation the tie reads — the rows after that one, or every own row in the degraded
-shape — not superseded by a later own row of the same arm, scope and goal set is
-green.
+observation the tie reads — EVERY own row, including one before the newest gate
+evidence row — not superseded by a later own row of the same arm, scope and goal set
+is green.
 
 The ledger is pinned in memory and the current-tree hash is a fixed literal, so
 these tests exercise the verdict logic rather than the machine they run on.
@@ -1501,7 +1502,7 @@ def test_the_degraded_reader_refuses_over_an_unreadable_arm_row(plan_context, mo
 
     There the reader goes looking for a whole-tree gate row among scoped ones, so a row
     whose arm does not parse may be that very run: a newer scoped green does not step
-    over it. Only a later readable whole-tree success clears it.
+    over it. Only a later readable whole-tree success of the same arm clears it.
     """
     plan_id = 'mark-step-build-verdict-degraded-unreadable'
     _make_plan(plan_id)
