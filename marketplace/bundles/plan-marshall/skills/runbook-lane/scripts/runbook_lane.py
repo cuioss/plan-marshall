@@ -4670,6 +4670,23 @@ def _acknowledgement_end(body: str) -> int | None:
         if negated:
             continue
         end = match.end()
+    if end is None:
+        return None
+    # Withdrawal veto: a negation in the statement immediately AFTER the
+    # acknowledgement ("Addressed in `<sha>`. That acknowledgement is not
+    # correct.") withdraws it — the earlier genuine acknowledgement must not
+    # govern a body that itself says it no longer stands. Only the next
+    # statement is read, so an unrelated negation later in the body cannot
+    # veto a discharge the bot never withdrew.
+    stops = [body.find(mark, end) for mark in ('.', '!', '?')]
+    first_stop = min((pos for pos in stops if pos != -1), default=None)
+    if first_stop is not None:
+        rest = body[first_stop + 1 :]
+        following_stops = [rest.find(mark) for mark in ('.', '!', '?')]
+        following_stop = min((pos for pos in following_stops if pos != -1), default=len(rest))
+        following_tokens = re.findall(r"[a-z']+", rest[:following_stop].lower())
+        if any(token in _ACK_NEGATIONS or token.endswith("n't") for token in following_tokens):
+            return None
     return end
 
 

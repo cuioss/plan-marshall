@@ -1513,6 +1513,7 @@ def test_the_lane_skill_states_the_global_skill_form_and_its_progress_record() -
     assert 'not loaded' in progress
     # A resumed session re-establishes the loaded global skills before continuing.
     assert 're-load every global skill' in progress
+    assert 'reconcile against a fresh `resolve`' in progress
 
 
 # =============================================================================

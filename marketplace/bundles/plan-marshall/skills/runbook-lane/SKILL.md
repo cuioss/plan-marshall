@@ -407,7 +407,9 @@ Record the re-read in the progress file with its timestamp and what triggered it
 3. Continue at the **first step not recorded as done**. Never redo a recorded step. On a fresh
    session (restart or compaction), a `loaded` global-skill row does not mean the standard is
    still in context: re-load every global skill whose `global-skill:` row says `loaded` before
-   continuing, and record the re-load.
+   continuing, and record the re-load. An older or reconstructed progress record may carry no
+   such rows: reconcile against a fresh `resolve` result and load its `global_skills` rows
+   before resuming work — absent rows are not evidence that no standards apply.
 4. If git or the PR contradicts an entry, trust git and the PR, and record the correction.
 5. If the worktree or branch exists but there is no progress file, rebuild the file from git and
    the PR before continuing.

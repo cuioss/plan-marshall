@@ -554,6 +554,22 @@ def test_a_negated_acknowledgement_does_not_discharge_a_concern() -> None:
     assert after['merge_allowed'] is False, after
     assert after['reason'] == 'thread_concern_remains'
 
+    # A genuine acknowledgement withdrawn in the next statement does not
+    # discharge either: the body itself says the acknowledgement no longer
+    # stands, so the earlier cutoff must not govern.
+    withdrawn = _verdict(
+        _read(
+            _inline(
+                thread_id='T1',
+                resolved=True,
+                body='This still applies. Addressed in `abc1234def`. That acknowledgement is not correct.',
+                author='coderabbitai',
+            )
+        )
+    )
+    assert withdrawn['merge_allowed'] is False, withdrawn
+    assert withdrawn['reason'] == 'thread_concern_remains'
+
 
 def test_a_resolved_thread_with_no_bot_comment_carries_no_concern() -> None:
     """No reviewer word in the thread is no reviewer concern to remain."""
