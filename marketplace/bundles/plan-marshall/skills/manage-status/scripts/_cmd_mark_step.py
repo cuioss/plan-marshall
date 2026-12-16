@@ -611,9 +611,10 @@ def _build_row_arm_token(entry: dict[str, Any]) -> str | None:
     the arm it ran too. The payload's first positional token — after recognized
     scope flags and their value tokens, using the shared scope-flag grammar — still
     names that arm (``verify``), so a later whole-tree success of the SAME arm can
-    supersede the unreadable row while another arm's success cannot. ``None`` when
-    the row carries no payload token at all — the arm is then unknown and nothing
-    supersedes it.
+    supersede the unreadable row while another arm's success cannot. An unknown flag
+    before the arm returns ``None`` rather than guessing whether the next token is a
+    flag value; ``None`` when the row carries no payload token at all — the arm is
+    then unknown and nothing supersedes it.
     """
     tokens = _row_payload_tokens(_row_with_routing_payload(entry))
     if tokens is None:
@@ -627,7 +628,12 @@ def _build_row_arm_token(entry: dict[str, Any]) -> str | None:
         if token.startswith('-'):
             name, separator, _inline = token.partition('=')
             arity = _SCOPE_FLAGS.get(name)
-            index += 1 + arity if arity is not None and not separator else 1
+            if arity is None:
+                # An unrecognized flag before the arm could consume the next token
+                # as its value (``-P pre-commit verify``), so the arm is unknown
+                # rather than guessed from a token that may be a flag's value.
+                return None
+            index += 1 + arity if not separator else 1
             continue
         if token:
             return token
@@ -1253,10 +1259,10 @@ def _override_provenance(
             the same override values at a different anchor is a NEW completion, not an
             idempotent re-call, so the spent answer cannot admit it.
 
-        Returns:
-            ``(refusal, None)`` when the recorded answer does not hold, or
-            ``(None, answer)`` with the halt's own ``{selected, answered_at, answered_by}``
-            when it does, so the caller records exactly what the operator's answer stored.
+    Returns:
+        ``(refusal, None)`` when the recorded answer does not hold, or
+        ``(None, answer)`` with the halt's own ``{selected, answered_at, answered_by}``
+        when it does, so the caller records exactly what the operator's answer stored.
     """
     record = read_halt_record(status, phase, step)
     if record is not None and record.get('malformed'):

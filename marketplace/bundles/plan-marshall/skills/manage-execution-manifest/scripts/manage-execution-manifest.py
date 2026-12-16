@@ -834,11 +834,12 @@ def _apply_canonical_verify_inactive(
     if footprint is None or not footprint:
         return phase_5_steps, []
 
+    routed_canonical = {canonicalize_step_key(step) for step in routed_steps if isinstance(step, str)}
     kept: list[str] = []
     dropped: list[str] = []
     for step in phase_5_steps:
         role = _role_of(step, role_cache)
-        if role == 'e2e' and step in routed_steps:
+        if role == 'e2e' and canonicalize_step_key(step) in routed_canonical:
             kept.append(step)
             continue
         gating_markers = _FOOTPRINT_GATED_CANONICAL_ROLES.get(role) if role else None
@@ -1089,7 +1090,7 @@ def _log_ceremony_finalize_selection(
 #   phase-5 step ID — the ``--canonical`` flag whenever present, otherwise a
 #   profile mapped via ``PROFILE_PATTERNS`` when the args change what it runs,
 #   otherwise the verb (``quality-gate`` / ``verify`` / ``module-tests`` /
-#   ``coverage``) — appends it (deduped) to
+#   ``coverage`` / ``compile`` / ``test-compile``) — appends it (deduped) to
 #   ``phase_5.verification_steps``, and removes the command from the task's
 #   verification list. The task may end up with an empty
 #   ``verification.commands`` list if every command routed to orchestrator —
