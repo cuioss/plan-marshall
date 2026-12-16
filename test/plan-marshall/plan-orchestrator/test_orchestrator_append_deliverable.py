@@ -737,3 +737,20 @@ def test_append_to_a_heading_form_prose_block_joins_with_a_semicolon(plan_contex
 
     text = spec.read_text(encoding='utf-8')
     assert 'The first clause holds; the appended clause holds at the merge head' in text
+
+
+def test_append_to_a_bulleted_done_when_does_not_swallow_an_indented_heading(plan_context, tmp_path):
+    """An indented heading after the bullets ends the block; the clause stays in Done-when."""
+    _seed(plan_context, [_row('PLAN-01')])
+    body = _TEMPLATE_BODY.replace(
+        '- the second clause holds\n\n## Expected Surface',
+        '- the second clause holds\n\n  ## Expected Surface',
+    )
+    spec = _write_spec(plan_context, body=body)
+
+    cmd_append(_args(tmp_path))
+
+    text = spec.read_text(encoding='utf-8')
+    assert '- the second clause holds\n- the appended clause holds at the merge head\n\n  ## Expected Surface' in text
+    done_section = text.split('## Expected Surface', 1)[0]
+    assert 'the appended clause holds at the merge head' in done_section

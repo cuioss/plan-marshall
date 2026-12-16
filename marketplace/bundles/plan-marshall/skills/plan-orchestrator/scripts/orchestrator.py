@@ -5883,12 +5883,22 @@ def _is_bare_done_when_label(line: str) -> bool:
 
     ``**Done when:**`` is bare; ``**Done when:** the first clause holds.`` is
     not. A clause may never be joined onto a bare label, which is how the
-    template shape (label, blank line, budget) used to corrupt the label.
+    template shape (label, blank line, bullets) used to corrupt the label.
     """
     match = _APPEND_DONE_WHEN_LABEL_RE.match(line)
     if match is None:
         return False
     return not line[match.end() :].strip('*_ \t:')
+
+
+def _bullet_block_opener(lines: list[str], masked: list[bool], start: int, bound: int) -> int | None:
+    """Index of the first non-blank, unmasked line at or after ``start``, or ``None``."""
+    index = start
+    while index < bound and not lines[index].strip():
+        index += 1
+    if index >= bound or masked[index] or _HEADING_RE.match(lines[index]):
+        return None
+    return index
 
 
 def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int, bound: int) -> tuple[int, int] | None:
@@ -5899,12 +5909,12 @@ def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int,
     insertion point is one past its last bullet (including indented
     continuation lines of that bullet). Any other opening — prose, a
     heading, masked (fenced) content, or nothing — means the block is not
-    bulleted and ``None`` is returned.
+    bulleted and ``None`` is returned. A heading (at any allowed indentation)
+    or masked line ends the walk, so content in a later section is never
+    swallowed as a continuation.
     """
-    index = start
-    while index < bound and not lines[index].strip():
-        index += 1
-    if index >= bound or masked[index] or _HEADING_RE.match(lines[index]) or not _ANY_BULLET_RE.match(lines[index]):
+    index = _bullet_block_opener(lines, masked, start, bound)
+    if index is None or not _ANY_BULLET_RE.match(lines[index]):
         return None
     last_bullet = index
     last = index
@@ -5913,6 +5923,8 @@ def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int,
         if masked[probe]:
             break
         line = lines[probe]
+        if _HEADING_RE.match(line):
+            break
         if _ANY_BULLET_RE.match(line):
             last_bullet = probe
             last = probe
@@ -5922,7 +5934,12 @@ def _bulleted_done_when_insert(lines: list[str], masked: list[bool], start: int,
             nxt = probe + 1
             while nxt < bound and not lines[nxt].strip():
                 nxt += 1
-            if nxt < bound and not masked[nxt] and (_ANY_BULLET_RE.match(lines[nxt]) or lines[nxt][:1] in (' ', '\t')):
+            if (
+                nxt < bound
+                and not masked[nxt]
+                and not _HEADING_RE.match(lines[nxt])
+                and (_ANY_BULLET_RE.match(lines[nxt]) or lines[nxt][:1] in (' ', '\t'))
+            ):
                 probe = nxt
                 continue
             break
