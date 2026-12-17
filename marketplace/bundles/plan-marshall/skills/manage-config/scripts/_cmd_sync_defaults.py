@@ -120,7 +120,7 @@ def _is_operator_step_map(prefix: str, key: str) -> bool:
     return any(prefix == f'plan.{phase}' and key == map_key for phase, map_key in _STEP_MAP_LOCATIONS)
 
 
-def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str]) -> dict:
+def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str], removed: set[str] | None = None) -> dict:
     """Rebuild a keyed-map steps object with retired keys migrated to canonicals.
 
     Semantics (idempotent):
@@ -131,6 +131,8 @@ def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str]) -> dict:
       the table's order, each carrying its own copy of the retired entry's
       ``lane`` knob (other retired params are not carried); a canonical already
       PRESENT anywhere in the map is kept and not duplicated.
+    - A canonical the operator removed (``removed``) is not restored from a
+      retired alias: the operator's removal wins and the skip is reported.
     - A retired key whose canonical is already PRESENT (anywhere in the original
       map, or already emitted by an earlier retired form) is dropped as a
       duplicate — the canonical's own knob block wins; no double step is produced.
@@ -139,6 +141,7 @@ def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str]) -> dict:
     Each migrated retired key is reported as a human-readable dotted-path string in
     ``renamed``.
     """
+    removed_set = removed or set()
     original_keys = set(steps_map)
     new_map: dict = {}
     for step_id, params in steps_map.items():
@@ -146,6 +149,9 @@ def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str]) -> dict:
         if expanded is not None:
             carried = {'lane': params['lane']} if isinstance(params, dict) and 'lane' in params else {}
             for target in expanded:
+                if target in removed_set:
+                    renamed.append(f'{prefix}.{step_id} (kept operator removal of {target})')
+                    continue
                 if target in original_keys or target in new_map:
                     renamed.append(f'{prefix}.{step_id} (dropped duplicate of {target})')
                     continue
@@ -155,6 +161,9 @@ def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str]) -> dict:
         canonical = RETIRED_STEP_KEY_RENAMES.get(step_id)
         if canonical is None:
             new_map[step_id] = params
+            continue
+        if canonical in removed_set:
+            renamed.append(f'{prefix}.{step_id} (kept operator removal of {canonical})')
             continue
         if canonical in original_keys or canonical in new_map:
             # canonical already present -> drop the retired duplicate
@@ -177,7 +186,9 @@ def _migrate_retired_step_keys(live: dict, renamed: list[str]) -> dict:
     ``removed_steps`` list is canonicalized through the same rename and expansion
     tables (deduped, order-preserving) so a removal recorded under a retired id
     keeps constraining the map it was recorded against — even when the phase
-    carries no ``steps`` map yet. Mutates ``live`` in place and returns it.
+    carries no ``steps`` map yet — and each rewrite is reported in ``renamed`` so
+    a removal-only change still triggers the caller's save. Mutates ``live`` in
+    place and returns it.
     """
     plan = live.get('plan')
     if not isinstance(plan, dict):
@@ -186,18 +197,29 @@ def _migrate_retired_step_keys(live: dict, renamed: list[str]) -> dict:
         phase = plan.get(phase_key)
         if not isinstance(phase, dict):
             continue
-        steps_map = phase.get(map_key)
-        if isinstance(steps_map, dict):
-            prefix = f'plan.{phase_key}.{map_key}'
-            phase[map_key] = _rename_in_map(steps_map, prefix, renamed)
         raw_removed = phase.get(OPERATOR_REMOVED_STEPS_KEY)
+        canonical_removed: list[str] = []
         if isinstance(raw_removed, list):
-            seen: dict[str, None] = {}
             for entry in raw_removed:
                 if isinstance(entry, str) and entry:
                     for canonical in _canonical_step_ids(entry):
-                        seen.setdefault(canonical)
-            phase[OPERATOR_REMOVED_STEPS_KEY] = list(seen)
+                        if canonical not in canonical_removed:
+                            canonical_removed.append(canonical)
+        steps_map = phase.get(map_key)
+        if isinstance(steps_map, dict):
+            prefix = f'plan.{phase_key}.{map_key}'
+            phase[map_key] = _rename_in_map(steps_map, prefix, renamed, set(canonical_removed))
+        if isinstance(raw_removed, list) and canonical_removed != raw_removed:
+            phase[OPERATOR_REMOVED_STEPS_KEY] = canonical_removed
+            entry_reports = 0
+            for entry in raw_removed:
+                if isinstance(entry, str) and entry:
+                    targets = _canonical_step_ids(entry)
+                    if list(targets) != [entry]:
+                        renamed.append(f'plan.{phase_key}.{OPERATOR_REMOVED_STEPS_KEY}.{entry} -> {", ".join(targets)}')
+                        entry_reports += 1
+            if not entry_reports:
+                renamed.append(f'plan.{phase_key}.{OPERATOR_REMOVED_STEPS_KEY} (deduplicated)')
     return live
 
 

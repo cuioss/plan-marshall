@@ -161,8 +161,21 @@ def test_retired_self_review_carries_only_the_lane_not_retired_params():
     assert steps == control_steps
 
 
+def test_expansion_does_not_restore_a_canonical_the_operator_removed():
+    """A canonical in ``removed_steps`` is not restored from the retired entry; the operator removal wins."""
+    control_steps, _ = _migrate({_LEGACY: {'lane': 'standard'}})
+    steps, report = _migrate({_LEGACY: {'lane': 'standard'}}, removed=[_FUNCTIONAL])
+
+    assert control_steps == {_FUNCTIONAL: {'lane': 'standard'}, _CODE: {'lane': 'standard'}}
+    assert steps == {_CODE: {'lane': 'standard'}}
+    assert report == [
+        f'{_PREFIX}.{_LEGACY} (kept operator removal of {_FUNCTIONAL})',
+        _mapped(_LEGACY, _CODE),
+    ]
+
+
 def test_retired_self_review_in_removed_steps_is_rewritten_by_the_pass():
-    """The pass rewrites a retired id in ``removed_steps`` onto both canonicals; a live id is untouched."""
+    """The pass rewrites a retired id in ``removed_steps`` onto both canonicals and reports the change."""
     control = {'plan': {'phase-6-finalize': {_REMOVED_KEY: ['default:adr-propose']}}}
     live = {
         'plan': {
@@ -172,24 +185,32 @@ def test_retired_self_review_in_removed_steps_is_rewritten_by_the_pass():
             }
         }
     }
+    control_report: list[str] = []
+    report: list[str] = []
 
-    _sync_mod._migrate_retired_step_keys(control, [])
-    _sync_mod._migrate_retired_step_keys(live, [])
+    _sync_mod._migrate_retired_step_keys(control, control_report)
+    _sync_mod._migrate_retired_step_keys(live, report)
 
     assert control['plan']['phase-6-finalize'][_REMOVED_KEY] == ['default:adr-propose']
+    assert control_report == []
     assert live['plan']['phase-6-finalize'][_REMOVED_KEY] == ['default:adr-propose', _FUNCTIONAL, _CODE]
+    assert report == [f'plan.phase-6-finalize.{_REMOVED_KEY}.{_LEGACY_BARE} -> {_FUNCTIONAL}, {_CODE}']
 
 
 def test_retired_self_review_in_removed_steps_without_a_steps_map_is_rewritten():
-    """A phase carrying removed_steps but no steps map still rewrites the retired id."""
+    """A phase carrying removed_steps but no steps map still rewrites the retired id and reports it."""
     control = {'plan': {'phase-6-finalize': {_REMOVED_KEY: ['default:adr-propose']}}}
     live = {'plan': {'phase-6-finalize': {_REMOVED_KEY: [_LEGACY_BARE]}}}
+    control_report: list[str] = []
+    report: list[str] = []
 
-    _sync_mod._migrate_retired_step_keys(control, [])
-    _sync_mod._migrate_retired_step_keys(live, [])
+    _sync_mod._migrate_retired_step_keys(control, control_report)
+    _sync_mod._migrate_retired_step_keys(live, report)
 
     assert control['plan']['phase-6-finalize'][_REMOVED_KEY] == ['default:adr-propose']
+    assert control_report == []
     assert live['plan']['phase-6-finalize'][_REMOVED_KEY] == [_FUNCTIONAL, _CODE]
+    assert report == [f'plan.phase-6-finalize.{_REMOVED_KEY}.{_LEGACY_BARE} -> {_FUNCTIONAL}, {_CODE}']
 
 
 def test_sync_defaults_end_to_end_migrates_retired_self_review_and_reports_it(plan_context):
@@ -279,6 +300,30 @@ def test_sync_defaults_end_to_end_materializes_lanes_on_a_bare_retired_migration
     assert result['status'] == 'success'
     assert steps == {_FUNCTIONAL: {'lane': 'standard'}, _CODE: {'lane': 'standard'}}
     assert _LEGACY not in steps
+
+
+def test_sync_defaults_persists_a_removal_only_rewrite(plan_context):
+    """A removal-only rewrite is reported and saved even with current stamps and no other pending change."""
+    _write_marshal(plan_context.fixture_dir, {})
+    assert cmd_sync_defaults(_sync_ns())['status'] == 'success'
+    marshal = plan_context.fixture_dir / 'marshal.json'
+    config = json.loads(marshal.read_text(encoding='utf-8'))
+    section = config['plan']['phase-6-finalize']
+    for step_id in (_FUNCTIONAL, _CODE):
+        section['steps'].pop(step_id)
+    section[_REMOVED_KEY] = [_LEGACY_BARE]
+    marshal.write_text(json.dumps(config, indent=2), encoding='utf-8')
+
+    result = cmd_sync_defaults(_sync_ns())
+
+    written = json.loads(marshal.read_text(encoding='utf-8'))
+    persisted = written['plan']['phase-6-finalize']
+    assert result['status'] == 'success'
+    assert result['renamed'] == [f'plan.phase-6-finalize.{_REMOVED_KEY}.{_LEGACY_BARE} -> {_FUNCTIONAL}, {_CODE}']
+    assert persisted[_REMOVED_KEY] == [_FUNCTIONAL, _CODE]
+    assert _FUNCTIONAL not in persisted['steps']
+    assert _CODE not in persisted['steps']
+    assert cmd_sync_defaults(_sync_ns())['renamed'] == []
 
 
 def test_sync_defaults_refuses_an_unreadable_config_without_writing(plan_context):
