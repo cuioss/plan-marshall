@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-216",
+  "slug": "merge-mutex-release-queue-stop-scope-and-landing-handled-count",
+  "workstream": "WS-04",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-216-merge-mutex-release-queue-stop-scope-and-landing-handled-count",
+  "pr": "2156",
+  "landing": "landings/PLAN-LB-216.md",
+  "seq": 216
+}

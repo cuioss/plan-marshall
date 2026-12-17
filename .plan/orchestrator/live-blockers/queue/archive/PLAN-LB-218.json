@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-218",
+  "slug": "review-rubric-test-reads-and-retired-self-review-migration",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-218-review-rubric-test-reads-and-retired-self-review-migration",
+  "pr": "2157",
+  "landing": "landings/PLAN-LB-218.md",
+  "seq": 218
+}
