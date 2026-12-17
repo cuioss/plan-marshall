@@ -778,12 +778,22 @@ def test_blocking_line_detector_flags_a_restated_clause():
         '[review-rubric.md](../standards/review-rubric.md) § 3.\n'
     )
     restated = f'{citing}\n{bullets[0]}\n'
+    expected = sorted(scan.blocking_line_distinguishing_clauses([bullets[0]]))
 
-    assert clauses[0], 'control: the first bullet must yield a distinguishing clause'
+    assert expected, 'control: the first bullet must yield distinguishing clauses'
     assert scan.blocking_line_restatements(citing, clauses) == []
-    assert scan.blocking_line_restatements(restated, clauses) == sorted(
-        ['a wrong result', 'lost data', 'a fail-open path', 'a broken contract']
+    assert scan.blocking_line_restatements(restated, clauses) == expected
+
+
+def test_a_bold_enumeration_clause_splits_into_each_alternative():
+    """A synthetic comma enumeration splits into one distinguishing clause per alternative."""
+    clauses = scan.blocking_line_distinguishing_clauses(
+        [
+            'A finding is `blocking` when its failure scenario produces **a wrong result, lost data, or a broken contract**.'
+        ]
     )
+
+    assert clauses == ['a wrong result', 'lost data', 'a broken contract']
 
 
 def test_blocking_line_detector_flags_a_partial_restatement():

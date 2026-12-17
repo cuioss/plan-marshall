@@ -582,6 +582,25 @@ def test_blocking_line_detector_flags_a_partial_restatement():
     assert scan.blocking_line_restatements(restated, clauses) == ['a success criterion that is unevidenced is blocking']
 
 
+def test_blocking_line_detector_flags_a_section_referenced_restatement():
+    """Matched control: an exact copy of the rubric bullet keeps its ``(§ 4)`` and is still flagged."""
+    section = scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
+    bullets = scan.blocking_line_bullets(section, _RUBRIC_REVIEW)
+    clauses = scan.blocking_line_distinguishing_clauses(bullets)
+    citing = (
+        'The rubric grades blocking and advisory findings; this body cites '
+        '[review-rubric.md](../standards/review-rubric.md) § 2.\n'
+    )
+    referenced_bullet = next(bullet for bullet in bullets if 'unevidenced' in bullet)
+    expected = [clause for clause in clauses if 'unevidenced' in clause]
+    restated = f'{citing}\n- {referenced_bullet}\n'
+
+    assert '(§ 4)' in referenced_bullet, 'control: the rubric bullet must carry its section reference'
+    assert len(expected) == 1
+    assert scan.blocking_line_restatements(citing, clauses) == []
+    assert scan.blocking_line_restatements(restated, clauses) == expected
+
+
 def test_blocking_line_section_absent_or_renamed_fails_loudly():
     """A missing section or label is an assertion failure, never a skipped or empty extraction."""
     rubric = _rubric_text()

@@ -189,8 +189,9 @@ _SECTION_REF_RE = re.compile(r'\s*\(\s*§\s*\d+\s*\)')
 
 
 def normalize_prose(text: str) -> str:
-    """Lower-case ``text`` with links, markdown emphasis and code marks stripped."""
+    """Lower-case ``text`` with links, markdown emphasis, code marks and section refs stripped."""
     text = _LINK_RE.sub(r'\1', text)
+    text = _SECTION_REF_RE.sub('', text)
     text = text.replace('**', '').replace('__', '').replace('`', '')
     return re.sub(r'\s+', ' ', text).strip().lower()
 
