@@ -78,6 +78,7 @@ def _verdict_record_file(plan_id: str) -> str:
         'confirmed_by_reading': [],
         'decisions_count': 0,
         'decision_ids': [],
+        'decision_bindings': [],
         'base_ref': 'a' * 40,
         'worktree_digest': _close_digest(),
         'diff_digest': '0' * 64,

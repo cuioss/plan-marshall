@@ -245,6 +245,7 @@ def _write_verdict_record(
     not_checkable,
     confirmed_reading,
     decision_ids,
+    decision_bindings=None,
     worktree_digest,
 ):
     """Write a signed verdict record fixture and return its path."""
@@ -257,6 +258,7 @@ def _write_verdict_record(
         'confirmed_by_reading': [item.strip() for item in (confirmed_reading or '').split(',') if item.strip()],
         'decisions_count': len(ids),
         'decision_ids': ids,
+        'decision_bindings': list(decision_bindings or []),
         'base_ref': 'a' * 40,
         'worktree_digest': worktree_digest,
         'diff_digest': '0' * 64,
@@ -282,6 +284,7 @@ def _finalize_step_ns(
     reversal_confirmed_reading=None,
     reversal_worktree_digest=_AUTO_DIGEST,
     reversal_decision_ids=None,
+    reversal_decision_bindings=None,
     reversal_verdict_file=_AUTO_DIGEST,
 ):
     if reversal_verdict_file is _AUTO_DIGEST:
@@ -297,6 +300,7 @@ def _finalize_step_ns(
                 not_checkable=reversal_not_checkable,
                 confirmed_reading=reversal_confirmed_reading,
                 decision_ids=reversal_decision_ids,
+                decision_bindings=reversal_decision_bindings,
                 worktree_digest=reversal_worktree_digest,
             )
     return Namespace(

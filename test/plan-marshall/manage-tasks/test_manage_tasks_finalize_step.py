@@ -1712,6 +1712,13 @@ def test_an_approved_decision_omitted_from_the_document_refuses(plan_context):
             reversal_status='clean',
             reversal_count=0,
             reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': 'D1: keep the parser — operator approved',
+                    'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+                }
+            ],
         )
     )
 
@@ -1720,6 +1727,66 @@ def test_an_approved_decision_omitted_from_the_document_refuses(plan_context):
     assert _persisted_task(plan_context, 'rv-omit')['status'] != 'done'
     assert present['status'] == 'success'
     assert present['task_status'] == 'done'
+
+
+def test_a_substituted_approved_decision_check_is_refused_as_mismatch(plan_context):
+    """Reusing an approved id with a different check is refused; the matching binding control closes."""
+    add_basic_task(plan_id='rv-sub', title='Sub', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-sub-control', title='Match Control', deliverable=1, steps=['src/a.py'])
+    authorized = [
+        {
+            'deliverable': 1,
+            'criterion': 'keep the parser',
+            'decision': 'operator approved',
+            'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+        }
+    ]
+    _seed_snapshot(plan_context, 'rv-sub', authorized)
+    _seed_snapshot(plan_context, 'rv-sub-control', authorized)
+    statement = 'D1: keep the parser — operator approved'
+
+    substituted = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-sub',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': statement,
+                    'check': {'kind': 'line_preserved', 'path': 'src/other.py', 'value': 'harmless'},
+                }
+            ],
+        )
+    )
+    control = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-sub-control',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': statement,
+                    'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+                }
+            ],
+        )
+    )
+
+    assert substituted['status'] == 'error'
+    assert substituted['error'] == 'reversal_decision_mismatch'
+    assert _persisted_task(plan_context, 'rv-sub')['status'] != 'done'
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
 
 
 def test_tampered_or_deleted_snapshot_stops_the_close_never_records_none(plan_context):
@@ -1871,6 +1938,36 @@ def test_a_baseline_less_already_open_task_states_the_recovery_and_the_update_re
     assert _persisted_task(plan_context, 'rv-nobaseline')['task_start_sha'] == head
     assert closed['status'] == 'success'
     assert closed['task_status'] == 'done'
+
+
+def test_an_explicit_baseline_with_opening_status_is_applied_not_auto_captured(plan_context):
+    """--status in_progress --task-start-sha records the explicit baseline; the automatic capture is skipped."""
+    add_basic_task(plan_id='rv-update-explicit', title='Explicit Baseline', deliverable=1, steps=['src/a.py'])
+    supplied = 'a' * 40
+
+    result = cmd_update(
+        Namespace(
+            plan_id='rv-update-explicit',
+            task_number=1,
+            title=None,
+            description=None,
+            depends_on=None,
+            status='in_progress',
+            domain=None,
+            profile=None,
+            skills=None,
+            deliverable=None,
+            cost_size=None,
+            predicted_cost_tokens=None,
+            envelope_id=None,
+            task_start_sha=supplied,
+        )
+    )
+
+    assert result['status'] == 'success', result
+    persisted = _persisted_task(plan_context, 'rv-update-explicit')
+    assert persisted['status'] == 'in_progress'
+    assert persisted['task_start_sha'] == supplied
 
 
 def _head_sha() -> str:

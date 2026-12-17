@@ -133,10 +133,10 @@ from decision_check import (
     VERDICT_NOT_CHECKABLE,
     VERDICT_RECORD_SCHEMA,
     VERDICT_REVERSAL,
+    build_verdict_record,
     check_problem,
     has_control,
     normalize_path,
-    verdict_record_digest,
 )
 from toon_parser import serialize_toon
 from worktree_digest import worktree_state_digest
@@ -1129,21 +1129,29 @@ def _verdict_record(
     not_checkable: list[str],
 ) -> dict[str, Any]:
     """Build the integrity-digested verdict record the closing step reads."""
-    record: dict[str, Any] = {
-        'schema': VERDICT_RECORD_SCHEMA,
-        'status': status,
-        'reversal_count': reversal_count,
-        'not_checkable': list(not_checkable),
-        'confirmed_by_reading': list(confirmed_by_reading),
-        'decisions_count': len(decisions),
-        'decision_ids': [str(decision['id']) for decision in decisions],
-        'base_ref': base_ref,
-        'worktree_digest': worktree_digest,
-        'diff_digest': hashlib.sha256(diff_bytes).hexdigest(),
-        'decisions_digest': hashlib.sha256(decisions_bytes).hexdigest(),
-    }
-    record['verdict_digest'] = verdict_record_digest(record)
-    return record
+    return build_verdict_record(
+        {
+            'schema': VERDICT_RECORD_SCHEMA,
+            'status': status,
+            'reversal_count': reversal_count,
+            'not_checkable': list(not_checkable),
+            'confirmed_by_reading': list(confirmed_by_reading),
+            'decisions_count': len(decisions),
+            'decision_ids': [str(decision['id']) for decision in decisions],
+            'decision_bindings': [
+                {
+                    'id': str(decision['id']),
+                    'statement': decision.get('statement'),
+                    'check': decision.get('check'),
+                }
+                for decision in decisions
+            ],
+            'base_ref': base_ref,
+            'worktree_digest': worktree_digest,
+            'diff_digest': hashlib.sha256(diff_bytes).hexdigest(),
+            'decisions_digest': hashlib.sha256(decisions_bytes).hexdigest(),
+        }
+    )
 
 
 def cmd_check(args: argparse.Namespace) -> int:

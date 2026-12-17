@@ -45,9 +45,11 @@ REVERSAL_STATUS_WORDS = (*VERDICT_WORDS, VERDICT_ERROR)
 #: ``finalize-step`` reads instead of free flags.
 VERDICT_RECORD_SCHEMA = 'reversal-verdict/1'
 #: The record fields the check's integrity digest covers: the verdict fields,
-#: the diff it read, the base and the decisions document. ``verdict_digest``
-#: itself is never part of its own input.
-VERDICT_RECORD_DIGEST_FIELDS = (
+#: the diff it read, the base, the decisions document and the binding of every
+#: evaluated approved decision. ``verdict_digest`` itself is never part of its
+#: own input. One schema tuple is the source both the record builder and the
+#: stored-record projection read.
+VERDICT_RECORD_FIELDS = (
     'schema',
     'status',
     'reversal_count',
@@ -55,11 +57,13 @@ VERDICT_RECORD_DIGEST_FIELDS = (
     'confirmed_by_reading',
     'decisions_count',
     'decision_ids',
+    'decision_bindings',
     'base_ref',
     'worktree_digest',
     'diff_digest',
     'decisions_digest',
 )
+VERDICT_RECORD_DIGEST_FIELDS = VERDICT_RECORD_FIELDS
 
 
 def verdict_record_digest(record: dict[str, Any]) -> str:
@@ -73,6 +77,22 @@ def verdict_record_digest(record: dict[str, Any]) -> str:
     payload = {field: record.get(field) for field in VERDICT_RECORD_DIGEST_FIELDS}
     canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
     return hashlib.sha256(f'{VERDICT_RECORD_SCHEMA}\0{canonical}'.encode('ascii')).hexdigest()
+
+
+def build_verdict_record(fields: dict[str, Any]) -> dict[str, Any]:
+    """Build a signed verdict record from ``fields`` using the one schema tuple."""
+    record = {field: fields.get(field) for field in VERDICT_RECORD_FIELDS}
+    record['verdict_digest'] = verdict_record_digest(record)
+    return record
+
+
+def stored_verdict_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Project ``record`` onto the schema fields plus its digest for task storage."""
+    stored: dict[str, Any] = {}
+    for field in (*VERDICT_RECORD_FIELDS, 'verdict_digest'):
+        value = record.get(field)
+        stored[field] = list(value) if isinstance(value, list) else value
+    return stored
 
 
 def verdict_record_is_authentic(record: Any) -> bool:

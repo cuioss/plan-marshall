@@ -105,6 +105,16 @@ def test_uninitialized_empty_submodule_directory_yields_stable_non_none_digest(t
     assert first == second
 
 
+def test_nonempty_directory_without_git_metadata_fails_closed(tmp_path: Path) -> None:
+    """A non-empty uninitialized submodule directory holds unattributable content and digests ``None``."""
+    parent, head, _sub = _repo_with_submodule(tmp_path, initialize=False)
+    worktree = tmp_path / 'worktree'
+    _git(parent, 'worktree', 'add', '-q', str(worktree), head)
+    (worktree / 'sub' / 'stray.txt').write_text('content\n', encoding='utf-8')
+
+    assert worktree_state_digest(worktree, head) is None
+
+
 def test_changed_gitlink_changes_digest(tmp_path: Path) -> None:
     parent, head, sub = _repo_with_submodule(tmp_path, initialize=True)
     before = worktree_state_digest(parent, head)

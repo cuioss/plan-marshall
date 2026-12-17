@@ -604,6 +604,54 @@ def test_readable_row_supersession_is_not_affected_by_the_arm_widening(plan_cont
     assert _persisted_step(plan_id)['outcome'] == 'done'
 
 
+def test_a_goal_difference_in_the_unreadable_arm_does_not_clear(plan_context, monkeypatch):
+    """``clean test -Ppre-commit`` and ``clean compile -Ppre-commit`` are different arms."""
+    plan_id = 'mark-step-unreadable-goal-difference'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean compile -Ppre-commit', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test -Ppre-commit', status='success'),
+        ],
+    )
+    admitted = _mark(plan_id)
+    assert admitted['status'] == 'success', admitted
+
+
+def test_a_maven_resume_option_in_the_clearing_row_does_not_clear(plan_context, monkeypatch):
+    """A row carrying ``-rf module-a`` may cover only part of the reactor and cannot clear."""
+    plan_id = 'mark-step-unreadable-resume-narrow'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, command_args='verify -Ppre-commit', status='error'),
+            _build_row(plan_id, command_args='verify -Ppre-commit -rf module-a', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
 def test_scope_flag_row_arm_control_a_different_arm_does_not_clear(plan_context, monkeypatch):
     """Matched control: the same row is not cleared by a different whole-tree arm."""
     plan_id = 'mark-step-unreadable-pl-scope-flag-control'

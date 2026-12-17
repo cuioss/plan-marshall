@@ -10,7 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from _criteria_snapshot import authorized_decision_records
+from _criteria_snapshot import SNAPSHOT_FILE, authorized_decision_records
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
     capture_task_start_sha,
@@ -28,12 +28,14 @@ from _tasks_core import (
     parse_task_file,
     validate_step_intent,
 )
+from constants import FILE_SOLUTION_OUTLINE
 from decision_check import (
     REVERSAL_STATUS_WORDS,
+    stored_verdict_record,
     verdict_record_is_authentic,
 )
 from file_ops import atomic_write_file, get_plan_dir
-from plan_logging import log_entry
+from plan_logging import get_log_path, log_entry
 
 #: Task statuses from which this call CANNOT be the task's opening transition,
 #: because the record already says the task was observed running (or has already
@@ -81,6 +83,7 @@ ERROR_NOT_CHECKABLE_UNCONFIRMED = 'reversal_not_checkable_unconfirmed'
 ERROR_REVERSAL_STATUS_INVALID = 'reversal_status_invalid'
 ERROR_REVERSAL_UNTRUSTED = 'reversal_verdict_untrusted'
 ERROR_REVERSAL_DECISION_OMITTED = 'reversal_decision_omitted'
+ERROR_REVERSAL_DECISION_MISMATCH = 'reversal_decision_mismatch'
 
 
 def _split_ids(raw: object) -> list[str]:
@@ -140,6 +143,12 @@ def _load_reversal_verdict(args) -> tuple[dict | None, dict | None]:
                 'error': ERROR_REVERSAL_UNTRUSTED,
                 'message': f'the reversal verdict record field {field} must be a list of decision ids',
             }
+    bindings = record.get('decision_bindings')
+    if not isinstance(bindings, list) or any(not isinstance(item, dict) for item in bindings):
+        return None, {
+            'error': ERROR_REVERSAL_UNTRUSTED,
+            'message': 'the reversal verdict record field decision_bindings must be a list of decision records',
+        }
     worktree_digest = record.get('worktree_digest')
     if worktree_digest is not None and not isinstance(worktree_digest, str):
         return None, {
@@ -149,8 +158,13 @@ def _load_reversal_verdict(args) -> tuple[dict | None, dict | None]:
     return record, None
 
 
-def _approved_decision_authority(plan_id: str) -> tuple[list[str] | None, dict | None]:
-    """Return the approved decision ids ``criteria-decisions`` reports, or an error.
+def _canonical_json(value: object) -> str:
+    """Canonical JSON used to compare one approved decision binding."""
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
+
+
+def _approved_decision_authority(plan_id: str) -> tuple[list[dict] | None, dict | None]:
+    """Return the approved decision records ``criteria-decisions`` reports, or an error.
 
     ``snapshot_absent`` is the answered legacy absence (no approved decisions);
     a tampered or deleted snapshot stops, and any authority that cannot be read
@@ -180,30 +194,31 @@ def _approved_decision_authority(plan_id: str) -> tuple[list[str] | None, dict |
             'error': ERROR_REVERSAL_UNOBSERVED,
             'message': 'the approved-decision authority returned no decisions list',
         }
-    ids: list[str] = []
+    records: list[dict] = []
     for decision in decisions:
         if not isinstance(decision, dict) or not isinstance(decision.get('id'), str) or not decision['id']:
             return None, {
                 'error': ERROR_REVERSAL_UNOBSERVED,
                 'message': 'the approved-decision authority returned a malformed decision record',
             }
-        ids.append(decision['id'])
-    return ids, None
+        records.append(decision)
+    return records, None
 
 
 def _check_decisions_authority(plan_id: str, verdict: dict) -> tuple[dict | None, str | None, str | None]:
     """Compare the verdict's evaluated decisions with the plan's approved ones.
 
-    Returns ``(error, refusal_code, message)``. A verdict whose decisions
-    document omits an approved decision is refused; an authority problem is
-    returned as its own error.
+    Each approved decision's ``id``, ``statement`` and ``check`` must match the
+    binding the check recorded, so a document that reuses an approved id with a
+    harmless substituted check is refused. Returns
+    ``(error, refusal_code, message)``.
     """
     approved, authority_error = _approved_decision_authority(plan_id)
     if authority_error is not None:
         return authority_error, None, None
     evaluated = verdict.get('decision_ids')
     evaluated_ids = set(evaluated) if isinstance(evaluated, list) else set()
-    missing = [decision_id for decision_id in (approved or []) if decision_id not in evaluated_ids]
+    missing = [str(decision['id']) for decision in (approved or []) if str(decision['id']) not in evaluated_ids]
     if missing:
         return (
             None,
@@ -213,25 +228,50 @@ def _check_decisions_authority(plan_id: str, verdict: dict) -> tuple[dict | None
                 'include every decision criteria-decisions returns for the plan'
             ),
         )
+    bindings = verdict.get('decision_bindings')
+    by_id = (
+        {
+            str(binding['id']): binding
+            for binding in bindings
+            if isinstance(binding, dict) and isinstance(binding.get('id'), str)
+        }
+        if isinstance(bindings, list)
+        else {}
+    )
+    for decision in approved or []:
+        decision_id = str(decision['id'])
+        binding = by_id.get(decision_id)
+        if binding is None:
+            return (
+                None,
+                ERROR_REVERSAL_DECISION_OMITTED,
+                f'the decisions document omitted approved decision {decision_id}',
+            )
+        expected = {
+            'id': decision_id,
+            'statement': decision.get('statement'),
+            'check': decision.get('check'),
+        }
+        actual = {
+            'id': decision_id,
+            'statement': binding.get('statement'),
+            'check': binding.get('check'),
+        }
+        if _canonical_json(expected) != _canonical_json(actual):
+            return (
+                None,
+                ERROR_REVERSAL_DECISION_MISMATCH,
+                (
+                    f'the decisions document changed approved decision {decision_id}; '
+                    'each approved id, statement and check must match criteria-decisions'
+                ),
+            )
     return None, None, None
 
 
 def _stored_reversal_verdict(verdict: dict) -> dict:
     """Build the task-record verdict shape from a check-produced record."""
-    return {
-        'schema': verdict.get('schema'),
-        'status': verdict['status'],
-        'reversal_count': verdict['reversal_count'],
-        'not_checkable': list(verdict.get('not_checkable') or []),
-        'confirmed_by_reading': list(verdict.get('confirmed_by_reading') or []),
-        'decisions_count': verdict.get('decisions_count'),
-        'decision_ids': list(verdict.get('decision_ids') or []),
-        'base_ref': verdict.get('base_ref'),
-        'worktree_digest': verdict.get('worktree_digest'),
-        'diff_digest': verdict.get('diff_digest'),
-        'decisions_digest': verdict.get('decisions_digest'),
-        'verdict_digest': verdict.get('verdict_digest'),
-    }
+    return stored_verdict_record(verdict)
 
 
 def _reversal_refusal(verdict: dict) -> tuple[str, str] | None:
@@ -277,16 +317,20 @@ def _approved_decisions_digest(plan_id: str) -> str | None:
     except Exception:
         return None
     digest = hashlib.sha256()
-    for relative in ('solution_outline.md', 'work/criteria-snapshot.json', 'logs/decision.log'):
-        path = plan_dir / relative
+    surfaces = (
+        ('outline', plan_dir / FILE_SOLUTION_OUTLINE),
+        ('snapshot', plan_dir / SNAPSHOT_FILE),
+        ('decision-log', get_log_path(plan_id, 'decision')),
+    )
+    for label, path in surfaces:
         try:
             data = path.read_bytes()
         except FileNotFoundError:
-            digest.update(b'absent\0' + relative.encode() + b'\0')
+            digest.update(b'absent\0' + label.encode() + b'\0')
             continue
         except OSError:
             return None
-        digest.update(b'present\0' + relative.encode() + b'\0')
+        digest.update(b'present\0' + label.encode() + b'\0')
         digest.update(len(data).to_bytes(8, 'big'))
         digest.update(data)
     return digest.hexdigest()

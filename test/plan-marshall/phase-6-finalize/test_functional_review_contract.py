@@ -657,23 +657,24 @@ def test_the_two_review_steps_read_their_own_rubric_sections():
 # Unlabelled rubric bullets and the restated body sentences (deliverable 5)
 # ---------------------------------------------------------------------------
 
-_RESTATED_SENTENCES = (
-    'A declared removal is accepted, and an undeclared one blocks until an operator accepts it',
-    'Both key the accepted set by what the entry NAMES',
-    'A declaration without a count decides a removal only',
-    'A loss is reported in exactly four cases',
-    'The accepted-scope set for an unrequested change reuses this set',
-)
+
+def _rubric_section_2_sentences() -> list[str]:
+    """Sentences of rubric section 2, derived from the rubric rather than copied."""
+    section = scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
+    normalized = scan.normalize_prose(section)
+    return [sentence.strip() for sentence in re.split(r'(?<=[.!?])\s+', normalized) if len(sentence.strip()) > 40]
 
 
 def test_functional_review_body_contains_no_verbatim_rubric_section_2_sentence():
     """No sentence the rubric section 2 states is copied into the functional-review step body."""
-    rubric = _rubric_text()
-    body_norm = ' '.join(_body().split())
-    present = [sentence for sentence in _RESTATED_SENTENCES if sentence in body_norm]
+    body_norm = scan.normalize_prose(_body())
+    sentences = _rubric_section_2_sentences()
+    assert sentences, 'control: rubric section 2 must yield sentences to check'
+    present = [sentence for sentence in sentences if sentence in body_norm]
     assert not present, f'functional-review.md still restates rubric section 2 sentences: {present}'
-    section = ' '.join(scan.rubric_section(rubric, _RUBRIC_HEADING).split())
-    assert 'A declared removal is accepted' in section
+    assert 'a declared removal is accepted' in scan.normalize_prose(
+        scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
+    )
 
 
 def test_scanner_extracts_whole_sentence_clause_from_unlabelled_rubric_bullets():

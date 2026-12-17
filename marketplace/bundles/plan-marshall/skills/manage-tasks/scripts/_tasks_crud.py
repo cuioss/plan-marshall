@@ -804,7 +804,11 @@ def cmd_update(args) -> dict:
         # re-reports its earlier run's files) and that is the deliberate direction —
         # re-basing would shrink the list to the post-reopening edits and drop
         # files the task really did write.
-        if args.status == 'in_progress' and prior_task_status != 'in_progress':
+        if (
+            args.status == 'in_progress'
+            and prior_task_status != 'in_progress'
+            and not getattr(args, 'task_start_sha', None)
+        ):
             capture_task_start_sha(task)
 
     # Handle new fields

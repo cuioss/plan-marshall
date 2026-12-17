@@ -262,6 +262,7 @@ def _write_invariant_verdict(plan_id: str, task: int) -> str:
         'confirmed_by_reading': [],
         'decisions_count': 0,
         'decision_ids': [],
+        'decision_bindings': [],
         'base_ref': 'a' * 40,
         'worktree_digest': _current_worktree_digest(plan_id, task),
         'diff_digest': '0' * 64,

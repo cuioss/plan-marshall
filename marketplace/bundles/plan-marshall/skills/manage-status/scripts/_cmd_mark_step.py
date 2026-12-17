@@ -616,25 +616,32 @@ def _maven_value_taking_options() -> frozenset[str]:
     return frozenset(_VALUE_TAKING_OPTIONS)
 
 
-def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+def _is_joined_scope_flag(token: str) -> bool:
+    """True for a joined spelling of a known scope-bearing flag (e.g. ``-plmodule``)."""
+    names = tuple(_SCOPE_FLAGS)
+    return any(token.startswith(name) and len(token) > len(name) for name in names)
+
+
+def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
     """Best-effort whole-arm signature for a row whose full scope could not be read.
 
     :func:`parse_row_scope` returns ``None`` for a row carrying an unknown flag
     (``verify -Ppre-commit``, from the ``plan-marshall:build-maven`` issuer), losing
     the arm it ran too. This helper reads the payload tokens after recognized
     scope flags and their value tokens (plus the Maven executor's own
-    value-taking-option grammar): the first positional names the arm, and the
-    Maven profile (``-P``) and define (``-D``) tokens form the rest of the arm,
-    so ``verify -Ppre-commit`` and ``verify`` are DIFFERENT arms and a plain
-    ``verify`` success never clears an unreadable ``verify -Ppre-commit`` row.
-    An unknown flag before the arm returns ``None`` rather than guessing whether
-    the next token is a flag value; unknown flags after the arm are skipped.
+    value-taking-option grammar): the first positional names the arm, the
+    remaining positionals are the tool's goals (kept in order, so ``clean test``
+    and ``clean compile`` stay different arms), and the Maven profile (``-P``)
+    and define (``-D``) tokens are part of the arm too. An unknown flag before
+    the arm returns ``None`` rather than guessing whether the next token is a
+    flag value; unknown flags after the arm are skipped for the arm signature.
     """
     tokens = _row_payload_tokens(_row_with_routing_payload(entry))
     if tokens is None:
         return None
     maven_options = _maven_value_taking_options() if entry.get('notation') == _MAVEN_BUILD_NOTATION else frozenset()
     arm: str | None = None
+    goals: list[str] = []
     extras: list[str] = []
     index = 0
     while index < len(tokens):
@@ -647,6 +654,9 @@ def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...
             arity = _SCOPE_FLAGS.get(name)
             if arity is not None:
                 index += 1 if separator else 1 + arity
+                continue
+            if _is_joined_scope_flag(token):
+                index += 1
                 continue
             if name in ('-P', '--activate-profiles', '-D'):
                 if separator:
@@ -678,15 +688,18 @@ def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...
             # and define tokens.
             index += 1
             continue
-        if arm is None and token:
-            arm = token
+        if token:
+            if arm is None:
+                arm = token
+            else:
+                goals.append(token)
         index += 1
     if arm is None:
         return None
-    return arm, tuple(sorted(extras))
+    return arm, tuple(goals), tuple(sorted(extras))
 
 
-def _build_row_arm_token(entry: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+def _build_row_arm_token(entry: dict[str, Any]) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
     """Backward-compatible name for :func:`_build_row_arm_signature`."""
     return _build_row_arm_signature(entry)
 
@@ -696,9 +709,9 @@ def _build_row_arm_whole_tree_claim(entry: dict[str, Any]) -> bool:
 
     A readable row answers through :func:`_build_row_covers_whole_tree`; this
     fallback is for the same arm shape when a profile or define flag keeps the
-    strict reader from parsing it: a scope flag anywhere in the payload means it
-    is NOT a whole-tree observation, and an unknown flag after the arm does not
-    turn a whole-tree run into a scoped one.
+    strict reader from parsing it. Any scope flag, joined scope flag, other
+    Maven value-taking option or unrecognized flag means the run may be narrowed
+    — fail closed and return ``False``.
     """
     scope = parse_row_scope(_row_with_routing_payload(entry))
     if scope is not None:
@@ -719,6 +732,8 @@ def _build_row_arm_whole_tree_claim(entry: dict[str, Any]) -> bool:
             arity = _SCOPE_FLAGS.get(name)
             if arity is not None:
                 return False
+            if _is_joined_scope_flag(token):
+                return False
             if name in ('-P', '--activate-profiles', '-D'):
                 index += 1 if separator or index + 1 >= len(tokens) else 2
                 continue
@@ -728,11 +743,8 @@ def _build_row_arm_whole_tree_claim(entry: dict[str, Any]) -> bool:
             if not maven_options and (token.startswith('-P') or token.startswith('-D')):
                 index += 1
                 continue
-            if name in maven_options:
-                index += 1 if separator else 2
-                continue
-            index += 1
-            continue
+            # Any other option or unrecognized flag may narrow the run: fail closed.
+            return False
         if token and not arm_seen:
             arm_seen = True
         index += 1
