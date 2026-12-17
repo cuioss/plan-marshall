@@ -4783,6 +4783,14 @@ def _plan_finding_reviewer(record: dict[str, Any]) -> str:
     return str(record.get('author') or '').strip().lower()
 
 
+def _plan_finding_edit_term(record: dict[str, Any]) -> str:
+    """Return the body-version identity a lifecycle ``pr-comment`` finding records."""
+    for line in str(record.get('detail') or '').splitlines():
+        if line.startswith('edit_term:'):
+            return line.split(':', 1)[1].strip()
+    return ''
+
+
 def _plan_finding_evidence(record: dict[str, Any]) -> str:
     """Return the real evidence (a commit or stated reason) a finding's resolution carries."""
     fix_sha = str(record.get('fix_commit_sha') or '').strip()
@@ -4792,15 +4800,30 @@ def _plan_finding_evidence(record: dict[str, Any]) -> str:
     return detail if _disposition_evidence_is_real(detail) else ''
 
 
-def _lifecycle_dispositions(plan_id: str) -> tuple[dict[tuple[str, str], bool], str | None]:
+def _comment_edit_term(comment: dict[str, Any]) -> str:
+    """Return the live comment's body-version identity, matching the producer's edit term.
+
+    ``updated_at`` when the provider supplied one, otherwise the same body digest the
+    producer falls back to over the flattened display body.
+    """
+    updated_at = str(comment.get('updated_at') or '')
+    if updated_at:
+        return updated_at
+    digest = hashlib.sha256(str(comment.get('body') or '').encode('utf-8')).hexdigest()
+    return f'sha256:{digest}'
+
+
+def _lifecycle_dispositions(plan_id: str) -> tuple[dict[tuple[str, str], dict[str, Any]], str | None]:
     """Read the lifecycle's review-bot handling record as per-comment dispositions.
 
     The lifecycle holds one ``pr-comment`` finding per provider comment in the
     plan's findings store (``manage-findings``). A review-body comment's finding
-    carries the comment's own ``comment_id`` in its ``detail`` and its recorded
-    resolution; a terminal resolution with real evidence (a fix commit or a stated
-    reason) disposes every finding parsed from that review body. Returns the map
-    and a read-error string when the store could not be read (``None`` on success).
+    carries the comment's own ``comment_id`` and body-version ``edit_term`` in its
+    ``detail`` plus its recorded resolution; a terminal resolution with real
+    evidence (a fix commit or a stated reason) disposes every finding parsed from
+    that review body ONLY while the live comment still carries the same edit term.
+    Returns the map and a read-error string when the store could not be read
+    (``None`` on success).
     """
     try:
         from _findings_core import query_findings
@@ -4812,7 +4835,7 @@ def _lifecycle_dispositions(plan_id: str) -> tuple[dict[tuple[str, str], bool], 
         return {}, f'the plan findings store could not be read: {exc}'
     if result.get('status') != 'success':
         return {}, str(result.get('error') or 'the plan findings store could not be read')
-    handled: dict[tuple[str, str], bool] = {}
+    handled: dict[tuple[str, str], dict[str, Any]] = {}
     for record in result.get('findings') or []:
         if not isinstance(record, dict) or str(record.get('kind') or '') != 'review_body':
             continue
@@ -4822,7 +4845,10 @@ def _lifecycle_dispositions(plan_id: str) -> tuple[dict[tuple[str, str], bool], 
             continue
         resolution = str(record.get('resolution') or '').strip().lower()
         handles = bool(resolution and resolution != 'pending' and _plan_finding_evidence(record))
-        handled[(reviewer, comment_id)] = handles
+        handled[(reviewer, comment_id)] = {
+            'handled': handles,
+            'edit_term': _plan_finding_edit_term(record),
+        }
     return handled, None
 
 
@@ -4935,7 +4961,7 @@ def _review_gate_verdict(
     dispositions: list[dict[str, str]],
     refused: list[str],
     required_reviewers: list[str] | None = None,
-    lifecycle_dispositions: dict[tuple[str, str], bool] | None = None,
+    lifecycle_dispositions: dict[tuple[str, str], dict[str, Any]] | None = None,
     lifecycle_error: str | None = None,
 ) -> dict[str, Any]:
     """Decide whether the review surfaces admit the merge (section 7's condition).
@@ -5027,7 +5053,7 @@ def _review_gate_verdict(
     unresolved, remains = _review_thread_rows(threads)
 
     findings: list[dict[str, str]] = []
-    finding_sources: dict[tuple[str, str, str], tuple[str, str]] = {}
+    finding_sources: dict[tuple[str, str, str], tuple[str, str, str]] = {}
     counters: dict[str, dict[str, int]] = {}
     # The parser reads the DISPLAY form for its structure, and the RAW body for the one fact
     # the flatten destroys: whether text continues on the heading's own LINE. Both views come
@@ -5061,13 +5087,21 @@ def _review_gate_verdict(
         if undecidable is not None:
             return {**base, 'merge_allowed': False, 'reason': 'undecidable_read', 'detail': undecidable}
         findings.extend(body_findings)
-        source = (reviewer, str(comment.get('id') or ''))
+        source = (reviewer, str(comment.get('id') or ''), _comment_edit_term(comment))
         for finding in findings[before:]:
             finding_sources[(finding['reviewer'], finding['section'], finding['id'])] = source
 
     disposed = {(row['reviewer'], row['section'], row['id']) for row in dispositions}
     if lifecycle_dispositions:
-        disposed |= {key for key, source in finding_sources.items() if lifecycle_dispositions.get(source) is True}
+        for key, source in finding_sources.items():
+            record = lifecycle_dispositions.get((source[0], source[1]))
+            if (
+                record is not None
+                and record.get('handled') is True
+                and record.get('edit_term')
+                and record.get('edit_term') == source[2]
+            ):
+                disposed.add(key)
     undisposed = [
         finding for finding in findings if (finding['reviewer'], finding['section'], finding['id']) not in disposed
     ]
@@ -5123,7 +5157,7 @@ def cmd_review_gate(args: argparse.Namespace) -> dict[str, Any]:
         str(bot).strip() for bot in (getattr(args, 'required_reviewer', None) or []) if str(bot).strip()
     ]
     plan_id = str(getattr(args, 'plan_id', None) or '').strip()
-    lifecycle_dispositions: dict[tuple[str, str], bool] | None = None
+    lifecycle_dispositions: dict[tuple[str, str], dict[str, Any]] | None = None
     lifecycle_error: str | None = None
     if plan_id:
         lifecycle_dispositions, lifecycle_error = _lifecycle_dispositions(plan_id)
