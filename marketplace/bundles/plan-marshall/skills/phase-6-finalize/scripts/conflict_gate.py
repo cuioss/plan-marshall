@@ -18,21 +18,29 @@ gate question, and it owns the authorization vocabulary the push consults:
 ``gate``
     Decide the gate from the classifier verdict and render the prompt. A
     ``needs_user`` verdict produces a question that NAMES the conflicting files
-    and the base, and forbids the merge-queue wait outright
-    (``queue_wait: forbidden``): on the content-conflict path a queue wait asks
-    the operator to wait for something that cannot rebase their conflict, which
-    is precisely the prompt that was answered "yes" while the rebase happened
-    elsewhere. A content-conflict verdict with no conflicting files to name is
-    refused (``conflict_files_required``) — a question that cannot state the
-    conflict is not the question this gate exists to produce.
+    and the base. Only a content conflict forbids the merge-queue wait outright
+    (``queue_wait: forbidden``): there a queue wait asks the operator to wait for
+    something that cannot rebase their conflict, which is precisely the prompt
+    that was answered "yes" while the rebase happened elsewhere. Every other
+    ``needs_user`` verdict (an overlap without a content conflict, or an
+    unclassified bypass) keeps its own in-workflow exit — an operator question
+    composed from the verdict, queue-specific when a required merge queue rebases
+    and re-tests instead of a local rebase/force-push — carries
+    ``queue_wait: permitted`` and routes by the queue setting (``merge-queue``
+    when a queue is required, ``safe-merge`` otherwise), never a direct merge
+    beside a required queue. A content-conflict verdict with no conflicting files
+    to name is refused (``conflict_files_required``) — a question that cannot
+    state the conflict is not the question this gate exists to produce.
 
 ``push-authorization``
-    Decide whether a rebase or a force-push is authorized by the option the
-    operator actually selected. Authorization comes from the OPTION, never from a
-    truthy answer: each option declares the actions its own label names, and an
-    answer that resolves to no gate option, or to one that does not name the
-    requested action, is refused. A free-text "ok" therefore authorizes nothing.
-    The pre-push quality gate then runs on the rebased head before the push.
+    Decide whether a rebase, force-push or merge-queue enqueue is authorized by
+    the option the operator actually selected. Authorization comes from the
+    OPTION, never from a truthy answer: each option declares the actions its own
+    label names, and an answer that resolves to no gate option, or to one that
+    does not name the requested action, is refused. A free-text "ok" therefore
+    authorizes nothing. The pre-push quality gate then runs on the rebased head
+    before the push; the queue enqueue's ``--action merge-queue`` check requires
+    the affirmative queue option before anything is enqueued.
 
 Return shape (CLI emits TOON; programmatic callers consume the dict directly)::
 
@@ -115,11 +123,9 @@ CONTENT_CONFLICT = 'overlap_with_content_conflict'
 #: The only decision that asks. ``auto_proceed`` bypasses the prompt.
 NEEDS_USER = 'needs_user'
 
-#: The actions an option can authorize, and the closed set this script decides.
-AUTHORIZABLE_ACTIONS: tuple[str, ...] = ('rebase', 'force-push')
-
 #: ``queue_wait`` values. ``forbidden`` means no merge-queue wait may follow this
-#: gate; ``permitted`` means the run is on the ordinary auto-proceed route.
+#: gate — scoped to the content-conflict question; ``permitted`` means the route
+#: follows the queue setting (including a non-content ``needs_user`` question).
 QUEUE_WAIT_PERMITTED = 'permitted'
 QUEUE_WAIT_FORBIDDEN = 'forbidden'
 
@@ -195,8 +201,10 @@ _CONFLICT_OPTIONS: tuple[dict[str, Any], ...] = (
 )
 
 #: The option population for a ``needs_user`` gate over an overlap WITHOUT a
-#: content conflict (the default ``no_overlap_only`` threshold, and the
-#: ``auto_resolvable`` opt-out). Its labels name the actions that actually happen:
+#: content conflict on the queue-less (``safe-merge``) route (the default
+#: ``no_overlap_only`` threshold, and the ``auto_resolvable`` opt-out). A required
+#: merge queue uses ``_QUEUE_OVERLAP_OPTIONS`` instead because that route skips the
+#: local rebase and force-push. Its labels name the actions that actually happen:
 #: offering "resolving the conflicts" here would describe work there is none of.
 _OVERLAP_OPTIONS: tuple[dict[str, Any], ...] = (
     {
@@ -231,10 +239,44 @@ _MERGED_OPTIONS: tuple[dict[str, Any], ...] = (
     },
 )
 
+#: The option population for a non-content ``needs_user`` beside a required merge
+#: queue. That route skips the local rebase and force-push (the queue rebases and
+#: re-tests as the authoritative gate), so promising a rebase or force-push here
+#: would describe preparation the run will not perform. The affirmative option
+#: authorizes ONLY the queue enqueue action, checked by the merge path before
+#: enqueueing; the stop option authorizes nothing.
+_QUEUE_OVERLAP_OPTIONS: tuple[dict[str, Any], ...] = (
+    {
+        'label': 'Proceed through the required merge queue',
+        'description': (
+            'Enqueues the pull request in the platform merge queue, which rebases and re-tests it '
+            'against the latest base as the authoritative gate. No local rebase or force-push is '
+            'performed.'
+        ),
+        'authorizes': ['merge-queue'],
+    },
+    {
+        'label': 'Stop — do not enqueue the pull request',
+        'description': (
+            'No enqueue, no rebase and no push. The branch, the pull request and your checkout are '
+            'left exactly as they are.'
+        ),
+        'authorizes': [],
+    },
+)
+
 #: Every option population, for answer matching. Labels are unique across the
 #: populations, so a selection resolves without the caller having to say which
 #: question it answered — and a label that is not here authorizes nothing.
-_ALL_OPTIONS: tuple[dict[str, Any], ...] = _CONFLICT_OPTIONS + _OVERLAP_OPTIONS + _MERGED_OPTIONS
+_ALL_OPTIONS: tuple[dict[str, Any], ...] = (
+    _CONFLICT_OPTIONS + _OVERLAP_OPTIONS + _QUEUE_OVERLAP_OPTIONS + _MERGED_OPTIONS
+)
+
+#: The actions an option can authorize, derived from the option declarations so
+#: the accept-set this script enforces cannot drift from what its options grant.
+AUTHORIZABLE_ACTIONS: tuple[str, ...] = tuple(
+    dict.fromkeys(str(action) for option in _ALL_OPTIONS for action in (option.get('authorizes') or ()))
+)
 
 #: Why a queue wait is refused on the ``needs_user`` path. Rendered beside the
 #: verdict so the refusal is explained, not merely stated.
@@ -258,20 +300,26 @@ def _normalize_answer(answer: str) -> str:
     return _WHITESPACE_RE.sub(' ', answer).strip().casefold()
 
 
-def _options_for(state: str, classification: str) -> tuple[dict[str, Any], ...]:
-    """The option population for one gate state AND one classifier verdict.
+def _options_for(
+    state: str,
+    classification: str,
+    use_merge_queue: bool | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """The option population for one gate state, verdict and queue requirement.
 
-    Three populations, chosen by what the operator is actually being asked: the
+    Four populations, chosen by what the operator is actually being asked: the
     local-cleanup pair on a merged PR, the conflict pair when a content conflict
-    was reported, and the plain rebase pair otherwise (an overlap without a
-    conflict, or an unclassified bypass). The labels are the authorization
-    vocabulary, so a label that names a conflict must never be offered where no
-    conflict exists.
+    was reported, the queue pair when a required merge queue will rebase and
+    re-test instead of a local rebase/force-push, and the plain rebase pair
+    otherwise. The labels are the authorization vocabulary, so a label that names
+    an action the route skips must never be offered on that route.
     """
     if state == 'merged':
         return _MERGED_OPTIONS
     if classification == CONTENT_CONFLICT:
         return _CONFLICT_OPTIONS
+    if use_merge_queue is True:
+        return _QUEUE_OVERLAP_OPTIONS
     return _OVERLAP_OPTIONS
 
 
@@ -306,6 +354,7 @@ def _description_lines(
     head_branch: str | None,
     pr_url: str | None,
     classification: str,
+    use_merge_queue: bool | None = None,
 ) -> list[str]:
     """Compose the question's description, naming the conflict and its files."""
     lines: list[str] = []
@@ -329,10 +378,21 @@ def _description_lines(
     else:
         if classification == 'unclassified':
             lines.append('**Classification: not run** — the threshold or the classifier declined,')
-            lines.append('which is not evidence that the rebase is safe.')
+            if use_merge_queue is True:
+                lines.append('which is not evidence that the merge queue can merge it cleanly.')
+            else:
+                lines.append('which is not evidence that the rebase is safe.')
         else:
             lines.append(f'**Overlap against {base}** — no content conflict was reported, but the')
-            lines.append('rebase threshold asks before proceeding.')
+            if use_merge_queue is True:
+                lines.append('rebase threshold asks before proceeding through the required merge queue.')
+            else:
+                lines.append('rebase threshold asks before proceeding.')
+        if use_merge_queue is True:
+            lines.append(
+                'The required merge queue rebases and re-tests the branch as its authoritative gate; '
+                'no local rebase or force-push is performed.'
+            )
     return lines
 
 
@@ -402,7 +462,12 @@ def evaluate_gate(
     }
 
     if state == 'open':
-        queue_wait = QUEUE_WAIT_FORBIDDEN if question_required else QUEUE_WAIT_PERMITTED
+        # The stop fires ONLY for a content conflict beside a required queue (or
+        # an unreadable queue setting, which fails closed). Every other
+        # ``needs_user`` keeps its own in-workflow operator question and routes
+        # by the queue setting — merge-queue when one is required, safe-merge
+        # otherwise — never a direct merge beside a required queue.
+        queue_wait = QUEUE_WAIT_FORBIDDEN if classification == CONTENT_CONFLICT else QUEUE_WAIT_PERMITTED
         outcome = resolve_merge_route(queue_wait, use_merge_queue)
         if outcome['route'] == MERGE_ROUTE_STOP:
             payload['question_required'] = False
@@ -422,8 +487,11 @@ def evaluate_gate(
         return payload
 
     payload['plan_actions'] = []
-    payload['queue_wait'] = QUEUE_WAIT_FORBIDDEN
-    payload['queue_wait_reason'] = _QUEUE_WAIT_FORBIDDEN_REASON
+    if state == 'open' and classification != CONTENT_CONFLICT:
+        payload['queue_wait'] = QUEUE_WAIT_PERMITTED
+    else:
+        payload['queue_wait'] = QUEUE_WAIT_FORBIDDEN
+        payload['queue_wait_reason'] = _QUEUE_WAIT_FORBIDDEN_REASON
     if state == 'open':
         _add_merge_route(payload, use_merge_queue)
     if state == 'merged':
@@ -432,6 +500,16 @@ def evaluate_gate(
     elif classification == CONTENT_CONFLICT:
         payload['prompt_header'] = _CONFLICT_HEADER
         payload['prompt_question'] = f'Resolve the content conflict with {base} before proceeding?'
+    elif use_merge_queue is True:
+        payload['prompt_header'] = 'Branch Cleanup — Merge queue'
+        if classification == 'unclassified':
+            payload['prompt_question'] = (
+                f'The branch could not be classified. Proceed through the required merge queue for {base}?'
+            )
+        else:
+            payload['prompt_question'] = (
+                f'Proceed through the required merge queue onto {base}? (the overlap threshold asks)'
+            )
     elif classification == 'unclassified':
         payload['prompt_header'] = 'Branch Cleanup — Rebase'
         payload['prompt_question'] = f'The branch could not be classified. Rebase onto {base} before proceeding?'
@@ -439,9 +517,9 @@ def evaluate_gate(
         payload['prompt_header'] = 'Branch Cleanup — Rebase'
         payload['prompt_question'] = f'Rebase onto {base} before proceeding? (the overlap threshold asks)'
     payload['prompt_description'] = BlockScalar(
-        '\n'.join(_description_lines(state, base, conflicts, head_branch, pr_url, classification))
+        '\n'.join(_description_lines(state, base, conflicts, head_branch, pr_url, classification, use_merge_queue))
     )
-    payload['options'] = [dict(option) for option in _options_for(state, classification)]
+    payload['options'] = [dict(option) for option in _options_for(state, classification, use_merge_queue)]
     return payload
 
 
@@ -456,14 +534,17 @@ def _add_merge_route(payload: dict[str, Any], use_merge_queue: bool | None) -> N
 def resolve_merge_route(queue_wait: str | None, use_merge_queue: bool | None) -> dict[str, Any]:
     """Decide the merge route from the conflict gate's ``queue_wait`` and the queue setting.
 
-    The pre-rebase verdict forbids a merge-queue wait on the asked path; when the
-    base requires the merge queue (``use_merge_queue is True``) the two constraints
-    conflict and no route is safe: choosing ``safe-merge`` violates the required
-    queue, choosing ``merge-queue`` violates the forbidden verdict. The outcome is
+    A content-conflict verdict forbids a merge-queue wait; when the base requires
+    the merge queue (``use_merge_queue is True``) the two constraints conflict and
+    no route is safe: choosing ``safe-merge`` violates the required queue,
+    choosing ``merge-queue`` violates the forbidden verdict. The outcome is
     therefore ``stop`` with a reason naming the conflict. A forbidden verdict on a
-    base that does not require the queue keeps the unchanged ``safe-merge`` route,
-    and a permitted verdict routes by the queue setting exactly as before. An
-    unreadable queue setting fails closed to ``stop``, never to a direct merge.
+    base that does not require the queue keeps the unchanged ``safe-merge`` route.
+    A permitted verdict (an auto-proceed route, or a non-content ``needs_user``
+    keeping its own operator question) routes by the queue setting — ``safe-merge``
+    without a required queue and ``merge-queue`` with one — never a direct merge
+    beside a required queue. An unreadable queue setting fails closed to ``stop``,
+    never to a direct merge.
     """
     if use_merge_queue is None:
         return {
@@ -606,9 +687,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             'Compose the branch-cleanup pre-rebase gate question from the conflict classifier verdict, '
-            'and decide whether an operator answer authorizes a rebase or a force-push. The gate '
-            'always names the conflicting files and the base, and forbids a merge-queue wait on the '
-            'needs_user path.'
+            'and decide whether an operator answer authorizes a rebase, a force-push or a merge-queue '
+            'enqueue. The gate always names the conflicting files and the base, and forbids a '
+            'merge-queue wait on the needs_user content-conflict path.'
         ),
         allow_abbrev=False,
     )

@@ -173,7 +173,10 @@ def test_an_unclassified_verdict_still_produces_a_usable_question():
 
     The gate therefore admits the literal ``unclassified`` — otherwise those paths
     could never reach the prompt they exist to raise — and asks with the plain
-    rebase options, because there is no conflict to name.
+    rebase options, because there is no conflict to name. REWRITTEN ASSERTION:
+    ``queue_wait`` is now ``permitted`` on this non-content verdict (the stop,
+    and ``queue_wait: forbidden``, is scoped to the content conflict); the route
+    stays ``safe-merge`` because no queue is required here.
     """
     payload = evaluate_gate(
         classification='unclassified',
@@ -188,7 +191,8 @@ def test_an_unclassified_verdict_still_produces_a_usable_question():
     assert payload['status'] == 'success', payload
     assert payload['classification'] == 'unclassified'
     assert payload['question_required'] is True
-    assert payload['queue_wait'] == 'forbidden'
+    assert payload['queue_wait'] == 'permitted'
+    assert payload['merge_route'] == 'safe-merge'
     labels = ' '.join(option['label'].lower() for option in payload['options'])
     assert 'conflict' not in labels, f'an unclassified run was offered a conflict option: {labels!r}'
     assert any('force-push' in option['authorizes'] for option in payload['options'])
