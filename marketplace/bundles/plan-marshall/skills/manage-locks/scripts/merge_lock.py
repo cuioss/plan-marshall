@@ -2113,7 +2113,16 @@ def run_release(args: Namespace) -> dict[str, Any]:
             'message': 'lock not held (already free)',
         }
 
-    holder = _read_holder(lock_path)
+    holder_read = read_lock_holder(lock_path)
+    if holder_read['state'] == HOLDER_UNREADABLE:
+        return make_error(
+            holder_read.get('error') or 'lock file unreadable',
+            code=ErrorCode.INVALID_INPUT,
+            plan_id=plan_id,
+            lock_path=str(lock_path),
+            state=HOLDER_UNREADABLE,
+        )
+    holder = holder_read.get('holder') or ''
     if holder != plan_id:
         # Do not remove a foreign holder's lock — release is scoped to the
         # caller. Report a no-op so a crashed-and-retried release is benign.
