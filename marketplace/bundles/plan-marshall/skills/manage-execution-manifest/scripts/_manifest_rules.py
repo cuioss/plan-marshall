@@ -1049,10 +1049,8 @@ def _apply_unresolved_ask_provider_drop(
     return kept, dropped
 
 
-# Build verb → phase-5 step ID mapping. The four canonical verbs are the
-# ones registered by every build skill's ``_CONFIG`` (verify / quality-gate /
-# coverage / module-tests). This map is the canonical FAST PATH only: for
-# orchestrator-tier commands, verbs not in this map generalize to the bare
+# Build verb → phase-5 step ID mapping. This is the canonical FAST PATH only:
+# for orchestrator-tier commands, verbs not in this map generalize to the bare
 # ``verify:{verb}`` step ID at the composer's routing pass
 # (``_route_task_verification_commands``), so most orchestrator-tier build
 # commands are hoisted rather than left in a task's ``verification.commands``
@@ -1067,11 +1065,11 @@ def _apply_unresolved_ask_provider_drop(
 # That carve-out's membership is the PREDICATE
 # ``verb in ALL_CANONICAL_COMMANDS and not
 # _check_step_resolvable(f'verify:{verb}', 'phase_5')['resolvable']``, evaluated
-# per verb at compose time — never a list. ``compile`` and ``test-compile`` are
-# the verbs that motivated it and are cited elsewhere as ILLUSTRATIONS, not as
-# the complete set: the current membership is whatever executing that predicate
-# over ``ALL_CANONICAL_COMMANDS`` at HEAD returns, and it moves whenever a
-# canonical gains or loses a phase-5 verify gate.
+# per verb at compose time — never a list. The current membership is whatever
+# executing that predicate over ``ALL_CANONICAL_COMMANDS`` at HEAD returns, and
+# it moves whenever a canonical gains or loses a phase-5 verify gate.
+# ``compile`` and ``test-compile`` are resolvable verify canonicals now, so they
+# route through the fast path below like every other build.
 #
 # The step IDs are BARE (no ``default:`` prefix) per the boundary-
 # normalization contract: the candidate lists are stripped to bare names at
@@ -1089,6 +1087,8 @@ _VERB_TO_PHASE_5_STEP: dict[str, str] = {
     'verify': 'verify:module-tests',
     'module-tests': 'verify:module-tests',
     'coverage': 'verify:coverage',
+    'compile': 'verify:compile',
+    'test-compile': 'verify:test-compile',
 }
 
 
@@ -1108,8 +1108,9 @@ def _parse_verification_command(cmd: str) -> tuple[str, str] | None:
     The parse is intentionally permissive on the trailing module/profile
     arguments — it returns the verb and args for the composer's separate
     canonical-identity and profile resolution; the composer passes only the
-    resolved ``--command {canonical|verb}`` and an optional positional
-    ``--module`` to ``architecture resolve``, never the args payload verbatim.
+    resolved ``--command {canonical|verb}`` and an optional ``--module``
+    (the command's positional module or its ``-pl`` / ``--projects`` value)
+    to ``architecture resolve``, never the args payload verbatim.
     """
     if not cmd:
         return None
@@ -1159,6 +1160,76 @@ def _parse_verification_command(cmd: str) -> tuple[str, str] | None:
 def _verb_to_phase_5_step(verb: str) -> str | None:
     """Return the phase-5 step ID for a build verb, or ``None`` when unmapped."""
     return _VERB_TO_PHASE_5_STEP.get(verb)
+
+
+def _architecture_module_name(selector: str) -> str | None:
+    """Map one Maven module selector to the architecture module name it names.
+
+    ``-pl`` / ``--projects`` accepts a relative path (``parent/child-module``), a
+    plain directory name (``core``) or a coordinate selector (``:artifactId`` /
+    ``groupId:artifactId``). The architecture module name is the last path or
+    coordinate segment; an empty selector names no module.
+    """
+    value = selector.strip()
+    if not value:
+        return None
+    if ':' in value:
+        value = value.rsplit(':', 1)[-1]
+    if '/' in value:
+        value = value.rstrip('/').rsplit('/', 1)[-1]
+    return value.strip() or None
+
+
+def _modules_from_command_args(command_args: str) -> tuple[str, ...] | None:
+    """Return the architecture module names a build command's arguments select.
+
+    Two shapes select modules: a plain positional token after the verb
+    (``verify plan-marshall`` — pyproject's canonical shape), and Maven's
+    ``-pl`` / ``--projects`` scope flag (``test -pl core -am``) in its
+    space-separated or ``=`` spelling. A comma-separated selector names several
+    modules, and each selector is normalized to its architecture module name
+    (:func:`_architecture_module_name`) — a Maven path or coordinate is never
+    passed verbatim as ``--module``, whose validator accepts a single bare name.
+    An explicitly supplied selector that yields no module (``-pl ,,,`` or a
+    selector like ``:``) returns ``None`` — fail closed, never read as the
+    module-less root selection; ``()`` means no selector was supplied at all.
+    """
+    parts = command_args.strip().split()
+    raw: list[str] = []
+    selector_present = False
+    # Prefer an explicit Maven ``-pl`` / ``--projects`` selection anywhere in the
+    # payload: a multi-goal command such as ``clean install -pl a,b -am`` has
+    # goal positionals before the flag, and those are not module names.
+    index = 1
+    while index < len(parts):
+        name, separator, inline = parts[index].partition('=')
+        if name in ('-pl', '--projects'):
+            selector_present = True
+            if separator:
+                value = inline.strip()
+            elif index + 1 < len(parts) and not parts[index + 1].startswith('-'):
+                value = parts[index + 1].strip()
+            else:
+                value = ''
+            if value:
+                raw = [part.strip() for part in value.split(',') if part.strip()]
+            break
+        index += 1
+    if not selector_present and len(parts) >= 2 and not parts[1].startswith('-'):
+        selector_present = True
+        raw = [parts[1]]
+    if not selector_present:
+        return ()
+    if not raw:
+        return None
+    modules: list[str] = []
+    for selector in raw:
+        module = _architecture_module_name(selector)
+        if not module:
+            return None
+        if module not in modules:
+            modules.append(module)
+    return tuple(modules) if modules else None
 
 
 def _parse_canonical_flag(cmd: str) -> str | None:

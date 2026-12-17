@@ -508,9 +508,34 @@ EXECUTOR_SOURCE_PLUGIN_CACHE = 'plugin_cache_generation'
 EXECUTOR_SOURCE_COPY = 'copy_from_main'
 
 
+#: Outcome of one generator attempt. ``written`` landed changed bytes (the file's
+#: mtime moved); ``unchanged`` regenerated content byte-identical to what the slot
+#: already held, which the generator deliberately left untouched (mtime included)
+#: and declared ``executor_action: unchanged``; ``wrote_nothing`` exited 0 without
+#: producing or confirming the slot; ``failed`` timed out, failed to launch or
+#: exited non-zero.
+EXECUTOR_ATTEMPT_WRITTEN = 'written'
+EXECUTOR_ATTEMPT_UNCHANGED = 'unchanged'
+EXECUTOR_ATTEMPT_WROTE_NOTHING = 'wrote_nothing'
+EXECUTOR_ATTEMPT_FAILED = 'failed'
+
+
+def _generator_declared_unchanged(stdout: str | None) -> bool:
+    """True when the generator's own result declares it left a byte-identical executor.
+
+    The generator skips the write when the rendered bytes equal the executor on
+    disk and reports ``executor_action: unchanged`` in its result TOON; that
+    declaration is the evidence separating an identical regeneration from a
+    generator that exited 0 having written nothing.
+    """
+    if not isinstance(stdout, str):
+        return False
+    return any(line.strip() == 'executor_action: unchanged' for line in stdout.splitlines())
+
+
 def _executor_generation_attempt(
     worktree_path: Path, wt_executor: Path, *, marketplace_anchored: bool
-) -> tuple[bool, str]:
+) -> tuple[str, str]:
     """Run ONE ``generate`` attempt with the working directory pinned to the worktree.
 
     ``marketplace_anchored`` pins bundle DISCOVERY at the worktree through
@@ -530,14 +555,21 @@ def _executor_generation_attempt(
 
     The attempt is BOUNDED (``_GENERATOR_TIMEOUT_SECONDS``): a generator stalled
     while scanning an unavailable cache would otherwise make a non-fatal
-    production step hang the caller that asked for it. A FAILED attempt puts the
-    slot back to its pre-attempt bytes: the generator writes the executor before
+    production step hang the caller that asked for it. A FAILED attempt restores
+    the slot to its pre-attempt bytes on a best-effort basis (the restore
+    suppresses a write error): the generator writes the executor before
     it updates its state file, so a late failure can leave a partial artifact
     behind, and a reused tree's working executor must survive a failed retry.
 
-    Returns ``(landed, detail)``: ``landed`` is True only when THIS call left a
-    NEW, non-empty, non-symlink executor on disk — never from the exit code
-    alone, because the generator can exit 0 having written nothing.
+    Returns ``(outcome, detail)`` where ``outcome`` is one of the
+    :data:`EXECUTOR_ATTEMPT_*` values. ``written`` and ``unchanged`` are both
+    successes: the slot holds the generated artifact, either newly written or
+    confirmed byte-identical. An identical regeneration leaves the file's mtime
+    untouched and is declared by the generator's own ``executor_action:
+    unchanged`` result; identical bytes WITHOUT that declaration are
+    ``wrote_nothing`` — a generator that exited 0 having done nothing over a
+    pre-existing slot looks the same on disk, so the declaration is what tells
+    them apart.
     """
     snapshot = _slot_snapshot(wt_executor)
     before_mtime = _mtime_ns(wt_executor)
@@ -563,10 +595,10 @@ def _executor_generation_attempt(
         )
     except subprocess.TimeoutExpired:
         _restore_executor_slot(wt_executor, snapshot)
-        return False, f'generation timed out after {_GENERATOR_TIMEOUT_SECONDS}s'
+        return EXECUTOR_ATTEMPT_FAILED, f'generation timed out after {_GENERATOR_TIMEOUT_SECONDS}s'
     except OSError as exc:
         _restore_executor_slot(wt_executor, snapshot)
-        return False, f'generation failed to launch: {exc}'
+        return EXECUTOR_ATTEMPT_FAILED, f'generation failed to launch: {exc}'
     if result.returncode != 0:
         lines = (result.stderr or result.stdout or '').strip().splitlines()
         tail = lines[-1] if lines else f'exit {result.returncode}'
@@ -575,15 +607,27 @@ def _executor_generation_attempt(
         # partial artifact behind. Put the slot back as it was — a leftover from a
         # failed attempt is not evidence, and a pre-existing executor must survive.
         _restore_executor_slot(wt_executor, snapshot)
-        return False, f'generation exited {result.returncode}: {tail}'
+        return EXECUTOR_ATTEMPT_FAILED, f'generation exited {result.returncode}: {tail}'
     if _executor_landed(wt_executor) and _mtime_ns(wt_executor) != before_mtime:
         # FIX 1: only report success after the file is confirmed on disk AND
         # newer than it was before this call — a file that was already there
         # proves nothing about what this call wrote.
-        return True, f'worktree executor generated at {wt_executor}'
-    # returncode 0 but no NEW file landed (the plugin-cache "exited 0, wrote
-    # nothing" condition) — do NOT report a generation that did not land.
-    return False, f'generation exited 0 but wrote nothing new at {wt_executor}'
+        return EXECUTOR_ATTEMPT_WRITTEN, f'worktree executor generated at {wt_executor}'
+    if (
+        snapshot is not None
+        and _executor_landed(wt_executor)
+        and _slot_snapshot(wt_executor) == snapshot
+        and _generator_declared_unchanged(result.stdout)
+    ):
+        # The generator's own result declares the bytes it rendered equal the
+        # executor on disk, so it deliberately left the file untouched (mtime
+        # included). That is a successful regeneration of identical content, not
+        # "wrote nothing".
+        return EXECUTOR_ATTEMPT_UNCHANGED, f'worktree executor unchanged (identical bytes) at {wt_executor}'
+    # returncode 0 but no NEW file landed and no unchanged result was declared
+    # (the plugin-cache "exited 0, wrote nothing" condition) — do NOT report a
+    # generation that did not land.
+    return EXECUTOR_ATTEMPT_WROTE_NOTHING, f'generation exited 0 but wrote nothing new at {wt_executor}'
 
 
 #: An EMBEDDED absolute path that lies inside a marketplace tree: a POSIX path
@@ -663,6 +707,10 @@ def _generate_worktree_executor(
          :func:`_executor_landed`. A ``returncode == 0`` that wrote nothing (the
          plugin-cache install where the worktree has no vendored
          ``marketplace/bundles``) does NOT count as success and falls through.
+         A byte-identical regeneration — the generator declares
+         ``executor_action: unchanged`` and the slot's bytes match its
+         pre-attempt snapshot — IS a success, and its source is
+         ``marketplace_generation``; it does not fall through.
       2. **Plugin-cache generation (detached trees only)** — run the generator
          once more WITHOUT ``--marketplace-root`` and with the cwd still pinned to
          the worktree, so bundle discovery resolves the INSTALLED plugin cache.
@@ -670,7 +718,10 @@ def _generate_worktree_executor(
          function forces ``allow_copy`` off for it (see below), because a copied
          executor would make a base run cite main's code; this is the source that
          keeps a consumer repository's base run possible without that hazard.
-         Only a landing that embeds no marketplace-tree path counts — the
+         It runs only when the marketplace-anchored attempt neither wrote nor
+         confirmed the slot (wrote nothing or failed) — never for an identical
+         regeneration, which already returned with its own provenance. Only a
+         confirmed landing that embeds no marketplace-tree path counts — the
          unanchored scope falls back to a cwd walk-up when no cache root exists,
          so a walk-up landing is rolled back to the slot's pre-attempt bytes and
          reported as a failed attempt rather than labelled cache provenance.
@@ -718,21 +769,28 @@ def _generate_worktree_executor(
     if not _GENERATE_EXECUTOR_PATH.exists():
         launch_detail = f'generator not found at {_GENERATE_EXECUTOR_PATH}'
     else:
-        landed, launch_detail = _executor_generation_attempt(worktree_path, wt_executor, marketplace_anchored=True)
-        if landed:
-            return True, f'worktree executor generated at {wt_executor}', EXECUTOR_SOURCE_MARKETPLACE
+        outcome, attempt_detail = _executor_generation_attempt(worktree_path, wt_executor, marketplace_anchored=True)
+        if outcome in (EXECUTOR_ATTEMPT_WRITTEN, EXECUTOR_ATTEMPT_UNCHANGED):
+            return True, attempt_detail, EXECUTOR_SOURCE_MARKETPLACE
+        launch_detail = attempt_detail
         if detached:
             cache_snapshot = _slot_snapshot(wt_executor)
-            cache_landed, cache_detail = _executor_generation_attempt(
+            cache_outcome, cache_detail = _executor_generation_attempt(
                 worktree_path, wt_executor, marketplace_anchored=False
             )
-            if cache_landed and _names_only_cache_bundles(wt_executor):
+            cache_confirmed = cache_outcome in (EXECUTOR_ATTEMPT_WRITTEN, EXECUTOR_ATTEMPT_UNCHANGED)
+            if cache_confirmed and _names_only_cache_bundles(wt_executor):
+                cache_prefix = (
+                    'worktree executor generated from the installed plugin cache at '
+                    if cache_outcome == EXECUTOR_ATTEMPT_WRITTEN
+                    else 'worktree executor unchanged (identical bytes) from the installed plugin cache at '
+                )
                 return (
                     True,
-                    f'worktree executor generated from the installed plugin cache at {wt_executor}',
+                    f'{cache_prefix}{wt_executor}',
                     EXECUTOR_SOURCE_PLUGIN_CACHE,
                 )
-            if cache_landed:
+            if cache_confirmed:
                 # The unanchored attempt can resolve a MARKETPLACE tree through the
                 # generator's cwd walk-up when no cache root exists (a base tree
                 # nested inside a checkout that vendors bundles). That executor
@@ -745,8 +803,10 @@ def _generate_worktree_executor(
                 cache_detail = (
                     'generation resolved a marketplace tree through the cwd walk-up, not the installed plugin cache'
                 )
-            # Both attempts failed: the reason must name EACH attempt, so an
-            # operator can tell an empty marketplace tree from a non-cache one.
+            # Both attempts failed to produce or confirm the slot: the reason must
+            # name EACH attempt, so an operator can tell an empty marketplace tree
+            # from a non-cache one. An identical regeneration returned above and
+            # never reaches this fallback.
             launch_detail = f'marketplace-anchored generation: {launch_detail}; plugin-cache generation: {cache_detail}'
 
     # FIX 2: no generation produced a usable executor — copy from main, unless the
@@ -778,14 +838,15 @@ def produce_worktree_executor(
     ``_executor_slot`` states for where the slot lives and what counts as
     landed.
 
-    **The slot is only writable inside a real worktree.** Every mechanism below
-    derives its target from ``worktree_path``, and the copy fallback creates
-    missing parents — so a stale recorded path (the directory already removed)
-    would be re-created as an empty "worktree" that a later ``worktree-create``
-    then refuses. A ``.plan/local`` that is a SYMLINK is refused for the same
-    class of reason the generator's cwd pin exists: the walk behind it resolves
-    into another tree, and generating through it writes there. A caller gets
-    ``absent`` with the reason instead of a write in the wrong place.
+    **The slot is only writable inside a directory carrying a real, non-symlink
+    ``.plan/local``.** Every mechanism below derives its target from
+    ``worktree_path``, and the copy fallback creates missing parents — so a stale
+    recorded path (the directory already removed) would be re-created as an empty
+    "worktree" that a later ``worktree-create`` then refuses. A ``.plan/local``
+    that is a SYMLINK is refused for the same class of reason the generator's cwd
+    pin exists: the walk behind it resolves into another tree, and generating
+    through it writes there. A caller gets ``absent`` with the reason instead of a
+    write in the wrong place.
 
     ``allow_copy`` is the caller's statement about what the slot is FOR. Creation
     uses the copy (main's executor is byte-equivalent and the goal is only that
@@ -817,8 +878,11 @@ def produce_worktree_executor(
     non-detached caller keeps the historical order and never takes that attempt.
 
     ``executor_produced`` answers a DIFFERENT question from ``present``: whether
-    THIS call produced the slot (by any of the mechanisms) or left an older one in
-    place. They diverge exactly when a regeneration fails over a usable existing
+    THIS call produced or confirmed the slot (by any of the mechanisms) or left
+    an older one in place. A changed regeneration that wrote new bytes and a
+    byte-identical regeneration the generator declared unchanged both count as
+    produced; a write that failed or wrote nothing over an existing slot does
+    not. The two diverge exactly when a regeneration fails over a usable existing
     executor — present and usable, but stale — and a caller that needs to know
     whether a refresh achieved anything reads this field, not the presence one.
     """

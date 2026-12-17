@@ -162,7 +162,6 @@ _VALUE_TAKING_OPTIONS = frozenset(
         '--threads',
         '-b',
         '--builder',
-        '-c',
         '--color',
     }
 )

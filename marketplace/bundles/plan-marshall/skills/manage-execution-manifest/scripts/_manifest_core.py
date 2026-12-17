@@ -462,17 +462,23 @@ DEFAULT_PHASE_6_STEPS = (
 # role-file. See ``phase-5-execute/standards/canonical_verify.md``.
 _CANONICAL_VERIFY_PREFIX = 'verify:'
 
-# Canonical command segment → matrix ``role:`` value. This is the composer's
-# copy of the canonical→role table documented in
-# ``phase-5-execute/standards/canonical_verify.md`` § "derived role". Both
-# ``verify`` and ``module-tests`` map to the ``module-tests`` role (running the
-# full module-test suite); ``quality-gate`` maps to ``quality-gate``;
-# ``coverage`` maps to ``coverage``; whole-tree gates map to their own roles.
+# Single authoritative canonical-command segment → matrix ``role:`` mapping, read
+# by :func:`_role_of`. Both ``verify`` and ``module-tests`` map to the
+# ``module-tests`` role (running the full module-test suite); ``quality-gate``
+# maps to ``quality-gate``; ``coverage`` maps to ``coverage``; whole-tree gates
+# map to their own roles. ``compile`` and ``test-compile`` are resolvable verify
+# canonicals (routed from an orchestrator-tier task command) with roles no matrix
+# row selects and no footprint gate covers. The standards documents cross-reference
+# this table instead of restating it (see ``phase-5-execute/standards/
+# canonical_verify.md`` § "derived role" and ``decision-rules.md`` § "Role
+# derivation for canonical-verify steps").
 _CANONICAL_TO_ROLE: dict[str, str] = {
     'quality-gate': 'quality-gate',
     'verify': 'module-tests',
     'module-tests': 'module-tests',
     'coverage': 'coverage',
+    'compile': 'compile',
+    'test-compile': 'test-compile',
     'integration-tests': 'integration',
     'e2e': 'e2e',
 }

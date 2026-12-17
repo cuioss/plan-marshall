@@ -843,6 +843,16 @@ def test_every_built_module_tests_canonical_leads_with_a_recognised_test_goal():
         assert test_phase_goal(args) is not None, args
 
 
+def test_leading_goal_is_read_past_the_boolean_lax_checksums_flag():
+    """`mvn -c test` is a test run: `-c` is boolean, so `test` is the goal."""
+    result = _run_result('maven-test-no-summary.log', status='success', exit_code=0, command='mvnw -c test')
+
+    guarded = apply_zero_test_guard(result, '-c test')
+
+    assert guarded['status'] == 'indeterminate'
+    assert guarded['message'].startswith(TEST_RUN_EXECUTED_NOTHING)
+
+
 def test_leading_goal_is_read_past_a_value_taking_option():
     """`mvn -pl core test` is a test run: the option's value is not the goal."""
     result = _run_result('maven-test-no-summary.log', status='success', exit_code=0, command='mvnw -pl core test')

@@ -2278,8 +2278,11 @@ def cmd_worktree_executor_refresh(args):
     plan-context channel and re-runs the SAME seam ``worktree-create`` and the
     phase-5 move-in use, so one mechanism produces the artifact.
 
-    Reports ``executor_regenerated`` taken from the file on disk (never from
-    generation intent) and ``executor_detail``. **The copy-from-main fallback is
+    Reports ``executor_regenerated`` from the confirmed on-disk outcome (a newly
+    written slot, or a byte-identical slot the generator declared unchanged — never
+    from an exit code or generation intent alone) and ``executor_detail``, forwarding
+    the seam's optional ``executor_source`` / ``executor_reason`` when present. **The
+    copy-from-main fallback is
     disabled here**: it would restore main's older surface over the branch's, which
     is the staleness this verb is called to remove, and a caller told
     "regenerated" would run the new verb against a map that does not know it.
@@ -2303,7 +2306,7 @@ def cmd_worktree_executor_refresh(args):
             return error
     verdict = _produce_worktree_executor(worktree, plan_id, allow_copy=False)
     executor_path = worktree_executor_path(worktree)
-    return {
+    payload = {
         'status': 'success',
         'plan_id': plan_id,
         'worktree': str(worktree),
@@ -2312,6 +2315,10 @@ def cmd_worktree_executor_refresh(args):
         'executor_regenerated': verdict['executor_produced'],
         'executor_detail': verdict['executor_detail'],
     }
+    for optional_field in ('executor_source', 'executor_reason'):
+        if optional_field in verdict:
+            payload[optional_field] = verdict[optional_field]
+    return payload
 
 
 def _detect_pw_wrapper(worktree: Path) -> Path | None:

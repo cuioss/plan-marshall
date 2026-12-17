@@ -33,6 +33,8 @@ independent and both fail open; a guard that keyed on ``decision != 'build'``
 would pass every footprint case here and still reject real plans on ``unknown``.
 """
 
+import pytest
+
 from conftest import load_script_module
 
 _validation = load_script_module(
@@ -334,3 +336,28 @@ class TestUnknownVerdictNeverFires:
             )
             is None
         )
+
+
+class TestRoutedStepsAreExempt:
+    """A task-declared routed step is not a footprint-inferred build contradiction."""
+
+    @pytest.mark.parametrize('step', ['verify:e2e', 'verify:compile', 'verify:test-compile'])
+    def test_routed_step_is_exempt_from_the_contradiction(self, step):
+        assert check_build_verdict_consistent([step], [], _REAL_FOOTPRINT, _NOT_NECESSARY, routed_steps={step}) is None
+
+    @pytest.mark.parametrize('step', ['verify:e2e', 'verify:compile', 'verify:test-compile'])
+    def test_the_same_step_still_contradicts_without_routed_provenance(self, step):
+        result = check_build_verdict_consistent([step], [], _REAL_FOOTPRINT, _NOT_NECESSARY)
+        assert result is not None
+        assert result['step_id'] == step
+
+    def test_routed_exemption_does_not_hide_a_non_routed_contradiction(self):
+        result = check_build_verdict_consistent(
+            ['verify:e2e', 'verify:module-tests'],
+            [],
+            _REAL_FOOTPRINT,
+            _NOT_NECESSARY,
+            routed_steps={'verify:e2e'},
+        )
+        assert result is not None
+        assert result['step_id'] == 'verify:module-tests'
