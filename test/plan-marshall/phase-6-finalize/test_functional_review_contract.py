@@ -651,3 +651,108 @@ def test_the_two_review_steps_read_their_own_rubric_sections():
     assert 'failure scenario' in code_bullets[0]
     with pytest.raises(AssertionError, match='blocking line label'):
         scan.blocking_line_bullets(functional, 'code')
+
+
+# ---------------------------------------------------------------------------
+# Unlabelled rubric bullets and the restated body sentences (deliverable 5)
+# ---------------------------------------------------------------------------
+
+_RESTATED_SENTENCES = (
+    'A declared removal is accepted, and an undeclared one blocks until an operator accepts it',
+    'Both key the accepted set by what the entry NAMES',
+    'A declaration without a count decides a removal only',
+    'A loss is reported in exactly four cases',
+    'The accepted-scope set for an unrequested change reuses this set',
+)
+
+
+def test_functional_review_body_contains_no_verbatim_rubric_section_2_sentence():
+    """No sentence the rubric section 2 states is copied into the functional-review step body."""
+    rubric = _rubric_text()
+    body_norm = ' '.join(_body().split())
+    present = [sentence for sentence in _RESTATED_SENTENCES if sentence in body_norm]
+    assert not present, f'functional-review.md still restates rubric section 2 sentences: {present}'
+    section = ' '.join(scan.rubric_section(rubric, _RUBRIC_HEADING).split())
+    assert 'A declared removal is accepted' in section
+
+
+def test_scanner_extracts_whole_sentence_clause_from_unlabelled_rubric_bullets():
+    """A rubric bullet with no leading bold label contributes its whole first sentence as its clause."""
+    bullets = scan.blocking_line_bullets(scan.rubric_section(_rubric_text(), _RUBRIC_HEADING), _RUBRIC_REVIEW)
+    unlabelled = [bullet for bullet in bullets if not bullet.lstrip().startswith('**')]
+    assert unlabelled, 'control: the rubric carries an unlabelled blocking-line bullet'
+    clauses = scan.blocking_line_distinguishing_clauses(unlabelled)
+    for bullet in unlabelled:
+        assert scan._first_sentence_clause(bullet) in clauses
+    assert 'a not_met deliverable is blocking' in clauses
+    synthetic = scan.blocking_line_distinguishing_clauses(['An unlabelled rule is blocking.'])
+    assert synthetic == ['an unlabelled rule is blocking']
+
+
+def test_every_blocking_line_bullet_contributes_a_non_empty_clause():
+    """A rewording that empties a bullet's clause set shrinks the clause list rather than passing."""
+    bullets = scan.blocking_line_bullets(scan.rubric_section(_rubric_text(), _RUBRIC_HEADING), _RUBRIC_REVIEW)
+    clauses = scan.blocking_line_distinguishing_clauses(bullets)
+    assert clauses
+    assert all(clause.strip() for clause in clauses)
+    assert len(clauses) >= len(bullets)
+    assert scan.blocking_line_distinguishing_clauses(['.']) == []
+
+
+def test_the_unlabelled_restatement_detector_flags_a_copy_and_passes_a_citation():
+    """Matched control: a restated unlabelled-bullet sentence flags; a citation passes."""
+    clause = 'a not_met deliverable is blocking'
+    citing = (
+        'The rubric grades blocking and advisory findings; this body cites '
+        '[review-rubric.md](../standards/review-rubric.md) § 2.\n'
+    )
+    restated = f'{citing}\nA not_met deliverable is blocking, so the round loops back.\n'
+
+    assert scan.blocking_line_restatements(citing, [clause]) == []
+    assert scan.blocking_line_restatements(restated, [clause]) == [clause]
+
+
+# ---------------------------------------------------------------------------
+# Restored operator decision records (deliverable 6)
+# ---------------------------------------------------------------------------
+
+_VERIFY_FIRST_SENTENCE = (
+    '`verify-first` — re-running the check before the verdict may grade it — is not a path, because it '
+    'would record a pre-fix evidence run as a second acceptance route to the same decision the '
+    'authorization already owns (operator decision on PLAN-LB-70 D3e).'
+)
+
+
+def test_verify_first_rejection_sentence_is_restored_in_rubric_section_2():
+    """The operator's verify-first rejection sentence sits verbatim in the rubric section 2."""
+    section = scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
+    assert _VERIFY_FIRST_SENTENCE in ' '.join(section.split())
+    removed = ' '.join(section.split()).replace(_VERIFY_FIRST_SENTENCE, '')
+    assert _VERIFY_FIRST_SENTENCE not in removed, 'control: removing the sentence must fail the pin'
+
+
+def test_functional_review_body_cites_the_rubric_for_both_operator_decision_records():
+    """The step body cites the rubric for D4c and D3e instead of claiming to record them itself."""
+    body = ' '.join(_body().split())
+    section = ' '.join(scan.rubric_section(_rubric_text(), _RUBRIC_HEADING).split())
+    assert 'the fixture-changed reading (operator decision on PLAN-LB-70 D4c)' in body
+    assert 'the rejection of `verify-first` (operator decision on PLAN-LB-70 D3e)' in body
+    assert 'this document records the fixture-changed reading' not in body
+    assert 'operator decision on PLAN-LB-70 D4c' in section
+    assert 'operator decision on PLAN-LB-70 D3e' in section
+
+
+def _operator_record_ids_absent_from_pointed_file(body_text: str, pointed_text: str) -> list[str]:
+    """Operator decision ids the body claims the pointed-to file records but it does not carry."""
+    tokens = re.findall(r'PLAN-LB-\d+ D\d+[a-z]?', body_text)
+    return sorted({token for token in tokens if token not in pointed_text})
+
+
+def test_every_operator_decision_record_the_body_names_is_present_in_the_file_it_points_at():
+    """The body's operator-decision claims all land in review-rubric.md section 2."""
+    body = ' '.join(_body().split())
+    section = ' '.join(scan.rubric_section(_rubric_text(), _RUBRIC_HEADING).split())
+    missing = _operator_record_ids_absent_from_pointed_file(body, section)
+    assert not missing, f'the body claims records absent from the rubric it points at: {missing}'
+    bogus = f'{body} (operator decision on PLAN-LB-70 D9z)'
+    assert _operator_record_ids_absent_from_pointed_file(bogus, section) == ['PLAN-LB-70 D9z']
