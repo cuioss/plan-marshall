@@ -44,33 +44,16 @@ newly created file is untracked and appears in NEITHER form until it is staged.
 
 from __future__ import annotations
 
-import hashlib
-import re
 import subprocess
 from pathlib import Path
 
 from file_ops import cwd_checkout_root
 from plan_logging import log_entry
+from worktree_digest import is_object_id, worktree_state_digest
 
 #: The task-record field holding the baseline SHA. Written by
 #: :func:`capture_task_start_sha`, read by :func:`emit_artifact_lines`.
 TASK_START_SHA_FIELD = 'task_start_sha'
-
-#: A well-formed git object id: hex only, between git's abbreviation floor (7)
-#: and a full SHA-256 (64). The bound is a strict ALLOWLIST, and that is what
-#: closes the argument-injection sink (CWE-88): the persisted baseline flows into
-#: ``git diff --name-status -M {base_sha}`` as an unseparated argument, so a
-#: recorded value such as ``--output=/path`` was consumed by git as an OPTION and
-#: redirected the diff. The value is plan-local state rather than remote input,
-#: but it is an unvalidated value reaching a subprocess argument sink and the
-#: guard is cheap.
-#:
-#: An end-of-options delimiter is deliberately NOT layered on top. A string this
-#: pattern admits cannot begin with ``-`` — the sink is already closed — and
-#: ``--end-of-options`` predates neither every git this project may run on nor a
-#: silent ``None`` return from :func:`_git` if it is rejected, which would turn a
-#: hardening measure into a silently empty artifact list.
-_OBJECT_ID_RE = re.compile(r'\A[0-9a-fA-F]{7,64}\Z')
 
 #: The caller prefix's first two segments. The third is the numeric task id — a
 #: documented exception to the two-segment ``(bundle:skill)`` convention, so a
@@ -105,70 +88,6 @@ def _git(root: Path, *argv: str) -> str | None:
 def _checkout_root() -> Path:
     """The tree the diff runs against — the pinned worktree during phase-5+."""
     return Path(cwd_checkout_root())
-
-
-def is_object_id(value: object) -> bool:
-    """Return True when ``value`` is a well-formed git object id.
-
-    The one predicate both ends of the baseline field are held to: nothing that
-    fails it is persisted by :func:`capture_task_start_sha`, and nothing that
-    fails it reaches a git argument in :func:`artifact_messages`. Validating on
-    BOTH sides is deliberate — a record can be hand-edited, or written by a
-    version predating the write-side guard, so the read side cannot assume the
-    write side ran.
-    """
-    return isinstance(value, str) and bool(_OBJECT_ID_RE.match(value.strip()))
-
-
-def worktree_state_digest(root: Path, base_sha: str) -> str | None:
-    """Return a SHA-256 of the worktree state against ``base_sha``, or ``None``.
-
-    Covers the documented diff of the working tree against the task baseline
-    plus every untracked path's name and exact bytes, so an edit made after a
-    recorded reversal verdict changes the digest and makes that verdict stale.
-    Unmeasurable state (a malformed baseline, a failed git call) answers
-    ``None`` rather than a fabricated digest.
-    """
-    if not is_object_id(base_sha):
-        return None
-    try:
-        completed = subprocess.run(
-            [
-                'git',
-                '-C',
-                str(root),
-                'diff',
-                '--no-renames',
-                '--no-ext-diff',
-                '--no-textconv',
-                '--full-index',
-                '--submodule=short',
-                '--no-color',
-                '--src-prefix=a/',
-                '--dst-prefix=b/',
-                base_sha,
-            ],
-            capture_output=True,
-            check=False,
-            timeout=60,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if completed.returncode != 0:
-        return None
-    digest = hashlib.sha256()
-    digest.update(completed.stdout)
-    untracked = _git(root, 'ls-files', '--others', '--exclude-standard', '-z')
-    if untracked is None:
-        return None
-    for relative in (item for item in untracked.split('\0') if item):
-        digest.update(b'\0untracked\0')
-        digest.update(relative.encode('utf-8', 'surrogateescape'))
-        try:
-            digest.update((root / relative).read_bytes())
-        except OSError:
-            digest.update(b'<unreadable>')
-    return digest.hexdigest()
 
 
 def current_worktree_state_digest(base_sha: str) -> str | None:

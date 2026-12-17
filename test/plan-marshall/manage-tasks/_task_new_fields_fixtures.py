@@ -161,6 +161,8 @@ def _update_ns(
 
 def _finalize_step_ns(plan_id='test-plan', task=1, step=1, outcome='done', reason=None):
     """Build Namespace for cmd_finalize_step."""
+    from _manage_tasks_fixtures import _current_worktree_digest
+
     return Namespace(
         plan_id=plan_id,
         task_number=task,
@@ -171,6 +173,7 @@ def _finalize_step_ns(plan_id='test-plan', task=1, step=1, outcome='done', reaso
         reversal_count=0,
         reversal_not_checkable=None,
         reversal_confirmed_reading=None,
+        reversal_worktree_digest=_current_worktree_digest(plan_id, task, step),
     )
 
 

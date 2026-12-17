@@ -373,6 +373,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help='Comma-separated not_checkable decision ids the leaf recorded as confirmed by reading.',
     )
+    p_finalize.add_argument(
+        '--reversal-worktree-digest',
+        dest='reversal_worktree_digest',
+        default=None,
+        help='The worktree_digest the reversal check reported for the state it evaluated; the close refuses '
+        'when the worktree no longer matches it.',
+    )
 
     # add-step
     p_add_step = subparsers.add_parser('add-step', help='Add a new step to a task', allow_abbrev=False)

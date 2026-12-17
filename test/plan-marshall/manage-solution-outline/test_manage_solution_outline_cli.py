@@ -635,7 +635,7 @@ def test_main_criteria_authorize_records_check_on_snapshot_entry(plan_context, m
             '--criterion',
             'The thing works',
             '--decision',
-            'operator: approve',
+            'operator: approve\nsecond line',
             '--check',
             json.dumps(check),
         ],

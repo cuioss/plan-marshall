@@ -1121,6 +1121,7 @@ def test_directory_path_preserved_reversal_when_every_base_file_is_deleted(tmp_p
     assert code == 0
     assert payload['status'] == 'success'
     assert payload['verdict'] == 'reversal'
+    assert isinstance(payload['worktree_digest'], str) and len(payload['worktree_digest']) == 64
     assert payload['checkable_count'] == 1
     assert payload['untouched_decided_path_count'] == 0
     assert payload['touched_not_reversed_count'] == 0
@@ -1177,6 +1178,7 @@ def test_directory_path_preserved_control_with_one_file_changed_is_not_reversed(
 
 def test_a_replacement_file_clears_a_prior_deletion_of_the_same_path(tmp_path, capsys):
     """A creation block after a deletion block for the same path leaves the path present, not deleted."""
+    repo, head = _base_repo(tmp_path, {'src/link': 'target\n'})
     diff = (
         'diff --git a/src/link b/src/link\n'
         'deleted file mode 120000\n'
@@ -1194,7 +1196,7 @@ def test_a_replacement_file_clears_a_prior_deletion_of_the_same_path(tmp_path, c
         '+replacement\n'
     )
     check = {'kind': 'path_preserved', 'path': 'src'}
-    code, payload = _run(tmp_path, _decisions(_entry('UA-037', check)), diff, capsys)
+    code, payload = _run(tmp_path, _decisions(_entry('UA-037', check)), diff, capsys, base_ref=head, repo_root=repo)
 
     assert code == 0
     assert payload['status'] == 'success'
@@ -1202,6 +1204,45 @@ def test_a_replacement_file_clears_a_prior_deletion_of_the_same_path(tmp_path, c
     assert payload['touched_not_reversed_count'] == 1
     assert payload['reversal_count'] == 0
     assert payload['findings'] == []
+
+
+def test_a_directory_with_an_added_file_and_no_base_is_not_checkable(tmp_path, capsys):
+    """Without a base the diff cannot establish that a new file proves a base file survived; the readable base is the control."""
+    check = {'kind': 'path_preserved', 'path': 'src/pkg'}
+    new_file = (
+        'diff --git a/src/pkg/b.py b/src/pkg/b.py\n'
+        'new file mode 100644\n'
+        'index 0000000000000000000000000000000000000000..1111111111111111111111111111111111111111\n'
+        '--- /dev/null\n'
+        '+++ b/src/pkg/b.py\n'
+        '@@ -0,0 +1,1 @@\n'
+        '+b = 1\n'
+    )
+    diff = _delete('src/pkg/a.py', ('a = 1',)) + new_file
+
+    code, payload = _run(tmp_path, _decisions(_entry('UA-052', check)), diff, capsys)
+    repo, head = _base_repo(tmp_path, {'src/pkg/a.py': 'a = 1\n'})
+    control_code, control = _run(
+        tmp_path, _decisions(_entry('UA-052', check)), diff, capsys, base_ref=head, repo_root=repo
+    )
+
+    assert code == control_code == 0
+    assert payload['not_checkable'] == ['UA-052']
+    assert payload['reversal_count'] == 0
+    assert control['reversal_count'] == 1
+
+
+def test_base_tree_lookup_is_root_relative_from_a_subdirectory(tmp_path, capsys):
+    """--full-tree keeps both base queries root-relative when --repo-root names a subdirectory."""
+    repo, head = _base_repo(tmp_path, {'src/pkg/a.py': 'a = 1\n', 'sub/src/pkg/b.py': 'b = 1\n'})
+    sub = repo / 'sub'
+    check = {'kind': 'path_preserved', 'path': 'src/pkg'}
+    diff = _delete('src/pkg/a.py', ('a = 1',))
+    code, payload = _run(tmp_path, _decisions(_entry('UA-053', check)), diff, capsys, base_ref=head, repo_root=sub)
+
+    assert code == 0
+    assert payload['reversal_count'] == 1
+    assert payload['findings'][0]['path'] == 'src/pkg'
 
 
 def test_directory_path_preserved_control_with_mixed_delete_and_change_is_not_reversed(tmp_path, capsys):

@@ -754,11 +754,11 @@ def snapshot_state(plan_id: str) -> str:
     return 'deleted' if frozen else 'absent'
 
 
-def _snapshot_read_failure(path: Path) -> str | None:
-    """Return why the snapshot file cannot be parsed, or ``None`` when it can."""
+def _snapshot_read_failure(data: bytes) -> str | None:
+    """Return why the snapshot bytes cannot be parsed, or ``None`` when they can."""
     try:
-        parsed = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError) as exc:
+        parsed = json.loads(data.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as exc:
         return f'{SNAPSHOT_FILE} could not be read as JSON: {exc}'
     if not isinstance(parsed, dict):
         return f'{SNAPSHOT_FILE} is not a JSON object'
@@ -796,7 +796,7 @@ def criteria_state(plan_id: str) -> dict[str, Any]:
         payload['state'] = 'deleted' if frozen else 'none'
         return payload
     try:
-        computed = path_digest(path)
+        data = path.read_bytes()
     except OSError as exc:
         return {
             'status': 'error',
@@ -804,6 +804,7 @@ def criteria_state(plan_id: str) -> dict[str, Any]:
             'error': 'snapshot_unreadable',
             'message': f'{SNAPSHOT_FILE} could not be read: {exc}',
         }
+    computed = hashlib.sha256(data).hexdigest()
     payload['computed_digest'] = computed
     if frozen:
         payload['digest_checked'] = True
@@ -812,7 +813,7 @@ def criteria_state(plan_id: str) -> dict[str, Any]:
             payload['state'] = 'tampered'
             return payload
         payload['digest_matches'] = True
-        failure = _snapshot_read_failure(path)
+        failure = _snapshot_read_failure(data)
         if failure is not None:
             return {
                 'status': 'error',
@@ -822,7 +823,7 @@ def criteria_state(plan_id: str) -> dict[str, Any]:
             }
         payload['state'] = 'frozen'
         return payload
-    failure = _snapshot_read_failure(path)
+    failure = _snapshot_read_failure(data)
     if failure is not None:
         return {
             'status': 'error',
@@ -844,34 +845,20 @@ def authorized_decision_records(plan_id: str) -> dict[str, Any]:
     no recorded check is visible as an omission rather than silently absent
     from the decisions document the leaf assembles.
     """
-    try:
-        state = snapshot_state(plan_id)
-    except OSError as exc:
-        return {
-            'status': 'error',
-            'plan_id': plan_id,
-            'error': 'snapshot_unreadable',
-            'message': f'{SNAPSHOT_FILE} could not be read: {exc}',
-        }
-    if state in ('deleted', 'tampered'):
-        return {
-            'status': 'error',
-            'plan_id': plan_id,
-            'error': f'frozen_snapshot_{state}',
-            'message': (
-                f'the status record froze a criteria snapshot that is now {state}; '
-                'no decision records can be assembled against it'
-            ),
-        }
-    snapshot = read_snapshot(plan_id)
-    if snapshot is None:
-        path = snapshot_path(plan_id)
-        if path.is_file():
+    info = integrity_record(plan_id)
+    frozen = bool(info.get(SNAPSHOT_FROZEN_KEY))
+    recorded = info.get('snapshot_digest')
+    path = snapshot_path(plan_id)
+    if not path.is_file():
+        if frozen:
             return {
                 'status': 'error',
                 'plan_id': plan_id,
-                'error': 'snapshot_unreadable',
-                'message': _snapshot_read_failure(path) or f'{SNAPSHOT_FILE} could not be read',
+                'error': 'frozen_snapshot_deleted',
+                'message': (
+                    'the status record froze a criteria snapshot that is now deleted; '
+                    'no decision records can be assembled against it'
+                ),
             }
         return {
             'status': 'error',
@@ -879,14 +866,52 @@ def authorized_decision_records(plan_id: str) -> dict[str, Any]:
             'error': 'snapshot_absent',
             'message': f'{SNAPSHOT_FILE} does not exist; no decision records can be assembled',
         }
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'snapshot_unreadable',
+            'message': f'{SNAPSHOT_FILE} could not be read: {exc}',
+        }
+    if frozen:
+        computed = hashlib.sha256(data).hexdigest()
+        if not isinstance(recorded, str) or computed != recorded:
+            return {
+                'status': 'error',
+                'plan_id': plan_id,
+                'error': 'frozen_snapshot_tampered',
+                'message': (
+                    'the status record froze a criteria snapshot whose bytes no longer match the recorded '
+                    'digest; no decision records can be assembled against it'
+                ),
+            }
+    failure = _snapshot_read_failure(data)
+    if failure is not None:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'snapshot_unreadable',
+            'message': failure,
+        }
+    snapshot = json.loads(data.decode('utf-8'))
+    if snapshot.get('schema') != SCHEMA:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'snapshot_unreadable',
+            'message': f'{SNAPSHOT_FILE} does not carry schema {SCHEMA}',
+        }
     records: list[dict[str, Any]] = []
     entries = snapshot.get('authorized_changes')
     for index, entry in enumerate(entries if isinstance(entries, list) else [], start=1):
         if not isinstance(entry, dict):
             continue
+        statement = ' '.join(f'D{entry.get("deliverable")}: {entry.get("criterion")} — {entry.get("decision")}'.split())
         record: dict[str, Any] = {
             'id': f'authorized-{index}',
-            'statement': f'D{entry.get("deliverable")}: {entry.get("criterion")} — {entry.get("decision")}',
+            'statement': statement,
             'check': entry.get('check'),
         }
         records.append(record)

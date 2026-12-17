@@ -127,11 +127,16 @@ from decision_check import (
     KIND_LINE_PRESERVED,
     KIND_PATH_PRESERVED,
     LINE_KINDS,
+    VERDICT_CLEAN,
+    VERDICT_NONE,
+    VERDICT_NOT_CHECKABLE,
+    VERDICT_REVERSAL,
     check_problem,
     has_control,
     normalize_path,
 )
 from toon_parser import serialize_toon
+from worktree_digest import worktree_state_digest
 
 ERROR_DECISIONS_UNREADABLE = 'decisions_unreadable'
 ERROR_DECISIONS_INVALID = 'decisions_invalid'
@@ -164,6 +169,7 @@ class _FileChange:
     removed: list[str] = field(default_factory=list)
     deleted: bool = False
     binary: bool = False
+    created: bool = False
 
 
 @dataclass(frozen=True)
@@ -625,6 +631,7 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             block_creation_marker = True
             if current is not None:
                 current.deleted = False
+                current.created = True
             continue
         if raw.startswith('old mode '):
             block_marker = True
@@ -641,7 +648,10 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             block_has_file_header = True
             old_header_seen = True
             old = _file_header_value(raw)
-            if old != '/dev/null':
+            if old == '/dev/null':
+                if current is not None:
+                    current.created = True
+            else:
                 old_path = _header_path(old)
                 if block_path is not None and old_path != block_path:
                     raise _DiffShapeError(
@@ -757,7 +767,19 @@ class _BaseTree:
             raise _BaseReadError('the base revision is not a well-formed git object id')
         try:
             completed = subprocess.run(
-                ['git', '--literal-pathspecs', '-C', str(self.root), 'ls-tree', *options, '-z', base_ref, '--', path],
+                [
+                    'git',
+                    '--literal-pathspecs',
+                    '-C',
+                    str(self.root),
+                    'ls-tree',
+                    '--full-tree',
+                    *options,
+                    '-z',
+                    base_ref,
+                    '--',
+                    path,
+                ],
                 capture_output=True,
                 check=False,
                 timeout=30,
@@ -909,7 +931,7 @@ def _evaluate(
                     _verdict(decision_id, path, 'touched_not_reversed', f'touched the preserved path {path}')
                 continue
             if sub_keys:
-                if any(not changes[key].deleted for key in sub_keys):
+                if any(not changes[key].deleted and not changes[key].created for key in sub_keys):
                     checkable_count += 1
                     touched_not_reversed += 1
                     _verdict(
@@ -990,12 +1012,12 @@ def _evaluate(
 def _verdict(evaluation: _Evaluation, decisions_count: int) -> str:
     """The single verdict word the closing finalize-step records."""
     if decisions_count == 0:
-        return 'none'
+        return VERDICT_NONE
     if evaluation.findings:
-        return 'reversal'
+        return VERDICT_REVERSAL
     if evaluation.not_checkable:
-        return 'not_checkable'
-    return 'clean'
+        return VERDICT_NOT_CHECKABLE
+    return VERDICT_CLEAN
 
 
 def _emit_error(error: str, detail: str) -> int:
@@ -1025,7 +1047,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         return _emit_error(exc.code, exc.detail)
 
     repo_root = Path(args.repo_root) if getattr(args, 'repo_root', None) else Path.cwd()
-    base = _BaseTree(root=repo_root, base_ref=getattr(args, 'base_ref', None))
+    base_ref = getattr(args, 'base_ref', None)
+    base = _BaseTree(root=repo_root, base_ref=base_ref)
+    worktree_digest = worktree_state_digest(repo_root, base_ref) if base_ref else None
     evaluation = _evaluate(decisions, changes, base)
 
     print(
@@ -1033,6 +1057,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             {
                 'status': 'success',
                 'verdict': _verdict(evaluation, len(decisions)),
+                'worktree_digest': worktree_digest,
                 'decisions_count': len(decisions),
                 'checkable_count': evaluation.checkable_count,
                 'untouched_decided_path_count': evaluation.untouched_decided_path_count,

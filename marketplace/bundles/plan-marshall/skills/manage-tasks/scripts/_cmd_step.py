@@ -23,6 +23,7 @@ from _tasks_core import (
     parse_task_file,
     validate_step_intent,
 )
+from decision_check import REVERSAL_STATUS_WORDS
 from file_ops import atomic_write_file
 from plan_logging import log_entry
 
@@ -58,8 +59,8 @@ _VERIFICATION_OWED_FLAG_ONLY = True
 #: The task-record field carrying the recorded reversal-check verdict.
 REVERSAL_VERDICT_FIELD = 'reversal_verdict'
 
-#: The verdict status values the closing step accepts.
-REVERSAL_STATUSES = ('clean', 'reversal', 'not_checkable', 'none', 'error')
+#: The verdict status values the closing step accepts, derived from the producer's vocabulary.
+REVERSAL_STATUSES = REVERSAL_STATUS_WORDS
 
 #: Refusal codes for a task close that cannot proceed.
 ERROR_REVERSAL_MISSING = 'reversal_verdict_missing'
@@ -95,7 +96,8 @@ def _supplied_reversal_verdict(args) -> tuple[dict | None, dict | None]:
     count = getattr(args, 'reversal_count', None)
     not_checkable = getattr(args, 'reversal_not_checkable', None)
     confirmed = getattr(args, 'reversal_confirmed_reading', None)
-    if status is None and count is None and not not_checkable and not confirmed:
+    worktree_digest = getattr(args, 'reversal_worktree_digest', None)
+    if status is None and count is None and not not_checkable and not confirmed and not worktree_digest:
         return None, None
     if status is None:
         return None, {
@@ -119,17 +121,18 @@ def _supplied_reversal_verdict(args) -> tuple[dict | None, dict | None]:
         'reversal_count': count,
         'not_checkable': _split_ids(not_checkable),
         'confirmed_by_reading': _split_ids(confirmed),
+        'worktree_digest': worktree_digest if isinstance(worktree_digest, str) and worktree_digest else None,
     }, None
 
 
-def _stored_reversal_verdict(verdict: dict, digest: str | None) -> dict:
-    """Build the task-record verdict shape from a supplied verdict and digest."""
+def _stored_reversal_verdict(verdict: dict) -> dict:
+    """Build the task-record verdict shape from a supplied verdict."""
     return {
         'status': verdict['status'],
         'reversal_count': verdict['reversal_count'],
         'not_checkable': list(verdict.get('not_checkable') or []),
         'confirmed_by_reading': list(verdict.get('confirmed_by_reading') or []),
-        'worktree_digest': digest,
+        'worktree_digest': verdict.get('worktree_digest'),
     }
 
 
@@ -271,7 +274,20 @@ def cmd_finalize_step(args) -> dict:
                 ERROR_REVERSAL_UNOBSERVED,
             )
         if supplied_verdict is not None:
-            stored = _stored_reversal_verdict(supplied_verdict, digest)
+            supplied_digest = supplied_verdict.get('worktree_digest')
+            if not isinstance(supplied_digest, str) or not supplied_digest:
+                return output_error(
+                    'the supplied reversal verdict carries no evaluated worktree digest; '
+                    'run the reversal check and pass its worktree_digest',
+                    ERROR_REVERSAL_UNOBSERVED,
+                )
+            if supplied_digest != digest:
+                return output_error(
+                    'the supplied reversal verdict was produced for a different worktree state; '
+                    're-run the reversal check after the last edit and pass the new verdict',
+                    ERROR_REVERSAL_STALE,
+                )
+            stored = _stored_reversal_verdict(supplied_verdict)
             task[REVERSAL_VERDICT_FIELD] = stored
             refusal = _reversal_refusal(stored)
             if refusal is not None:
@@ -307,7 +323,7 @@ def cmd_finalize_step(args) -> dict:
                 )
                 return output_error(refusal[1], refusal[0])
     elif supplied_verdict is not None:
-        task[REVERSAL_VERDICT_FIELD] = _stored_reversal_verdict(supplied_verdict, _worktree_digest(task))
+        task[REVERSAL_VERDICT_FIELD] = _stored_reversal_verdict(supplied_verdict)
 
     # Mark step with outcome
     step_found['status'] = args.outcome

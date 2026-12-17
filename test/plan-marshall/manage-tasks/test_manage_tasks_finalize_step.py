@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from _manage_tasks_fixtures import (
+    _current_worktree_digest,
     _finalize_step_ns,
     _next_ns,
     _update_ns,
@@ -344,6 +345,7 @@ def test_emits_outcome_with_overrides(plan_context):
         reversal_count=0,
         reversal_not_checkable=None,
         reversal_confirmed_reading=None,
+        reversal_worktree_digest=_current_worktree_digest('outcome-overrides', 1),
     )
     cmd_finalize_step(ns)
 
@@ -1303,19 +1305,77 @@ def test_a_verdict_with_an_unobserved_worktree_state_refuses_fail_closed(plan_co
 
     refused = cmd_finalize_step(
         _finalize_step_ns(
-            plan_id='rv-unobserved', task=1, step=1, outcome='done', reversal_status='clean', reversal_count=0
+            plan_id='rv-unobserved',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_worktree_digest='digest',
         )
     )
     monkeypatch.setattr(step_module, '_worktree_digest', lambda task: 'observed-digest')
     control = cmd_finalize_step(
         _finalize_step_ns(
-            plan_id='rv-observed-control', task=1, step=1, outcome='done', reversal_status='clean', reversal_count=0
+            plan_id='rv-observed-control',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_worktree_digest='observed-digest',
+        )
+    )
+    add_basic_task(plan_id='rv-no-check-digest', title='No Check Digest', deliverable=1, steps=['src/a.py'])
+    no_check_digest = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-no-check-digest',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_worktree_digest=None,
         )
     )
 
     assert refused['status'] == 'error'
     assert refused['error'] == 'reversal_verdict_unobserved'
     assert _persisted_task(plan_context, 'rv-unobserved')['status'] != 'done'
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
+    assert no_check_digest['status'] == 'error'
+    assert no_check_digest['error'] == 'reversal_verdict_unobserved'
+
+
+def test_supplied_verdict_from_another_tree_refuses_as_stale(plan_context, monkeypatch):
+    """The supplied verdict's evaluated digest must match the tree at closure; the matching-digest control closes."""
+    add_basic_task(plan_id='rv-bound-stale', title='Bound Stale', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-bound-control', title='Bound Control', deliverable=1, steps=['src/a.py'])
+    monkeypatch.setattr(step_module, '_worktree_digest', lambda task: 'tree-b')
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-bound-stale',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_worktree_digest='tree-a',
+        )
+    )
+    control = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-bound-control',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_worktree_digest='tree-b',
+        )
+    )
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_verdict_stale'
+    assert _persisted_task(plan_context, 'rv-bound-stale')['status'] != 'done'
     assert control['status'] == 'success'
     assert control['task_status'] == 'done'
 
@@ -1347,11 +1407,20 @@ def test_worktree_state_digest_changes_after_an_edit_and_matches_the_unchanged_c
     edited = _artifacts.worktree_state_digest(repo, head)
     (repo / 'untracked.py').write_text('b = 1\n', encoding='utf-8')
     untracked = _artifacts.worktree_state_digest(repo, head)
+    os.symlink('src.py', repo / 'link.py')
+    with_symlink = _artifacts.worktree_state_digest(repo, head)
+    os.mkfifo(repo / 'pipe')
+    with_fifo = _artifacts.worktree_state_digest(repo, head)
 
     assert first is not None
+    assert edited is not None
+    assert untracked is not None
+    assert with_symlink is not None
+    assert with_fifo is not None
     assert first == unchanged
     assert edited != first
     assert untracked != edited
+    assert with_symlink != untracked
 
 
 def test_a_verdict_recorded_before_a_later_edit_refuses_as_stale(plan_context, monkeypatch):
@@ -1359,8 +1428,16 @@ def test_a_verdict_recorded_before_a_later_edit_refuses_as_stale(plan_context, m
     add_basic_task(plan_id='rv-stale', title='Stale', deliverable=1, steps=['src/a.py', 'src/b.py'])
     add_basic_task(plan_id='rv-fresh', title='Fresh', deliverable=1, steps=['src/a.py', 'src/b.py'])
     monkeypatch.setattr(step_module, '_worktree_digest', lambda task: 'digest-before-edit')
-    recorded = cmd_finalize_step(_finalize_step_ns(plan_id='rv-stale', task=1, step=1, outcome='done'))
-    control_recorded = cmd_finalize_step(_finalize_step_ns(plan_id='rv-fresh', task=1, step=1, outcome='done'))
+    recorded = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-stale', task=1, step=1, outcome='done', reversal_worktree_digest='digest-before-edit'
+        )
+    )
+    control_recorded = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-fresh', task=1, step=1, outcome='done', reversal_worktree_digest='digest-before-edit'
+        )
+    )
     assert recorded['status'] == 'success'
     assert control_recorded['status'] == 'success'
 

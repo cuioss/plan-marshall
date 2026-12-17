@@ -27,6 +27,18 @@ KIND_PATH_PRESERVED = 'path_preserved'
 LINE_KINDS = (KIND_LINE_PRESERVED, KIND_LINE_ABSENT)
 CHECKABLE_KINDS = (KIND_LINE_PRESERVED, KIND_LINE_ABSENT, KIND_PATH_PRESERVED)
 
+VERDICT_NONE = 'none'
+VERDICT_CLEAN = 'clean'
+VERDICT_REVERSAL = 'reversal'
+VERDICT_NOT_CHECKABLE = 'not_checkable'
+VERDICT_ERROR = 'error'
+
+#: The verdict words the reversal check emits on success (and the finalize-step
+#: status vocabulary), plus the error verdict finalize-step records when the
+#: check returned its ``status: error`` envelope.
+VERDICT_WORDS = (VERDICT_NONE, VERDICT_CLEAN, VERDICT_REVERSAL, VERDICT_NOT_CHECKABLE)
+REVERSAL_STATUS_WORDS = (*VERDICT_WORDS, VERDICT_ERROR)
+
 
 def has_control(value: str) -> bool:
     """Return True when ``value`` carries a C0 control character or DEL."""

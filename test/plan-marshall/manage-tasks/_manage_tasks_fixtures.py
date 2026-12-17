@@ -6,6 +6,8 @@ Sibling of the split test_manage_tasks_*.py files. Imported explicitly per
 the persona-module-tester _fixtures.py / _manage_tasks_fixtures.py convention.
 """
 
+import json
+import os
 import re
 from argparse import Namespace
 from pathlib import Path
@@ -208,6 +210,30 @@ def _remove_ns(plan_id='test-plan', number=1):
     return Namespace(plan_id=plan_id, task_number=number)
 
 
+_AUTO_DIGEST = object()
+
+
+def _current_worktree_digest(plan_id, task=1, step=1):
+    """Compute the worktree digest a closing verdict would carry for this task."""
+    try:
+        import _task_artifacts as artifacts
+
+        base_dir = os.environ.get('PLAN_BASE_DIR')
+        if not base_dir:
+            return None
+        path = Path(base_dir) / 'plans' / plan_id / 'tasks' / f'TASK-{task:03d}.json'
+        record = json.loads(path.read_text(encoding='utf-8'))
+        base = record.get(artifacts.TASK_START_SHA_FIELD)
+        if not isinstance(base, str) or not artifacts.is_object_id(base):
+            head = artifacts._git(artifacts._checkout_root(), 'rev-parse', 'HEAD')
+            base = head.strip() if head else None
+        if not isinstance(base, str) or not artifacts.is_object_id(base):
+            return None
+        return artifacts.current_worktree_state_digest(base)
+    except Exception:
+        return None
+
+
 def _finalize_step_ns(
     plan_id='test-plan',
     task=1,
@@ -218,7 +244,12 @@ def _finalize_step_ns(
     reversal_count=0,
     reversal_not_checkable=None,
     reversal_confirmed_reading=None,
+    reversal_worktree_digest=_AUTO_DIGEST,
 ):
+    if reversal_worktree_digest is _AUTO_DIGEST:
+        reversal_worktree_digest = (
+            _current_worktree_digest(plan_id, task, step) if reversal_status is not None else None
+        )
     return Namespace(
         plan_id=plan_id,
         task_number=task,
@@ -229,6 +260,7 @@ def _finalize_step_ns(
         reversal_count=reversal_count,
         reversal_not_checkable=reversal_not_checkable,
         reversal_confirmed_reading=reversal_confirmed_reading,
+        reversal_worktree_digest=reversal_worktree_digest,
     )
 
 
