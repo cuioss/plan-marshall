@@ -55,6 +55,15 @@ def _write_task(plan_dir: Path, number: int, *, owed_rung: str | None = None) ->
     return path
 
 
+def _close_digest() -> str | None:
+    """Return the worktree digest a closing clean verdict must carry."""
+    import _task_artifacts as artifacts
+
+    head = artifacts._git(artifacts._checkout_root(), 'rev-parse', 'HEAD')
+    base = head.strip() if head else None
+    return artifacts.current_worktree_state_digest(base) if isinstance(base, str) else None
+
+
 def _close(plan_id: str, number: int, *, owed: bool) -> dict:
     """Close one task's last step, optionally asking for the owed hold."""
     return _step.cmd_finalize_step(
@@ -66,6 +75,11 @@ def _close(plan_id: str, number: int, *, owed: bool) -> dict:
             reason=None,
             verification_owed=owed,
             verification_complete=False,
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_not_checkable=None,
+            reversal_confirmed_reading=None,
+            reversal_worktree_digest=_close_digest(),
         )
     )
 

@@ -220,6 +220,34 @@ python3 .plan/execute-script.py plan-marshall:manage-solution-outline:manage-sol
 
 `--project-dir` (default `.`) and `--plan-id` are mutually exclusive routing flags.
 
+### criteria-authorize
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-solution-outline:manage-solution-outline criteria-authorize \
+  --plan-id PLAN_ID --deliverable-number N --criterion TEXT --decision TEXT \
+  [--decision-type {rewrite,retirement}] [--phase PHASE] [--check JSON]
+```
+
+`--check` is the optional recorded check the reversal check reads, as a JSON object carrying `kind`, `path` and (for a line kind) `value`; a malformed check is refused as `check_invalid` and nothing is written.
+
+### criteria-state
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-solution-outline:manage-solution-outline criteria-state \
+  --plan-id PLAN_ID
+```
+
+Reports the snapshot `state` (`frozen`, `present`, `tampered`, `deleted`, `none`) and the SHA-256 digest comparison on the exact snapshot bytes. A snapshot that cannot be parsed is `status: error` with `snapshot_unreadable`, never the legacy shape.
+
+### criteria-decisions
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-solution-outline:manage-solution-outline criteria-decisions \
+  --plan-id PLAN_ID
+```
+
+Returns the snapshot's `authorized_changes` entries as decision records (`decisions[]`, one per entry, carrying its recorded `check` or `null` when none was recorded so the unrecorded decision is visible as `not_checkable`) for the leaf to write into the reversal-check decisions document. A frozen snapshot whose state is `tampered` or `deleted` is refused (`frozen_snapshot_tampered` / `frozen_snapshot_deleted`); an unparseable snapshot is `snapshot_unreadable`, never absence.
+
 ### deliverable-hashes
 
 ```bash

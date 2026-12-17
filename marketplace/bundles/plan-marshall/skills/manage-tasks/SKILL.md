@@ -74,7 +74,7 @@ Script: `plan-marshall:manage-tasks:manage-tasks`
 | `exists` | `--plan-id --task-number` | Boolean presence probe — returns `status: success exists: true\|false`, never errors on absence (use instead of `read` for existence checks) |
 | `next` | `--plan-id [--include-context] [--ignore-deps]` | Get next pending task/step |
 | `next-tasks` | `--plan-id` | Get all tasks ready for parallel execution |
-| `finalize-step` | `--plan-id --task-number --step --outcome [--reason] [--outcome-task-title] [--outcome-step-count] [--outcome-caller] [--verification-owed] [--verification-complete]` | Complete step with outcome (done/skipped/failed). When the call closes a task as `done`, the script emits one canonical `[OUTCOME] ({caller}) Completed TASK-NNN: {title} ({M} steps)` work-log line plus one `[ARTIFACT]` line per changed path — see "Script-Level [OUTCOME] + [ARTIFACT] Emission" below for both contracts, the overrides, and the `task_start_sha` baseline the artifact diff is taken against. A task whose verification is owed to the orchestrator tier stays open instead — see "Finalize-step profile branch" below. |
+| `finalize-step` | `--plan-id --task-number --step --outcome [--reason] [--outcome-task-title] [--outcome-step-count] [--outcome-caller] [--verification-owed] [--verification-complete] [--reversal-status {clean,reversal,not_checkable,none,error}] [--reversal-count N] [--reversal-not-checkable IDS] [--reversal-confirmed-reading IDS] [--reversal-worktree-digest SHA]` | Complete step with outcome (done/skipped/failed). The closing call records the reversal check's verdict (`status`, `reversal_count`, `not_checkable`) on the task record and refuses to close without one recorded after the task's last edit (`reversal_verdict_missing`, `reversal_verdict_stale`, `reversal_verdict_unobserved`, `reversal_decisions_changed`, `reversal_verdict_reversal`, `reversal_verdict_error`, `reversal_not_checkable_unconfirmed`). When the call closes a task as `done`, the script emits one canonical `[OUTCOME] ({caller}) Completed TASK-NNN: {title} ({M} steps)` work-log line plus one `[ARTIFACT]` line per changed path — see "Script-Level [OUTCOME] + [ARTIFACT] Emission" below for both contracts, the overrides, and the `task_start_sha` baseline the artifact diff is taken against. A task whose verification is owed to the orchestrator tier stays open instead — see "Finalize-step profile branch" below. |
 | `add-step` | `--plan-id --task-number --target --intent [--after]` | Add step to task |
 | `update-step` | `--plan-id --task-number --step-number --intent --reason [--finding-id]` | Update step intent and reason (e.g., to record a triage finding reference) |
 | `remove-step` | `--plan-id --task-number --step` | Remove step from task |
@@ -211,13 +211,15 @@ that residual seam.
 
 ### Finalize-step verification-owed flag contract
 
-`finalize-step` closes a task `done` as soon as its last step is terminal —
-with one flag-gated hold. A task whose verification is owed to the
-orchestrator tier MUST NOT read `done` before its test run starts: the leaf
-cannot reap that build, so closing it would leave a verification failure
-with no task to reopen. The hold triggers only on the explicit
-`--verification-owed` flag on the closing call; the profile name alone never
-triggers it, and the script never resolves tiers itself:
+`finalize-step` closes a task `done` when its last step is terminal, the
+reversal-verdict gate admits the close (a verdict recorded after the task's
+last edit — see `execute-task/SKILL.md` § "Approved-Decision Binding
+Contract"), and the verification-owed hold does not apply. A task whose
+verification is owed to the orchestrator tier MUST NOT read `done` before its
+test run starts: the leaf cannot reap that build, so closing it would leave a
+verification failure with no task to reopen. The hold triggers only on the
+explicit `--verification-owed` flag on the closing call; the profile name alone
+never triggers it, and the script never resolves tiers itself:
 
 - When every step is terminal with no failure AND the closing call passes
   `--verification-owed` AND the call does NOT carry
@@ -226,7 +228,8 @@ triggers it, and the script never resolves tiers itself:
   `[OUTCOME]` / `[ARTIFACT]` lines fire — they belong to the real close.
   The result reads `task_complete: false`, `task_status: in_progress`,
   `verification_owed: true`. Without `--verification-owed` the same close
-  reads `done`, whatever the task profile.
+  reads `done`, whatever the task profile, once the reversal-verdict gate
+  admits it.
 - A failed step closes `failed` as before — the failure path is unchanged,
   and triage owns the task from there.
 - The orchestrator closes each owed task after its orchestrator-tier build
@@ -866,8 +869,10 @@ remembering to emit it. `[OUTCOME]` is documented first; `[ARTIFACT]` follows
 under "The `[ARTIFACT]` channel" below.
 
 When a `finalize-step --outcome done` call closes the targeted task (i.e. all
-steps are `done` AND no step is `failed`), the script emits exactly one
-canonical work-log entry **before returning**:
+steps are `done` AND no step is `failed` AND the reversal-verdict gate admits
+the close — see `execute-task/SKILL.md` § "Approved-Decision Binding
+Contract"), the script emits exactly one canonical work-log entry **before
+returning**:
 
 ```text
 [OUTCOME] (plan-marshall:phase-5-execute) Completed TASK-NNN: {task_title} ({M} steps)
@@ -1500,8 +1505,15 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize
   --plan-id PLAN_ID --task-number N --step N \
   --outcome {done|skipped|failed} \
   [--reason TEXT] \
-  [--outcome-task-title TEXT] [--outcome-step-count N] [--outcome-caller TEXT]
+  [--outcome-task-title TEXT] [--outcome-step-count N] [--outcome-caller TEXT] \
+  [--verification-owed] [--verification-complete] \
+  [--reversal-status {clean,reversal,not_checkable,none,error}] \
+  [--reversal-count N] [--reversal-not-checkable IDS] \
+  [--reversal-confirmed-reading IDS] \
+  [--reversal-worktree-digest SHA]
 ```
+
+The closing call records the reversal verdict and refuses a close whose verdict is missing, stale, a reversal, a check error, or a `not_checkable` decision not recorded as confirmed by reading; the refusal codes and the verdict contract are stated in [`../execute-task/SKILL.md`](../execute-task/SKILL.md) § "Approved-Decision Binding Contract".
 
 ### add-step
 

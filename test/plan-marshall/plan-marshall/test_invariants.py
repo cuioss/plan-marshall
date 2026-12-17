@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -150,7 +151,19 @@ _PREPARE_ADD_ARGS = _verb_args('prepare-add', '--plan-id', 'placeholder')
 _COMMIT_ADD_ARGS = _verb_args('commit-add', '--plan-id', 'placeholder')
 _UPDATE_ARGS = _verb_args('update', '--plan-id', 'placeholder', '--task-number', '1')
 _FINALIZE_STEP_ARGS = _verb_args(
-    'finalize-step', '--plan-id', 'placeholder', '--task-number', '1', '--step', '1', '--outcome', 'done'
+    'finalize-step',
+    '--plan-id',
+    'placeholder',
+    '--task-number',
+    '1',
+    '--step',
+    '1',
+    '--outcome',
+    'done',
+    '--reversal-status',
+    'clean',
+    '--reversal-count',
+    '0',
 )
 _LIST_ARGS = _verb_args('list', '--plan-id', 'placeholder')
 _READ_ARGS = _verb_args('read', '--plan-id', 'placeholder', '--task-number', '1')
@@ -220,10 +233,38 @@ def _set_status(plan_id: str, number: int, status: str) -> None:
     assert result.get('status') == 'success', f'update failed: {result}'
 
 
+def _current_worktree_digest(plan_id: str, task: int) -> str | None:
+    """Return the worktree digest a closing verdict must carry for this task."""
+    try:
+        import _task_artifacts as artifacts
+
+        base_dir = os.environ.get('PLAN_BASE_DIR')
+        if not base_dir:
+            return None
+        path = Path(base_dir) / 'plans' / plan_id / 'tasks' / f'TASK-{task:03d}.json'
+        record = json.loads(path.read_text(encoding='utf-8'))
+        base = record.get(artifacts.TASK_START_SHA_FIELD)
+        if not isinstance(base, str) or not artifacts.is_object_id(base):
+            head = artifacts._git(artifacts._checkout_root(), 'rev-parse', 'HEAD')
+            base = head.strip() if head else None
+        if not isinstance(base, str) or not artifacts.is_object_id(base):
+            return None
+        return artifacts.current_worktree_state_digest(base)
+    except Exception:
+        return None
+
+
 def _finalize_step(plan_id: str, task: int, step: int, outcome: str) -> None:
     """Mark a step with outcome (done/skipped/failed)."""
     result = cmd_finalize_step(
-        _variant(_FINALIZE_STEP_ARGS, plan_id=plan_id, task_number=task, step=step, outcome=outcome)
+        _variant(
+            _FINALIZE_STEP_ARGS,
+            plan_id=plan_id,
+            task_number=task,
+            step=step,
+            outcome=outcome,
+            reversal_worktree_digest=_current_worktree_digest(plan_id, task),
+        )
     )
     assert result.get('status') == 'success', f'finalize-step failed: {result}'
 

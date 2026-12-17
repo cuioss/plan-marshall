@@ -8,7 +8,7 @@ rather than passing it.
 
 Usage:
     python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check check \
-        --decisions <json> --diff <file>
+        --decisions <json> --diff <file> [--base-ref <sha>] [--repo-root <dir>]
 
 Subcommands:
     check  Compare a unified diff against a list of approved decisions.
@@ -46,23 +46,30 @@ A ``check`` names one of three readable forms:
     containing ``value`` to ``path`` reverses it.
 ``path_preserved``
     The decision keeps ``path`` in the tree. A diff that deletes ``path``
-    reverses it. A ``path`` naming a directory is read as a prefix (a trailing
-    slash is normalized away): deleting every changed file under it reverses
-    the decision, changing a file under it without deleting every changed file
-    is touched-not-reversed, and a diff that changes nothing under it leaves it
-    untouched.
+    reverses it. A ``path`` naming a directory at the base (a trailing slash is
+    normalized away) is decided from the WHOLE directory the base tree holds
+    under it, read with ``git ls-tree`` from ``--base-ref`` in ``--repo-root``:
+    deleting every file the directory holds at the base reverses the decision
+    (including a directory replaced by a file of the same name), deleting some
+    of them is touched-not-reversed, and a diff that changes nothing under it
+    leaves it untouched. When no base read is available — no ``--base-ref``, a
+    revision that is not a well-formed object id, or a ``git ls-tree`` that
+    fails — a directory decision whose remaining files cannot be known from the
+    diff is ``not_checkable``, never a pass.
 
 ``path`` is the repository-relative path exactly as Git writes it (a leading
-``./`` and a trailing ``/`` are normalized away) and, for the two line kinds,
-``value`` is required beside ``kind``. A multiline ``value`` cannot be matched
-against a line and is ``not_checkable``. A line kind whose ``path`` matches no
-changed file but has changed files under it (``path/``) is ``not_checkable``: a
-directory has no lines of its own. A ``path`` matching a changed file is that
-file whatever other paths share its prefix; a path the diff does not touch is
-untouched, which is also how an untouched directory path is reported. A line
-check on a path whose diff is binary is ``not_checkable``: a binary change
-carries no lines the check can compare. A ``check`` that does not carry a
-readable kind and its fields is ``not_checkable``, never a pass.
+``./`` and a trailing ``/`` are normalized away); a spelling that normalizes to
+no key (``.``, a leading ``/``, a doubled ``/`` or a ``.``/``..`` segment) is
+``not_checkable`` and is never read as untouched. For the two line kinds, ``value`` is required beside
+``kind``. A multiline ``value`` cannot be matched against a line and is
+``not_checkable``. A line kind whose ``path`` matches no changed file but has
+changed files under it (``path/``) is ``not_checkable``: a directory has no
+lines of its own. A ``path`` matching a changed file is that file whatever other
+paths share its prefix; a path the diff does not touch is untouched, which is
+also how an untouched directory path is reported. A line check on a path whose
+diff is binary is ``not_checkable``: a binary change carries no lines the check
+can compare. A ``check`` that does not carry a readable kind and its fields is
+``not_checkable``, never a pass.
 
 The diff
 --------
@@ -110,19 +117,26 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from decision_check import (
+    KIND_LINE_PRESERVED,
+    KIND_PATH_PRESERVED,
+    LINE_KINDS,
+    VERDICT_CLEAN,
+    VERDICT_NONE,
+    VERDICT_NOT_CHECKABLE,
+    VERDICT_REVERSAL,
+    check_problem,
+    has_control,
+    normalize_path,
+)
 from toon_parser import serialize_toon
-
-KIND_LINE_PRESERVED = 'line_preserved'
-KIND_LINE_ABSENT = 'line_absent'
-KIND_PATH_PRESERVED = 'path_preserved'
-
-LINE_KINDS = (KIND_LINE_PRESERVED, KIND_LINE_ABSENT)
-CHECKABLE_KINDS = (KIND_LINE_PRESERVED, KIND_LINE_ABSENT, KIND_PATH_PRESERVED)
+from worktree_digest import worktree_state_digest
 
 ERROR_DECISIONS_UNREADABLE = 'decisions_unreadable'
 ERROR_DECISIONS_INVALID = 'decisions_invalid'
@@ -155,6 +169,7 @@ class _FileChange:
     removed: list[str] = field(default_factory=list)
     deleted: bool = False
     binary: bool = False
+    created: bool = False
 
 
 @dataclass(frozen=True)
@@ -186,11 +201,6 @@ class _DiffShapeError(Exception):
         super().__init__(detail)
         self.code = code
         self.detail = detail
-
-
-def _has_control(value: str) -> bool:
-    """Return True when ``value`` carries a C0 control character or DEL."""
-    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
 
 
 def _decode_c_quoted(inner: str) -> str:
@@ -621,6 +631,7 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             block_creation_marker = True
             if current is not None:
                 current.deleted = False
+                current.created = True
             continue
         if raw.startswith('old mode '):
             block_marker = True
@@ -637,7 +648,10 @@ def _parse_diff(text: str) -> dict[str, _FileChange]:
             block_has_file_header = True
             old_header_seen = True
             old = _file_header_value(raw)
-            if old != '/dev/null':
+            if old == '/dev/null':
+                if current is not None:
+                    current.created = True
+            else:
                 old_path = _header_path(old)
                 if block_path is not None and old_path != block_path:
                     raise _DiffShapeError(
@@ -713,12 +727,82 @@ def _load_decisions(path: Path) -> list[dict[str, Any]]:
         decision_id = decision.get('id')
         if not isinstance(decision_id, str) or not decision_id.strip():
             raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] has no non-empty string "id"')
-        if _has_control(decision_id):
+        if has_control(decision_id):
             raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] id carries a control character')
         if decision_id in seen:
             raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] repeats id {decision_id!r}')
         seen.add(decision_id)
     return decisions
+
+
+_OBJECT_ID_RE = re.compile(r'\A[0-9a-fA-F]{7,64}\Z')
+
+
+class _BaseReadError(Exception):
+    """The base tree could not be read, so a directory decision is not checkable."""
+
+
+@dataclass(frozen=True)
+class _BaseTree:
+    """The optional base tree a directory ``path_preserved`` decision is read from.
+
+    A diff lists only changed files, so it cannot tell a deleted file of a
+    directory that keeps others from a deleted whole directory. When
+    ``--base-ref`` names the task baseline, ``git ls-tree`` lists the files the
+    directory holds at that base, and a whole-directory decision is made from
+    the WHOLE directory. A base that cannot be read leaves a directory decision
+    ``not_checkable`` — never a pass.
+    """
+
+    root: Path
+    base_ref: str | None
+
+    @property
+    def configured(self) -> bool:
+        return self.base_ref is not None
+
+    def _ls_tree(self, options: tuple[str, ...], path: str) -> list[str]:
+        base_ref = self.base_ref or ''
+        if not _OBJECT_ID_RE.match(base_ref):
+            raise _BaseReadError('the base revision is not a well-formed git object id')
+        try:
+            completed = subprocess.run(
+                [
+                    'git',
+                    '--literal-pathspecs',
+                    '-C',
+                    str(self.root),
+                    'ls-tree',
+                    '--full-tree',
+                    *options,
+                    '-z',
+                    base_ref,
+                    '--',
+                    path,
+                ],
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise _BaseReadError(f'git ls-tree could not run: {exc}') from exc
+        if completed.returncode != 0:
+            detail = completed.stderr.decode('utf-8', 'replace').strip()
+            raise _BaseReadError(f'git ls-tree failed: {detail or f"exit status {completed.returncode}"}')
+        text = completed.stdout.decode('utf-8', 'surrogateescape')
+        return [item for item in text.split('\0') if item]
+
+    def entry_type(self, path: str) -> str | None:
+        """Return the Git object type (``blob``, ``tree``, …) at ``path``, or ``None``."""
+        entries = self._ls_tree((), path)
+        if not entries:
+            return None
+        header = entries[0].split('\t', 1)[0].split()
+        return header[1] if len(header) >= 2 else None
+
+    def files_under(self, path: str) -> list[str]:
+        """Return every file the directory ``path`` holds at the base revision."""
+        return self._ls_tree(('-r', '--name-only'), path)
 
 
 @dataclass
@@ -730,27 +814,32 @@ class _Evaluation:
     alone cannot show are counted separately: ``untouched_decided_path_count``
     names the decisions whose decided path the diff never touched, and
     ``touched_not_reversed_count`` names the decisions whose decided path the
-    diff touched without reversing them.
+    diff touched without reversing them. ``verdicts`` carries the per-decision
+    verdict and its stated reason.
     """
 
     findings: list[_Finding] = field(default_factory=list)
     not_checkable: list[str] = field(default_factory=list)
+    verdicts: list[dict[str, str]] = field(default_factory=list)
     checkable_count: int = 0
     untouched_decided_path_count: int = 0
     touched_not_reversed_count: int = 0
 
 
-def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) -> _Evaluation:
+def _evaluate(
+    decisions: list[dict[str, Any]],
+    changes: dict[str, _FileChange],
+    base: _BaseTree | None = None,
+) -> _Evaluation:
     """Compare decisions against the diff.
 
     A decision whose ``check`` this function cannot read — or whose diff the
     check cannot read (a binary change under a line kind, an ambiguous
     remove-and-re-add, a line kind over a directory path) — is named in
     ``not_checkable`` and is never counted as a pass. A ``path_preserved``
-    decision whose path names a directory is read as a prefix: deleting every
-    changed file under it is a reversal, changing a file under it without
-    deleting every changed file is touched-not-reversed, and a diff that
-    changes nothing under it leaves it untouched.
+    decision over a directory is decided from the whole directory at the base;
+    when the base cannot be read, or the directory's remaining files cannot be
+    known from the diff, the decision is ``not_checkable``.
     Every decision is counted in exactly one of ``not_checkable``,
     ``untouched_decided_path_count``, ``touched_not_reversed_count`` or
     ``reversal_count`` (the findings), and ``checkable_count`` is the sum of the
@@ -758,74 +847,135 @@ def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) 
     """
     findings: list[_Finding] = []
     not_checkable: list[str] = []
+    verdicts: list[dict[str, str]] = []
     checkable_count = 0
     untouched = 0
     touched_not_reversed = 0
 
+    def _not_checkable(decision_id: str, path: str, detail: str) -> None:
+        not_checkable.append(decision_id)
+        verdicts.append({'decision': decision_id, 'verdict': 'not_checkable', 'path': path, 'detail': detail})
+
+    def _verdict(decision_id: str, path: str, verdict: str, detail: str) -> None:
+        verdicts.append({'decision': decision_id, 'verdict': verdict, 'path': path, 'detail': detail})
+
+    def _base_directory(path: str) -> tuple[str | None, list[str] | None, str | None]:
+        """Return ``(base_type, base_files, read_error)`` for ``path``."""
+        if base is None or not base.configured:
+            return None, None, None
+        try:
+            base_type = base.entry_type(path)
+            base_files = base.files_under(path) if base_type == 'tree' else None
+        except _BaseReadError as exc:
+            return None, None, str(exc)
+        return base_type, base_files, None
+
     for decision in decisions:
         decision_id = str(decision['id'])
         check = decision.get('check')
-        kind = check.get('kind') if isinstance(check, dict) else None
-        raw_path = check.get('path') if isinstance(check, dict) else None
-        raw_value = check.get('value') if isinstance(check, dict) else None
+        problem = check_problem(check)
+        if problem is not None or not isinstance(check, dict):
+            _not_checkable(decision_id, '', problem or 'a check must be an object carrying kind, path and value')
+            continue
+        kind = check['kind']
+        path = normalize_path(check['path'])
+        if path is None:  # pragma: no cover - check_problem refuses this spelling first
+            _not_checkable(decision_id, str(check.get('path', '')), 'path does not name a repository-relative key')
+            continue
+        value = str(check['value']) if kind in LINE_KINDS else ''
 
-        if not isinstance(kind, str) or kind not in CHECKABLE_KINDS:
-            not_checkable.append(decision_id)
-            continue
-        if not isinstance(raw_path, str) or not raw_path.strip() or _has_control(raw_path):
-            not_checkable.append(decision_id)
-            continue
-        if kind in LINE_KINDS and (not isinstance(raw_value, str) or not raw_value or _has_control(raw_value)):
-            # A value spanning lines, or carrying a control character, can never
-            # match a single diff line.
-            not_checkable.append(decision_id)
-            continue
-
-        path = raw_path[2:] if raw_path.startswith('./') else raw_path
-        path = path.rstrip('/')
-        if not path:
-            not_checkable.append(decision_id)
-            continue
-        value = str(raw_value) if kind in LINE_KINDS else ''
         change = changes.get(path)
-        if change is None:
-            directory_paths = sorted(key for key in changes if key.startswith(path + '/'))
-            if directory_paths:
-                if kind == KIND_PATH_PRESERVED:
+        sub_keys = sorted(key for key in changes if key.startswith(path + '/'))
+
+        if kind == KIND_PATH_PRESERVED:
+            base_type: str | None = None
+            base_files: list[str] | None = None
+            if change is not None or sub_keys:
+                base_type, base_files, base_error = _base_directory(path)
+                if base_error is not None:
+                    _not_checkable(decision_id, path, f'the base contents of {path} could not be read: {base_error}')
+                    continue
+            if base_type == 'tree':
+                sub_change_keys = sorted(key for key in changes if key == path or key.startswith(path + '/'))
+                if not sub_change_keys:
                     checkable_count += 1
-                    if all(changes[key].deleted for key in directory_paths):
-                        findings.append(
-                            _Finding(
-                                decision_id,
-                                path,
-                                f'deleted every changed file under the preserved directory {path}',
-                            )
-                        )
-                    else:
-                        touched_not_reversed += 1
+                    untouched += 1
+                    _verdict(decision_id, path, 'untouched', f'{path} is not changed by the diff')
+                    continue
+                files = base_files or []
+                if files:
+                    every_deleted = all(file_path in changes and changes[file_path].deleted for file_path in files)
                 else:
-                    # A directory carries no lines of its own, so a line kind
-                    # over it is unreadable rather than a pass.
-                    not_checkable.append(decision_id)
+                    every_deleted = bool(sub_change_keys) and all(changes[key].deleted for key in sub_change_keys)
+                checkable_count += 1
+                if every_deleted:
+                    if path in changes and not changes[path].deleted:
+                        detail = f'replaced the preserved directory {path} with a file'
+                    else:
+                        detail = f'deleted every base file under the preserved directory {path}'
+                    findings.append(_Finding(decision_id, path, detail))
+                    _verdict(decision_id, path, 'reversal', detail)
+                else:
+                    touched_not_reversed += 1
+                    detail = f'touched {path} without deleting every base file under it'
+                    _verdict(decision_id, path, 'touched_not_reversed', detail)
+                continue
+            if change is not None:
+                if change.created and sub_keys and base_type is None:
+                    _not_checkable(
+                        decision_id,
+                        path,
+                        f'{path} is created while files under it are changed, and its base contents could not be read',
+                    )
+                    continue
+                checkable_count += 1
+                if change.deleted:
+                    detail = f'deleted the preserved path {path}'
+                    findings.append(_Finding(decision_id, path, detail))
+                    _verdict(decision_id, path, 'reversal', detail)
+                else:
+                    touched_not_reversed += 1
+                    _verdict(decision_id, path, 'touched_not_reversed', f'touched the preserved path {path}')
+                continue
+            if sub_keys:
+                if any(not changes[key].deleted and not changes[key].created for key in sub_keys):
+                    checkable_count += 1
+                    touched_not_reversed += 1
+                    _verdict(
+                        decision_id,
+                        path,
+                        'touched_not_reversed',
+                        f'touched files under {path} without deleting the directory',
+                    )
+                else:
+                    _not_checkable(
+                        decision_id,
+                        path,
+                        f'{path} names a directory whose base contents could not be read',
+                    )
+                continue
+            checkable_count += 1
+            untouched += 1
+            _verdict(decision_id, path, 'untouched', f'{path} is not changed by the diff')
+            continue
+
+        if change is None:
+            if sub_keys:
+                # A directory carries no lines of its own, so a line kind
+                # over it is unreadable rather than a pass.
+                _not_checkable(decision_id, path, f'a directory has no lines of its own: {path}')
                 continue
             # The diff does not touch the decided path: nothing was reversed,
             # and the diff carries no evidence either way.
             checkable_count += 1
             untouched += 1
-            continue
-
-        if kind == KIND_PATH_PRESERVED:
-            checkable_count += 1
-            if change.deleted:
-                findings.append(_Finding(decision_id, path, f'deleted the preserved path {path}'))
-            else:
-                touched_not_reversed += 1
+            _verdict(decision_id, path, 'untouched', f'{path} is not changed by the diff')
             continue
 
         if change.binary:
             # A binary change has no lines to compare; a line decision over it
             # is unreadable, not a pass.
-            not_checkable.append(decision_id)
+            _not_checkable(decision_id, path, f'the diff over {path} is binary and carries no lines')
             continue
 
         if kind == KIND_LINE_PRESERVED:
@@ -834,27 +984,47 @@ def _evaluate(decisions: list[dict[str, Any]], changes: dict[str, _FileChange]) 
             if removed_match and readded_match:
                 # The marker left and came back: an edit and a decoy look the
                 # same in a diff, so the check cannot tell — never a pass.
-                not_checkable.append(decision_id)
+                _not_checkable(decision_id, path, f'{path} removed and re-added the marker, so the diff cannot tell')
                 continue
             checkable_count += 1
             if removed_match:
-                findings.append(_Finding(decision_id, path, f'removed a preserved line from {path}: {value!r}'))
+                detail = f'removed a preserved line from {path}: {value!r}'
+                findings.append(_Finding(decision_id, path, detail))
+                _verdict(decision_id, path, 'reversal', detail)
             else:
                 touched_not_reversed += 1
+                _verdict(
+                    decision_id, path, 'touched_not_reversed', f'touched {path} without removing the preserved line'
+                )
         else:
             checkable_count += 1
             if any(value in line for line in change.added):
-                findings.append(_Finding(decision_id, path, f'added a forbidden line to {path}: {value!r}'))
+                detail = f'added a forbidden line to {path}: {value!r}'
+                findings.append(_Finding(decision_id, path, detail))
+                _verdict(decision_id, path, 'reversal', detail)
             else:
                 touched_not_reversed += 1
+                _verdict(decision_id, path, 'touched_not_reversed', f'touched {path} without adding the forbidden line')
 
     return _Evaluation(
         findings=findings,
         not_checkable=not_checkable,
+        verdicts=verdicts,
         checkable_count=checkable_count,
         untouched_decided_path_count=untouched,
         touched_not_reversed_count=touched_not_reversed,
     )
+
+
+def _verdict(evaluation: _Evaluation, decisions_count: int) -> str:
+    """The single verdict word the closing finalize-step records."""
+    if decisions_count == 0:
+        return VERDICT_NONE
+    if evaluation.findings:
+        return VERDICT_REVERSAL
+    if evaluation.not_checkable:
+        return VERDICT_NOT_CHECKABLE
+    return VERDICT_CLEAN
 
 
 def _emit_error(error: str, detail: str) -> int:
@@ -883,19 +1053,27 @@ def cmd_check(args: argparse.Namespace) -> int:
     except _DiffShapeError as exc:
         return _emit_error(exc.code, exc.detail)
 
-    evaluation = _evaluate(decisions, changes)
+    repo_root = Path(args.repo_root) if getattr(args, 'repo_root', None) else Path.cwd()
+    base_ref = getattr(args, 'base_ref', None)
+    base = _BaseTree(root=repo_root, base_ref=base_ref)
+    worktree_digest = worktree_state_digest(repo_root, base_ref) if base_ref else None
+    evaluation = _evaluate(decisions, changes, base)
 
     print(
         serialize_toon(
             {
                 'status': 'success',
+                'verdict': _verdict(evaluation, len(decisions)),
+                'worktree_digest': worktree_digest,
                 'decisions_count': len(decisions),
                 'checkable_count': evaluation.checkable_count,
                 'untouched_decided_path_count': evaluation.untouched_decided_path_count,
                 'touched_not_reversed_count': evaluation.touched_not_reversed_count,
                 'not_checkable': evaluation.not_checkable,
+                'not_checkable_count': len(evaluation.not_checkable),
                 'reversal_count': len(evaluation.findings),
                 'findings': [finding.fields() for finding in evaluation.findings],
+                'decision_verdicts': evaluation.verdicts,
             }
         )
     )
@@ -915,6 +1093,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     check_parser.add_argument('--decisions', required=True, help='Path to the approved-decisions JSON document')
     check_parser.add_argument('--diff', required=True, help='Path to a unified diff')
+    check_parser.add_argument(
+        '--base-ref',
+        dest='base_ref',
+        default=None,
+        help='The task baseline commit (git object id) a directory path_preserved decision is read from',
+    )
+    check_parser.add_argument(
+        '--repo-root',
+        dest='repo_root',
+        default=None,
+        help='The repository root the base tree is read from (default: the current directory)',
+    )
     check_parser.set_defaults(func=cmd_check)
 
     args = parser.parse_args(argv)
