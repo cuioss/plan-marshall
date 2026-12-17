@@ -17,8 +17,11 @@ mutually-exclusive ``--plan-id``/``--project-dir`` rejection).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import sys
+from pathlib import Path
 
 import pytest
 from _resolve_project_dir_fixtures import (
@@ -573,3 +576,337 @@ def test_main_deliverable_hashes_hashless_aggregate_row_never_allows_a_skip(plan
     assert data['validator_inputs_unchanged'] is True
     assert {row['decision'] for row in data['deliverables']} == {'run'}
     assert data['whole_outline_decision'] == 'run'
+
+
+# =============================================================================
+# criteria-authorize recorded check + criteria-state / criteria-decisions
+# =============================================================================
+
+
+def _criteria_plan(plan_context, plan_id, criteria=('The thing works',)):
+    """Seed a plan with a frozen criteria snapshot and return its plan dir."""
+    plan_dir = Path(plan_context.plan_dir_for(plan_id))
+    status = {'title': 'fixture', 'phases': [], 'current_phase': '3-outline', 'metadata': {'use_worktree': False}}
+    (plan_dir / 'status.json').write_text(json.dumps(status), encoding='utf-8')
+    body = '\n'.join(f'- {text}' for text in criteria)
+    outline = (
+        '# Solution: Criteria Example\n\n'
+        '## Summary\n\nA compact valid solution outline.\n\n'
+        '## Solution Metadata\n\n- scope_estimate: surgical\n\n'
+        '## Overview\n\n```\n[A] -> [B]\n```\n\n'
+        '## Deliverables\n\n### 1. Build the thing\n\nImplement the thing.\n\n'
+        f'**Success Criteria:**\n{body}\n'
+    )
+    (plan_dir / 'solution_outline.md').write_text(outline, encoding='utf-8')
+    assert _mod.write_snapshot(plan_id)['status'] == 'success'
+    return plan_dir
+
+
+def _snapshot_file(plan_dir: Path) -> Path:
+    return plan_dir / 'work' / 'criteria-snapshot.json'
+
+
+def _seed_unfrozen_snapshot(plan_context, plan_id, snapshot_text='{"schema": "criteria-snapshot/1"}\n'):
+    """Seed a readable snapshot with no freeze recorded in the status record."""
+    plan_dir = Path(plan_context.plan_dir_for(plan_id))
+    status = {'title': 'fixture', 'phases': [], 'current_phase': '3-outline', 'metadata': {'use_worktree': False}}
+    (plan_dir / 'status.json').write_text(json.dumps(status), encoding='utf-8')
+    path = _snapshot_file(plan_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(snapshot_text, encoding='utf-8')
+    return plan_dir
+
+
+def test_main_criteria_authorize_records_check_on_snapshot_entry(plan_context, monkeypatch, capsys):
+    """A decision with a recorded check stores that check on its snapshot entry and decision record."""
+    plan_id = 'so-cli-check-recorded'
+    plan_dir = _criteria_plan(plan_context, plan_id)
+    check = {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'}
+
+    code, out = _run_main(
+        monkeypatch,
+        capsys,
+        [
+            'criteria-authorize',
+            '--plan-id',
+            plan_id,
+            '--deliverable-number',
+            '1',
+            '--criterion',
+            'The thing works',
+            '--decision',
+            'operator: approve',
+            '--check',
+            json.dumps(check),
+        ],
+    )
+    assert code == 0
+    assert parse_toon(out)['status'] == 'success'
+    snapshot = json.loads(_snapshot_file(plan_dir).read_text(encoding='utf-8'))
+    assert snapshot['authorized_changes'][0]['check'] == check
+
+    decisions_code, decisions_out = _run_main(monkeypatch, capsys, ['criteria-decisions', '--plan-id', plan_id])
+    assert decisions_code == 0
+    decisions = parse_toon(decisions_out)
+    assert decisions['status'] == 'success'
+    assert decisions['decisions_count'] == 1
+    assert decisions['decisions'][0]['check'] == check
+
+
+def test_main_criteria_authorize_malformed_check_refuses_and_writes_nothing(plan_context, monkeypatch, capsys):
+    """Edge: a malformed check is refused at authorize time and the snapshot is untouched."""
+    plan_id = 'so-cli-check-malformed'
+    plan_dir = _criteria_plan(plan_context, plan_id)
+    snapshot_path = _snapshot_file(plan_dir)
+    before = snapshot_path.read_bytes()
+
+    bad_checks = [
+        '{not json',
+        json.dumps({'kind': 'made_up', 'path': 'src/parser.py'}),
+        json.dumps({'kind': 'line_preserved', 'path': 'src/parser.py'}),
+        json.dumps({'kind': 'path_preserved', 'path': '/absolute'}),
+    ]
+    for bad in bad_checks:
+        code, out = _run_main(
+            monkeypatch,
+            capsys,
+            [
+                'criteria-authorize',
+                '--plan-id',
+                plan_id,
+                '--deliverable-number',
+                '1',
+                '--criterion',
+                'The thing works',
+                '--decision',
+                'operator: approve',
+                '--check',
+                bad,
+            ],
+        )
+        assert code == 0
+        payload = parse_toon(out)
+        assert payload['status'] == 'error'
+        assert payload['error'] == 'check_invalid'
+        assert snapshot_path.read_bytes() == before
+    snapshot = json.loads(before.decode('utf-8'))
+    assert snapshot['authorized_changes'] == []
+
+
+def test_main_criteria_decisions_records_check_and_leaves_unrecorded_decision_without_check(
+    plan_context, monkeypatch, capsys
+):
+    """A recorded check and an unrecorded decision are both visible: one carries a check, the other stays check-less."""
+    plan_id = 'so-cli-check-mixed'
+    _criteria_plan(plan_context, plan_id, criteria=('first criterion', 'second criterion'))
+    check = {'kind': 'line_absent', 'path': 'src/legacy.py', 'value': 'forbidden'}
+
+    for criterion, recorded in (('first criterion', check), ('second criterion', None)):
+        argv = [
+            'criteria-authorize',
+            '--plan-id',
+            plan_id,
+            '--deliverable-number',
+            '1',
+            '--criterion',
+            criterion,
+            '--decision',
+            f'operator: approve {criterion}',
+        ]
+        if recorded is not None:
+            argv.extend(['--check', json.dumps(recorded)])
+        code, out = _run_main(monkeypatch, capsys, argv)
+        assert code == 0
+        assert parse_toon(out)['status'] == 'success'
+
+    code, out = _run_main(monkeypatch, capsys, ['criteria-decisions', '--plan-id', plan_id])
+    assert code == 0
+    data = parse_toon(out)
+    assert data['status'] == 'success'
+    assert data['decisions_count'] == 2
+    first, second = data['decisions']
+    assert first['check'] == check
+    assert second['check'] is None
+
+
+def test_main_criteria_decisions_reads_a_snapshot_predating_the_field_as_no_check(plan_context, monkeypatch, capsys):
+    """Edge: a snapshot predating the check field reads as an entry with no check, never an error."""
+    plan_id = 'so-cli-check-legacy'
+    plan_dir = _criteria_plan(plan_context, plan_id)
+    snapshot = {
+        'schema': 'criteria-snapshot/1',
+        'deliverables': [{'number': 1, 'title': 'Build', 'criteria': ['The thing works']}],
+        'authorized_changes': [
+            {
+                'deliverable': 1,
+                'criterion': 'The thing works',
+                'decision': 'operator: approve',
+                'decision_type': 'rewrite',
+                'phase': '3-outline',
+            }
+        ],
+    }
+    snapshot_path = _snapshot_file(plan_dir)
+    snapshot_path.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    status = json.loads((plan_dir / 'status.json').read_text(encoding='utf-8'))
+    status['metadata']['criteria_integrity'] = {
+        'snapshot_frozen': True,
+        'snapshot_digest': hashlib.sha256(snapshot_path.read_bytes()).hexdigest(),
+    }
+    (plan_dir / 'status.json').write_text(json.dumps(status), encoding='utf-8')
+
+    code, out = _run_main(monkeypatch, capsys, ['criteria-decisions', '--plan-id', plan_id])
+
+    assert code == 0
+    data = parse_toon(out)
+    assert data['status'] == 'success'
+    assert data['decisions_count'] == 1
+    assert data['decisions'][0]['check'] is None
+    assert 'The thing works' in data['decisions'][0]['statement']
+
+
+def test_main_criteria_authorize_on_tampered_snapshot_stops_and_leaves_bytes_unchanged(
+    plan_context, monkeypatch, capsys
+):
+    """Edge: a tampered snapshot stops the authorization and its bytes stay unchanged."""
+    plan_id = 'so-cli-check-tampered'
+    plan_dir = _criteria_plan(plan_context, plan_id)
+    snapshot_path = _snapshot_file(plan_dir)
+    snapshot_path.write_bytes(snapshot_path.read_bytes() + b' ')
+    before = snapshot_path.read_bytes()
+
+    code, out = _run_main(
+        monkeypatch,
+        capsys,
+        [
+            'criteria-authorize',
+            '--plan-id',
+            plan_id,
+            '--deliverable-number',
+            '1',
+            '--criterion',
+            'The thing works',
+            '--decision',
+            'operator: approve',
+            '--check',
+            json.dumps({'kind': 'path_preserved', 'path': 'src/keep.py'}),
+        ],
+    )
+
+    assert code == 0
+    payload = parse_toon(out)
+    assert payload['status'] == 'error'
+    assert payload['error'] == 'snapshot_tampered'
+    assert snapshot_path.read_bytes() == before
+
+
+def test_main_criteria_state_reports_frozen_when_digest_matches(plan_context, monkeypatch, capsys):
+    """Edge: a frozen snapshot whose digest matches reports frozen and its digest comparison."""
+    plan_id = 'so-cli-state-frozen'
+    _criteria_plan(plan_context, plan_id)
+
+    code, out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', plan_id])
+
+    assert code == 0
+    data = parse_toon(out)
+    assert data['status'] == 'success'
+    assert data['state'] == 'frozen'
+    assert data['freeze_recorded'] is True
+    assert data['digest_checked'] is True
+    assert data['digest_matches'] is True
+    assert data['recorded_digest'] == data['computed_digest']
+
+
+def test_main_criteria_state_reports_tampered_when_bytes_differ(plan_context, monkeypatch, capsys):
+    """Edge: a snapshot whose bytes differ from the recorded digest reports tampered; the untouched read is the matched control."""
+    plan_id = 'so-cli-state-tampered'
+    plan_dir = _criteria_plan(plan_context, plan_id)
+    control_code, control_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', plan_id])
+    snapshot_path = _snapshot_file(plan_dir)
+    snapshot_path.write_bytes(snapshot_path.read_bytes() + b' ')
+
+    code, out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', plan_id])
+
+    assert control_code == code == 0
+    assert parse_toon(control_out)['state'] == 'frozen'
+    data = parse_toon(out)
+    assert data['state'] == 'tampered'
+    assert data['digest_checked'] is True
+    assert data['digest_matches'] is False
+    assert data['recorded_digest'] != data['computed_digest']
+
+
+def test_main_criteria_state_reports_present_when_no_freeze_recorded(plan_context, monkeypatch, capsys):
+    """Edge: a readable snapshot with no freeze recorded reports present; the frozen control differs in the one variable."""
+    present_id = 'so-cli-state-present'
+    frozen_id = 'so-cli-state-frozen-control'
+    _seed_unfrozen_snapshot(plan_context, present_id)
+    _criteria_plan(plan_context, frozen_id)
+
+    present_code, present_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', present_id])
+    frozen_code, frozen_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', frozen_id])
+
+    assert present_code == frozen_code == 0
+    present = parse_toon(present_out)
+    frozen = parse_toon(frozen_out)
+    assert present['state'] == 'present'
+    assert present['freeze_recorded'] is False
+    assert present['digest_checked'] is False
+    assert present['digest_matches'] is None
+    assert frozen['state'] == 'frozen'
+
+
+def test_main_criteria_state_reports_deleted_when_frozen_file_is_gone(plan_context, monkeypatch, capsys):
+    """Edge: a recorded freeze whose bytes are gone reports deleted; the before-unlink read is the matched control."""
+    plan_id = 'so-cli-state-deleted'
+    plan_dir = _criteria_plan(plan_context, plan_id)
+    before_code, before_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', plan_id])
+    _snapshot_file(plan_dir).unlink()
+
+    code, out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', plan_id])
+
+    assert before_code == code == 0
+    assert parse_toon(before_out)['state'] == 'frozen'
+    data = parse_toon(out)
+    assert data['state'] == 'deleted'
+    assert data['freeze_recorded'] is True
+    assert data['digest_checked'] is False
+
+
+def test_main_criteria_state_reports_none_when_no_snapshot_and_no_freeze(plan_context, monkeypatch, capsys):
+    """Edge: no snapshot and no freeze reports none; the frozen same-plan control differs in the one variable."""
+    plan_id = 'so-cli-state-none'
+    plan_dir = Path(plan_context.plan_dir_for(plan_id))
+    status = {'title': 'fixture', 'phases': [], 'current_phase': '3-outline', 'metadata': {'use_worktree': False}}
+    (plan_dir / 'status.json').write_text(json.dumps(status), encoding='utf-8')
+
+    none_code, none_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', plan_id])
+    assert none_code == 0
+    assert parse_toon(none_out)['state'] == 'none'
+    assert parse_toon(none_out)['freeze_recorded'] is False
+
+    frozen_id = 'so-cli-state-none-control'
+    _criteria_plan(plan_context, frozen_id)
+    control_code, control_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', frozen_id])
+    assert control_code == 0
+    assert parse_toon(control_out)['state'] == 'frozen'
+
+
+def test_main_criteria_state_unparseable_snapshot_is_a_read_failure_not_legacy(plan_context, monkeypatch, capsys):
+    """Edge: a snapshot that cannot be parsed is a read failure, never the legacy shape; the readable control is present."""
+    plan_id = 'so-cli-state-unparseable'
+    plan_dir = _seed_unfrozen_snapshot(plan_context, plan_id, snapshot_text='{not json')
+
+    code, out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', plan_id])
+    control_plan_dir = _seed_unfrozen_snapshot(plan_context, 'so-cli-state-readable-control')
+    control_code, control_out = _run_main(
+        monkeypatch, capsys, ['criteria-state', '--plan-id', 'so-cli-state-readable-control']
+    )
+
+    assert code == control_code == 0
+    data = parse_toon(out)
+    assert data['status'] == 'error'
+    assert data['error'] == 'snapshot_unreadable'
+    assert parse_toon(control_out)['state'] == 'present'
+    assert _snapshot_file(plan_dir).is_file()
+    assert _snapshot_file(control_plan_dir).is_file()

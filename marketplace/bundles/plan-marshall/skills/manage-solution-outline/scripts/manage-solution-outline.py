@@ -50,6 +50,8 @@ from _criteria_snapshot import (
     DECISION_TYPES,
     authorize_change,
     authorize_refreeze,
+    authorized_decision_records,
+    criteria_state,
     write_snapshot,
 )
 from _findings_core import query_assessments
@@ -1293,8 +1295,34 @@ def cmd_criteria_authorize(args: argparse.Namespace) -> dict[str, Any]:
     approves changing the criterion's text, and ``retirement`` is the operator's
     decision to retire the deliverable that carries it — the only decision a
     ``retired`` functional-review verdict closes on.
+
+    ``--check`` records the optional check the reversal check reads, as a JSON
+    object carrying ``kind``, ``path`` and (for a line kind) ``value``. A
+    malformed check is refused as ``check_invalid`` at authorize time and
+    nothing is written.
     """
     require_valid_plan_id(args)
+
+    check: dict[str, Any] | None = None
+    raw_check = getattr(args, 'check', None)
+    if raw_check is not None:
+        try:
+            parsed = json.loads(raw_check)
+        except ValueError as exc:
+            return {
+                'status': 'error',
+                'plan_id': args.plan_id,
+                'error': 'check_invalid',
+                'message': f'--check must be a JSON object: {exc}; nothing was written',
+            }
+        if not isinstance(parsed, dict):
+            return {
+                'status': 'error',
+                'plan_id': args.plan_id,
+                'error': 'check_invalid',
+                'message': '--check must be a JSON object; nothing was written',
+            }
+        check = parsed
 
     return authorize_change(
         args.plan_id,
@@ -1303,7 +1331,22 @@ def cmd_criteria_authorize(args: argparse.Namespace) -> dict[str, Any]:
         args.decision,
         phase=getattr(args, 'phase', '3-outline'),
         decision_type=getattr(args, 'decision_type', DECISION_REWRITE),
+        check=check,
     )
+
+
+def cmd_criteria_state(args: argparse.Namespace) -> dict[str, Any]:
+    """Report the criteria snapshot's state and the digest comparison on its bytes."""
+    require_valid_plan_id(args)
+
+    return criteria_state(args.plan_id)
+
+
+def cmd_criteria_decisions(args: argparse.Namespace) -> dict[str, Any]:
+    """Assemble the reversal-check decisions document from the criteria snapshot."""
+    require_valid_plan_id(args)
+
+    return authorized_decision_records(args.plan_id)
 
 
 def cmd_criteria_refreeze_authorize(args: argparse.Namespace) -> dict[str, Any]:
@@ -1756,7 +1799,33 @@ def main() -> int:
         default='3-outline',
         help='Phase the decision-log entry is recorded under (default: 3-outline)',
     )
+    authorize_parser.add_argument(
+        '--check',
+        default=None,
+        help=(
+            'Optional recorded check as a JSON object carrying kind, path and value, '
+            'the same shape the reversal check reads'
+        ),
+    )
     authorize_parser.set_defaults(func=cmd_criteria_authorize)
+
+    # criteria-state
+    state_parser = subparsers.add_parser(
+        'criteria-state',
+        help='Report the criteria snapshot state and its digest comparison',
+        allow_abbrev=False,
+    )
+    add_plan_id_arg(state_parser)
+    state_parser.set_defaults(func=cmd_criteria_state)
+
+    # criteria-decisions
+    decisions_parser = subparsers.add_parser(
+        'criteria-decisions',
+        help='Assemble the reversal-check decisions document from the criteria snapshot',
+        allow_abbrev=False,
+    )
+    add_plan_id_arg(decisions_parser)
+    decisions_parser.set_defaults(func=cmd_criteria_decisions)
 
     # criteria-refreeze-authorize
     refreeze_parser = subparsers.add_parser(

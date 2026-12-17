@@ -60,6 +60,7 @@ from _plan_parsing import (
     parse_document_sections,
     split_deliverable_blocks,
 )
+from decision_check import check_problem
 from file_ops import atomic_write_bytes, atomic_write_file, base_path, cwd_checkout_root
 from markdown_fence import fence_marker as _fence_marker
 
@@ -751,6 +752,123 @@ def snapshot_state(plan_id: str) -> str:
             return 'tampered'
         return 'frozen' if frozen else 'present'
     return 'deleted' if frozen else 'absent'
+
+
+def _snapshot_read_failure(path: Path) -> str | None:
+    """Return why the snapshot file cannot be parsed, or ``None`` when it can."""
+    try:
+        parsed = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        return f'{SNAPSHOT_FILE} could not be read as JSON: {exc}'
+    if not isinstance(parsed, dict):
+        return f'{SNAPSHOT_FILE} is not a JSON object'
+    return None
+
+
+def criteria_state(plan_id: str) -> dict[str, Any]:
+    """Report the snapshot state and the digest comparison on its exact bytes.
+
+    The sanctioned read for the Approved-Decision Binding Contract's freeze
+    check. ``state`` is ``frozen`` (a readable snapshot whose exact bytes match
+    the recorded digest), ``present`` (a readable snapshot with no freeze
+    recorded), ``tampered`` (a recorded freeze whose bytes differ from the
+    recorded digest), ``deleted`` (a recorded freeze whose snapshot file is
+    gone) or ``none`` (no snapshot and no freeze recorded — the legacy shape,
+    which contributes nothing). A snapshot that cannot be parsed is a read
+    failure (``status: error``, ``error: snapshot_unreadable``), never the
+    legacy shape.
+    """
+    info = integrity_record(plan_id)
+    frozen = bool(info.get(SNAPSHOT_FROZEN_KEY))
+    path = snapshot_path(plan_id)
+    recorded = info.get('snapshot_digest')
+    payload: dict[str, Any] = {
+        'status': 'success',
+        'plan_id': plan_id,
+        'snapshot_path': SNAPSHOT_FILE,
+        'freeze_recorded': frozen,
+        'digest_checked': False,
+        'digest_matches': None,
+    }
+    if isinstance(recorded, str):
+        payload['recorded_digest'] = recorded
+    if not path.is_file():
+        payload['state'] = 'deleted' if frozen else 'none'
+        return payload
+    try:
+        computed = path_digest(path)
+    except OSError as exc:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'snapshot_unreadable',
+            'message': f'{SNAPSHOT_FILE} could not be read: {exc}',
+        }
+    payload['computed_digest'] = computed
+    if frozen:
+        payload['digest_checked'] = True
+        if not isinstance(recorded, str) or computed != recorded:
+            payload['digest_matches'] = False
+            payload['state'] = 'tampered'
+            return payload
+        payload['digest_matches'] = True
+        failure = _snapshot_read_failure(path)
+        if failure is not None:
+            return {
+                'status': 'error',
+                'plan_id': plan_id,
+                'error': 'snapshot_unreadable',
+                'message': failure,
+            }
+        payload['state'] = 'frozen'
+        return payload
+    failure = _snapshot_read_failure(path)
+    if failure is not None:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'snapshot_unreadable',
+            'message': failure,
+        }
+    payload['state'] = 'present'
+    return payload
+
+
+def authorized_decision_records(plan_id: str) -> dict[str, Any]:
+    """Assemble the reversal-check decisions document from the criteria snapshot.
+
+    One record per ``authorized_changes`` entry carries an ``id``, a prose
+    ``statement`` and, when the entry recorded one, its ``check``. An entry
+    with NO recorded check still yields a record with no check, so
+    ``reversal_check`` reports it ``not_checkable``: an approved decision with
+    no recorded check is visible as an omission rather than silently absent
+    from the decisions document the leaf assembles.
+    """
+    snapshot = read_snapshot(plan_id)
+    if snapshot is None:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'snapshot_absent',
+            'message': f'{SNAPSHOT_FILE} does not exist; no decision records can be assembled',
+        }
+    records: list[dict[str, Any]] = []
+    entries = snapshot.get('authorized_changes')
+    for index, entry in enumerate(entries if isinstance(entries, list) else [], start=1):
+        if not isinstance(entry, dict):
+            continue
+        record: dict[str, Any] = {
+            'id': f'authorized-{index}',
+            'statement': f'D{entry.get("deliverable")}: {entry.get("criterion")} — {entry.get("decision")}',
+            'check': entry.get('check'),
+        }
+        records.append(record)
+    return {
+        'status': 'success',
+        'plan_id': plan_id,
+        'decisions_count': len(records),
+        'decisions': records,
+    }
 
 
 def record_snapshot_digest(plan_id: str, *, consume_refreeze: bool = False) -> bool:
@@ -1875,8 +1993,16 @@ def authorize_change(
     decision: str,
     phase: str = '3-outline',
     decision_type: str = DECISION_REWRITE,
+    check: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record an operator decision authorizing one criterion change.
+
+    ``check`` is the optional recorded check the reversal check reads — the
+    same ``{kind, path, value}`` shape ``reversal_check`` evaluates against a
+    diff. It is validated here, at authorize time: a malformed check is refused
+    with ``check_invalid`` and nothing is written. An entry recorded without a
+    check carries no ``check`` field, and a snapshot that predates the field
+    reads as an entry with no check rather than as an error.
 
     ``decision_type`` is WHAT the operator decided: ``rewrite`` (the default, and the
     reading of every entry written before this parameter existed) authorizes changing
@@ -1916,9 +2042,18 @@ def authorize_change(
             'error': 'decision_required',
             'message': 'a criterion change is authorized only by a named operator decision',
         }
+    if check is not None:
+        problem = check_problem(check)
+        if problem is not None:
+            return {
+                'status': 'error',
+                'plan_id': plan_id,
+                'error': 'check_invalid',
+                'message': f'the recorded check is malformed ({problem}); nothing was written',
+            }
     try:
         with _snapshot_guard(plan_id):
-            return _authorize_change_locked(plan_id, number, criterion, decision, phase, decision_type)
+            return _authorize_change_locked(plan_id, number, criterion, decision, phase, decision_type, check)
     except TimeoutError:
         return {
             'status': 'error',
@@ -1929,7 +2064,13 @@ def authorize_change(
 
 
 def _authorize_change_locked(
-    plan_id: str, number: int, criterion: str, decision: str, phase: str, decision_type: str
+    plan_id: str,
+    number: int,
+    criterion: str,
+    decision: str,
+    phase: str,
+    decision_type: str,
+    check: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read, check and commit one authorization inside the caller's snapshot guard."""
     snapshot = read_snapshot(plan_id)
@@ -1973,7 +2114,7 @@ def _authorize_change_locked(
             'message': f'plan_logging could not be imported ({exc}); the authorization was not recorded',
         }
     return _commit_authorization(
-        plan_id, snapshot, number, criterion, decision, phase, decision_type, plan_logging.log_decision
+        plan_id, snapshot, number, criterion, decision, phase, decision_type, plan_logging.log_decision, check
     )
 
 
@@ -1986,6 +2127,7 @@ def _commit_authorization(
     phase: str,
     decision_type: str,
     log_decision: Callable[..., dict[str, Any]],
+    check: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Rewrite the snapshot with one authorization, re-record its digest, then log it.
 
@@ -2034,15 +2176,16 @@ def _commit_authorization(
                 'criteria-refreeze-authorize instead of re-authorizing the change.'
             ),
         }
-    entries.append(
-        {
-            'deliverable': number,
-            'criterion': criterion,
-            'decision': decision,
-            'decision_type': decision_type,
-            'phase': phase,
-        }
-    )
+    entry: dict[str, Any] = {
+        'deliverable': number,
+        'criterion': criterion,
+        'decision': decision,
+        'decision_type': decision_type,
+        'phase': phase,
+    }
+    if check is not None:
+        entry['check'] = check
+    entries.append(entry)
     snapshot['authorized_changes'] = entries
     path = snapshot_path(plan_id)
     previous = path.read_bytes() if path.is_file() else None
@@ -2629,9 +2772,11 @@ __all__ = [
     'accepted_unrequested_changes',
     'authorize_change',
     'authorize_refreeze',
+    'authorized_decision_records',
     'build_snapshot',
     'criterion_id_parts',
     'criteria_drift',
+    'criteria_state',
     'file_content_hash',
     'integrity_record',
     'normalize_criterion',
