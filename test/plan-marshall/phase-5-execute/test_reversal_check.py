@@ -1393,6 +1393,11 @@ def test_a_directory_replaced_by_a_file_of_the_same_name_is_a_reversal(tmp_path,
     assert control['reversal_count'] == 1
     assert 'deleted every base file' in control['findings'][0]['detail']
 
+    no_base_code, no_base = _run(tmp_path, _decisions(_entry('UA-051', check)), replaced, capsys)
+    assert no_base_code == 0
+    assert no_base['not_checkable'] == ['UA-051']
+    assert no_base['reversal_count'] == 0
+
 
 def test_a_file_path_decision_keeps_exact_file_behaviour(tmp_path, capsys):
     """A path matching a changed file is that file and does not act as a prefix of a longer name."""

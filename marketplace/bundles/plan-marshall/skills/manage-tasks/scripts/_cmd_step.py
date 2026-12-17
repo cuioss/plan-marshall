@@ -6,6 +6,8 @@ Step management command handlers for manage-tasks.py.
 Contains: finalize-step, add-step, remove-step subcommands.
 """
 
+import hashlib
+
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
     capture_task_start_sha,
@@ -24,7 +26,7 @@ from _tasks_core import (
     validate_step_intent,
 )
 from decision_check import REVERSAL_STATUS_WORDS
-from file_ops import atomic_write_file
+from file_ops import atomic_write_file, get_plan_dir
 from plan_logging import log_entry
 
 #: Task statuses from which this call CANNOT be the task's opening transition,
@@ -66,6 +68,7 @@ REVERSAL_STATUSES = REVERSAL_STATUS_WORDS
 ERROR_REVERSAL_MISSING = 'reversal_verdict_missing'
 ERROR_REVERSAL_STALE = 'reversal_verdict_stale'
 ERROR_REVERSAL_UNOBSERVED = 'reversal_verdict_unobserved'
+ERROR_REVERSAL_DECISIONS_CHANGED = 'reversal_decisions_changed'
 ERROR_REVERSAL_REVERSAL = 'reversal_verdict_reversal'
 ERROR_REVERSAL_ERROR = 'reversal_verdict_error'
 ERROR_NOT_CHECKABLE_UNCONFIRMED = 'reversal_not_checkable_unconfirmed'
@@ -123,6 +126,33 @@ def _supplied_reversal_verdict(args) -> tuple[dict | None, dict | None]:
         'confirmed_by_reading': _split_ids(confirmed),
         'worktree_digest': worktree_digest if isinstance(worktree_digest, str) and worktree_digest else None,
     }, None
+
+
+def _approved_decisions_digest(plan_id: str) -> str | None:
+    """Return a digest of the plan's approved-decision surfaces, or ``None``.
+
+    Covers the solution outline, the criteria snapshot and the decision log so
+    a stored verdict cannot be reused after an operator records a new decision
+    in any of those files.
+    """
+    try:
+        plan_dir = get_plan_dir(plan_id)
+    except Exception:
+        return None
+    digest = hashlib.sha256()
+    for relative in ('solution_outline.md', 'work/criteria-snapshot.json', 'logs/decision.log'):
+        path = plan_dir / relative
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            digest.update(b'absent\0' + relative.encode() + b'\0')
+            continue
+        except OSError:
+            return None
+        digest.update(b'present\0' + relative.encode() + b'\0')
+        digest.update(len(data).to_bytes(8, 'big'))
+        digest.update(data)
+    return digest.hexdigest()
 
 
 def _stored_reversal_verdict(verdict: dict) -> dict:
@@ -266,6 +296,19 @@ def cmd_finalize_step(args) -> dict:
     owed_still_open = owed_open and not verification_complete_call
 
     if all_terminal and not has_failed and not owed_still_open:
+        if supplied_verdict is not None:
+            refusal = _reversal_refusal(supplied_verdict)
+            if refusal is not None:
+                stored = _stored_reversal_verdict(supplied_verdict)
+                task[REVERSAL_VERDICT_FIELD] = stored
+                atomic_write_file(filepath, format_task_file(task))
+                log_entry(
+                    'work',
+                    args.plan_id,
+                    'WARNING',
+                    f'[MANAGE-TASKS] TASK-{args.task_number:03d} close refused: {refusal[0]}',
+                )
+                return output_error(refusal[1], refusal[0])
         digest = _worktree_digest(task)
         if digest is None:
             return output_error(
@@ -287,18 +330,15 @@ def cmd_finalize_step(args) -> dict:
                     're-run the reversal check after the last edit and pass the new verdict',
                     ERROR_REVERSAL_STALE,
                 )
-            stored = _stored_reversal_verdict(supplied_verdict)
-            task[REVERSAL_VERDICT_FIELD] = stored
-            refusal = _reversal_refusal(stored)
-            if refusal is not None:
-                atomic_write_file(filepath, format_task_file(task))
-                log_entry(
-                    'work',
-                    args.plan_id,
-                    'WARNING',
-                    f'[MANAGE-TASKS] TASK-{args.task_number:03d} close refused: {refusal[0]}',
+            decisions_digest = _approved_decisions_digest(args.plan_id)
+            if decisions_digest is None:
+                return output_error(
+                    'the approved-decision state could not be observed, so the reversal verdict cannot be bound to it',
+                    ERROR_REVERSAL_UNOBSERVED,
                 )
-                return output_error(refusal[1], refusal[0])
+            stored = _stored_reversal_verdict(supplied_verdict)
+            stored['decisions_digest'] = decisions_digest
+            task[REVERSAL_VERDICT_FIELD] = stored
         else:
             existing = task.get(REVERSAL_VERDICT_FIELD)
             if not isinstance(existing, dict):
@@ -306,12 +346,6 @@ def cmd_finalize_step(args) -> dict:
                     'the closing finalize-step carries no reversal verdict and none was recorded; '
                     'run the reversal check and record its verdict',
                     ERROR_REVERSAL_MISSING,
-                )
-            if existing.get('worktree_digest') != digest:
-                return output_error(
-                    'the recorded reversal verdict predates a later edit; '
-                    're-run the reversal check and record the verdict again',
-                    ERROR_REVERSAL_STALE,
                 )
             refusal = _reversal_refusal(existing)
             if refusal is not None:
@@ -322,8 +356,28 @@ def cmd_finalize_step(args) -> dict:
                     f'[MANAGE-TASKS] TASK-{args.task_number:03d} close refused: {refusal[0]}',
                 )
                 return output_error(refusal[1], refusal[0])
+            if existing.get('worktree_digest') != digest:
+                return output_error(
+                    'the recorded reversal verdict predates a later edit; '
+                    're-run the reversal check and record the verdict again',
+                    ERROR_REVERSAL_STALE,
+                )
+            current_decisions = _approved_decisions_digest(args.plan_id)
+            if current_decisions is None:
+                return output_error(
+                    'the approved-decision state could not be observed, so the stored reversal verdict cannot be reused',
+                    ERROR_REVERSAL_UNOBSERVED,
+                )
+            if existing.get('decisions_digest') != current_decisions:
+                return output_error(
+                    'the approved-decision state changed after the reversal verdict was recorded; '
+                    're-run the reversal check and record a fresh verdict',
+                    ERROR_REVERSAL_DECISIONS_CHANGED,
+                )
     elif supplied_verdict is not None:
-        task[REVERSAL_VERDICT_FIELD] = _stored_reversal_verdict(supplied_verdict)
+        stored = _stored_reversal_verdict(supplied_verdict)
+        stored['decisions_digest'] = _approved_decisions_digest(args.plan_id)
+        task[REVERSAL_VERDICT_FIELD] = stored
 
     # Mark step with outcome
     step_found['status'] = args.outcome

@@ -1403,6 +1403,9 @@ def test_worktree_state_digest_changes_after_an_edit_and_matches_the_unchanged_c
 
     first = _artifacts.worktree_state_digest(repo, head)
     unchanged = _artifacts.worktree_state_digest(repo, head)
+    subdir = repo / 'sub'
+    subdir.mkdir()
+    from_subdir = _artifacts.worktree_state_digest(subdir, head)
     (repo / 'src.py').write_text('a = 2\n', encoding='utf-8')
     edited = _artifacts.worktree_state_digest(repo, head)
     (repo / 'untracked.py').write_text('b = 1\n', encoding='utf-8')
@@ -1418,6 +1421,7 @@ def test_worktree_state_digest_changes_after_an_edit_and_matches_the_unchanged_c
     assert with_symlink is not None
     assert with_fifo is not None
     assert first == unchanged
+    assert from_subdir == first
     assert edited != first
     assert untracked != edited
     assert with_symlink != untracked
@@ -1493,12 +1497,43 @@ def test_error_verdict_refuses_to_close(plan_context):
             outcome='done',
             reversal_status='error',
             reversal_count=0,
+            reversal_worktree_digest=None,
         )
     )
     control = cmd_finalize_step(_finalize_step_ns(plan_id='rv-error-control', task=1, step=1, outcome='done'))
+    replay = cmd_finalize_step(_no_verdict_ns(plan_id='rv-error'))
 
     assert result['status'] == 'error'
     assert result['error'] == 'reversal_verdict_error'
-    assert _persisted_task(plan_context, 'rv-error')['status'] != 'done'
+    persisted = _persisted_task(plan_context, 'rv-error')
+    assert persisted['status'] != 'done'
+    assert persisted['reversal_verdict']['status'] == 'error'
+    assert replay['status'] == 'error'
+    assert replay['error'] == 'reversal_verdict_error'
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
+
+
+def test_a_recorded_verdict_is_stale_when_approved_decisions_change(plan_context, monkeypatch):
+    """A new approved decision after the verdict was recorded refuses reuse; the unchanged-plan control closes."""
+    ids = ('rv-decisions', 'rv-decisions-control')
+    for plan_id in ids:
+        add_basic_task(plan_id=plan_id, title='Decisions', deliverable=1, steps=['src/a.py', 'src/b.py'])
+    monkeypatch.setattr(step_module, '_worktree_digest', lambda task: 'tree')
+    for plan_id in ids:
+        recorded = cmd_finalize_step(
+            _finalize_step_ns(plan_id=plan_id, task=1, step=1, outcome='done', reversal_worktree_digest='tree')
+        )
+        assert recorded['status'] == 'success'
+    log_dir = plan_context.plan_dir_for('rv-decisions') / 'logs'
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / 'decision.log').write_text('operator: new decision after the check\n', encoding='utf-8')
+
+    stale = cmd_finalize_step(_no_verdict_ns(plan_id='rv-decisions', step=2))
+    control = cmd_finalize_step(_no_verdict_ns(plan_id='rv-decisions-control', step=2))
+
+    assert stale['status'] == 'error'
+    assert stale['error'] == 'reversal_decisions_changed'
+    assert _persisted_task(plan_context, 'rv-decisions')['status'] != 'done'
     assert control['status'] == 'success'
     assert control['task_status'] == 'done'

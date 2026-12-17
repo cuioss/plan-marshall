@@ -921,6 +921,13 @@ def _evaluate(
                     _verdict(decision_id, path, 'touched_not_reversed', detail)
                 continue
             if change is not None:
+                if change.created and sub_keys and base_type is None:
+                    _not_checkable(
+                        decision_id,
+                        path,
+                        f'{path} is created while files under it are changed, and its base contents could not be read',
+                    )
+                    continue
                 checkable_count += 1
                 if change.deleted:
                     detail = f'deleted the preserved path {path}'
