@@ -12,6 +12,7 @@ undisposed finding stays ``unknown``/incomplete — never reported handled.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from typing import Any, cast
@@ -83,6 +84,7 @@ def _write_finding(
         'author': 'coderabbitai',
         'resolution': 'fixed',
         'resolution_detail': 'fixed in code',
+        'fix_commit_sha': 'abc1234',
     }
     record.update(overrides)
     path = plan_context.plan_dir_for(plan_id) / 'artifacts' / 'findings' / 'pr-comment.jsonl'
@@ -171,6 +173,65 @@ def test_a_run_with_no_disposition_record_keeps_handled_unknown(plan_context):
     assert verdict['review_body_findings_total'] == 1
     assert verdict['review_body_findings_handled_complete'] is False
     assert verdict['merge_allowed'] is False
+
+
+def test_a_fixed_task_allocation_without_a_commit_is_not_completed_handling(plan_context):
+    """A fixed disposition with only a task-allocation reason is not completed handling."""
+    read = _read(_review_body(_OUTSIDE_DIFF_BODY))
+    _write_finding(
+        plan_context,
+        plan_context.plan_id,
+        fix_commit_sha='',
+        resolution_detail='Fix allocated to task 4',
+    )
+
+    allocated = _verdict(read, plan_id=plan_context.plan_id)
+    _write_finding(
+        plan_context,
+        plan_context.plan_id,
+        hash_id='aa0005',
+        fix_commit_sha='abc1234',
+        resolution_detail='Fix allocated to task 4',
+    )
+    completed = _verdict(read, plan_id=plan_context.plan_id)
+
+    assert allocated['review_body_findings_handled_complete'] is False
+    assert allocated['merge_allowed'] is False
+    assert completed['review_body_findings_handled_complete'] is True
+    assert completed['merge_allowed'] is True
+
+
+def test_a_raw_body_change_without_a_timestamp_cannot_keep_the_disposition(plan_context):
+    """The missing-timestamp identity also binds the raw body the parser reads."""
+    import github_ops
+
+    raw_body = _OUTSIDE_DIFF_BODY
+    flattened = github_ops.flatten_comment_body(raw_body)
+    edit_term = 'sha256:' + hashlib.sha256(flattened.encode('utf-8')).hexdigest()
+    comment = _review_body(raw_body)
+    comment['updated_at'] = ''
+    read = _read(comment)
+    _write_finding(
+        plan_context,
+        plan_context.plan_id,
+        edit_term=edit_term,
+        raw_input={'body': 'different raw body'},
+    )
+
+    stale = _verdict(read, plan_id=plan_context.plan_id)
+    _write_finding(
+        plan_context,
+        plan_context.plan_id,
+        hash_id='aa0006',
+        edit_term=edit_term,
+        raw_input={'body': raw_body},
+    )
+    current = _verdict(read, plan_id=plan_context.plan_id)
+
+    assert stale['review_body_findings_handled_complete'] is False
+    assert stale['merge_allowed'] is False
+    assert current['review_body_findings_handled_complete'] is True
+    assert current['merge_allowed'] is True
 
 
 def test_a_pr_with_zero_body_findings_measures_zero_unchanged(plan_context):

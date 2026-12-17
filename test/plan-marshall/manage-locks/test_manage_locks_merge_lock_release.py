@@ -261,6 +261,17 @@ class TestRelease:
         assert 'unreadable' in result['error']
         assert lock_path.exists()
 
+    def test_release_reports_a_self_referential_symlink_lock_as_unreadable(self, isolated_base: dict) -> None:
+        """A symlink loop defeats Path.exists(), so the holder read runs before any absence shortcut."""
+        lock_path = isolated_base['lock_path']
+        lock_path.symlink_to(lock_path)
+
+        result = merge_lock.run_release(Namespace(plan_id='plan-a'))
+
+        assert result['status'] == 'error'
+        assert result['error_code'] == 'INVALID_INPUT'
+        assert result['state'] == 'unreadable'
+
     def test_release_dequeues_even_when_caller_never_held_the_lock(self, isolated_base: dict) -> None:
         """A plan that gave up waiting (never held the lock) must STILL be dequeued
         from the FIFO queue on release — otherwise its stale entry would wedge the

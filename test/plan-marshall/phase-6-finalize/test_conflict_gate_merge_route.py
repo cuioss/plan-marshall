@@ -147,6 +147,14 @@ def test_non_content_needs_user_beside_a_required_queue_offers_no_local_rebase_o
     assert any('Rebase and force-push onto the base' in label for label in local_labels)
 
 
+def test_authorizable_actions_are_derived_from_option_declarations():
+    declared = {action for option in _conflict._ALL_OPTIONS for action in (option.get('authorizes') or ())}
+
+    assert declared, 'no option declares an authorizable action'
+    assert set(_conflict.AUTHORIZABLE_ACTIONS) == declared
+    assert _conflict.AUTHORIZABLE_ACTIONS == ('rebase', 'force-push', 'merge-queue')
+
+
 def test_the_queue_proceed_option_alone_authorizes_the_enqueue():
     """The merge path checks the selected option authorizes ``merge-queue`` before enqueueing."""
     proceed = 'Proceed through the required merge queue'
