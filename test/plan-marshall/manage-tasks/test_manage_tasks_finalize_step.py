@@ -2036,6 +2036,46 @@ def test_an_explicit_baseline_with_opening_status_is_applied_not_auto_captured(p
     assert persisted['task_start_sha'] == supplied
 
 
+def test_a_baseline_less_task_with_approved_decisions_states_the_exact_recovery(plan_context):
+    """The authority recompute does not hide the baseline-less recovery message."""
+    add_basic_task(plan_id='rv-nobaseline-auth', title='No Baseline Auth', deliverable=1, steps=['src/a.py'])
+    persisted = _persisted_task(plan_context, 'rv-nobaseline-auth')
+    persisted['status'] = 'in_progress'
+    persisted.pop('task_start_sha', None)
+    _write_persisted_task(plan_context, 'rv-nobaseline-auth', persisted)
+    authorized = [
+        {
+            'deliverable': 1,
+            'criterion': 'keep the parser',
+            'decision': 'operator approved',
+            'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+        }
+    ]
+    _seed_snapshot(plan_context, 'rv-nobaseline-auth', authorized)
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-nobaseline-auth',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': 'D1: keep the parser — operator approved',
+                    'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+                }
+            ],
+        )
+    )
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_verdict_unobserved'
+    assert 'manage-tasks update' in refused['message']
+    assert '--task-start-sha' in refused['message']
+
+
 def _head_sha() -> str:
     completed = subprocess.run(
         ['git', '-C', os.getcwd(), 'rev-parse', 'HEAD'],

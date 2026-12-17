@@ -1104,17 +1104,11 @@ def _check_diff_against_tree(
     if base_ref is None or not _OBJECT_ID_RE.match(base_ref):
         return
     live = _live_diff_text(repo_root, base_ref)
-    if live is not None and live.strip() != '' and live != diff_text:
+    if live is not None and live != diff_text:
         raise _DiffShapeError(
             ERROR_DIFF_WORKTREE_MISMATCH,
             'the supplied diff is not the worktree diff against the base revision; '
             'regenerate the diff against the task baseline after the last edit',
-        )
-    if live is not None and not diff_text.strip() and live.strip():
-        raise _DiffShapeError(
-            ERROR_DIFF_WORKTREE_MISMATCH,
-            'the diff is empty while the worktree differs from the base revision; '
-            'regenerate the diff against the task baseline',
         )
     untracked = _untracked_paths(repo_root)
     if untracked:

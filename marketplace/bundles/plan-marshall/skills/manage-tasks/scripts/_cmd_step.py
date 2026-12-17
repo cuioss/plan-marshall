@@ -165,6 +165,20 @@ def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
 
 
+def _missing_baseline_message(plan_id: str, task: dict, task_number: int | None = None) -> str:
+    """The actionable refusal sentence for a task that carries no readable baseline."""
+    raw_number = task.get('number', task_number)
+    label = f'TASK-{raw_number:03d}' if isinstance(raw_number, int) else 'the task'
+    number_arg = raw_number if isinstance(raw_number, int) else task_number
+    return (
+        f'{label} carries no readable {TASK_START_SHA_FIELD} baseline, '
+        'so the worktree state cannot be observed against the task start; record the baseline '
+        f'with `manage-tasks update --plan-id {plan_id} --task-number {number_arg} '
+        '--task-start-sha <start-commit-sha>` (the commit the task started from), then re-run '
+        'the reversal check and close'
+    )
+
+
 def _approved_decision_authority(plan_id: str) -> tuple[list[dict] | None, dict | None]:
     """Return the approved decision records ``criteria-decisions`` reports, or an error.
 
@@ -270,9 +284,32 @@ def _check_decisions_authority(
                     'each approved id, statement and check must match criteria-decisions'
                 ),
             )
+    if approved:
+        if verdict.get('status') == 'none':
+            return (
+                None,
+                ERROR_REVERSAL_UNTRUSTED,
+                'the verdict status none cannot accompany approved decisions; run the reversal check',
+            )
+        recorded_not_checkable = list(verdict.get('not_checkable') or [])
+        if recorded_not_checkable and verdict.get('status') != 'not_checkable':
+            return (
+                None,
+                ERROR_REVERSAL_UNTRUSTED,
+                'a verdict carrying not_checkable decisions must record status not_checkable',
+            )
     if approved and task is not None:
         baseline = task.get(TASK_START_SHA_FIELD)
-        diff_bytes = current_diff_bytes(baseline) if isinstance(baseline, str) else None
+        if not isinstance(baseline, str) or not is_object_id(baseline):
+            return (
+                {
+                    'error': ERROR_REVERSAL_UNOBSERVED,
+                    'message': _missing_baseline_message(plan_id, task),
+                },
+                None,
+                None,
+            )
+        diff_bytes = current_diff_bytes(baseline)
         if diff_bytes is None:
             return (
                 {
@@ -288,7 +325,7 @@ def _check_decisions_authority(
             recomputed = evaluate_authority_decisions(
                 approved,
                 diff_bytes.decode('utf-8', 'replace'),
-                base_ref=baseline if isinstance(baseline, str) else None,
+                base_ref=baseline,
                 repo_root=str(cwd_checkout_root()),
             )
         except Exception as exc:
@@ -309,9 +346,9 @@ def _check_decisions_authority(
                     'the verdict cannot report a clean close'
                 ),
             )
-        recorded_not_checkable = set(verdict.get('not_checkable') or [])
+        recorded_ids = set(verdict.get('not_checkable') or [])
         missing_not_checkable = [
-            decision_id for decision_id in recomputed['not_checkable'] if decision_id not in recorded_not_checkable
+            decision_id for decision_id in recomputed['not_checkable'] if decision_id not in recorded_ids
         ]
         if missing_not_checkable:
             return (
@@ -321,6 +358,12 @@ def _check_decisions_authority(
                     'the verdict does not report not_checkable approved decision(s) found on the live diff: '
                     f'{", ".join(missing_not_checkable)}'
                 ),
+            )
+        if recomputed['verdict'] == 'not_checkable' and verdict.get('status') == 'clean':
+            return (
+                None,
+                ERROR_REVERSAL_UNTRUSTED,
+                'the live diff has not_checkable approved decisions but the verdict records status clean',
             )
     return None, None, None
 
@@ -517,13 +560,7 @@ def cmd_finalize_step(args) -> dict:
         if digest is None:
             baseline = task.get(TASK_START_SHA_FIELD)
             if not isinstance(baseline, str) or not is_object_id(baseline):
-                message = (
-                    f'TASK-{args.task_number:03d} carries no readable {TASK_START_SHA_FIELD} baseline, '
-                    'so the worktree state cannot be observed against the task start; record the baseline '
-                    f'with `manage-tasks update --plan-id {args.plan_id} --task-number {args.task_number} '
-                    '--task-start-sha <start-commit-sha>` (the commit the task started from), then re-run '
-                    'the reversal check and close'
-                )
+                message = _missing_baseline_message(args.plan_id, task, args.task_number)
             else:
                 message = (
                     'the worktree state could not be observed against the task baseline, so the reversal verdict '
