@@ -89,9 +89,10 @@ untracked files; stage each new path with ``git add -N -- {path}`` first.
 created or deleted empty file be identified exactly; ``--submodule=short`` keeps
 a deleted submodule a normal block.
 
-The check also refuses, as ``diff_worktree_mismatch``, a supplied diff that is
-not the live pinned-flag worktree diff against ``--base-ref`` (an empty or stale
-diff), and as ``diff_incomplete`` a diff that omits an untracked path the tree
+When emitting a verdict record (``--verdict-out``), the check also refuses, as
+``diff_worktree_mismatch``, a supplied diff that is not the live pinned-flag
+worktree diff against ``--base-ref`` (an empty or stale diff); either way it
+refuses, as ``diff_incomplete``, a diff that omits an untracked path the tree
 carries. Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
 ``diff --git`` header so a ``path_preserved`` decision still sees the deletion.
@@ -1093,18 +1094,26 @@ def _check_diff_against_tree(
     base_ref: str | None,
     changes: dict[str, _FileChange],
     diff_text: str,
+    *,
+    require_live_match: bool = False,
 ) -> None:
-    """Refuse a diff that is not the live worktree diff against ``base_ref``.
+    """Refuse an empty diff over a changed tree or a diff missing an untracked file.
 
-    The check reads a caller-supplied diff, so the diff alone cannot prove it
-    describes the live tree. Whenever the live tree differs from ``base_ref``,
-    the supplied diff must equal the pinned-flag live diff; a stale or partial
-    diff is refused. Untracked paths the diff never names are refused too.
+    When ``require_live_match`` is set (emitting a verdict record), the supplied
+    diff must also equal the pinned-flag live diff whenever the tree differs
+    from ``--base-ref``, so a stale diff cannot be bound into a record. Untracked
+    paths the diff never names are always refused.
     """
     if base_ref is None or not _OBJECT_ID_RE.match(base_ref):
         return
     live = _live_diff_text(repo_root, base_ref)
-    if live is not None and live.strip() and live != diff_text:
+    if live is not None and not changes and live.strip():
+        raise _DiffShapeError(
+            ERROR_DIFF_WORKTREE_MISMATCH,
+            'the diff is empty while the worktree differs from the base revision; '
+            'regenerate the diff against the task baseline',
+        )
+    if require_live_match and live is not None and live != diff_text:
         raise _DiffShapeError(
             ERROR_DIFF_WORKTREE_MISMATCH,
             'the supplied diff is not the worktree diff against the base revision; '
@@ -1196,7 +1205,13 @@ def cmd_check(args: argparse.Namespace) -> int:
         changes = _parse_diff(diff_text)
         repo_root = Path(args.repo_root) if getattr(args, 'repo_root', None) else Path.cwd()
         base_ref = getattr(args, 'base_ref', None)
-        _check_diff_against_tree(repo_root, base_ref, changes, diff_text)
+        _check_diff_against_tree(
+            repo_root,
+            base_ref,
+            changes,
+            diff_text,
+            require_live_match=bool(getattr(args, 'verdict_out', None)),
+        )
     except _DiffShapeError as exc:
         return _emit_error(exc.code, exc.detail)
 

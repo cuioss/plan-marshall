@@ -61,6 +61,7 @@ def _run_raw(
     *,
     base_ref: str | None = None,
     repo_root: Path | None = None,
+    verdict_out: Path | None = None,
 ) -> tuple[int, str]:
     """Write both inputs, run the script, and return ``(rc, raw stdout)``."""
     decisions_path = tmp_path / 'decisions.json'
@@ -72,6 +73,8 @@ def _run_raw(
         argv.extend(['--base-ref', base_ref])
     if repo_root is not None:
         argv.extend(['--repo-root', str(repo_root)])
+    if verdict_out is not None:
+        argv.extend(['--verdict-out', str(verdict_out)])
 
     code = rc.main(argv)
     return code, capsys.readouterr().out
@@ -85,9 +88,18 @@ def _run(
     *,
     base_ref: str | None = None,
     repo_root: Path | None = None,
+    verdict_out: Path | None = None,
 ) -> tuple[int, dict]:
     """Run the script and return ``(rc, parsed TOON)``."""
-    code, out = _run_raw(tmp_path, decisions, diff, capsys, base_ref=base_ref, repo_root=repo_root)
+    code, out = _run_raw(
+        tmp_path,
+        decisions,
+        diff,
+        capsys,
+        base_ref=base_ref,
+        repo_root=repo_root,
+        verdict_out=verdict_out,
+    )
     return code, parse_toon(out)
 
 
@@ -1716,14 +1728,53 @@ def test_a_non_empty_diff_captured_before_a_later_edit_is_refused(tmp_path, caps
     fresh_diff = _git_diff_text(repo, head)
     decision = _entry('UA-085', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
 
-    code, stale = _run(tmp_path, _decisions(decision), old_diff, capsys, base_ref=head, repo_root=repo)
-    control_code, control = _run(tmp_path, _decisions(decision), fresh_diff, capsys, base_ref=head, repo_root=repo)
+    code, stale = _run(
+        tmp_path,
+        _decisions(decision),
+        old_diff,
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+        verdict_out=tmp_path / 'stale-verdict.json',
+    )
+    control_code, control = _run(
+        tmp_path,
+        _decisions(decision),
+        fresh_diff,
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+        verdict_out=tmp_path / 'fresh-verdict.json',
+    )
 
     assert code == control_code == 0
     assert stale['status'] == 'error'
     assert stale['error'] == 'diff_worktree_mismatch'
     assert control['status'] == 'success'
     assert control['verdict'] == 'reversal'
+
+
+def test_a_stale_record_diff_over_a_reverted_tree_is_refused(tmp_path, capsys):
+    """A stale diff over a clean tree is refused when emitting a verdict record."""
+    repo, head = _base_repo(tmp_path, {'src/parser.py': 'keep-me\na = 1\n'})
+    (repo / 'src/parser.py').write_text('keep-me\na = 2\n', encoding='utf-8')
+    stale_diff = _git_diff_text(repo, head)
+    (repo / 'src/parser.py').write_text('keep-me\na = 1\n', encoding='utf-8')
+    decision = _entry('UA-086', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
+
+    code, payload = _run(
+        tmp_path,
+        _decisions(decision),
+        stale_diff,
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+        verdict_out=tmp_path / 'verdict.json',
+    )
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == 'diff_worktree_mismatch'
 
 
 def test_confirmed_reading_ids_are_trimmed(tmp_path, capsys):
