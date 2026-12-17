@@ -679,7 +679,7 @@ def test_functional_review_body_contains_no_verbatim_rubric_section_2_sentence()
 def test_scanner_extracts_whole_sentence_clause_from_unlabelled_rubric_bullets():
     """A rubric bullet with no leading bold label contributes its whole first sentence as its clause."""
     bullets = scan.blocking_line_bullets(scan.rubric_section(_rubric_text(), _RUBRIC_HEADING), _RUBRIC_REVIEW)
-    unlabelled = [bullet for bullet in bullets if not bullet.lstrip().startswith('**')]
+    unlabelled = [bullet for bullet in bullets if '**' not in bullet]
     assert unlabelled, 'control: the rubric carries an unlabelled blocking-line bullet'
     clauses = scan.blocking_line_distinguishing_clauses(unlabelled)
     for bullet in unlabelled:
