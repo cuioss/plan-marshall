@@ -54,6 +54,24 @@ CRITERIA_NOT_APPLIED = 'not_applied'
 #: criterion that writes ``finalize-step-simplify.md`` still yields the identity
 #: token, while ``x-finalize-step-simplify`` stays a different token and does not.
 _IDENTITY_TOKEN_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9:_\-]*')
+#: A run of two or more hyphens is a prose dash (``id--before push``), a token
+#: boundary rather than a hyphen inside the identity.
+_DASH_RUN_RE = re.compile(r'-{2,}')
+#: Separator / punctuation runs that markdown emphasis and prose attach to a token.
+_EDGE_SEPARATOR_RE = re.compile(r'^[_:.-]+|[_:.-]+$')
+
+
+def _normalize_identity_token(token: str) -> str:
+    """Return one token lower-cased and stripped of edge separator decoration.
+
+    Markdown underscore emphasis (``_step_`` / ``__step__``), a trailing hyphen
+    run (``step-`` / ``step--``), a trailing prose colon (``step:``) and an
+    edge dot are punctuation around the identity, not part of it. Both the
+    criterion's tokens and the candidate registered identities pass through this
+    one normalisation so both sides of the comparison use the same spelling; a
+    token made only of separators normalises to ``''`` and never matches.
+    """
+    return _EDGE_SEPARATOR_RE.sub('', token.lower())
 
 
 def identity_tokens(text: str) -> frozenset[str]:
@@ -64,19 +82,20 @@ def identity_tokens(text: str) -> frozenset[str]:
     it as a token. Tokenising (rather than substring-testing) is what keeps
     ``x-finalize-step-simplify`` from naming ``finalize-step-simplify``.
 
-    A prose colon directly after an identity (``finalize-step-simplify: runs
-    before release``) is punctuation, not part of the id, so each token is also
-    offered with its trailing colons stripped. Internal namespace colons are
-    untouched, because the strip is trailing-only: ``plan-marshall:plan-retrospective``
-    stays one token.
+    A double-hyphen dash is a prose boundary: the token is offered whole (so an
+    identity that itself carries ``--`` still matches) and by its dash-split
+    parts (so ``id--before push`` names ``id``); ``a--b`` still never names
+    ``a-b``. A prose colon directly after an identity is punctuation, not part of
+    the id; internal namespace colons stay untouched, because the strip is
+    edge-only: ``plan-marshall:plan-retrospective`` stays one token.
     """
     tokens: set[str] = set()
     for token in _IDENTITY_TOKEN_RE.findall(text or ''):
         lowered = token.lower()
-        tokens.add(lowered)
-        without_colons = lowered.rstrip(':')
-        if without_colons:
-            tokens.add(without_colons)
+        for candidate in (lowered, *_DASH_RUN_RE.split(lowered)):
+            normalized = _normalize_identity_token(candidate)
+            if normalized:
+                tokens.add(normalized)
     return frozenset(tokens)
 
 
@@ -85,13 +104,15 @@ def criterion_naming_step(criterion: str, identities: tuple[str, ...] | list[str
 
     ``identities`` are the step's registered identities (its canonical step id
     plus the ``name`` its source doc declares). Case-insensitive exact-token
-    match; never a substring or word-overlap heuristic.
+    match over the normalised forms of both sides; never a substring or
+    word-overlap heuristic. Returns the registered identity as supplied.
     """
     tokens = identity_tokens(criterion)
     if not tokens:
         return None
     for identity in identities:
-        if identity and identity.lower() in tokens:
+        normalized = _normalize_identity_token(identity) if isinstance(identity, str) and identity else ''
+        if normalized and normalized in tokens:
             return identity
     return None
 

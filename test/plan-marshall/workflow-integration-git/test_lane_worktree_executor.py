@@ -186,6 +186,74 @@ def _seed_demo_script(tree: Path, name: str, label: str) -> Path:
     return script
 
 
+def _seed_nested_demo_script(worktree: Path, name: str, label: str) -> Path:
+    """Write a stand-in demo script under a nested ``scripts/extra/`` directory.
+
+    Its notation is ``plan-marshall:demo:{name}`` while its file lives at
+    ``scripts/extra/{name}.py``, so an executor whose embedded map does not carry
+    the notation probes the flat ``scripts/{name}.py`` path in its tree-walking
+    legs and misses it: only the map rebuilt by ``worktree-executor-refresh``
+    resolves the notation.
+    """
+    scripts = worktree / 'marketplace' / 'bundles' / 'plan-marshall' / 'skills' / 'demo' / 'scripts' / 'extra'
+    scripts.mkdir(parents=True, exist_ok=True)
+    script = scripts / f'{name}.py'
+    script.write_text(_SCRIPT_BODY.format(label=label), encoding='utf-8')
+    return script
+
+
+_INVENTORY_STUB_RELATIVE = Path(
+    'marketplace/bundles/pm-plugin-development/skills/tools-marketplace-inventory/scripts/scan-marketplace-inventory.py'
+)
+
+_INVENTORY_STUB_BODY = """\
+import json
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+base = Path(args[args.index('--base-path') + 1])
+skills_dir = base / 'plan-marshall' / 'skills'
+rows = []
+if skills_dir.is_dir():
+    for path in sorted(skills_dir.rglob('scripts/**/*.py')):
+        if path.name.startswith('_') or path.stem.startswith('test_') or path.stem.endswith('_test'):
+            continue
+        directory = path.parent
+        while directory.name != 'scripts':
+            directory = directory.parent
+        skill = directory.parent.name
+        rows.append(
+            {
+                'name': path.stem,
+                'skill': skill,
+                'notation': f'plan-marshall:{skill}:{path.stem}',
+                'type': 'python',
+                'path_formats': {'absolute': str(path.resolve())},
+            }
+        )
+print(json.dumps({'status': 'success', 'bundles': {'plan-marshall': {'scripts': rows}}}))
+"""
+
+
+def _seed_inventory_stub(main: Path) -> None:
+    """Give the fixture tree the real inventory entry point and bundle identity.
+
+    Without the scanner the generator falls back to flat glob discovery and sees
+    no nested scripts; the stub scans ``plan-marshall/skills/**/scripts/**``
+    recursively like the real inventory does. The bundle identity file makes the
+    coverage verdict enumerate that same tree.
+    """
+    plugin = main / 'marketplace' / 'bundles' / 'plan-marshall' / '.claude-plugin' / 'plugin.json'
+    plugin.parent.mkdir(parents=True, exist_ok=True)
+    plugin.write_text('{"name": "plan-marshall"}\n', encoding='utf-8')
+    script = main / _INVENTORY_STUB_RELATIVE
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(_INVENTORY_STUB_BODY, encoding='utf-8')
+    subprocess.run(['git', '-C', str(main), 'add', '.'], check=True)
+    subprocess.run(['git', '-C', str(main), 'commit', '-q', '-m', 'seed inventory stub'], check=True)
+
+
 def _seed_logging_module(tree: Path) -> None:
     """Seed the module the generated executor's own header imports.
 
@@ -499,6 +567,50 @@ class TestWorktreeExecutorRefresh:
         assert after.returncode == 0, after.stdout + after.stderr
         assert 'usage' in after.stdout.lower(), after.stdout
 
+    @staticmethod
+    def _add_branch_notation(worktree: Path) -> None:
+        """Add the nested ``plan-marshall:demo:beta`` script and commit it on the branch."""
+        _seed_nested_demo_script(worktree, 'beta', 'added on the branch')
+        subprocess.run(['git', '-C', str(worktree), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(worktree), 'commit', '-q', '-m', 'add nested beta'], check=True)
+
+    def test_a_branch_added_notation_does_not_resolve_without_the_refresh(
+        self, generated_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Matched control: the pre-refresh executor does not resolve the new notation."""
+        _seed_inventory_stub(generated_repo)
+        created = _create_worktree()
+        assert created['status'] == 'success', created
+        worktree = Path(created['worktree_path'])
+        executor = _worktree_executor(worktree)
+        self._add_branch_notation(worktree)
+
+        before = _run_executor(executor, 'plan-marshall:demo:beta', '--help')
+
+        assert before.returncode != 0, before.stdout + before.stderr
+        assert 'plan-marshall:demo:beta' in before.stdout + before.stderr
+
+    def test_the_refresh_makes_the_branch_added_notation_resolve_through_the_worktree_executor(
+        self, generated_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """After the refresh, the worktree's executor dispatches the new notation."""
+        _seed_inventory_stub(generated_repo)
+        created = _create_worktree()
+        assert created['status'] == 'success', created
+        worktree = Path(created['worktree_path'])
+        executor = _worktree_executor(worktree)
+        self._add_branch_notation(worktree)
+        monkeypatch.setattr(git_workflow, '_resolve_worktree_path_for_plan', lambda _plan_id: (worktree, None))
+
+        payload = git_workflow.cmd_worktree_executor_refresh(Namespace(plan_id=_PLAN_ID))
+
+        assert payload['status'] == 'success', payload
+        assert payload['executor_regenerated'] is True, payload
+        assert 'plan-marshall:demo:beta' in executor.read_text(encoding='utf-8')
+        after = _run_executor(executor, 'plan-marshall:demo:beta', '--help')
+        assert after.returncode == 0, after.stdout + after.stderr
+        assert 'usage' in after.stdout.lower(), after.stdout
+
     def test_refresh_refuses_a_plan_without_a_worktree(self, main_repo: Path) -> None:
         """The canonical resolver's refusal is propagated unchanged."""
         payload = git_workflow.cmd_worktree_executor_refresh(Namespace(plan_id='no-such-plan'))
@@ -614,4 +726,5 @@ class TestWorktreeExecutorRefresh:
 
         assert payload['executor_regenerated'] is False
         assert payload['executor_in_worktree'] == 'absent'
+        assert payload['executor_reason'] == 'worktree_plan_local_absent'
         assert not (stray / '.plan' / 'execute-script.py').exists()

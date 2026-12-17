@@ -123,7 +123,7 @@ class TestParseVerificationCommandRejections:
 
 
 class TestVerbToPhase5Step:
-    """The four canonical build verbs map to their bare phase-5 step IDs."""
+    """The canonical build verbs map to their bare phase-5 step IDs."""
 
     @pytest.mark.parametrize(
         'verb,expected',
@@ -132,6 +132,8 @@ class TestVerbToPhase5Step:
             ('verify', 'verify:module-tests'),
             ('module-tests', 'verify:module-tests'),
             ('coverage', 'verify:coverage'),
+            ('compile', 'verify:compile'),
+            ('test-compile', 'verify:test-compile'),
         ],
     )
     def test_known_verbs_map(self, verb, expected):
@@ -403,7 +405,7 @@ class TestOrchestratorCommandArgsComposeMatchingStep:
 
 
 class TestResolveCommandTierUsesCanonicalIdentity:
-    """The tier resolve identifies an e2e command by its canonical, not by a flag as module."""
+    """The tier resolve identifies an e2e command by its canonical and carries its module."""
 
     _E2E_CMD = (
         'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
@@ -417,8 +419,19 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
         '--command-args "verify -Pe2e -pl web-e2e -am"'
     )
+    _MODULE_LIST_E2E_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "verify -Pe2e -pl web-a,web-b -am" --canonical e2e'
+    )
+    _NO_MODULE_CMD = (
+        'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+        '--command-args "coverage" --canonical coverage'
+    )
 
-    def test_e2e_command_resolves_the_canonical_with_no_module(self, monkeypatch):
+    def test_e2e_command_carries_the_pl_module_identity(self, monkeypatch):
+        # REWRITTEN (PLAN-LB-215 D1): the previous case asserted the module-less call
+        # (``['--command', 'e2e']``), which classified a sub-module command by the root
+        # module's canonical. The tier resolve now carries the ``-pl`` module identity.
         calls = []
 
         def fake_resolve(argv_extra, plan_id):
@@ -430,7 +443,7 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         result = _resolve_command_tier(self._E2E_CMD, 'any-plan')
 
         assert result == {'execution_tier': 'orchestrator'}
-        assert calls == [['--command', 'e2e']]
+        assert calls == [['--command', 'e2e', '--module', 'web-e2e']]
 
     def test_plain_verify_keeps_the_positional_module(self, monkeypatch):
         calls = []
@@ -446,7 +459,9 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         assert result == {'execution_tier': 'orchestrator'}
         assert calls == [['--command', 'verify', '--module', 'plan-marshall']]
 
-    def test_profile_only_e2e_command_resolves_the_profile_canonical(self, monkeypatch):
+    def test_profile_only_e2e_command_carries_the_module(self, monkeypatch):
+        # REWRITTEN (PLAN-LB-215 D1): the module-less expectation pinned the defect;
+        # the profile-only e2e command now resolves at its ``-pl`` module as well.
         calls = []
 
         def fake_resolve(argv_extra, plan_id):
@@ -458,4 +473,223 @@ class TestResolveCommandTierUsesCanonicalIdentity:
         result = _resolve_command_tier(self._PROFILE_ONLY_E2E_CMD, 'any-plan')
 
         assert result == {'execution_tier': 'orchestrator'}
-        assert calls == [['--command', 'e2e']]
+        assert calls == [['--command', 'e2e', '--module', 'web-e2e']]
+
+    def test_pl_module_list_resolves_each_selected_module(self, monkeypatch):
+        """A comma-separated ``-pl a,b`` list resolves each architecture module in turn."""
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._MODULE_LIST_E2E_CMD, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [
+            ['--command', 'e2e', '--module', 'web-a'],
+            ['--command', 'e2e', '--module', 'web-b'],
+        ]
+
+    def test_nested_pl_path_maps_to_its_architecture_module_name(self, monkeypatch):
+        """A nested path selector resolves its own module name, never an invalid path."""
+        cmd = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            '--command-args "verify -Pe2e -pl parent/child-module -am" --canonical e2e'
+        )
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(cmd, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [['--command', 'e2e', '--module', 'child-module']]
+
+    @pytest.mark.parametrize(
+        'args',
+        ['verify -Pe2e --projects=parent/child-module -am', 'verify -Pe2e --projects parent/child-module -am'],
+        ids=['inline', 'separate'],
+    )
+    def test_projects_forms_use_the_same_selector_normalization(self, monkeypatch, args):
+        cmd = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            f'--command-args "{args}" --canonical e2e'
+        )
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(cmd, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [['--command', 'e2e', '--module', 'child-module']]
+
+    def test_pl_inline_form_resolves_each_selected_module(self, monkeypatch):
+        cmd = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            '--command-args "verify -Pe2e -pl=web-a,web-b -am" --canonical e2e'
+        )
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(cmd, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [
+            ['--command', 'e2e', '--module', 'web-a'],
+            ['--command', 'e2e', '--module', 'web-b'],
+        ]
+
+    def test_a_multi_module_command_takes_the_orchestrator_handback_if_any_module_needs_it(self, monkeypatch):
+        """With mixed module tiers the aggregate command is orchestrator, with the largest bound."""
+        by_module = {
+            '--module=web-a': {'execution_tier': 'per_task', 'bash_timeout_seconds': 120},
+            '--module=web-b': {
+                'execution_tier': 'orchestrator',
+                'bash_timeout_seconds': 360,
+                'exceeds_bash_ceiling': True,
+            },
+        }
+
+        def fake_resolve(argv_extra, plan_id):
+            module = argv_extra[argv_extra.index('--module') + 1]
+            return dict(by_module[f'--module={module}'])
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._MODULE_LIST_E2E_CMD, 'any-plan')
+
+        assert result['execution_tier'] == 'orchestrator'
+        assert result['bash_timeout_seconds'] == 360
+        assert result['exceeds_bash_ceiling'] is True
+
+    def test_a_multi_module_command_with_all_per_task_modules_stays_orchestrator(self, monkeypatch):
+        """Per-module bounds never cover the combined run, so the aggregate stays orchestrator."""
+
+        def fake_resolve(argv_extra, plan_id):
+            return {'execution_tier': 'per_task', 'bash_timeout_seconds': 120}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._MODULE_LIST_E2E_CMD, 'any-plan')
+
+        assert result['execution_tier'] == 'orchestrator'
+        assert result['bash_timeout_seconds'] == 120
+
+    @pytest.mark.parametrize(
+        'args',
+        [
+            'verify -Pe2e -pl ,,, -am',
+            'verify -Pe2e -pl=,,, -am',
+            'verify -Pe2e --projects=,,, -am',
+            'verify -Pe2e -pl : -am',
+            'verify -Pe2e --projects : -am',
+        ],
+        ids=['pl-commas', 'pl-inline-commas', 'projects-inline-commas', 'pl-colon', 'projects-colon'],
+    )
+    def test_an_explicit_empty_module_selector_fails_closed(self, monkeypatch, args):
+        """A selector that names no module never degrades to the root canonical."""
+        cmd = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            f'--command-args "{args}" --canonical e2e'
+        )
+        calls = []
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', lambda argv, pid: calls.append(argv) or {})
+
+        assert _resolve_command_tier(cmd, 'any-plan') is None
+        assert calls == []
+
+    def test_an_unresolvable_selected_module_fails_closed(self, monkeypatch):
+        """One selected module the architecture cannot resolve leaves the command unrouted."""
+        by_module = {
+            '--module=web-a': {'execution_tier': 'orchestrator'},
+            '--module=web-b': None,
+        }
+
+        def fake_resolve(argv_extra, plan_id):
+            module = argv_extra[argv_extra.index('--module') + 1]
+            return by_module[f'--module={module}']
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        assert _resolve_command_tier(self._MODULE_LIST_E2E_CMD, 'any-plan') is None
+
+    def test_maven_multi_goal_command_prefers_pl_over_its_first_goal(self, monkeypatch):
+        """``clean install -pl a,b`` selects the modules, never the ``install`` goal."""
+        cmd = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            '--command-args "clean install -pl web-a,web-b -am" --canonical clean-install'
+        )
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(cmd, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [
+            ['--command', 'clean-install', '--module', 'web-a'],
+            ['--command', 'clean-install', '--module', 'web-b'],
+        ]
+
+    def test_module_selectors_normalize_to_valid_architecture_module_names(self):
+        """Every normalized selector passes the validator the real resolve enforces."""
+        from input_validation import validate_module_name
+
+        modules = _mem._modules_from_command_args('verify -Pe2e -pl web-a,web-b -am')
+        nested = _mem._modules_from_command_args('verify -Pe2e -pl parent/child-module -am')
+        assert modules == ('web-a', 'web-b')
+        assert nested == ('child-module',)
+        assert _mem._modules_from_command_args('verify -Pe2e -pl ,,, -am') is None
+        for module in (*modules, *nested):
+            assert validate_module_name(module) == module
+        with pytest.raises(ValueError):
+            validate_module_name('web-a,web-b')
+        with pytest.raises(ValueError):
+            validate_module_name('parent/child-module')
+
+    def test_an_invalid_normalized_module_fails_closed_without_resolving(self, monkeypatch):
+        calls = []
+        cmd = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            '--command-args "verify -Pe2e -pl Web.Bad -am" --canonical e2e'
+        )
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', lambda argv, pid: calls.append(argv) or {})
+
+        assert _resolve_command_tier(cmd, 'any-plan') is None
+        assert calls == []
+
+    def test_command_without_a_module_resolves_without_module(self, monkeypatch):
+        """A command with no ``-pl`` (and no positional module) stays module-less."""
+        calls = []
+
+        def fake_resolve(argv_extra, plan_id):
+            calls.append(list(argv_extra))
+            return {'execution_tier': 'orchestrator'}
+
+        monkeypatch.setattr(_mem, '_invoke_architecture_resolve', fake_resolve)
+
+        result = _resolve_command_tier(self._NO_MODULE_CMD, 'any-plan')
+
+        assert result == {'execution_tier': 'orchestrator'}
+        assert calls == [['--command', 'coverage']]

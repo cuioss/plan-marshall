@@ -100,8 +100,10 @@ it is admitted only beside a RECORDED operator answer — the option ``halt answ
 stored on this step's answered escalation — never a pair of command-line strings.
 The tie binds the FIRST completion claim and is re-tested on a re-stamp: a record
 that already holds ``done`` re-anchors only when this plan's build history was
-green at its newest point — its newest whole-tree gate row green, with no later
-own observation of any arm red or unreadable (see the exemption paragraph below).
+green at its newest point — its newest whole-tree gate row green, with every own
+observation (EVERY own row) that is not superseded by a later same-identity row —
+a same-arm whole-tree success for an unreadable row — carrying a readable
+``success`` (see the exemption paragraph below).
 
 A ``done`` or ``skipped`` RESOLUTION is additionally refused with
 ``error: escalation_unanswered`` when the step carries a halt that raised an
@@ -162,8 +164,9 @@ would retire a later red row — and applies ONE rule to the rows stamped agains
 the plan worktree's current currency hash
 (``worktree_sha.compute_worktree_sha``): a READABLE row is superseded only by a
 LATER row of the SAME arm, scope and goal set, an UNREADABLE row (one whose command
-arguments name no arm or scope) only by a later READABLE success that covers the
-WHOLE TREE, and every row not superseded must carry a readable ``success``. Every
+arguments the shared scope reader cannot parse into an arm/scope identity) only by a
+later READABLE whole-tree success of the SAME ARM, and every row not superseded must
+carry a readable ``success``. Every
 row at the tree is inspected, so a scoped red is not hidden
 behind a newer narrower green (see :func:`_unsuperseded_failure`). The row is selected
 by the tree it observed, the arm it ran, the scope it claimed and the goals it ran,
@@ -211,10 +214,9 @@ row and is judged by it. One narrow exemption covers the item-5f
 auto-fixes, so the anchor moved to a commit no build could have observed — and it
 is scoped to this plan's own build history: an already-``done`` record is admitted
 over a ``build_verdict_other_head`` only when this plan's newest gate evidence row
-carries ``status: success`` and every own observation the tie reads — the rows after
-that one, or every own row where the ledger holds no whole-tree gate row — not
-superseded by a later own row of the same arm, scope and goal set is green, and such
-an observation refuses
+carries ``status: success`` and every own observation the tie reads — EVERY own
+row, including one before the newest gate evidence row — not superseded by a later
+own row of the same arm, scope and goal set is green, and such an observation refuses
 with ``build_verdict_restamp_not_success`` / ``build_verdict_restamp_unreadable``. The
 exemption is never "the record already says done", and another plan's row never
 stands in for this plan's gate.
@@ -232,13 +234,20 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from _cmd_halt import RESOLUTION_OUTCOMES, read_halt_record, record_halt, unanswered_escalation
+from _cmd_halt import (
+    ANSWERED_BY_LEAF,
+    RESOLUTION_OUTCOMES,
+    halt_answer_context,
+    read_halt_record,
+    record_halt,
+    unanswered_escalation,
+)
 
 # The operator-answer comparison is the merge-authorization grant's own, imported
 # rather than re-implemented: one normalization rule means a label/answer pair that
 # proves a selection there proves the same selection here.
 from _cmd_merge_authorization import normalize_option
-from _freshness_crosscheck import parse_row_scope
+from _freshness_crosscheck import _SCOPE_FLAGS, _SCOPE_NEUTRAL_FLAGS, _row_payload_tokens, parse_row_scope
 from _ledger_core import KIND_BUILD, LedgerReadError, read_entries_strict
 from _status_core import require_status, write_status
 from _step_completion_marker import format_completion_marker
@@ -557,6 +566,30 @@ def _build_current_tree_sha(plan_id: str) -> str | None:
     return compute_worktree_sha(worktree_root)
 
 
+def _row_with_routing_payload(entry: dict[str, Any]) -> dict[str, Any]:
+    """Adapt a terminal-route ``kind=build`` row to the shared scope reader's shape.
+
+    ``_append_gate_build_row`` records ``args = '{command_args} [route={route}]'``
+    with no ``command_args`` field, so the shared reader sees no payload marker.
+    Stripping the trailing route tag yields the payload the reader parses, which
+    keeps the arm and scope (including a scoped failure) readable; the row is
+    returned unchanged when the field is present or the shape does not match.
+    """
+    if isinstance(entry.get('command_args'), str):
+        return entry
+    args = entry.get('args')
+    if not isinstance(args, str):
+        return entry
+    tokens = args.split()
+    if tokens and tokens[-1].startswith('[route=') and tokens[-1].endswith(']'):
+        payload = tokens[:-1]
+        if payload:
+            adapted = dict(entry)
+            adapted['command_args'] = ' '.join(payload)
+            return adapted
+    return entry
+
+
 def _build_row_arm(entry: dict[str, Any]) -> str | None:
     """Return the build arm a ``kind=build`` row ran, or ``None`` when unreadable.
 
@@ -567,8 +600,67 @@ def _build_row_arm(entry: dict[str, Any]) -> str | None:
     arm: a row whose arm cannot be read cannot show that the build gate ran, and
     reading it as some arm would manufacture the verdict this tie exists to refuse.
     """
-    scope = parse_row_scope(entry)
+    scope = parse_row_scope(_row_with_routing_payload(entry))
     return None if scope is None else scope.canonical
+
+
+_MAVEN_BUILD_NOTATION = 'plan-marshall:build-maven:maven'
+
+
+def _maven_value_taking_options() -> frozenset[str]:
+    """The Maven executor's own value-taking-option grammar, or an empty set if unavailable."""
+    try:
+        from _maven_execute import _VALUE_TAKING_OPTIONS
+    except Exception:
+        return frozenset()
+    return frozenset(_VALUE_TAKING_OPTIONS)
+
+
+def _build_row_arm_token(entry: dict[str, Any]) -> str | None:
+    """Best-effort arm token for a row whose full scope could not be read.
+
+    :func:`parse_row_scope` returns ``None`` for a row carrying an unknown flag
+    (``verify -Ppre-commit``, from the ``plan-marshall:build-maven`` issuer), losing
+    the arm it ran too. The payload's first positional token — after recognized
+    scope flags and their value tokens using the shared scope-flag grammar, plus
+    the Maven executor's own value-taking-option grammar for a Maven row — still
+    names that arm (``verify``), so a later whole-tree success of the SAME arm can
+    supersede the unreadable row while another arm's success cannot. An unknown flag
+    before the arm returns ``None`` rather than guessing whether the next token is a
+    flag value; ``None`` when the row carries no payload token at all — the arm is
+    then unknown and nothing supersedes it. Recovery never grants whole-tree
+    coverage: :func:`parse_row_scope` still decides that and remains unreadable.
+    """
+    tokens = _row_payload_tokens(_row_with_routing_payload(entry))
+    if tokens is None:
+        return None
+    maven_options = _maven_value_taking_options() if entry.get('notation') == _MAVEN_BUILD_NOTATION else frozenset()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in _SCOPE_NEUTRAL_FLAGS:
+            index += 1
+            continue
+        if token.startswith('-'):
+            name, separator, _inline = token.partition('=')
+            arity = _SCOPE_FLAGS.get(name)
+            if arity is not None:
+                index += 1 + arity if not separator else 1
+                continue
+            if name in maven_options:
+                index += 1 if separator else 2
+                continue
+            if maven_options and (separator or (len(token) > 2 and (token.startswith('-P') or token.startswith('-D')))):
+                index += 1
+                continue
+            # An unrecognized flag before the arm could consume the next token
+            # as its value, so the arm is unknown rather than guessed from a
+            # token that may be a flag's value.
+            return None
+        if token:
+            return token
+        index += 1
+    return None
 
 
 def _build_row_covers_whole_tree(entry: dict[str, Any]) -> bool:
@@ -591,7 +683,7 @@ def _build_row_covers_whole_tree(entry: dict[str, Any]) -> bool:
     holds no whole-tree gate row at all, which is the shape a project whose
     whole-tree arm cannot run leaves behind.
     """
-    scope = parse_row_scope(entry)
+    scope = parse_row_scope(_row_with_routing_payload(entry))
     return scope is not None and not scope.scope_tokens
 
 
@@ -607,7 +699,7 @@ def _build_row_identity(entry: dict[str, Any]) -> tuple[str, tuple[str, ...], tu
     shared scope reader cannot parse has no identity at all — it asserts neither an
     arm nor a blast radius.
     """
-    scope = parse_row_scope(entry)
+    scope = parse_row_scope(_row_with_routing_payload(entry))
     if scope is None:
         return None
     return (scope.canonical, tuple(sorted(set(scope.scope_tokens))), scope.goal_tokens)
@@ -633,21 +725,29 @@ def _build_row_is_success(entry: dict[str, Any]) -> bool:
 def _unsuperseded_indexes(rows: list[dict[str, Any]]) -> list[int]:
     """Indexes of rows no LATER row supersedes.
 
-    A row is superseded only by a later row of the SAME arm, scope and goal set: a
-    green ``module-tests`` never supersedes a red scoped gate, a scoped green never
-    supersedes a whole-tree red, and ``clean test`` never supersedes ``clean compile``.
-    An unreadable row — one whose command arguments name no arm or scope — has no
-    identity to match, so only a later READABLE success that covers the WHOLE TREE
-    supersedes it: a narrower or unknown-arm row never clears it. An unreadable row
-    therefore stays visible instead of silently vanishing, and the tree is recovered by
-    a whole-tree run or the operator override.
+    A readable row is superseded only by a later row of the SAME arm, scope and
+    goal set: a green ``module-tests`` never supersedes a red scoped gate, a
+    scoped green never supersedes a whole-tree red, and ``clean test`` never
+    supersedes ``clean compile``. An unreadable row — one whose command arguments
+    name no readable arm or scope — has no identity to match, so only a later
+    READABLE success that is a WHOLE-TREE observation OF THE SAME ARM supersedes
+    it: a narrower row, another arm's success or an unknown-arm row never clears
+    it. Its arm is read best-effort from the payload's first token
+    (:func:`_build_row_arm_token`), and a row whose arm is unknown is cleared by
+    nothing. An unreadable row therefore stays visible instead of silently
+    vanishing, and the tree is recovered by a same-arm whole-tree run or the
+    operator override.
     """
     indexes: list[int] = []
     for index, row in enumerate(rows):
         identity = _build_row_identity(row)
         later = rows[index + 1 :]
         if identity is None:
-            superseded = any(_build_row_is_success(other) and _build_row_covers_whole_tree(other) for other in later)
+            arm = _build_row_arm_token(row)
+            superseded = arm is not None and any(
+                _build_row_is_success(other) and _build_row_covers_whole_tree(other) and _build_row_arm(other) == arm
+                for other in later
+            )
         else:
             superseded = any(_build_row_identity(other) == identity for other in later)
         if not superseded:
@@ -729,7 +829,8 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
       records command arguments whose arm or scope cannot be read AND carries no
       readable ``success`` (the unreadable arm may conceal a failed build; a readable
       success rules that out). The degraded shape applies the same rule, so an
-      unreadable row is cleared only by a later readable whole-tree success.
+      unreadable row is cleared only by a later readable whole-tree success of the
+      same arm.
     * ``build_verdict_not_success`` — an observation of this tree not superseded by a
       later row of the same arm, scope and goal set carries a readable status that is
       not ``success`` (a red, timed-out, killed or undetermined build). A same-scope
@@ -886,7 +987,8 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         #   1. this plan's newest own WHOLE-TREE GATE row is green — the gate's own last
         #      verdict over the whole tree, since a module-scoped gate row is a scoped
         #      green and cannot stand in for it; and
-        #   2. nothing this plan observed AFTER that row is red or unreadable —
+        #   2. nothing this plan observed — EVERY own row, including one before
+        #      the newest gate evidence row — is red or unreadable:
         #      ``module-tests``, ``test-compile`` and ``coverage`` rows are observations
         #      too, and a newer red narrower row of the same plan refuses the anchor move
         #      exactly as it refuses a first completion. Reading only the gate arms let a
@@ -939,18 +1041,14 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
         # A later own observation governs when it is not a readable green: the anchor
         # move rests on this plan's build history being green, not on one green row
         # early in it. The predicate is the one the first-completion reader applies —
-        # every row in the read set not superseded by a later row of the same arm,
-        # scope and goal set must carry a readable ``success``. The READ SET is where a
-        # whole-tree gate row changes the shape: with one present, the rows after the
-        # newest gate evidence row are read, exactly as before; with none (the
-        # honest-degradation shape, where each per-bundle row IS the gate's evidence),
-        # every own row is read, so one bundle's red is refused however many trees the
-        # ledger spreads its bundles across. The NEWEST unsuperseded failure governs,
-        # so the message names the latest divergence rather than the earliest one.
-        if whole_tree_gate_rows:
-            read_rows = [rows[index] for index in own_positions if index > gate_index]
-        else:
-            read_rows = [rows[index] for index in own_positions]
+        # every own row not superseded by a later row of the same arm, scope and goal
+        # set (or, for an unreadable row, by a same-arm whole-tree success) must
+        # carry a readable ``success``. The READ SET is EVERY own row: a red or
+        # unreadable own observation before the newest gate row is still this plan's
+        # history, exactly as first completion refuses it. The NEWEST unsuperseded
+        # failure governs, so the message names the latest divergence rather than the
+        # earliest one.
+        read_rows = [rows[index] for index in own_positions]
         failure = _unsuperseded_failure(read_rows)
         offending = failure[0] if failure is not None else None
         governing = offending if offending is not None else newest
@@ -992,7 +1090,7 @@ def _build_verdict_at_head(plan_id: str, step: str) -> dict[str, Any]:
     # ONE rule decides which rows count, at first completion and at the re-stamp (see
     # :func:`_unsuperseded_failure`): a row is superseded only by a LATER row of the
     # same arm, scope and goal set, an unreadable row only by a later readable
-    # whole-tree success, and every row not superseded must carry a readable
+    # whole-tree success of the same arm, and every row not superseded must carry a readable
     # ``success``. Every row at the tree is inspected, so a scoped red is not hidden
     # behind a newer narrower green. The degraded shape, whose gate evidence IS the
     # scoped rows, applies the same rule rather than a stricter one.
@@ -1185,8 +1283,9 @@ def _override_provenance(
 
     Returns:
         ``(refusal, None)`` when the recorded answer does not hold, or
-        ``(None, answer)`` with the halt's own ``{selected, answered_at}`` when it
-        does, so the caller records exactly what the operator's answer stored.
+        ``(None, answer)`` with the halt's recorded answer dict (``selected``,
+        ``answered_at``, ``answered_by``) when it does; ``_recorded_override``
+        persists ``operator_answer`` and ``answered_at`` from it.
     """
     record = read_halt_record(status, phase, step)
     if record is not None and record.get('malformed'):
@@ -1325,14 +1424,13 @@ def _restamp_anchor_refusal(
 
     The exemption admits an anchor move over a tree no build observed only when this
     plan's build history was green at its newest point: its newest gate evidence row is
-    green AND every own observation the tie reads — the rows after that one, or every
-    own row where the ledger holds no whole-tree gate row — not superseded by a later
-    own row of the same arm, scope and goal set is green. A red, status-less or
-    unreadable observation that no later same-identity row superseded refuses with a
-    re-stamp code of its own, so
-    "an older row was green" can never stand in for an observation of the tree
-    being staked; another plan's row is not consulted at all, and a narrower arm's
-    green cannot speak for the gate.
+    green AND every own observation the tie reads — EVERY own row — not superseded by
+    a later own row of the same arm, scope and goal set (a same-arm whole-tree success
+    for an unreadable row) is green. A red, status-less or unreadable observation
+    that no later same-identity row superseded refuses with a re-stamp code of its
+    own, so "an older row was green" can never stand in for an observation of the
+    tree being staked; another plan's row is not consulted at all, and a narrower
+    arm's green cannot speak for the gate.
     """
     newest_status = build_verdict.get('build_status')
     arm_unreadable = bool(build_verdict.get('observation_arm_unreadable'))
@@ -1645,6 +1743,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # `loop_back` stay writable: they are progress, not a completion claim, and a
     # step that fails again while an escalation is open must still be able to say so.
     # No --force override: --force governs outcome conflicts, not authority to resolve.
+    answer_context_warning: str | None = None
     if outcome in RESOLUTION_OUTCOMES:
         escalation = unanswered_escalation(status, phase, step)
         if escalation is not None and escalation.get('malformed'):
@@ -1681,6 +1780,51 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     f'{phase} --step {step} --selected "<option>"`, then record the outcome.'
                 ),
             }
+        # The recorded answer's dispatch source: a leaf-sourced answer is refused
+        # and an unreadable context fails closed. ``unknown`` (the value the seam
+        # declares today, and how an older answer without the field reads — never
+        # ``main``) is admitted WITH a report that the gate cannot enforce that an
+        # operator rather than a leaf gave it.
+        answer_context = halt_answer_context(status, phase, step)
+        if answer_context is not None:
+            if answer_context['state'] == ANSWERED_BY_LEAF:
+                return {
+                    'status': 'error',
+                    'plan_id': args.plan_id,
+                    'error': 'halt_answer_leaf_sourced',
+                    'phase': phase,
+                    'step': step,
+                    'requested_outcome': outcome,
+                    'answered_by': answer_context['answered_by'],
+                    'message': (
+                        f'Step {step!r} in phase {phase!r} halted with an escalation whose recorded '
+                        "answer is leaf-sourced (answered_by=leaf), so it is not an operator's "
+                        f'selection and the {outcome!r} resolution was refused; nothing was written. '
+                        'Ask the operator and record their selection with `manage-status halt answer`.'
+                    ),
+                }
+            if answer_context['state'] == 'unreadable':
+                return {
+                    'status': 'error',
+                    'plan_id': args.plan_id,
+                    'error': 'halt_answer_context_unreadable',
+                    'phase': phase,
+                    'step': step,
+                    'requested_outcome': outcome,
+                    'answered_by': answer_context['answered_by'],
+                    'message': (
+                        f'Step {step!r} in phase {phase!r} halted with an escalation whose recorded '
+                        'answer carries an unreadable dispatch context, so the '
+                        f'{outcome!r} resolution was refused; nothing was written. Repair the '
+                        "halt answer's `answered_by` field and retry."
+                    ),
+                }
+            if answer_context['state'] == 'unknown':
+                answer_context_warning = (
+                    'the recorded halt answer has answered_by=unknown: the platform-runtime seam '
+                    'cannot distinguish a leaf from the main context, so this gate cannot enforce '
+                    'that the answer came from the operator'
+                )
 
     # Loop-back target validation: required for loop_back outcomes, forbidden otherwise.
     # This is a breaking-change validation per Deliverable 3 of the finalize-loopback
@@ -1806,8 +1950,8 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # build-gated phase-6 step says the tree passed its build gate, so it is refused
     # unless every change-ledger build row for the CURRENT tree that no later row of
     # the same arm, scope and goal set supersedes — an unreadable row only by a later
-    # readable whole-tree success — carries a readable ``success`` and the tree has
-    # gate evidence. The set is the manifest validation's own declaration, reused
+    # readable whole-tree success of the same arm — carries a readable ``success`` and
+    # the tree has gate evidence. The set is the manifest validation's own declaration, reused
     # rather than restated. Every unknown — an unreadable ledger, no row, an
     # unreadable row, a row for another tree, a row whose tree is unrecorded, a
     # non-success status, and an UNDERIVABLE gated set (which would let no step be
@@ -1833,7 +1977,8 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # was green at its newest point: its newest GATE EVIDENCE row is green and every
     # own observation NOT superseded must be green — a readable one by a later own row
     # of the same arm, scope and goal set, an unreadable one only by a later readable
-    # whole-tree success (the supersession rule the first-completion path applies). A
+    # whole-tree success of the same arm (the supersession rule the first-completion
+    # path applies). A
     # red, status-less or hashless unsuperseded row refuses with its own code, because
     # neither another plan's row nor "an older green row" is an observation of the tree
     # being staked, and a newer red narrower arm of this plan describes its build
@@ -1989,7 +2134,10 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
     # success record; neither blocks the write. The build-gated step set is NOT
     # in this join: its underivable state refused above, because there the
     # absence would disable a check rather than withhold an extra one.
-    combined_warning = '; '.join(warning for warning in (roster_warning, head_derivation_warning) if warning) or None
+    combined_warning = (
+        '; '.join(warning for warning in (roster_warning, head_derivation_warning, answer_context_warning) if warning)
+        or None
+    )
 
     metadata: dict[str, Any] = status.setdefault('metadata', {})
     phase_steps: dict[str, Any] = metadata.setdefault('phase_steps', {})

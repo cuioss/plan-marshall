@@ -131,6 +131,7 @@ collisions observed here feed the next pairing decision.}
   timestamp). A difference no post-merge record explains is `undecidable`, never a false claim: the
   gate keeps no read time, so the owner section's single answer is the one to apply.
 - CI/merge: {outcome, path, conflicts}
+- Halt-answer provenance: {none, or each answered halt with its scope and `answered_by`; a `leaf` answer is refused by the resolution gate and recorded as a defect, an `unknown` or legacy answer is flagged as unenforceable as operator consent rather than credited as one}
 - Sonar: the landing's required `sonar_open_new_issues` against what this analysis can see of the
   merge head — the measured figure, or `unknown` for a failed read (never `0`), or `n/a` for a
   project without Sonar. Compare the measured figure with the lane's own claim: a landing that

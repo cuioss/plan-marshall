@@ -37,6 +37,7 @@ from conftest import load_script_module
 _lifecycle = load_script_module('plan-marshall', 'manage-status', '_cmd_lifecycle.py', '_loop_back_close_lifecycle')
 _loop_back = load_script_module('plan-marshall', 'manage-status', '_cmd_loop_back.py', '_loop_back_close_cmd')
 _status_core = load_script_module('plan-marshall', 'manage-status', '_status_core.py', '_loop_back_close_status_core')
+_halt = load_script_module('plan-marshall', 'manage-status', '_cmd_halt.py', '_loop_back_close_halt')
 _cli = load_script_module('plan-marshall', 'manage-status', 'manage-status.py', '_loop_back_close_cli')
 
 cmd_create = _lifecycle.cmd_create
@@ -566,3 +567,65 @@ def test_a_change_committed_before_the_waiver_stamp_survives_it(plan_context, tm
     assert _step_record(plan_id, _WAIVED_STEP)['refire_waiver']['head'] == closing_head
     budgets = read_status(plan_id)['metadata']['loop_back_budgets']
     assert budgets[_OTHER_SOURCE]['spent'] == 1
+
+
+def _seed_halt_answer(plan_id: str, answered_by: str, step: str = _STEP) -> None:
+    """Record an answered escalation with the given dispatch context."""
+    status = read_status(plan_id)
+    _halt.record_halt(
+        status,
+        _PHASE,
+        step,
+        outcome='halted',
+        reason='operator decision recorded',
+        escalate_ask=True,
+        options=['Resolved'],
+    )
+    record = _halt.read_halt_record(status, _PHASE, step)
+    record['answer'] = {
+        'selected': 'Resolved',
+        'answered_at': '2026-01-01T00:00:00+00:00',
+        'answered_by': answered_by,
+    }
+    _status_core.write_status(plan_id, status)
+
+
+def test_close_forwards_the_completion_warning_for_an_unknown_halt_answer(plan_context):
+    """The close response carries the unknown-answer warning the completion returned."""
+    plan_id = 'loop-back-close-unknown-answer-warning'
+    _make_plan(plan_id)
+    head = _real_head()
+    _seed_halt_answer(plan_id, 'unknown')
+
+    result = _close(plan_id, head)
+
+    assert result['status'] == 'success', result
+    assert 'cannot enforce' in result['warning']
+
+
+def test_close_omits_the_warning_with_a_main_context_halt_answer(plan_context):
+    """Matched control: a main-context answer carries no unenforceable-source warning."""
+    plan_id = 'loop-back-close-main-answer-no-warning'
+    _make_plan(plan_id)
+    head = _real_head()
+    _seed_halt_answer(plan_id, 'main')
+
+    result = _close(plan_id, head)
+
+    assert result['status'] == 'success', result
+    assert 'cannot enforce' not in result.get('warning', '')
+
+
+def test_incomplete_close_still_forwards_the_completion_warning(plan_context, monkeypatch):
+    """A close_incomplete response preserves the completion warning beside the failure."""
+    plan_id = 'loop-back-close-incomplete-answer-warning'
+    _make_plan(plan_id)
+    head = _real_head()
+    _seed_halt_answer(plan_id, 'unknown')
+    monkeypatch.setattr(_loop_back, '_record_override_head', lambda *_args: (False, 'override head unavailable'))
+
+    result = _close(plan_id, head)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'close_incomplete'
+    assert 'cannot enforce' in result['warning']

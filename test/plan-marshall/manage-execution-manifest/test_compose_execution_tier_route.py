@@ -20,8 +20,8 @@ class TestRouteUnmappedOrchestratorVerbs:
     routing, and are covered elsewhere, not here: an unparseable (raw-shell /
     non-``plan-marshall:build-``) command, a changed-args command whose canonical
     cannot be derived or maps only to the verb-only step, and a known canonical
-    build verb with no phase-5 verify gate (``compile`` / ``test-compile`` — see
-    ``TestBuildPhaseCanonicalCarveOut``).
+    build verb with no phase-5 verify gate (the carve-out predicate in
+    ``decision-rules.md`` § "execution_tier Routing").
     """
 
     _CUSTOM_VERB_CMD = (
