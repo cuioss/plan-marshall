@@ -88,19 +88,35 @@ python3 .plan/execute-script.py plan-marshall:manage-config:manage-config sync-d
 `sync-defaults` first migrates any *retired* step key in the two keyed-map step
 containers — `plan.phase-5-execute.verification_steps` and
 `plan.phase-6-finalize.steps` — to its canonical id via the explicit
-`RETIRED_STEP_KEY_RENAMES` table. The table is the single, extensible rename set;
-its first (and currently only) entry maps both the built-in-prefixed and the bare
-legacy review-step forms — `default:automated-review` and `automated-review` — to
-the promoted `bundle:skill` canonical `plan-marshall:automatic-review`. Future
-renames add rows to the same table.
+`RETIRED_STEP_KEY_RENAMES` table. Each row maps a retired id one-to-one; the
+current rows map both the built-in-prefixed and the bare legacy review-step forms
+— `default:automated-review` and `automated-review` — to the promoted
+`bundle:skill` canonical `plan-marshall:automatic-review`.
+
+A retired id that split into several canonicals is expressed in the companion
+`RETIRED_STEP_KEY_EXPANSIONS` table. Its rows map both forms of
+`pre-submission-self-review` onto BOTH `default:functional-review` and
+`default:code-review`. Future renames add rows to the matching table.
 
 Migration semantics (idempotent, knob-preserving):
 
 - **Rename in place** when the canonical is absent: the canonical takes the retired
   key's position and its nested knob block byte-identically, so both the params and
   the surrounding insertion order are preserved.
-- **Drop the retired duplicate** when the canonical is already present: the
-  canonical's own knob block wins; no duplicate (double-review) step is produced.
+- **Expand in place** for an expansion row: each canonical takes the retired key's
+  position (in the table's order) with the retired entry's `lane` knob carried
+  verbatim (other retired params are not carried).
+- **Drop the retired duplicate** when a canonical is already present: the
+  canonical's own knob block wins and it is never inserted twice.
+- **Honor an operator removal**: a canonical named in the phase's `removed_steps`
+  list is not restored from the retired alias; the skip is reported in `renamed`.
+  Removal and duplicate decisions compare canonical step identities, so a bare
+  canonical key or a bare removal record matches its default-prefixed form.
+- A retired id in the phase's `removed_steps` list is rewritten onto every
+  canonical it expands to (even when the phase carries no `steps` map), so an
+  operator removal stays removed under the new ids; a successor already present in
+  the step map is not turned into a new removal record, and the rewrite is reported
+  in `renamed`, so a removal-only change still triggers the save.
 - A second run reports no renames (idempotent).
 
 Running the migration *before* the deep-merge is load-bearing: with the canonical
