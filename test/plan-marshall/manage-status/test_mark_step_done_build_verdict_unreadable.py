@@ -633,6 +633,29 @@ def test_a_goal_difference_in_the_unreadable_arm_does_not_clear(plan_context, mo
     assert admitted['status'] == 'success', admitted
 
 
+def test_a_maven_resume_option_spelled_with_equals_does_not_clear(plan_context, monkeypatch):
+    """``--resume-from=module-a`` in both rows is a narrowed run, not whole-tree evidence."""
+    plan_id = 'mark-step-unreadable-resume-equals'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(
+                plan_id, notation=_MAVEN, command_args='verify -Ppre-commit --resume-from=module-a', status='error'
+            ),
+            _build_row(
+                plan_id, notation=_MAVEN, command_args='verify -Ppre-commit --resume-from=module-a', status='success'
+            ),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
 def test_a_maven_resume_option_in_the_clearing_row_does_not_clear(plan_context, monkeypatch):
     """A row carrying ``-rf module-a`` may cover only part of the reactor and cannot clear."""
     plan_id = 'mark-step-unreadable-resume-narrow'

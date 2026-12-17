@@ -669,11 +669,7 @@ def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...
                     extras.append(token)
                     index += 1
                 continue
-            if maven_options and (separator or (len(token) > 2 and (token.startswith('-P') or token.startswith('-D')))):
-                extras.append(token)
-                index += 1
-                continue
-            if not maven_options and (token.startswith('-P') or token.startswith('-D')):
+            if token.startswith(('-P', '-D')):
                 extras.append(token)
                 index += 1
                 continue
@@ -719,7 +715,6 @@ def _build_row_arm_whole_tree_claim(entry: dict[str, Any]) -> bool:
     tokens = _row_payload_tokens(_row_with_routing_payload(entry))
     if tokens is None:
         return False
-    maven_options = _maven_value_taking_options() if entry.get('notation') == _MAVEN_BUILD_NOTATION else frozenset()
     index = 0
     arm_seen = False
     while index < len(tokens):
@@ -737,10 +732,7 @@ def _build_row_arm_whole_tree_claim(entry: dict[str, Any]) -> bool:
             if name in ('-P', '--activate-profiles', '-D'):
                 index += 1 if separator or index + 1 >= len(tokens) else 2
                 continue
-            if maven_options and (separator or (len(token) > 2 and (token.startswith('-P') or token.startswith('-D')))):
-                index += 1
-                continue
-            if not maven_options and (token.startswith('-P') or token.startswith('-D')):
+            if token.startswith(('-P', '-D')):
                 index += 1
                 continue
             # Any other option or unrecognized flag may narrow the run: fail closed.
