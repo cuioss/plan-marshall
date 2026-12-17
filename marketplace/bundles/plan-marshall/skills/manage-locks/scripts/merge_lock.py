@@ -2100,7 +2100,16 @@ def run_release(args: Namespace) -> dict[str, Any]:
     except (RuntimeError, TimeoutError) as exc:
         return make_error(str(exc), code=ErrorCode.NOT_FOUND, plan_id=plan_id)
 
-    if not lock_path.exists():
+    holder_read = read_lock_holder(lock_path)
+    if holder_read['state'] == HOLDER_UNREADABLE:
+        return make_error(
+            holder_read.get('error') or 'lock file unreadable',
+            code=ErrorCode.INVALID_INPUT,
+            plan_id=plan_id,
+            lock_path=str(lock_path),
+            state=HOLDER_UNREADABLE,
+        )
+    if holder_read['state'] == HOLDER_ABSENT:
         # Already free — this caller holds no lock, so clear any stale
         # `lock-owned` token (best-effort). Mirrors the idempotent-release noop.
         _surface_lock_cleared(plan_id, set_title_token)
@@ -2113,15 +2122,6 @@ def run_release(args: Namespace) -> dict[str, Any]:
             'message': 'lock not held (already free)',
         }
 
-    holder_read = read_lock_holder(lock_path)
-    if holder_read['state'] == HOLDER_UNREADABLE:
-        return make_error(
-            holder_read.get('error') or 'lock file unreadable',
-            code=ErrorCode.INVALID_INPUT,
-            plan_id=plan_id,
-            lock_path=str(lock_path),
-            state=HOLDER_UNREADABLE,
-        )
     holder = holder_read.get('holder') or ''
     if holder != plan_id:
         # Do not remove a foreign holder's lock — release is scoped to the

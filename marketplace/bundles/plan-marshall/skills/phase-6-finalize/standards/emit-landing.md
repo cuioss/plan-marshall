@@ -255,10 +255,11 @@ below.
    ```
 
    `--plan-id` makes the verb read the plan's `pr-comment` findings store and map each parsed
-   review-body finding to its source provider comment's recorded disposition: a terminal resolution
-   with a real commit or stated reason disposes every finding parsed from that review body while the
-   live comment's body-version edit term matches the stored one, and a pending, missing or
-   body-version-mismatched record disposes none. The lifecycle has no progress-file `--disposition` rows,
+   review-body finding to its source provider comment's recorded disposition: `fixed` requires a
+   stamped fix commit (a task-allocation reason alone is not completed handling), every other
+   terminal resolution requires a stated reason, and the disposition disposes every finding parsed
+   from that review body only while the live comment's body-version edit term and stored raw-body
+   digest match; a pending, missing or version-mismatched record disposes none. The lifecycle has no progress-file `--disposition` rows,
    so it passes `--plan-id`; a caller that recorded row-keyed progress dispositions instead passes
    one `--disposition` per finding in the verb's `{reviewer} {section} {id} — {sha|reason}` form.
    Write `unresolved_review_threads` and `review_body_findings_total` from the returned verdict. A

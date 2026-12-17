@@ -4791,13 +4791,30 @@ def _plan_finding_edit_term(record: dict[str, Any]) -> str:
     return ''
 
 
-def _plan_finding_evidence(record: dict[str, Any]) -> str:
-    """Return the real evidence (a commit or stated reason) a finding's resolution carries."""
-    fix_sha = str(record.get('fix_commit_sha') or '').strip()
-    if fix_sha and _disposition_evidence_is_real(fix_sha):
-        return fix_sha
-    detail = str(record.get('resolution_detail') or '').strip()
-    return detail if _disposition_evidence_is_real(detail) else ''
+def _plan_finding_handles(record: dict[str, Any]) -> bool:
+    """Whether the record's recorded disposition is completed handling.
+
+    A ``fixed`` finding needs its stamped fix commit — a task-allocation reason alone
+    is not a completed fix. Other terminal resolutions need a real stated reason.
+    """
+    resolution = str(record.get('resolution') or '').strip().lower()
+    if not resolution or resolution == 'pending':
+        return False
+    if resolution == 'fixed':
+        fix_sha = str(record.get('fix_commit_sha') or '').strip().lower()
+        return bool(_COMMIT_SHA_RE.fullmatch(fix_sha))
+    return _disposition_evidence_is_real(str(record.get('resolution_detail') or ''))
+
+
+def _plan_finding_raw_body_digest(record: dict[str, Any]) -> str:
+    """Return the stored raw-body digest, binding the disposition to parser-relevant text."""
+    raw_input = record.get('raw_input')
+    if not isinstance(raw_input, dict):
+        return ''
+    body = raw_input.get('body')
+    if not isinstance(body, str):
+        return ''
+    return hashlib.sha256(body.encode('utf-8')).hexdigest()
 
 
 def _comment_edit_term(comment: dict[str, Any]) -> str:
@@ -4843,11 +4860,10 @@ def _lifecycle_dispositions(plan_id: str) -> tuple[dict[tuple[str, str], dict[st
         reviewer = _plan_finding_reviewer(record)
         if not comment_id or not reviewer:
             continue
-        resolution = str(record.get('resolution') or '').strip().lower()
-        handles = bool(resolution and resolution != 'pending' and _plan_finding_evidence(record))
         handled[(reviewer, comment_id)] = {
-            'handled': handles,
+            'handled': _plan_finding_handles(record),
             'edit_term': _plan_finding_edit_term(record),
+            'raw_body_sha256': _plan_finding_raw_body_digest(record),
         }
     return handled, None
 
@@ -5053,7 +5069,7 @@ def _review_gate_verdict(
     unresolved, remains = _review_thread_rows(threads)
 
     findings: list[dict[str, str]] = []
-    finding_sources: dict[tuple[str, str, str], tuple[str, str, str]] = {}
+    finding_sources: dict[tuple[str, str, str], tuple[str, str, str, str]] = {}
     counters: dict[str, dict[str, int]] = {}
     # The parser reads the DISPLAY form for its structure, and the RAW body for the one fact
     # the flatten destroys: whether text continues on the heading's own LINE. Both views come
@@ -5087,7 +5103,13 @@ def _review_gate_verdict(
         if undecidable is not None:
             return {**base, 'merge_allowed': False, 'reason': 'undecidable_read', 'detail': undecidable}
         findings.extend(body_findings)
-        source = (reviewer, str(comment.get('id') or ''), _comment_edit_term(comment))
+        raw_body = raw_bodies.get(str(comment.get('id')), str(comment.get('body') or ''))
+        source = (
+            reviewer,
+            str(comment.get('id') or ''),
+            _comment_edit_term(comment),
+            hashlib.sha256(raw_body.encode('utf-8')).hexdigest(),
+        )
         for finding in findings[before:]:
             finding_sources[(finding['reviewer'], finding['section'], finding['id'])] = source
 
@@ -5095,13 +5117,20 @@ def _review_gate_verdict(
     if lifecycle_dispositions:
         for key, source in finding_sources.items():
             record = lifecycle_dispositions.get((source[0], source[1]))
-            if (
-                record is not None
-                and record.get('handled') is True
-                and record.get('edit_term')
-                and record.get('edit_term') == source[2]
-            ):
-                disposed.add(key)
+            if record is None or record.get('handled') is not True:
+                continue
+            edit_term = record.get('edit_term') or ''
+            if not edit_term or edit_term != source[2]:
+                continue
+            stored_raw_digest = record.get('raw_body_sha256') or ''
+            if stored_raw_digest:
+                if stored_raw_digest != source[3]:
+                    continue
+            elif str(edit_term).startswith('sha256:'):
+                # A digest edit term without the stored raw body cannot prove the
+                # parser-relevant body version; fail closed.
+                continue
+            disposed.add(key)
     undisposed = [
         finding for finding in findings if (finding['reviewer'], finding['section'], finding['id']) not in disposed
     ]

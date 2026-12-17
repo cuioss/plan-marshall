@@ -123,9 +123,6 @@ CONTENT_CONFLICT = 'overlap_with_content_conflict'
 #: The only decision that asks. ``auto_proceed`` bypasses the prompt.
 NEEDS_USER = 'needs_user'
 
-#: The actions an option can authorize, and the closed set this script decides.
-AUTHORIZABLE_ACTIONS: tuple[str, ...] = ('rebase', 'force-push', 'merge-queue')
-
 #: ``queue_wait`` values. ``forbidden`` means no merge-queue wait may follow this
 #: gate — scoped to the content-conflict question; ``permitted`` means the route
 #: follows the queue setting (including a non-content ``needs_user`` question).
@@ -273,6 +270,12 @@ _QUEUE_OVERLAP_OPTIONS: tuple[dict[str, Any], ...] = (
 #: question it answered — and a label that is not here authorizes nothing.
 _ALL_OPTIONS: tuple[dict[str, Any], ...] = (
     _CONFLICT_OPTIONS + _OVERLAP_OPTIONS + _QUEUE_OVERLAP_OPTIONS + _MERGED_OPTIONS
+)
+
+#: The actions an option can authorize, derived from the option declarations so
+#: the accept-set this script enforces cannot drift from what its options grant.
+AUTHORIZABLE_ACTIONS: tuple[str, ...] = tuple(
+    dict.fromkeys(str(action) for option in _ALL_OPTIONS for action in (option.get('authorizes') or ()))
 )
 
 #: Why a queue wait is refused on the ``needs_user`` path. Rendered beside the
