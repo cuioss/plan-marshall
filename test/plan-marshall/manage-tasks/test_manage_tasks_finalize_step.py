@@ -1624,6 +1624,29 @@ def test_a_reversal_record_paired_with_clean_fields_is_refused(plan_context):
     assert control['status'] == 'success'
 
 
+def test_a_supplied_record_over_a_different_diff_digest_refuses_as_stale(plan_context):
+    """A verdict whose diff digest is not the live pinned-flag diff refuses stale; the matching control closes."""
+    add_basic_task(plan_id='rv-diff-stale', title='Diff Stale', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-diff-stale-control', title='Diff Control', deliverable=1, steps=['src/a.py'])
+
+    stale = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-diff-stale',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_diff_digest='f' * 64,
+        )
+    )
+    control = cmd_finalize_step(_finalize_step_ns(plan_id='rv-diff-stale-control', task=1, step=1, outcome='done'))
+
+    assert stale['status'] == 'error'
+    assert stale['error'] == 'reversal_verdict_stale'
+    assert _persisted_task(plan_context, 'rv-diff-stale')['status'] != 'done'
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
+
+
 # =============================================================================
 # Tests: verdict none has an authority (deliverable 2)
 # =============================================================================

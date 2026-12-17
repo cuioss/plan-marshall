@@ -237,6 +237,27 @@ def _current_worktree_digest(plan_id, task=1, step=1):
         return None
 
 
+def _current_diff_digest(plan_id, task=1, step=1):
+    """Compute the pinned-flag live diff digest a closing verdict must carry."""
+    try:
+        import _task_artifacts as artifacts
+
+        base_dir = os.environ.get('PLAN_BASE_DIR')
+        if not base_dir:
+            return None
+        path = Path(base_dir) / 'plans' / plan_id / 'tasks' / f'TASK-{task:03d}.json'
+        record = json.loads(path.read_text(encoding='utf-8'))
+        base = record.get(artifacts.TASK_START_SHA_FIELD)
+        if not isinstance(base, str) or not artifacts.is_object_id(base):
+            head = artifacts._git(artifacts._checkout_root(), 'rev-parse', 'HEAD')
+            base = head.strip() if head else None
+        if not isinstance(base, str) or not artifacts.is_object_id(base):
+            return None
+        return artifacts.current_diff_digest(base)
+    except Exception:
+        return None
+
+
 def _write_verdict_record(
     plan_id,
     *,
@@ -247,6 +268,7 @@ def _write_verdict_record(
     decision_ids,
     decision_bindings=None,
     worktree_digest,
+    diff_digest,
 ):
     """Write a signed verdict record fixture and return its path."""
     ids = [item.strip() for item in (decision_ids or '').split(',') if item.strip()]
@@ -262,7 +284,7 @@ def _write_verdict_record(
             'decision_bindings': list(decision_bindings or []),
             'base_ref': 'a' * 40,
             'worktree_digest': worktree_digest,
-            'diff_digest': '0' * 64,
+            'diff_digest': diff_digest,
             'decisions_digest': '1' * 64,
         }
     )
@@ -284,6 +306,7 @@ def _finalize_step_ns(
     reversal_not_checkable=None,
     reversal_confirmed_reading=None,
     reversal_worktree_digest=_AUTO_DIGEST,
+    reversal_diff_digest=_AUTO_DIGEST,
     reversal_decision_ids=None,
     reversal_decision_bindings=None,
     reversal_verdict_file=_AUTO_DIGEST,
@@ -294,6 +317,8 @@ def _finalize_step_ns(
         else:
             if reversal_worktree_digest is _AUTO_DIGEST:
                 reversal_worktree_digest = _current_worktree_digest(plan_id, task, step)
+            if reversal_diff_digest is _AUTO_DIGEST:
+                reversal_diff_digest = _current_diff_digest(plan_id, task, step)
             reversal_verdict_file = _write_verdict_record(
                 plan_id,
                 status=reversal_status,
@@ -303,6 +328,7 @@ def _finalize_step_ns(
                 decision_ids=reversal_decision_ids,
                 decision_bindings=reversal_decision_bindings,
                 worktree_digest=reversal_worktree_digest,
+                diff_digest=reversal_diff_digest,
             )
     return Namespace(
         plan_id=plan_id,

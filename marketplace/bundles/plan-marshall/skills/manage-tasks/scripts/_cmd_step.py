@@ -14,6 +14,7 @@ from _criteria_snapshot import SNAPSHOT_FILE, authorized_decision_records
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
     capture_task_start_sha,
+    current_diff_digest,
     current_worktree_state_digest,
     emit_artifact_lines,
     is_object_id,
@@ -488,6 +489,20 @@ def cmd_finalize_step(args) -> dict:
                     're-run the reversal check after the last edit and pass the new record',
                     ERROR_REVERSAL_STALE,
                 )
+            baseline = task.get(TASK_START_SHA_FIELD)
+            expected_diff = current_diff_digest(baseline) if isinstance(baseline, str) else None
+            if expected_diff is None:
+                return output_error(
+                    'the live worktree diff against the task baseline could not be observed, so the '
+                    'reversal verdict cannot be bound to it',
+                    ERROR_REVERSAL_UNOBSERVED,
+                )
+            if supplied_verdict.get('diff_digest') != expected_diff:
+                return output_error(
+                    'the supplied reversal verdict was produced over a different diff than the live '
+                    'worktree carries; re-run the reversal check over the current diff',
+                    ERROR_REVERSAL_STALE,
+                )
             decisions_digest = _approved_decisions_digest(args.plan_id)
             if decisions_digest is None:
                 return output_error(
@@ -531,6 +546,20 @@ def cmd_finalize_step(args) -> dict:
                 return output_error(
                     'the recorded reversal verdict predates a later edit; '
                     're-run the reversal check and record the verdict again',
+                    ERROR_REVERSAL_STALE,
+                )
+            existing_baseline = task.get(TASK_START_SHA_FIELD)
+            existing_diff = current_diff_digest(existing_baseline) if isinstance(existing_baseline, str) else None
+            if existing_diff is None:
+                return output_error(
+                    'the live worktree diff against the task baseline could not be observed, so the '
+                    'recorded reversal verdict cannot be bound to it',
+                    ERROR_REVERSAL_UNOBSERVED,
+                )
+            if existing.get('diff_digest') != existing_diff:
+                return output_error(
+                    'the recorded reversal verdict was produced over a different diff than the live '
+                    'worktree carries; re-run the reversal check and record a fresh verdict',
                     ERROR_REVERSAL_STALE,
                 )
             current_decisions = _approved_decisions_digest(args.plan_id)

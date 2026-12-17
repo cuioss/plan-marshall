@@ -1681,6 +1681,76 @@ def test_diff_missing_an_untracked_file_is_refused(tmp_path, capsys):
     assert payload['error'] == 'diff_incomplete'
 
 
+def _git_diff_text(repo: Path, head: str) -> str:
+    completed = subprocess.run(
+        [
+            'git',
+            '-C',
+            str(repo),
+            'diff',
+            '--no-renames',
+            '--no-ext-diff',
+            '--no-textconv',
+            '--full-index',
+            '--submodule=short',
+            '--no-color',
+            '--src-prefix=a/',
+            '--dst-prefix=b/',
+            head,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=_isolated_git_env(),
+    )
+    return completed.stdout
+
+
+def test_a_non_empty_diff_captured_before_a_later_edit_is_refused(tmp_path, capsys):
+    """A stale non-empty diff is refused; the fresh diff over the later tree is the matched control."""
+    repo, head = _base_repo(tmp_path, {'src/parser.py': 'keep-me\na = 1\n'})
+    (repo / 'src/parser.py').write_text('keep-me\na = 2\n', encoding='utf-8')
+    old_diff = _git_diff_text(repo, head)
+    assert old_diff
+    (repo / 'src/parser.py').write_text('changed\na = 3\n', encoding='utf-8')
+    fresh_diff = _git_diff_text(repo, head)
+    decision = _entry('UA-085', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
+
+    code, stale = _run(tmp_path, _decisions(decision), old_diff, capsys, base_ref=head, repo_root=repo)
+    control_code, control = _run(tmp_path, _decisions(decision), fresh_diff, capsys, base_ref=head, repo_root=repo)
+
+    assert code == control_code == 0
+    assert stale['status'] == 'error'
+    assert stale['error'] == 'diff_worktree_mismatch'
+    assert control['status'] == 'success'
+    assert control['verdict'] == 'reversal'
+
+
+def test_confirmed_reading_ids_are_trimmed(tmp_path, capsys):
+    """Whitespace around comma-separated confirmed-reading ids is trimmed."""
+    decisions_path = tmp_path / 'decisions.json'
+    decisions_path.write_text(json.dumps(_decisions(_entry('UA-090'))), encoding='utf-8')
+    diff_path = tmp_path / 'changes.patch'
+    diff_path.write_text(_modify('src/parser.py', ('a',), ()), encoding='utf-8')
+
+    code = rc.main(
+        [
+            'check',
+            '--decisions',
+            str(decisions_path),
+            '--diff',
+            str(diff_path),
+            '--confirmed-reading',
+            ' UA-090 ',
+        ]
+    )
+    payload = parse_toon(capsys.readouterr().out)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    assert payload['verdict_record']['confirmed_by_reading'] == ['UA-090']
+
+
 def test_verdict_out_writes_the_emitted_record(tmp_path, capsys):
     """--verdict-out writes the same integrity-bound record the output carries."""
     verdict_path = tmp_path / 'verdict.json'

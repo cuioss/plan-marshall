@@ -1626,7 +1626,8 @@ python3 .plan/execute-script.py plan-marshall:phase-5-execute:verify_failure_sco
 ```bash
 python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check check \
   --decisions DECISIONS_JSON --diff DIFF_FILE \
-  [--base-ref TASK_START_SHA] [--repo-root REPO_ROOT]
+  [--base-ref TASK_START_SHA] [--repo-root REPO_ROOT] \
+  [--confirmed-reading IDS] [--verdict-out VERDICT_JSON]
 ```
 
 `--base-ref` names the task baseline a directory `path_preserved` decision is read from with `git ls-tree` (with `--repo-root`, default the current directory); without a readable base a directory decision is `not_checkable`. When `--base-ref` is supplied the success output also carries the `worktree_digest` of the evaluated state and the integrity-digested `verdict_record`; `--confirmed-reading IDS` records the not_checkable decisions read by the leaf and `--verdict-out PATH` writes the record the closing `finalize-step` receives as `--reversal-verdict-file`.

@@ -82,7 +82,7 @@ def _verdict_record_file(plan_id: str) -> str:
             'decision_bindings': [],
             'base_ref': 'a' * 40,
             'worktree_digest': _close_digest(),
-            'diff_digest': '0' * 64,
+            'diff_digest': _close_diff_digest(),
             'decisions_digest': '1' * 64,
         }
     )
@@ -91,6 +91,15 @@ def _verdict_record_file(plan_id: str) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(record, indent=2, sort_keys=True), encoding='utf-8')
     return str(target)
+
+
+def _close_diff_digest() -> str | None:
+    """Return the pinned-flag live diff digest a closing clean verdict must carry."""
+    import _task_artifacts as artifacts
+
+    head = artifacts._git(artifacts._checkout_root(), 'rev-parse', 'HEAD')
+    base = head.strip() if head else None
+    return artifacts.current_diff_digest(base) if isinstance(base, str) else None
 
 
 def _close(plan_id: str, number: int, *, owed: bool) -> dict:

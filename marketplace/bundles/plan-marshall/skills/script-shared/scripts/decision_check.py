@@ -80,7 +80,7 @@ def verdict_record_digest(record: dict[str, Any]) -> str:
 
 
 def build_verdict_record(fields: dict[str, Any]) -> dict[str, Any]:
-    """Build a signed verdict record from ``fields`` using the one schema tuple."""
+    """Build an integrity-digested verdict record from ``fields`` using the one schema tuple."""
     record = {field: fields.get(field) for field in VERDICT_RECORD_FIELDS}
     record['verdict_digest'] = verdict_record_digest(record)
     return record

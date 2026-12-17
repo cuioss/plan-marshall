@@ -8,7 +8,8 @@ rather than passing it.
 
 Usage:
     python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check check \
-        --decisions <json> --diff <file> [--base-ref <sha>] [--repo-root <dir>]
+        --decisions <json> --diff <file> [--base-ref <sha>] [--repo-root <dir>] \
+        [--confirmed-reading IDS] [--verdict-out PATH]
 
 Subcommands:
     check  Compare a unified diff against a list of approved decisions.
@@ -78,7 +79,7 @@ working-tree edits — a leaf's edits are not committed until the deliverable's
 chain-tail. Its one producer recipe, with the flag list stated once and its
 producer exit status checked before this check runs, is in
 ``../standards/workflow.md`` § "Reversal Check": it produces the diff against
-the task's recorded baseline (or ``HEAD`` when no baseline is recorded) without
+the task's recorded baseline without
 rename or copy detection, so a rename or copy shows as a delete plus an add,
 with the path prefixes pinned so a local ``diff.mnemonicPrefix`` or
 ``diff.noprefix`` cannot change the header shape, and with color off so
@@ -88,7 +89,10 @@ untracked files; stage each new path with ``git add -N -- {path}`` first.
 created or deleted empty file be identified exactly; ``--submodule=short`` keeps
 a deleted submodule a normal block.
 
-Git's C-quoted path form in diff headers is decoded, and a binary or deleted
+The check also refuses, as ``diff_worktree_mismatch``, a supplied diff that is
+not the live pinned-flag worktree diff against ``--base-ref`` (an empty or stale
+diff), and as ``diff_incomplete`` a diff that omits an untracked path the tree
+carries. Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
 ``diff --git`` header so a ``path_preserved`` decision still sees the deletion.
 The check refuses, rather than reading as clean, a non-empty diff with no
@@ -1088,18 +1092,25 @@ def _check_diff_against_tree(
     repo_root: Path,
     base_ref: str | None,
     changes: dict[str, _FileChange],
+    diff_text: str,
 ) -> None:
-    """Refuse an empty diff over a changed tree or a diff missing an untracked file.
+    """Refuse a diff that is not the live worktree diff against ``base_ref``.
 
     The check reads a caller-supplied diff, so the diff alone cannot prove it
-    describes the live tree. Two observable mismatches are refused before a
-    verdict record is emitted: a diff with no change while ``base_ref`` differs
-    from the working tree, and an untracked path the diff never names.
+    describes the live tree. Whenever the live tree differs from ``base_ref``,
+    the supplied diff must equal the pinned-flag live diff; a stale or partial
+    diff is refused. Untracked paths the diff never names are refused too.
     """
     if base_ref is None or not _OBJECT_ID_RE.match(base_ref):
         return
     live = _live_diff_text(repo_root, base_ref)
-    if live is not None and not changes and live.strip():
+    if live is not None and live.strip() != '' and live != diff_text:
+        raise _DiffShapeError(
+            ERROR_DIFF_WORKTREE_MISMATCH,
+            'the supplied diff is not the worktree diff against the base revision; '
+            'regenerate the diff against the task baseline after the last edit',
+        )
+    if live is not None and not diff_text.strip() and live.strip():
         raise _DiffShapeError(
             ERROR_DIFF_WORKTREE_MISMATCH,
             'the diff is empty while the worktree differs from the base revision; '
@@ -1173,7 +1184,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         changes = _parse_diff(diff_text)
         repo_root = Path(args.repo_root) if getattr(args, 'repo_root', None) else Path.cwd()
         base_ref = getattr(args, 'base_ref', None)
-        _check_diff_against_tree(repo_root, base_ref, changes)
+        _check_diff_against_tree(repo_root, base_ref, changes, diff_text)
     except _DiffShapeError as exc:
         return _emit_error(exc.code, exc.detail)
 
@@ -1182,7 +1193,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     evaluation = _evaluate(decisions, changes, base)
     status_word = _verdict(evaluation, len(decisions))
     confirmed_by_reading = [
-        item for item in (getattr(args, 'confirmed_reading', None) or '').split(',') if item.strip()
+        item.strip() for item in (getattr(args, 'confirmed_reading', None) or '').split(',') if item.strip()
     ]
     if any(item not in evaluation.not_checkable for item in confirmed_by_reading):
         return _emit_error(

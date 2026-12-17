@@ -44,6 +44,7 @@ newly created file is untracked and appears in NEITHER form until it is staged.
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from pathlib import Path
 
@@ -95,6 +96,43 @@ def current_worktree_state_digest(base_sha: str) -> str | None:
     if not is_object_id(base_sha):
         return None
     return worktree_state_digest(_checkout_root(), base_sha)
+
+
+def current_diff_digest(base_sha: str) -> str | None:
+    """Return the SHA-256 of the pinned-flag worktree diff against ``base_sha``, or ``None``.
+
+    Uses the same ``git diff`` flag list the documented reversal-check producer
+    recipe pins, so the closing step can compare it with the ``diff_digest`` a
+    verdict record carries.
+    """
+    if not is_object_id(base_sha):
+        return None
+    try:
+        completed = subprocess.run(
+            [
+                'git',
+                '-C',
+                str(_checkout_root()),
+                'diff',
+                '--no-renames',
+                '--no-ext-diff',
+                '--no-textconv',
+                '--full-index',
+                '--submodule=short',
+                '--no-color',
+                '--src-prefix=a/',
+                '--dst-prefix=b/',
+                base_sha,
+            ],
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return hashlib.sha256(completed.stdout).hexdigest()
 
 
 def capture_task_start_sha(task: dict) -> str | None:
