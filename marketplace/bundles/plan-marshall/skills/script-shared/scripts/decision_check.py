@@ -18,6 +18,8 @@ untouched path.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 KIND_LINE_PRESERVED = 'line_preserved'
@@ -38,6 +40,49 @@ VERDICT_ERROR = 'error'
 #: check returned its ``status: error`` envelope.
 VERDICT_WORDS = (VERDICT_NONE, VERDICT_CLEAN, VERDICT_REVERSAL, VERDICT_NOT_CHECKABLE)
 REVERSAL_STATUS_WORDS = (*VERDICT_WORDS, VERDICT_ERROR)
+
+#: Schema tag of the verdict record the reversal check emits and the closing
+#: ``finalize-step`` reads instead of free flags.
+VERDICT_RECORD_SCHEMA = 'reversal-verdict/1'
+#: The record fields the check's integrity digest covers: the verdict fields,
+#: the diff it read, the base and the decisions document. ``verdict_digest``
+#: itself is never part of its own input.
+VERDICT_RECORD_DIGEST_FIELDS = (
+    'schema',
+    'status',
+    'reversal_count',
+    'not_checkable',
+    'confirmed_by_reading',
+    'decisions_count',
+    'decision_ids',
+    'base_ref',
+    'worktree_digest',
+    'diff_digest',
+    'decisions_digest',
+)
+
+
+def verdict_record_digest(record: dict[str, Any]) -> str:
+    """Return the integrity digest of a reversal verdict record.
+
+    The digest binds the verdict fields (``status``, ``reversal_count``,
+    ``not_checkable``, ``confirmed_by_reading``) to the diff bytes the check
+    read, the base it evaluated, the decisions document and the worktree state,
+    so a digest from one run paired with fields of another no longer matches.
+    """
+    payload = {field: record.get(field) for field in VERDICT_RECORD_DIGEST_FIELDS}
+    canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
+    return hashlib.sha256(f'{VERDICT_RECORD_SCHEMA}\0{canonical}'.encode('ascii')).hexdigest()
+
+
+def verdict_record_is_authentic(record: Any) -> bool:
+    """Return True when ``record`` is a verdict record carrying its own digest."""
+    if not isinstance(record, dict):
+        return False
+    if record.get('schema') != VERDICT_RECORD_SCHEMA:
+        return False
+    recorded = record.get('verdict_digest')
+    return isinstance(recorded, str) and bool(recorded) and verdict_record_digest(record) == recorded
 
 
 def has_control(value: str) -> bool:

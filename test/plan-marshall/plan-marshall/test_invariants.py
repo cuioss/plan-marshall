@@ -160,10 +160,6 @@ _FINALIZE_STEP_ARGS = _verb_args(
     '1',
     '--outcome',
     'done',
-    '--reversal-status',
-    'clean',
-    '--reversal-count',
-    '0',
 )
 _LIST_ARGS = _verb_args('list', '--plan-id', 'placeholder')
 _READ_ARGS = _verb_args('read', '--plan-id', 'placeholder', '--task-number', '1')
@@ -254,6 +250,31 @@ def _current_worktree_digest(plan_id: str, task: int) -> str | None:
         return None
 
 
+def _write_invariant_verdict(plan_id: str, task: int) -> str:
+    """Write a signed clean verdict record for the parser-derived finalize-step call."""
+    from decision_check import VERDICT_RECORD_SCHEMA, verdict_record_digest
+
+    record = {
+        'schema': VERDICT_RECORD_SCHEMA,
+        'status': 'clean',
+        'reversal_count': 0,
+        'not_checkable': [],
+        'confirmed_by_reading': [],
+        'decisions_count': 0,
+        'decision_ids': [],
+        'base_ref': 'a' * 40,
+        'worktree_digest': _current_worktree_digest(plan_id, task),
+        'diff_digest': '0' * 64,
+        'decisions_digest': '1' * 64,
+    }
+    record['verdict_digest'] = verdict_record_digest(record)
+    base = Path(os.environ.get('PLAN_BASE_DIR') or '.plan')
+    target = base / 'temp' / 'verdict-records' / f'{plan_id}-invariant.json'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(record, indent=2, sort_keys=True), encoding='utf-8')
+    return str(target)
+
+
 def _finalize_step(plan_id: str, task: int, step: int, outcome: str) -> None:
     """Mark a step with outcome (done/skipped/failed)."""
     result = cmd_finalize_step(
@@ -263,7 +284,7 @@ def _finalize_step(plan_id: str, task: int, step: int, outcome: str) -> None:
             task_number=task,
             step=step,
             outcome=outcome,
-            reversal_worktree_digest=_current_worktree_digest(plan_id, task),
+            reversal_verdict_file=_write_invariant_verdict(plan_id, task),
         )
     )
     assert result.get('status') == 'success', f'finalize-step failed: {result}'

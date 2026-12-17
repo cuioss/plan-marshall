@@ -9,8 +9,11 @@ the persona-module-tester _fixtures.py / _manage_tasks_fixtures.py convention.
 import json
 import os
 import re
+import uuid
 from argparse import Namespace
 from pathlib import Path
+
+from decision_check import VERDICT_RECORD_SCHEMA, verdict_record_digest
 
 from conftest import get_script_path, load_script_module
 
@@ -234,6 +237,39 @@ def _current_worktree_digest(plan_id, task=1, step=1):
         return None
 
 
+def _write_verdict_record(
+    plan_id,
+    *,
+    status,
+    reversal_count,
+    not_checkable,
+    confirmed_reading,
+    decision_ids,
+    worktree_digest,
+):
+    """Write a signed verdict record fixture and return its path."""
+    ids = [item.strip() for item in (decision_ids or '').split(',') if item.strip()]
+    record = {
+        'schema': VERDICT_RECORD_SCHEMA,
+        'status': status,
+        'reversal_count': reversal_count if reversal_count is not None else 0,
+        'not_checkable': [item.strip() for item in (not_checkable or '').split(',') if item.strip()],
+        'confirmed_by_reading': [item.strip() for item in (confirmed_reading or '').split(',') if item.strip()],
+        'decisions_count': len(ids),
+        'decision_ids': ids,
+        'base_ref': 'a' * 40,
+        'worktree_digest': worktree_digest,
+        'diff_digest': '0' * 64,
+        'decisions_digest': '1' * 64,
+    }
+    record['verdict_digest'] = verdict_record_digest(record)
+    base = Path(os.environ.get('PLAN_BASE_DIR') or '.plan')
+    target = base / 'temp' / 'verdict-records' / f'{plan_id}-{uuid.uuid4().hex}.json'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(record, indent=2, sort_keys=True), encoding='utf-8')
+    return str(target)
+
+
 def _finalize_step_ns(
     plan_id='test-plan',
     task=1,
@@ -245,22 +281,31 @@ def _finalize_step_ns(
     reversal_not_checkable=None,
     reversal_confirmed_reading=None,
     reversal_worktree_digest=_AUTO_DIGEST,
+    reversal_decision_ids=None,
+    reversal_verdict_file=_AUTO_DIGEST,
 ):
-    if reversal_worktree_digest is _AUTO_DIGEST:
-        reversal_worktree_digest = (
-            _current_worktree_digest(plan_id, task, step) if reversal_status is not None else None
-        )
+    if reversal_verdict_file is _AUTO_DIGEST:
+        if reversal_status is None:
+            reversal_verdict_file = None
+        else:
+            if reversal_worktree_digest is _AUTO_DIGEST:
+                reversal_worktree_digest = _current_worktree_digest(plan_id, task, step)
+            reversal_verdict_file = _write_verdict_record(
+                plan_id,
+                status=reversal_status,
+                reversal_count=reversal_count,
+                not_checkable=reversal_not_checkable,
+                confirmed_reading=reversal_confirmed_reading,
+                decision_ids=reversal_decision_ids,
+                worktree_digest=reversal_worktree_digest,
+            )
     return Namespace(
         plan_id=plan_id,
         task_number=task,
         step=step,
         outcome=outcome,
         reason=reason,
-        reversal_status=reversal_status,
-        reversal_count=reversal_count,
-        reversal_not_checkable=reversal_not_checkable,
-        reversal_confirmed_reading=reversal_confirmed_reading,
-        reversal_worktree_digest=reversal_worktree_digest,
+        reversal_verdict_file=reversal_verdict_file,
     )
 
 
