@@ -3,13 +3,15 @@
 """Shared scanners for the two review step doc-contract test modules.
 
 ``test_code_review_contract.py`` and ``test_functional_review_contract.py`` pin
-the same two clauses against their own step document:
+the same clauses against their own step document:
 
 * every placeholder in a free-text argument (``--message`` / ``--title`` /
   ``--detail`` / ``--display-detail``) sits inside one single-quoted shell word,
   and no placeholder rides a bare word after that argument;
 * every advisory decision-log template is followed by a halt rule before the
-  ``mark-step-done`` that records the outcome.
+  ``mark-step-done`` that records the outcome;
+* the review rubric owns the blocking line, and each step body cites its own
+  rubric section instead of restating that section's blocking line.
 
 The scanners live here once; each test module keeps its own per-document
 constants (rule heading, owner, anchor) and its own controls.
@@ -171,6 +173,177 @@ def unquoted_free_text_arguments(command: str) -> list[str]:
 
 def is_advisory_template(block: str) -> bool:
     return 'manage-logging' in block and 'decision' in block and ') Advisory ' in block
+
+
+# ---------------------------------------------------------------------------
+# The review rubric owns the blocking line
+# ---------------------------------------------------------------------------
+
+#: The clause that pins the review rubric as the sole owner of the blocking line.
+ONLY_PLACE_BLOCKING_LINE_CLAUSE = 'it is the only place the blocking line is stated'
+
+_GRADE_WORD_RE = re.compile(r'\b(?:blocking|advisory)\b')
+_BOLD_SPAN_RE = re.compile(r'\*\*(.+?)\*\*')
+_LINK_RE = re.compile(r'\[([^\]]+)\]\([^)]+\)')
+_SECTION_REF_RE = re.compile(r'\s*\(\s*§\s*\d+\s*\)')
+
+
+def normalize_prose(text: str) -> str:
+    """Lower-case ``text`` with links, markdown emphasis, code marks and section refs stripped."""
+    text = _LINK_RE.sub(r'\1', text)
+    text = _SECTION_REF_RE.sub('', text)
+    text = text.replace('**', '').replace('__', '').replace('`', '')
+    return re.sub(r'\s+', ' ', text).strip().lower()
+
+
+def states_only_place_blocking_line(rubric_text: str) -> bool:
+    """True when the rubric carries its only-place statement for the blocking line."""
+    return ONLY_PLACE_BLOCKING_LINE_CLAUSE in normalize_prose(rubric_text)
+
+
+def rubric_section(text: str, heading: str) -> str:
+    """Return one ``##`` section of ``text`` by its exact heading line.
+
+    Raises:
+        AssertionError: When the heading is absent or renamed, or yields no body.
+            A missing section is a failure, never an empty extraction.
+    """
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() != heading:
+            continue
+        level = len(heading) - len(heading.lstrip('#'))
+        rest = lines[index + 1 :]
+        stop = next(
+            (position for position, later in enumerate(rest) if re.match(rf'^#{{1,{level}}} ', later)),
+            len(rest),
+        )
+        section = '\n'.join(rest[:stop])
+        if not section.strip():
+            raise AssertionError(f'rubric section {heading!r} is empty')
+        return section
+    raise AssertionError(f'rubric section heading {heading!r} is absent or renamed')
+
+
+def blocking_line_bullets(section: str, review: str) -> list[str]:
+    """The bullet items under the blocking-line label for ``review``.
+
+    Raises:
+        AssertionError: When the label is absent or the extraction yields no
+            bullet. An extraction that finds nothing fails loudly, never skips.
+    """
+    label = f'The blocking line for the {review} review:'
+    lines = section.splitlines()
+    start = next((index for index, line in enumerate(lines) if line.strip() == label), None)
+    if start is None:
+        raise AssertionError(f'the blocking line label {label!r} is absent from the rubric section')
+    bullets: list[str] = []
+    started = False
+    blank_seen = False
+    for line in lines[start + 1 :]:
+        stripped = line.strip()
+        if not stripped:
+            if started:
+                blank_seen = True
+            continue
+        if line.startswith('- '):
+            bullets.append(stripped[2:].strip())
+            started = True
+            blank_seen = False
+            continue
+        if started and line[:1].isspace():
+            bullets[-1] = f'{bullets[-1]} {stripped}'
+            blank_seen = False
+            continue
+        if started and blank_seen:
+            break
+        if started:
+            raise AssertionError(f'unexpected non-bullet line after the blocking line: {stripped!r}')
+        raise AssertionError(f'the blocking line label {label!r} carries no bullet clauses')
+    if not bullets:
+        raise AssertionError(f'the blocking line label {label!r} carries no bullet clauses')
+    return bullets
+
+
+def _bold_span_clauses(bold: str) -> list[str]:
+    """Split a bold rule label into its distinguishing clause(s).
+
+    A relative clause after ``that`` is dropped, and a comma enumeration (the
+    code-review failure classes) contributes one clause per alternative so a
+    partial restatement naming one class still matches.
+    """
+    label = bold.split(' that ')[0].strip()
+    parts = [part.strip().removeprefix('or ').strip() for part in label.split(',')]
+    return [normalize_prose(part) for part in parts if part.strip()]
+
+
+def blocking_line_distinguishing_clauses(bullets: list[str]) -> list[str]:
+    """The distinguishing clause of each blocking-line bullet, read from the rubric.
+
+    A bullet's multi-word bold rule label is its distinguishing clause (a
+    leading relative clause after ``that`` is dropped, a comma enumeration
+    splits into its alternatives); a single-word bold label uses its subject
+    clause instead, and a bullet with no bold span uses its first sentence with
+    section cross-references removed. Every clause is normalized prose, so the
+    check is not tied to markdown emphasis.
+    """
+    clauses: list[str] = []
+    for bullet in bullets:
+        bolds = _BOLD_SPAN_RE.findall(bullet)
+        if not bolds:
+            sentence = _SECTION_REF_RE.sub('', bullet.split('. ')[0].rstrip('.'))
+            clauses.append(normalize_prose(sentence))
+            continue
+        for bold in bolds:
+            if ' ' in bold.strip():
+                clauses.extend(_bold_span_clauses(bold))
+            else:
+                clauses.append(normalize_prose(bullet.split(' is ')[0]))
+    return [clause for clause in clauses if clause]
+
+
+def blocking_line_restatements(body: str, clauses: list[str]) -> list[str]:
+    """The distinguishing clauses a step body restates beside a grade word.
+
+    The body is split into markdown passages (blank-line paragraphs, with list
+    items and headings as passages of their own). A passage that carries a grade
+    word (``blocking`` / ``advisory``) and one of the clauses restates the
+    blocking line; a citation that merely names the rubric section matches no
+    clause and passes.
+    """
+    offenders: list[str] = []
+    for passage in _markdown_passages(body):
+        normalized = normalize_prose(passage)
+        if not _GRADE_WORD_RE.search(normalized):
+            continue
+        for clause in clauses:
+            if re.search(rf'(?<![a-z0-9_]){re.escape(clause)}s?(?![a-z0-9_])', normalized):
+                offenders.append(clause)
+    return sorted(set(offenders))
+
+
+def _markdown_passages(text: str) -> list[str]:
+    """Split markdown ``text`` into paragraphs, list items and headings."""
+    passages: list[str] = []
+    current: list[str] = []
+
+    def flush() -> None:
+        if current:
+            passages.append(' '.join(current))
+            current.clear()
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            flush()
+            continue
+        if HEADING_RE.match(line) or stripped.startswith(('- ', '* ')):
+            flush()
+            current.append(stripped)
+            continue
+        current.append(stripped)
+    flush()
+    return passages
 
 
 def unhalted_advisory_templates(text: str) -> list[str]:
