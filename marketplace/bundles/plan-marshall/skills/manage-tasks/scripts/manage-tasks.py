@@ -88,7 +88,7 @@ from _cmd_envelope import cmd_pack_envelopes
 from _cmd_pre_commit_verify_freshness import cmd_pre_commit_verify_freshness
 from _cmd_qgate_mechanical import cmd_qgate_mechanical
 from _cmd_rename import cmd_rename_path
-from _cmd_step import cmd_add_step, cmd_finalize_step, cmd_remove_step, cmd_update_step
+from _cmd_step import REVERSAL_STATUSES, cmd_add_step, cmd_finalize_step, cmd_remove_step, cmd_update_step
 from _tasks_core import (
     CHANGED_FILES_FIELD,
     find_task_file,
@@ -342,6 +342,36 @@ def build_parser() -> argparse.ArgumentParser:
         dest='verification_complete',
         action='store_true',
         help='The owed orchestrator-tier build reported green — close the held-open task.',
+    )
+    p_finalize.add_argument(
+        '--reversal-status',
+        dest='reversal_status',
+        choices=list(REVERSAL_STATUSES),
+        default=None,
+        help=(
+            'The reversal-check verdict status recorded at the closing step: clean, reversal, '
+            'not_checkable, none (no approved decisions) or error. The closing step refuses to '
+            'close without a verdict recorded after the task last edit.'
+        ),
+    )
+    p_finalize.add_argument(
+        '--reversal-count',
+        dest='reversal_count',
+        type=int,
+        default=None,
+        help='The reversal_count the reversal check reported.',
+    )
+    p_finalize.add_argument(
+        '--reversal-not-checkable',
+        dest='reversal_not_checkable',
+        default=None,
+        help='Comma-separated decision ids the reversal check reported not_checkable.',
+    )
+    p_finalize.add_argument(
+        '--reversal-confirmed-reading',
+        dest='reversal_confirmed_reading',
+        default=None,
+        help='Comma-separated not_checkable decision ids the leaf recorded as confirmed by reading.',
     )
 
     # add-step

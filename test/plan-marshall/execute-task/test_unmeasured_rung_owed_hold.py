@@ -66,6 +66,10 @@ def _close(plan_id: str, number: int, *, owed: bool) -> dict:
             reason=None,
             verification_owed=owed,
             verification_complete=False,
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_not_checkable=None,
+            reversal_confirmed_reading=None,
         )
     )
 

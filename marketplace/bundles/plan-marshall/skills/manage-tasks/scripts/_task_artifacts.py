@@ -44,6 +44,7 @@ newly created file is untracked and appears in NEITHER form until it is staged.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 from pathlib import Path
@@ -117,6 +118,57 @@ def is_object_id(value: object) -> bool:
     write side ran.
     """
     return isinstance(value, str) and bool(_OBJECT_ID_RE.match(value.strip()))
+
+
+def worktree_state_digest(root: Path, base_sha: str) -> str | None:
+    """Return a SHA-256 of the worktree state against ``base_sha``, or ``None``.
+
+    Covers the documented diff of the working tree against the task baseline
+    plus every untracked path's name and exact bytes, so an edit made after a
+    recorded reversal verdict changes the digest and makes that verdict stale.
+    Unmeasurable state (a malformed baseline, a failed git call) answers
+    ``None`` rather than a fabricated digest.
+    """
+    if not is_object_id(base_sha):
+        return None
+    try:
+        completed = subprocess.run(
+            [
+                'git',
+                '-C',
+                str(root),
+                'diff',
+                '--no-renames',
+                '--no-ext-diff',
+                '--no-textconv',
+                '--full-index',
+                '--submodule=short',
+                '--no-color',
+                '--src-prefix=a/',
+                '--dst-prefix=b/',
+                base_sha,
+            ],
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    digest = hashlib.sha256()
+    digest.update(completed.stdout)
+    untracked = _git(root, 'ls-files', '--others', '--exclude-standard', '-z')
+    if untracked is None:
+        return None
+    for relative in (item for item in untracked.split('\0') if item):
+        digest.update(b'\0untracked\0')
+        digest.update(relative.encode('utf-8', 'surrogateescape'))
+        try:
+            digest.update((root / relative).read_bytes())
+        except OSError:
+            digest.update(b'<unreadable>')
+    return digest.hexdigest()
 
 
 def capture_task_start_sha(task: dict) -> str | None:

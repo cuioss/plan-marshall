@@ -6,7 +6,15 @@ Step management command handlers for manage-tasks.py.
 Contains: finalize-step, add-step, remove-step subcommands.
 """
 
-from _task_artifacts import capture_task_start_sha, emit_artifact_lines
+from pathlib import Path
+
+from _task_artifacts import (
+    TASK_START_SHA_FIELD,
+    capture_task_start_sha,
+    emit_artifact_lines,
+    is_object_id,
+    worktree_state_digest,
+)
 from _tasks_core import (
     calculate_progress,
     find_task_file,
@@ -17,7 +25,7 @@ from _tasks_core import (
     parse_task_file,
     validate_step_intent,
 )
-from file_ops import atomic_write_file
+from file_ops import atomic_write_file, cwd_checkout_root
 from plan_logging import log_entry
 
 #: Task statuses from which this call CANNOT be the task's opening transition,
@@ -48,6 +56,113 @@ _ALREADY_OPENED_TASK_STATUSES = ('in_progress', 'done', 'failed')
 #: the hold — the script never resolves tiers itself, it only honors the
 #: explicit flag the leaf passes.
 _VERIFICATION_OWED_FLAG_ONLY = True
+
+#: The task-record field carrying the recorded reversal-check verdict.
+REVERSAL_VERDICT_FIELD = 'reversal_verdict'
+
+#: The verdict status values the closing step accepts.
+REVERSAL_STATUSES = ('clean', 'reversal', 'not_checkable', 'none', 'error')
+
+#: Refusal codes for a task close that cannot proceed.
+ERROR_REVERSAL_MISSING = 'reversal_verdict_missing'
+ERROR_REVERSAL_STALE = 'reversal_verdict_stale'
+ERROR_REVERSAL_REVERSAL = 'reversal_verdict_reversal'
+ERROR_REVERSAL_ERROR = 'reversal_verdict_error'
+ERROR_NOT_CHECKABLE_UNCONFIRMED = 'reversal_not_checkable_unconfirmed'
+ERROR_REVERSAL_STATUS_INVALID = 'reversal_status_invalid'
+
+
+def _split_ids(raw: object) -> list[str]:
+    """Split a comma-separated decision-id flag into a list of ids."""
+    if not isinstance(raw, str):
+        return []
+    return [item.strip() for item in raw.split(',') if item.strip()]
+
+
+def _worktree_digest(task: dict) -> str | None:
+    """Return the worktree state digest against the task baseline, or ``None``."""
+    base = task.get(TASK_START_SHA_FIELD)
+    if not isinstance(base, str) or not is_object_id(base):
+        return None
+    return worktree_state_digest(Path(cwd_checkout_root()), base)
+
+
+def _supplied_reversal_verdict(args) -> tuple[dict | None, dict | None]:
+    """Return ``(verdict, error)`` read from the call's reversal flags.
+
+    ``(None, None)`` means the call supplied no reversal flag at all.
+    """
+    status = getattr(args, 'reversal_status', None)
+    count = getattr(args, 'reversal_count', None)
+    not_checkable = getattr(args, 'reversal_not_checkable', None)
+    confirmed = getattr(args, 'reversal_confirmed_reading', None)
+    if status is None and count is None and not not_checkable and not confirmed:
+        return None, None
+    if status is None:
+        return None, {
+            'error': ERROR_REVERSAL_STATUS_INVALID,
+            'message': '--reversal-status is required when reversal verdict flags are supplied',
+        }
+    if status not in REVERSAL_STATUSES:
+        return None, {
+            'error': ERROR_REVERSAL_STATUS_INVALID,
+            'message': f'--reversal-status must be one of {", ".join(REVERSAL_STATUSES)}',
+        }
+    if count is None:
+        count = 0
+    if not isinstance(count, int) or count < 0:
+        return None, {
+            'error': ERROR_REVERSAL_STATUS_INVALID,
+            'message': '--reversal-count must be zero or greater',
+        }
+    return {
+        'status': status,
+        'reversal_count': count,
+        'not_checkable': _split_ids(not_checkable),
+        'confirmed_by_reading': _split_ids(confirmed),
+    }, None
+
+
+def _stored_reversal_verdict(verdict: dict, digest: str | None) -> dict:
+    """Build the task-record verdict shape from a supplied verdict and digest."""
+    return {
+        'status': verdict['status'],
+        'reversal_count': verdict['reversal_count'],
+        'not_checkable': list(verdict.get('not_checkable') or []),
+        'confirmed_by_reading': list(verdict.get('confirmed_by_reading') or []),
+        'worktree_digest': digest,
+    }
+
+
+def _reversal_refusal(verdict: dict) -> tuple[str, str] | None:
+    """Return ``(code, message)`` when the verdict forbids closing, else ``None``."""
+    status = verdict.get('status')
+    count = verdict.get('reversal_count')
+    not_checkable = verdict.get('not_checkable') or []
+    confirmed = verdict.get('confirmed_by_reading') or []
+    if status == 'error':
+        return (
+            ERROR_REVERSAL_ERROR,
+            'the reversal check returned status: error; the task stays not-done and hands back',
+        )
+    if status == 'reversal' or (isinstance(count, int) and count > 0):
+        return (
+            ERROR_REVERSAL_REVERSAL,
+            f'the reversal check reported {count} reversal(s); the task stays not-done and hands back',
+        )
+    if status == 'not_checkable' or not_checkable:
+        if not not_checkable:
+            return (
+                ERROR_NOT_CHECKABLE_UNCONFIRMED,
+                'the verdict is not_checkable but names no decision confirmed by reading',
+            )
+        missing = [item for item in not_checkable if item not in confirmed]
+        if missing:
+            return (
+                ERROR_NOT_CHECKABLE_UNCONFIRMED,
+                f'not_checkable decisions were not recorded as confirmed by reading: {", ".join(missing)}',
+            )
+    return None
 
 
 def cmd_finalize_step(args) -> dict:
@@ -106,24 +221,18 @@ def cmd_finalize_step(args) -> dict:
     if prior_task_status not in _ALREADY_OPENED_TASK_STATUSES:
         capture_task_start_sha(task)
 
-    # Mark step with outcome
-    step_found['status'] = args.outcome
-    task['status'] = 'in_progress'
+    supplied_verdict, verdict_error = _supplied_reversal_verdict(args)
+    if verdict_error is not None:
+        return output_error(verdict_error['message'], verdict_error['error'])
 
-    # Check if all steps are terminal (done, skipped, or failed)
+    # Preview whether THIS call closes the task as done, before mutating the
+    # step or task status: the closing step must carry a reversal verdict
+    # recorded after the task's last edit.
     terminal_statuses = ('done', 'skipped', 'failed')
-    all_terminal = all(s['status'] in terminal_statuses for s in steps)
-    has_failed = any(s['status'] == 'failed' for s in steps)
+    preview_statuses = [args.outcome if step['number'] == args.step else step['status'] for step in steps]
+    all_terminal = all(status in terminal_statuses for status in preview_statuses)
+    has_failed = any(status == 'failed' for status in preview_statuses)
 
-    # Find next pending step
-    next_step_info = None
-    for step in steps:
-        if step['status'] == 'pending':
-            next_step_info = {'number': step['number'], 'target': step['target']}
-            break
-
-    # Update task state
-    #
     # Verification-owed hold: a task whose verification is owed to the
     # orchestrator tier stays open until that build reports. When every step
     # is terminal with no failure and the leaf passed --verification-owed for
@@ -152,6 +261,61 @@ def cmd_finalize_step(args) -> dict:
     if owed_rung_dropped:
         verification_owed_call = False
     owed_open = all_terminal and not has_failed and verification_owed_call
+    owed_still_open = owed_open and not verification_complete_call
+
+    if all_terminal and not has_failed and not owed_still_open:
+        digest = _worktree_digest(task)
+        if supplied_verdict is not None:
+            stored = _stored_reversal_verdict(supplied_verdict, digest)
+            task[REVERSAL_VERDICT_FIELD] = stored
+            refusal = _reversal_refusal(stored)
+            if refusal is not None:
+                atomic_write_file(filepath, format_task_file(task))
+                log_entry(
+                    'work',
+                    args.plan_id,
+                    'WARNING',
+                    f'[MANAGE-TASKS] TASK-{args.task_number:03d} close refused: {refusal[0]}',
+                )
+                return output_error(refusal[1], refusal[0])
+        else:
+            existing = task.get(REVERSAL_VERDICT_FIELD)
+            if not isinstance(existing, dict):
+                return output_error(
+                    'the closing finalize-step carries no reversal verdict and none was recorded; '
+                    'run the reversal check and record its verdict',
+                    ERROR_REVERSAL_MISSING,
+                )
+            if existing.get('worktree_digest') != digest:
+                return output_error(
+                    'the recorded reversal verdict predates a later edit; '
+                    're-run the reversal check and record the verdict again',
+                    ERROR_REVERSAL_STALE,
+                )
+            refusal = _reversal_refusal(existing)
+            if refusal is not None:
+                log_entry(
+                    'work',
+                    args.plan_id,
+                    'WARNING',
+                    f'[MANAGE-TASKS] TASK-{args.task_number:03d} close refused: {refusal[0]}',
+                )
+                return output_error(refusal[1], refusal[0])
+    elif supplied_verdict is not None:
+        task[REVERSAL_VERDICT_FIELD] = _stored_reversal_verdict(supplied_verdict, _worktree_digest(task))
+
+    # Mark step with outcome
+    step_found['status'] = args.outcome
+    task['status'] = 'in_progress'
+
+    # Find next pending step
+    next_step_info = None
+    for step in steps:
+        if step['status'] == 'pending':
+            next_step_info = {'number': step['number'], 'target': step['target']}
+            break
+
+    # Update task state
     if owed_open and not verification_complete_call:
         task['status'] = 'in_progress'
         task['verification_owed'] = True
@@ -178,7 +342,6 @@ def cmd_finalize_step(args) -> dict:
     outcome_already_emitted = task.get('outcome_emitted') is True
     # An owed task that stays open has NOT completed — its [OUTCOME] and
     # [ARTIFACT] lines fire on the --verification-complete close, never here.
-    owed_still_open = owed_open and not verification_complete_call
     fire_outcome = all_terminal and not has_failed and not outcome_already_emitted and not owed_still_open
     if fire_outcome:
         task['outcome_emitted'] = True
@@ -275,6 +438,8 @@ def cmd_finalize_step(args) -> dict:
         # legitimately reports zero.
         'artifact_lines': len(artifact_lines),
     }
+    if isinstance(task.get(REVERSAL_VERDICT_FIELD), dict):
+        result['reversal_verdict'] = task[REVERSAL_VERDICT_FIELD]
 
     # Include reason if provided (for skipped or failed steps)
     if getattr(args, 'reason', None):

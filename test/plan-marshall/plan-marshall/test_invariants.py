@@ -150,7 +150,19 @@ _PREPARE_ADD_ARGS = _verb_args('prepare-add', '--plan-id', 'placeholder')
 _COMMIT_ADD_ARGS = _verb_args('commit-add', '--plan-id', 'placeholder')
 _UPDATE_ARGS = _verb_args('update', '--plan-id', 'placeholder', '--task-number', '1')
 _FINALIZE_STEP_ARGS = _verb_args(
-    'finalize-step', '--plan-id', 'placeholder', '--task-number', '1', '--step', '1', '--outcome', 'done'
+    'finalize-step',
+    '--plan-id',
+    'placeholder',
+    '--task-number',
+    '1',
+    '--step',
+    '1',
+    '--outcome',
+    'done',
+    '--reversal-status',
+    'clean',
+    '--reversal-count',
+    '0',
 )
 _LIST_ARGS = _verb_args('list', '--plan-id', 'placeholder')
 _READ_ARGS = _verb_args('read', '--plan-id', 'placeholder', '--task-number', '1')

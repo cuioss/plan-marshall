@@ -37,6 +37,7 @@ from _manage_tasks_fixtures import (
     cmd_finalize_step,
     cmd_next,
     cmd_update,
+    step_module,
 )
 
 from conftest import add_skill_scripts_to_path, load_script_module
@@ -338,6 +339,10 @@ def test_emits_outcome_with_overrides(plan_context):
         outcome_task_title='Overridden Title',
         outcome_step_count=42,
         outcome_caller='custom-bundle:custom-skill',
+        reversal_status='clean',
+        reversal_count=0,
+        reversal_not_checkable=None,
+        reversal_confirmed_reading=None,
     )
     cmd_finalize_step(ns)
 
@@ -1128,3 +1133,189 @@ def test_next_still_selects_an_unmarked_all_terminal_task(plan_context):
 
     assert result['status'] == 'success'
     assert result['next'] is None
+
+
+# =============================================================================
+# Tests: the closing finalize-step records the reversal-check verdict
+# =============================================================================
+
+
+def _no_verdict_ns(plan_id, task=1, step=1, outcome='done'):
+    """A closing finalize-step call that supplies no reversal verdict at all."""
+    return _finalize_step_ns(
+        plan_id=plan_id,
+        task=task,
+        step=step,
+        outcome=outcome,
+        reversal_status=None,
+        reversal_count=None,
+        reversal_not_checkable=None,
+        reversal_confirmed_reading=None,
+    )
+
+
+def test_clean_reversal_verdict_is_recorded_and_closes_the_task(plan_context):
+    """Edge: a clean verdict closes the task and is stored on its record."""
+    add_basic_task(plan_id='rv-clean', title='Clean Task', deliverable=1, steps=['src/a.py'])
+
+    result = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-clean',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+        )
+    )
+
+    assert result['status'] == 'success'
+    assert result['task_status'] == 'done'
+    persisted = _persisted_task(plan_context, 'rv-clean')
+    verdict = persisted['reversal_verdict']
+    assert verdict['status'] == 'clean'
+    assert verdict['reversal_count'] == 0
+    assert verdict['not_checkable'] == []
+    assert result['reversal_verdict']['status'] == 'clean'
+
+
+def test_reversal_verdict_refuses_to_close_and_hands_the_task_back(plan_context):
+    """Edge: a reversal refuses the close; the task stays not-done and the verdict is recorded."""
+    add_basic_task(plan_id='rv-reversal', title='Reversal Task', deliverable=1, steps=['src/a.py'])
+
+    result = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-reversal',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='reversal',
+            reversal_count=1,
+        )
+    )
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'reversal_verdict_reversal'
+    persisted = _persisted_task(plan_context, 'rv-reversal')
+    assert persisted['status'] != 'done'
+    assert persisted['steps'][0]['status'] == 'pending'
+    assert persisted['reversal_verdict']['status'] == 'reversal'
+    assert persisted['reversal_verdict']['reversal_count'] == 1
+
+
+def test_not_checkable_verdict_closes_only_when_confirmed_by_reading(plan_context):
+    """Edge: a not_checkable decision refuses unconfirmed and its matched control closes confirmed."""
+    add_basic_task(plan_id='rv-notcheck-refused', title='NotCheckable', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-notcheck-confirmed', title='NotCheckable', deliverable=1, steps=['src/a.py'])
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-notcheck-refused',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='not_checkable',
+            reversal_count=0,
+            reversal_not_checkable='UA-1',
+        )
+    )
+    confirmed = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-notcheck-confirmed',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='not_checkable',
+            reversal_count=0,
+            reversal_not_checkable='UA-1',
+            reversal_confirmed_reading='UA-1',
+        )
+    )
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_not_checkable_unconfirmed'
+    assert _persisted_task(plan_context, 'rv-notcheck-refused')['status'] != 'done'
+    assert confirmed['status'] == 'success'
+    assert confirmed['task_status'] == 'done'
+    verdict = _persisted_task(plan_context, 'rv-notcheck-confirmed')['reversal_verdict']
+    assert verdict['status'] == 'not_checkable'
+    assert verdict['not_checkable'] == ['UA-1']
+    assert verdict['confirmed_by_reading'] == ['UA-1']
+
+
+def test_closing_without_any_recorded_verdict_refuses(plan_context):
+    """Edge: no verdict at all refuses the close."""
+    add_basic_task(plan_id='rv-missing', title='No Verdict', deliverable=1, steps=['src/a.py'])
+
+    result = cmd_finalize_step(_no_verdict_ns(plan_id='rv-missing'))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'reversal_verdict_missing'
+    persisted = _persisted_task(plan_context, 'rv-missing')
+    assert persisted['status'] != 'done'
+    assert 'reversal_verdict' not in persisted
+
+
+def test_a_verdict_recorded_before_a_later_edit_refuses_as_stale(plan_context, monkeypatch):
+    """Edge: a verdict recorded before a later edit refuses as stale; the constant-digest control closes."""
+    add_basic_task(plan_id='rv-stale', title='Stale', deliverable=1, steps=['src/a.py', 'src/b.py'])
+    add_basic_task(plan_id='rv-fresh', title='Fresh', deliverable=1, steps=['src/a.py', 'src/b.py'])
+    monkeypatch.setattr(step_module, '_worktree_digest', lambda task: 'digest-before-edit')
+    recorded = cmd_finalize_step(_finalize_step_ns(plan_id='rv-stale', task=1, step=1, outcome='done'))
+    control_recorded = cmd_finalize_step(_finalize_step_ns(plan_id='rv-fresh', task=1, step=1, outcome='done'))
+    assert recorded['status'] == 'success'
+    assert control_recorded['status'] == 'success'
+
+    monkeypatch.setattr(step_module, '_worktree_digest', lambda task: 'digest-after-edit')
+    stale = cmd_finalize_step(_no_verdict_ns(plan_id='rv-stale', task=1, step=2, outcome='done'))
+    monkeypatch.setattr(step_module, '_worktree_digest', lambda task: 'digest-before-edit')
+    control = cmd_finalize_step(_no_verdict_ns(plan_id='rv-fresh', task=1, step=2, outcome='done'))
+
+    assert stale['status'] == 'error'
+    assert stale['error'] == 'reversal_verdict_stale'
+    assert _persisted_task(plan_context, 'rv-stale')['status'] != 'done'
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
+
+
+def test_task_of_a_plan_with_no_approved_decisions_closes_with_verdict_none(plan_context):
+    """Edge: no approved decisions closes, and the recorded verdict is none."""
+    add_basic_task(plan_id='rv-none', title='No Decisions', deliverable=1, steps=['src/a.py'])
+
+    result = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-none',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='none',
+            reversal_count=0,
+        )
+    )
+
+    assert result['status'] == 'success'
+    assert result['task_status'] == 'done'
+    verdict = _persisted_task(plan_context, 'rv-none')['reversal_verdict']
+    assert verdict['status'] == 'none'
+    assert verdict['reversal_count'] == 0
+    assert verdict['not_checkable'] == []
+
+
+def test_error_verdict_refuses_to_close(plan_context):
+    """Edge: a check status: error verdict refuses the close and hands back."""
+    add_basic_task(plan_id='rv-error', title='Error Verdict', deliverable=1, steps=['src/a.py'])
+
+    result = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-error',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='error',
+            reversal_count=0,
+        )
+    )
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'reversal_verdict_error'
+    assert _persisted_task(plan_context, 'rv-error')['status'] != 'done'

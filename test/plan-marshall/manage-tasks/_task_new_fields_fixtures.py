@@ -161,7 +161,17 @@ def _update_ns(
 
 def _finalize_step_ns(plan_id='test-plan', task=1, step=1, outcome='done', reason=None):
     """Build Namespace for cmd_finalize_step."""
-    return Namespace(plan_id=plan_id, task_number=task, step=step, outcome=outcome, reason=reason)
+    return Namespace(
+        plan_id=plan_id,
+        task_number=task,
+        step=step,
+        outcome=outcome,
+        reason=reason,
+        reversal_status='clean',
+        reversal_count=0,
+        reversal_not_checkable=None,
+        reversal_confirmed_reading=None,
+    )
 
 
 def _next_tasks_ns(plan_id='test-plan'):

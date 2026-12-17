@@ -53,6 +53,7 @@ cmd_exists = _query.cmd_exists
 cmd_loop_exit_guard = _query.cmd_loop_exit_guard
 cmd_next_tasks = _query.cmd_next_tasks
 
+step_module = _step
 cmd_add_step = _step.cmd_add_step
 cmd_finalize_step = _step.cmd_finalize_step
 cmd_remove_step = _step.cmd_remove_step
@@ -207,8 +208,28 @@ def _remove_ns(plan_id='test-plan', number=1):
     return Namespace(plan_id=plan_id, task_number=number)
 
 
-def _finalize_step_ns(plan_id='test-plan', task=1, step=1, outcome='done', reason=None):
-    return Namespace(plan_id=plan_id, task_number=task, step=step, outcome=outcome, reason=reason)
+def _finalize_step_ns(
+    plan_id='test-plan',
+    task=1,
+    step=1,
+    outcome='done',
+    reason=None,
+    reversal_status='clean',
+    reversal_count=0,
+    reversal_not_checkable=None,
+    reversal_confirmed_reading=None,
+):
+    return Namespace(
+        plan_id=plan_id,
+        task_number=task,
+        step=step,
+        outcome=outcome,
+        reason=reason,
+        reversal_status=reversal_status,
+        reversal_count=reversal_count,
+        reversal_not_checkable=reversal_not_checkable,
+        reversal_confirmed_reading=reversal_confirmed_reading,
+    )
 
 
 def _add_step_ns(plan_id='test-plan', task=1, target='New Step', after=None, intent='write-replace'):
