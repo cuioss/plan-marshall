@@ -23,11 +23,12 @@ The record shape is::
         "recorded_at":  "<iso-8601 UTC>",
         "options":      ["<option label>", ...],   # present only on an escalated halt
         "answer":       null | {
-            "selected":     "<offered option label>",
-            "answered_at":  "<iso>",
+            "selected":      "<offered option label>",
+            "answered_at":   "<iso>",
+            "answered_by":   "main" | "leaf" | "unknown",
             # Written by ``mark-step-done``, not by ``halt answer``: the refusal an
             # override spent this answer on. A fresh answer clears it.
-            "consumed":     null | {"refused": "<refusal code>", "worktree_sha": "<tree or null>"},
+            "consumed":      null | {"refused": "<refusal code>", "worktree_sha": "<tree or null>"},
         },
     }
 
@@ -102,6 +103,56 @@ RESOLUTION_OUTCOMES: tuple[str, ...] = ('done', 'skipped')
 #: VALUE rather than ``None``: a store nobody can read must not read as "no halt",
 #: which is the difference between a failed read and a clean bill of health.
 MALFORMED: dict[str, Any] = {'malformed': True}
+
+#: The answer's ``answered_by`` dispatch-context vocabulary. ``main`` is a
+#: main-context answer, ``leaf`` a dispatched-leaf answer, and ``unknown`` the
+#: honest value when the platform-runtime seam cannot place the caller.
+ANSWERED_BY_MAIN = 'main'
+ANSWERED_BY_LEAF = 'leaf'
+ANSWERED_BY_UNKNOWN = 'unknown'
+ANSWERED_BY_VALUES: tuple[str, ...] = (ANSWERED_BY_MAIN, ANSWERED_BY_LEAF, ANSWERED_BY_UNKNOWN)
+
+
+def dispatch_context_from_seam() -> str:
+    """Return the dispatch context the platform-runtime seam declares.
+
+    The seam exposes no operation or runtime signal that distinguishes a
+    dispatched leaf from the main context for a script call: ``runtime-info``
+    reports harness/model/effort, not dispatch context, and the seam's only
+    sub-agent identity reader (``pretooluse_gate.sub_agent_identity``) reads a
+    Claude PreToolUse hook payload an ordinary script invocation never carries.
+    ``unknown`` is therefore the declared source of the value — never a guess of
+    ``main`` — and the halt gate reports that it cannot enforce it. A seam that
+    later answers replaces this one reader.
+    """
+    return ANSWERED_BY_UNKNOWN
+
+
+def halt_answer_context(status: dict[str, Any], phase: str, step: str) -> dict[str, Any] | None:
+    """Classify the recorded answer's dispatch context for the halt gate.
+
+    Returns ``None`` when there is no recorded answer to an escalation (no halt,
+    an escalation that was never raised, an unanswered escalation, or an
+    unreadable record — each owned by its own gate). Otherwise returns
+    ``{'answered_by': value, 'state': main|leaf|unknown|unreadable}``. An answer
+    recorded before the field existed reads as ``unknown``, never as ``main``; a
+    present value that is not one of :data:`ANSWERED_BY_VALUES` is
+    ``unreadable``.
+    """
+    record = read_halt_record(status, phase, step)
+    if not isinstance(record, dict) or record.get('malformed') or not record.get('escalate_ask'):
+        return None
+    answer = record.get('answer')
+    if not isinstance(answer, dict):
+        return None
+    if 'answered_by' not in answer:
+        return {'answered_by': ANSWERED_BY_UNKNOWN, 'state': 'unknown', 'legacy': True}
+    raw = answer.get('answered_by')
+    if isinstance(raw, str):
+        token = raw.strip().lower()
+        if token in ANSWERED_BY_VALUES:
+            return {'answered_by': token, 'state': token}
+    return {'answered_by': raw, 'state': 'unreadable'}
 
 
 def _phase_entry(status: dict[str, Any], phase: str, *, create: bool) -> dict[str, Any]:
@@ -424,7 +475,12 @@ def cmd_halt_answer(args: argparse.Namespace) -> dict[str, Any] | None:
         }
     selected = match
 
-    record['answer'] = {'selected': selected, 'answered_at': now_utc_iso()}
+    answered_by = dispatch_context_from_seam()
+    record['answer'] = {
+        'selected': selected,
+        'answered_at': now_utc_iso(),
+        'answered_by': answered_by,
+    }
     write_status(args.plan_id, status)
     return {
         'status': 'success',
@@ -435,6 +491,7 @@ def cmd_halt_answer(args: argparse.Namespace) -> dict[str, Any] | None:
         'escalate_ask': True,
         'selected': selected,
         'answered_at': record['answer']['answered_at'],
+        'answered_by': answered_by,
     }
 
 

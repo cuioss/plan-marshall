@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 
+import json
+
 from _manage_execution_manifest_manage_execution_manifest_compose_fixtures import (
     _compose_ns,
     _mem,
@@ -158,3 +160,46 @@ class TestBuildVerdictContradictionWiring:
             self._restore(originals)
 
         assert result is not None and result['status'] == 'success'
+
+    def test_routed_e2e_step_composes_on_a_docs_only_footprint(self, plan_context, monkeypatch):
+        """A task-declared routed e2e step survives the footprint pre-filter AND the verdict check."""
+        plan_id = 'verdict-routed-e2e-docs-only'
+        tasks_dir = plan_context.plan_dir_for(plan_id) / 'tasks'
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        command = (
+            'python3 .plan/execute-script.py plan-marshall:build-maven:maven run '
+            '--command-args "verify -Pe2e -pl web-e2e -am" --canonical e2e'
+        )
+        (tasks_dir / 'TASK-001.json').write_text(
+            json.dumps({'number': 1, 'verification': {'commands': [command]}}),
+            encoding='utf-8',
+        )
+        monkeypatch.setattr(_mem, '_resolve_footprint', lambda _plan_id: ['docs/guide.md'])
+        monkeypatch.setattr(
+            _mem,
+            '_command_free_build_verdict',
+            lambda _plan_id: {'decision': 'not_necessary', 'reason': 'plan footprint touches no build_map glob'},
+        )
+        monkeypatch.setattr(_mem, '_resolve_command_tier', lambda _cmd, _plan_id: {'execution_tier': 'orchestrator'})
+        monkeypatch.setattr(
+            _mem,
+            '_invoke_architecture_resolve',
+            lambda _argv, _plan_id, **_kwargs: {'status': 'success', 'executable': 'resolved'},
+        )
+        monkeypatch.setattr(_mem, '_emit_decision_log', lambda _plan_id, _message: None)
+
+        result = cmd_compose(
+            _compose_ns(
+                plan_id=plan_id,
+                change_type='feature',
+                scope_estimate='multi_module',
+                affected_files_count=3,
+                phase_5_steps='verify:quality-gate',
+            )
+        )
+
+        assert result is not None and result['status'] == 'success', result
+        manifest = read_manifest(plan_id)
+        assert manifest is not None
+        assert manifest['phase_5']['verification_steps'] == ['verify:quality-gate', 'verify:e2e']
+        assert manifest['phase_5']['routed_verification_steps'] == ['verify:e2e']

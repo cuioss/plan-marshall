@@ -2,12 +2,13 @@
 """Unreadable build rows, the degraded re-stamp read, and the shared rule's pins.
 
 A ``kind=build`` row whose command arguments name no readable arm or scope is
-UNREADABLE, and it is cleared only by a later READABLE success that covers the WHOLE
-TREE — a narrower or unknown-arm row never clears it. The ordinary reader and the
-honest-degradation reader apply that one rule, so a stray unreadable row is judged the
-same way in both. The cases live in their own module so the long build-verdict module
-stays focused on the original tie; each defect case carries its matched positive
-control where a control applies.
+UNREADABLE, and it is cleared only by a later READABLE success of the SAME ARM
+that covers the WHOLE TREE — a narrower, different-arm or unknown-arm row never
+clears it. The ordinary reader and the honest-degradation reader apply that one
+rule, so a stray unreadable row is judged the same way in both. The cases live in
+their own module so the long build-verdict module stays focused on the original
+tie; each defect case carries its matched positive control where a control
+applies.
 """
 
 from pathlib import Path
@@ -90,7 +91,10 @@ def test_a_narrower_green_never_clears_an_unreadable_red(plan_context, monkeypat
         [
             _build_row(plan_id, command_args='quality-gate'),
             _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
-            _build_row(plan_id, command_args='verify'),
+            # REWRITTEN (PLAN-LB-215 D5): the clearing row must be the SAME arm
+            # (``quality-gate``), not ``verify``; another arm's whole-tree success
+            # no longer supersedes an unreadable row.
+            _build_row(plan_id, command_args='quality-gate'),
         ],
     )
 
@@ -100,21 +104,98 @@ def test_a_narrower_green_never_clears_an_unreadable_red(plan_context, monkeypat
     assert _persisted_step(plan_id)['outcome'] == 'done'
 
 
-def test_the_degraded_reader_judges_a_stray_unreadable_row_by_the_same_rule(plan_context, monkeypatch):
+def test_a_different_arm_whole_tree_success_does_not_clear_an_unreadable_row(plan_context, monkeypatch):
+    """Only a same-arm whole-tree success supersedes an unreadable row."""
+    plan_id = 'mark-step-unreadable-different-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
+            _build_row(plan_id, command_args='verify'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def test_a_same_arm_whole_tree_success_clears_an_unreadable_row(plan_context, monkeypatch):
+    """Control: the matching ``quality-gate`` whole-tree success admits the completion."""
+    plan_id = 'mark-step-unreadable-same-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_every_row_unreadable_refuses(plan_context, monkeypatch):
+    """When no row carries a readable arm or scope, the completion is refused."""
+    plan_id = 'mark-step-unreadable-every-row'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
+            _build_row(plan_id, command_args='module-tests --fix', status='error'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_no_gate_arm'
+    assert _persisted_step(plan_id) is None
+
+
+def test_the_degraded_reader_refuses_an_unreadable_row_with_a_different_arm_success(plan_context, monkeypatch):
     """The degraded shape changes which rows are evidence, never how they are judged.
 
-    The ledger holds no whole-tree gate row, so the per-bundle row is the gate's
-    evidence. A stray unreadable red is cleared by the later whole-tree success exactly
-    as the ordinary reader clears it; the narrower-green case above is the negative
-    control that keeps the degraded reader refusing when the clearing row is scoped.
+    REWRITTEN (PLAN-LB-215 D5): the ledger holds no whole-tree gate row, so the
+    per-bundle row is the gate's evidence. A stray unreadable row of the
+    ``module-tests`` arm is NOT cleared by a later whole-tree success of another
+    arm (``test-compile``) — the same-arm rule applies in the degraded shape too.
+    The matched positive control below clears it with the same-arm success.
     """
-    plan_id = 'mark-step-unreadable-degraded-stray'
+    plan_id = 'mark-step-unreadable-degraded-stray-different-arm'
     _make_plan(plan_id)
     _seed_build_rows(
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate bundle-a'),
-            _build_row(plan_id, command_args=_UNREADABLE_GATE_ARGS, status='error'),
+            _build_row(plan_id, command_args='module-tests --fix', status='error'),
+            _build_row(plan_id, command_args='test-compile'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def test_the_degraded_reader_clears_an_unreadable_row_with_a_same_arm_success(plan_context, monkeypatch):
+    """Matched control: the SAME arm's whole-tree success clears the unreadable row."""
+    plan_id = 'mark-step-unreadable-degraded-stray-same-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate bundle-a'),
+            _build_row(plan_id, command_args='module-tests --fix', status='error'),
             _build_row(plan_id, command_args='module-tests'),
         ],
     )
@@ -202,12 +283,13 @@ def test_the_degraded_restamp_refuses_a_red_at_another_earlier_tree(plan_context
     assert result['error'] == 'build_verdict_restamp_not_success'
 
 
-def test_the_whole_tree_restamp_reading_is_unchanged(plan_context, monkeypatch):
-    """With a whole-tree gate row present, the re-stamp reads the rows after it.
+def test_the_whole_tree_restamp_reads_every_own_row(plan_context, monkeypatch):
+    """REWRITTEN (PLAN-LB-215 D5): the re-stamp reads every own row, not only rows after the gate.
 
-    A red narrower arm recorded BEFORE the gate row is that row's history: the gate's
-    own later whole-tree verdict stands, exactly as it does without this change. Only
-    the degraded shape (no whole-tree gate row) reads every own row.
+    With a whole-tree gate row present, the re-stamp reads EVERY own row, so a
+    red narrower arm recorded before the gate row refuses the anchor move exactly
+    as first completion refuses it. The old case pinned the narrower read set
+    that hid that earlier red.
     """
     plan_id = 'mark-step-unreadable-whole-tree-restamp'
     _make_plan(plan_id)
@@ -225,7 +307,32 @@ def test_the_whole_tree_restamp_reading_is_unchanged(plan_context, monkeypatch):
 
     result = _mark(plan_id, display_detail='gate green at the committed head')
 
-    assert result['status'] == 'success', result
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_not_success'
+    assert _persisted_step(plan_id)['display_detail'] == 'gate green'
+
+
+def test_an_unreadable_own_row_before_the_gate_refuses_the_restamp(plan_context, monkeypatch):
+    """A row unreadable at the re-stamp, before the gate row, refuses the anchor move."""
+    plan_id = 'mark-step-unreadable-restamp-before-gate'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='module-tests --fix', status='error'),
+            _build_row(plan_id, command_args='quality-gate', status='success'),
+        ],
+        current_sha=_MOVED_TREE_SHA,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the committed head')
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_restamp_unreadable'
+    assert _persisted_step(plan_id)['display_detail'] == 'gate green'
 
 
 def test_first_completion_and_the_restamp_refuse_the_same_ledger(plan_context, monkeypatch):
@@ -352,7 +459,9 @@ def test_the_tie_is_stated_once_and_the_others_link():
         repo_root / 'marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/pre-push-quality-gate.md',
     ]
 
-    assert owner.count('only by a later READABLE success that covers the WHOLE TREE') == 1
+    # REWRITTEN (PLAN-LB-215 D5): the owner's rule now names the SAME ARM a
+    # whole-tree success must share to supersede an unreadable row.
+    assert owner.count('only by a later READABLE success of the SAME ARM that covers the WHOLE TREE') == 1
     for doc in restating:
         text = doc.read_text(encoding='utf-8')
         assert 'gate evidence row' in text, f'{doc.name} no longer names the gate evidence rows it reads'
@@ -361,3 +470,186 @@ def test_the_tie_is_stated_once_and_the_others_link():
             f'{doc.name} restates the supersession rule instead of linking to it'
         )
         assert 'newest whole-tree gate row is green' not in text, f'{doc.name} restates the re-anchor rule'
+
+
+def test_scope_flag_values_are_skipped_when_reading_an_unreadable_rows_arm(plan_context, monkeypatch):
+    """A leading ``-pl`` and its value are not the arm; the next positional is."""
+    plan_id = 'mark-step-unreadable-pl-scope-flag'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='-pl module-a verify -Ppre-commit', status='error'),
+            _build_row(plan_id, command_args='verify'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_scope_flag_row_arm_control_a_different_arm_does_not_clear(plan_context, monkeypatch):
+    """Matched control: the same row is not cleared by a different whole-tree arm."""
+    plan_id = 'mark-step-unreadable-pl-scope-flag-control'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='-pl module-a verify -Ppre-commit', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def _routing_row(plan_id: str, route_args: str, *, status: str) -> dict:
+    """A terminal-route ``kind=build`` row as ``_append_gate_build_row`` writes it.
+
+    Those rows record ``args = '{command_args} [route={route}]'`` and carry NO
+    ``command_args`` field; the re-stamp must still be able to read the arm and scope.
+    """
+    row = _build_row(plan_id, status=status, args=route_args, outcome={'route': 'in_process'})
+    row.pop('command_args', None)
+    return row
+
+
+def test_a_failed_in_process_routing_row_is_cleared_by_a_same_arm_whole_tree_success(plan_context, monkeypatch):
+    """Pre-field routing row: a later readable whole-tree success supersedes it."""
+    plan_id = 'mark-step-routing-row-cleared'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _routing_row(plan_id, 'quality-gate [route=in_process]', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_a_failed_routing_row_does_not_block_the_restamp_when_the_same_arm_recovered(plan_context, monkeypatch):
+    """The re-stamp reads every own row; a superseded routing failure is not an open red."""
+    plan_id = 'mark-step-routing-row-restamp-cleared'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+    assert _mark(plan_id)['status'] == 'success'
+
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _routing_row(plan_id, 'quality-gate [route=in_process]', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+        current_sha=_MOVED_TREE_SHA,
+    )
+
+    result = _mark(plan_id, display_detail='gate green at the moved head')
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['display_detail'] == 'gate green at the moved head'
+
+
+def test_a_scoped_routing_row_failure_keeps_its_scoped_supersession_rule(plan_context, monkeypatch):
+    """A whole-tree green never supersedes a scoped routing failure."""
+    plan_id = 'mark-step-routing-row-scoped-failure'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _routing_row(plan_id, 'quality-gate bundle-a [route=in_process]', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_not_success'
+    assert _persisted_step(plan_id) is None
+
+
+def test_a_routing_row_without_a_payload_is_cleared_by_nothing(plan_context, monkeypatch):
+    """A routing row naming no command args has no readable arm and is never superseded."""
+    plan_id = 'mark-step-routing-row-no-payload'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _routing_row(plan_id, '[route=in_process]', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def test_an_unknown_flag_value_before_the_arm_never_manufactures_the_arm(plan_context, monkeypatch):
+    """``-P verify quality-gate`` fails closed on the arm instead of reading ``verify``."""
+    plan_id = 'mark-step-unknown-flag-before-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='-P verify quality-gate', status='error'),
+            _build_row(plan_id, command_args='verify'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def test_a_maven_lax_checksums_boolean_does_not_misread_the_goal_as_its_value(plan_context, monkeypatch):
+    """``-c verify test-compile`` must not treat ``verify`` as a value of ``-c``."""
+    plan_id = 'mark-step-maven-lax-checksums-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='-c verify test-compile', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='test-compile'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def test_a_maven_value_taking_option_before_the_arm_still_recovers_the_arm(plan_context, monkeypatch):
+    """``-P pre-commit verify`` skips ``-P`` and its value, recovering arm ``verify``."""
+    plan_id = 'mark-step-maven-option-before-arm'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, notation=_MAVEN, command_args='-P pre-commit verify', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
