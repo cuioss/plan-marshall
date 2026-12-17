@@ -110,10 +110,13 @@ Migration semantics (idempotent, knob-preserving):
   canonical's own knob block wins and it is never inserted twice.
 - **Honor an operator removal**: a canonical named in the phase's `removed_steps`
   list is not restored from the retired alias; the skip is reported in `renamed`.
+  Removal and duplicate decisions compare canonical step identities, so a bare
+  canonical key or a bare removal record matches its default-prefixed form.
 - A retired id in the phase's `removed_steps` list is rewritten onto every
   canonical it expands to (even when the phase carries no `steps` map), so an
-  operator removal stays removed under the new ids; the rewrite is reported in
-  `renamed`, so a removal-only change still triggers the save.
+  operator removal stays removed under the new ids; a successor already present in
+  the step map is not turned into a new removal record, and the rewrite is reported
+  in `renamed`, so a removal-only change still triggers the save.
 - A second run reports no renames (idempotent).
 
 Running the migration *before* the deep-merge is load-bearing: with the canonical

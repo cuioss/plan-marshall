@@ -161,6 +161,53 @@ def test_retired_self_review_carries_only_the_lane_not_retired_params():
     assert steps == control_steps
 
 
+def test_expansion_honors_a_bare_canonical_removal_record():
+    """A removal recorded under the bare canonical key also blocks the default-prefixed successor."""
+    control, _ = _migrate({_LEGACY: {'lane': 'standard'}})
+    steps, report = _migrate({_LEGACY: {'lane': 'standard'}}, removed=['functional-review'])
+
+    assert control == {_FUNCTIONAL: {'lane': 'standard'}, _CODE: {'lane': 'standard'}}
+    assert steps == {_CODE: {'lane': 'standard'}}
+    assert report == [
+        f'{_PREFIX}.{_LEGACY} (kept operator removal of {_FUNCTIONAL})',
+        _mapped(_LEGACY, _CODE),
+    ]
+
+
+def test_expansion_keeps_a_bare_canonical_already_present_without_duplication():
+    """A bare canonical key counts as the canonical present, so the expansion adds no duplicate."""
+    control, _ = _migrate({_LEGACY: {'lane': 'off'}})
+    steps, report = _migrate({'functional-review': {'lane': 'full'}, _LEGACY: {'lane': 'off'}})
+
+    assert control == {_FUNCTIONAL: {'lane': 'off'}, _CODE: {'lane': 'off'}}
+    assert list(steps) == ['functional-review', _CODE]
+    assert steps['functional-review'] == {'lane': 'full'}
+    assert steps[_CODE] == {'lane': 'off'}
+    assert report == [f'{_PREFIX}.{_LEGACY} (dropped duplicate of {_FUNCTIONAL})', _mapped(_LEGACY, _CODE)]
+
+
+def test_retired_removal_migration_does_not_record_a_successor_already_present():
+    """A successor already selected before migration keeps no new removal record; its sibling keeps its removal."""
+    control = {'plan': {'phase-6-finalize': {_REMOVED_KEY: [_LEGACY_BARE]}}}
+    live = {
+        'plan': {
+            'phase-6-finalize': {
+                'steps': {_FUNCTIONAL: {'lane': 'full'}},
+                _REMOVED_KEY: [_LEGACY_BARE],
+            }
+        }
+    }
+    control_report: list[str] = []
+    report: list[str] = []
+
+    _sync_mod._migrate_retired_step_keys(control, control_report)
+    _sync_mod._migrate_retired_step_keys(live, report)
+
+    assert control['plan']['phase-6-finalize'][_REMOVED_KEY] == [_FUNCTIONAL, _CODE]
+    assert live['plan']['phase-6-finalize'][_REMOVED_KEY] == [_CODE]
+    assert report == [f'plan.phase-6-finalize.{_REMOVED_KEY}.{_LEGACY_BARE} -> {_CODE}']
+
+
 def test_expansion_does_not_restore_a_canonical_the_operator_removed():
     """A canonical in ``removed_steps`` is not restored from the retired entry; the operator removal wins."""
     control_steps, _ = _migrate({_LEGACY: {'lane': 'standard'}})

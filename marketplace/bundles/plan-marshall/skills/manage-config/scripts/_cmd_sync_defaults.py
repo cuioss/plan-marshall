@@ -47,6 +47,7 @@ from _manifest_lanes import _IMMUNE_TO_OFF_CLASSES, LANE_TIERS, _effective_lane_
 # :data:`_STEP_OWNED_CEREMONY_GATES`, so the migration never reads a legacy key for it.
 from _manifest_rules import _CEREMONY_GATE_OWNER_STEP
 from _manifest_validation import _is_external_step
+from _step_key_canonical import canonicalize_step_key
 from command_forms import STEWARD_COMMAND
 
 # Retired step keys and their canonical replacements. Each entry maps a step id
@@ -143,34 +144,39 @@ def _rename_in_map(steps_map: dict, prefix: str, renamed: list[str], removed: se
     """
     removed_set = removed or set()
     original_keys = set(steps_map)
+    present_identities = {canonicalize_step_key(key) for key in original_keys}
     new_map: dict = {}
     for step_id, params in steps_map.items():
         expanded = RETIRED_STEP_KEY_EXPANSIONS.get(step_id)
         if expanded is not None:
             carried = {'lane': params['lane']} if isinstance(params, dict) and 'lane' in params else {}
             for target in expanded:
-                if target in removed_set:
+                identity = canonicalize_step_key(target)
+                if identity in removed_set:
                     renamed.append(f'{prefix}.{step_id} (kept operator removal of {target})')
                     continue
-                if target in original_keys or target in new_map:
+                if identity in present_identities:
                     renamed.append(f'{prefix}.{step_id} (dropped duplicate of {target})')
                     continue
                 new_map[target] = copy.deepcopy(carried)
+                present_identities.add(identity)
                 renamed.append(f'{prefix}.{step_id} -> {target}')
             continue
         canonical = RETIRED_STEP_KEY_RENAMES.get(step_id)
         if canonical is None:
             new_map[step_id] = params
             continue
-        if canonical in removed_set:
+        identity = canonicalize_step_key(canonical)
+        if identity in removed_set:
             renamed.append(f'{prefix}.{step_id} (kept operator removal of {canonical})')
             continue
-        if canonical in original_keys or canonical in new_map:
+        if identity in present_identities:
             # canonical already present -> drop the retired duplicate
             renamed.append(f'{prefix}.{step_id} (dropped duplicate of {canonical})')
             continue
         # rename in place, preserving the knob block and position
         new_map[canonical] = params
+        present_identities.add(identity)
         renamed.append(f'{prefix}.{step_id} -> {canonical}')
     return new_map
 
@@ -197,28 +203,45 @@ def _migrate_retired_step_keys(live: dict, renamed: list[str]) -> dict:
         phase = plan.get(phase_key)
         if not isinstance(phase, dict):
             continue
+        steps_map = phase.get(map_key)
+        present_identities = {canonicalize_step_key(key) for key in steps_map} if isinstance(steps_map, dict) else set()
         raw_removed = phase.get(OPERATOR_REMOVED_STEPS_KEY)
         canonical_removed: list[str] = []
+        removed_identities: set[str] = set()
+        removal_reports: list[str] = []
         if isinstance(raw_removed, list):
             for entry in raw_removed:
-                if isinstance(entry, str) and entry:
-                    for canonical in _canonical_step_ids(entry):
-                        if canonical not in canonical_removed:
-                            canonical_removed.append(canonical)
-        steps_map = phase.get(map_key)
+                if not isinstance(entry, str) or not entry:
+                    continue
+                targets = list(_canonical_step_ids(entry))
+                kept = (
+                    [target for target in targets if canonicalize_step_key(target) not in present_identities]
+                    if len(targets) > 1
+                    else targets
+                )
+                if kept != [entry]:
+                    if kept:
+                        removal_reports.append(
+                            f'plan.{phase_key}.{OPERATOR_REMOVED_STEPS_KEY}.{entry} -> {", ".join(kept)}'
+                        )
+                    else:
+                        removal_reports.append(
+                            f'plan.{phase_key}.{OPERATOR_REMOVED_STEPS_KEY}.{entry} '
+                            '(dropped: successor already present)'
+                        )
+                for canonical in kept:
+                    identity = canonicalize_step_key(canonical)
+                    if identity not in removed_identities:
+                        removed_identities.add(identity)
+                        canonical_removed.append(canonical)
         if isinstance(steps_map, dict):
             prefix = f'plan.{phase_key}.{map_key}'
-            phase[map_key] = _rename_in_map(steps_map, prefix, renamed, set(canonical_removed))
+            phase[map_key] = _rename_in_map(steps_map, prefix, renamed, removed_identities)
         if isinstance(raw_removed, list) and canonical_removed != raw_removed:
             phase[OPERATOR_REMOVED_STEPS_KEY] = canonical_removed
-            entry_reports = 0
-            for entry in raw_removed:
-                if isinstance(entry, str) and entry:
-                    targets = _canonical_step_ids(entry)
-                    if list(targets) != [entry]:
-                        renamed.append(f'plan.{phase_key}.{OPERATOR_REMOVED_STEPS_KEY}.{entry} -> {", ".join(targets)}')
-                        entry_reports += 1
-            if not entry_reports:
+            if removal_reports:
+                renamed.extend(removal_reports)
+            else:
                 renamed.append(f'plan.{phase_key}.{OPERATOR_REMOVED_STEPS_KEY} (deduplicated)')
     return live
 
@@ -537,7 +560,7 @@ def _deep_merge_missing(
                 raw_removed = live.get(OPERATOR_REMOVED_STEPS_KEY, [])
                 if isinstance(raw_removed, list):
                     removed = [
-                        canonical
+                        canonicalize_step_key(canonical)
                         for entry in raw_removed
                         if isinstance(entry, str)
                         for canonical in _canonical_step_ids(entry)
@@ -545,7 +568,7 @@ def _deep_merge_missing(
             for step_id, step_default in default_value.items():
                 dotted = f'{path}.{step_id}'
                 if step_id not in live_map:
-                    if _canonical_step_id(step_id) in removed:
+                    if canonicalize_step_key(step_id) in removed:
                         entry = f'{dotted} (crosses operator removal)'
                         if re_added is not None:
                             re_added.append(entry)
