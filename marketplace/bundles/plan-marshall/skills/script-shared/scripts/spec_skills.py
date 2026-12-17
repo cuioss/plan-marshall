@@ -6,6 +6,8 @@ Two consumers read the declaration, and they must agree about it: the runbook la
 loads what a deliverable declares, and the orchestrator's ``corpus spec-skills``
 verb both fills and verifies the same lines. This module owns the grammar, the
 declaration resolution and the existence probe; neither consumer carries a copy.
+It also reads the global skills a spec declares under ``## Standing
+Constraints`` (:func:`standing_constraint_skills`), through the same probe.
 
 The declaration is a pair of child lines under a numbered deliverable::
 
@@ -229,6 +231,156 @@ def skill_exists(notation: str, bundle: str, *, skills_root: Path | None = None,
     return any(path.is_file() for path in skill_probe_paths(notation, bundle, skills_root=skills_root, anchor=anchor))
 
 
+#: The heading that opens a staged spec's standing constraints.
+STANDING_CONSTRAINTS_HEADING = '## Standing Constraints'
+
+#: The recognised GLOBAL-skill declaration: a ``Skill:`` / ``Skills:`` bullet
+#: inside ``## Standing Constraints``. The value is the same comma-separated
+#: notation list a deliverable's ``Skills:`` line carries, so
+#: :func:`declared_skills` splits it. The first-line value may be EMPTY — the
+#: notations may start on a wrapped continuation line, which the continuation
+#: loop below still reads — so the value group admits the empty match. A skill
+#: merely MENTIONED in a standing-constraint bullet's prose is no declaration
+#: and is never probed.
+GLOBAL_SKILL_DECL_RE = re.compile(r'^\s*[-*]\s*Skills?:\s*(?P<value>.*?)\s*$')
+
+
+#: One notation on a wrapped ``Skills:`` bullet's continuation line: a bare name
+#: or a ``bundle:skill`` pair, backticks already stripped by the caller shape.
+_NOTATION_TOKEN_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_:\-.]*$')
+
+
+def _is_notation_continuation(lines: list[str], fenced: list[bool], index: int) -> bool:
+    """Whether ``lines[index]`` continues a declaration bullet as more notations.
+
+    True only for an indented, unfenced, non-bullet line whose every
+    comma-separated part (a trailing comma allowed) is a notation token — the
+    wrapped second line of a notation list. Prose continuations carry spaces
+    inside their parts and fail the token test, so they stay prose.
+    """
+    if fenced[index]:
+        return False
+    line = lines[index]
+    stripped = line.strip()
+    if not stripped or line[:1] not in (' ', '\t') or stripped.startswith(('- ', '* ')):
+        return False
+    parts = [part.strip().strip('`') for part in stripped.rstrip(',').split(',')]
+    return bool(parts) and all(_NOTATION_TOKEN_RE.match(part) for part in parts if part)
+
+
+def standing_constraint_skills(spec: Path) -> list[str]:
+    """Read the global skills a spec declares under ``## Standing Constraints``.
+
+    Only the recognised declaration bullet counts — a ``Skill:`` / ``Skills:``
+    bullet outside a fenced block — and its value is split by
+    :func:`declared_skills`, so ``Skills: none`` there is an answered absence
+    like anywhere else. Prose mentions are not declarations: a bullet that
+    names a skill in a sentence declares nothing, and probing it would stop a
+    run over a word nobody asked the lane to load. Duplicate notations
+    collapse to their first occurrence, in declaration order.
+
+    Raises:
+        ValueError: ``spec_unreadable`` on the same two failures
+            :func:`spec_deliverables` refuses — a failed read must never
+            resolve to "declares nothing".
+    """
+    try:
+        lines = spec.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError('spec_unreadable') from error
+    from epic_spec_parser import _HEADING_RE, _fenced_mask
+
+    fenced = _fenced_mask(lines)
+    # The heading is selected OUTSIDE fenced blocks, like every line the scan
+    # then reads: a fenced example quoting the heading must not become the
+    # section start, or the scan stops at the real heading below it and reads
+    # no declarations at all.
+    start = next(
+        (i for i, line in enumerate(lines) if not fenced[i] and line.strip() == STANDING_CONSTRAINTS_HEADING),
+        None,
+    )
+    if start is None:
+        return []
+    names: list[str] = []
+    index = start + 1
+    while index < len(lines):
+        if fenced[index]:
+            index += 1
+            continue
+        line = lines[index]
+        # The section ends at any ATX heading the shared grammar recognises —
+        # 0-3 leading spaces, level 1-6 — so an indented next-section heading
+        # ("  ## Next") stops the scan instead of letting a later bullet from
+        # another section read as a global declaration.
+        if _HEADING_RE.match(line):
+            break
+        declaration = GLOBAL_SKILL_DECL_RE.match(line)
+        if declaration:
+            value = declaration.group('value')
+            # Staged specs wrap bullets: an indented continuation line that is
+            # itself a notation list belongs to this bullet, so a skill named
+            # only on the wrapped second line is still declared — silently
+            # dropping it would probe and record a partial declaration as if
+            # it were whole. A prose continuation ("load this before D1 …")
+            # is NOT consumed: its comma-separated parts are not notations,
+            # and joining it would mint a spurious skill name and stop.
+            following = index + 1
+            while following < len(lines) and _is_notation_continuation(lines, fenced, following):
+                value += f' {lines[following].strip()}'
+                following += 1
+            for name in declared_skills(value):
+                if name not in names:
+                    names.append(name)
+            index = following
+            continue
+        index += 1
+    return names
+
+
+def resolve_global_skills(
+    spec: Path,
+    bundle: str | None = None,
+    *,
+    skills_root: Path | None = None,
+    anchor: Path | None = None,
+    skill_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Probe every global skill a spec declares as a standing constraint.
+
+    The probe itself is :func:`skill_exists` — the same existence check a
+    deliverable's ``Skills:`` entry gets, bare names qualified with ``bundle``
+    — and this resolver adds only the per-skill outcome rows: one
+    ``{'skill': notation, 'loaded': bool}`` per declared name, in declaration
+    order, so a caller can record BOTH the loaded and the not-loaded outcomes
+    (a missing-only list would state one side of a mixed declaration as if it
+    were the whole). A name that does not resolve is reported in
+    ``missing_skills`` with its probed paths, for the caller to stop on the
+    way ``named_skill_not_found`` stops a ``Skills:`` miss. ``bundle``
+    defaults to :func:`installed_bundle`; ``None`` with a bare name raises
+    ``ValueError('flat_skill_identity_missing')``, exactly as the deliverable
+    resolver does.
+    """
+    own_bundle = installed_bundle(skill_dir) if bundle is None else bundle
+    names = standing_constraint_skills(spec)
+    if own_bundle is None:
+        if any(':' not in name for name in names):
+            raise ValueError('flat_skill_identity_missing')
+        own_bundle = ''
+    rows: list[dict[str, Any]] = []
+    missing: list[str] = []
+    probed: list[str] = []
+    for name in names:
+        loaded = skill_exists(name, own_bundle, skills_root=skills_root, anchor=anchor)
+        rows.append({'skill': name, 'loaded': loaded})
+        if not loaded:
+            missing.append(name)
+            probed.extend(
+                str(candidate)
+                for candidate in skill_probe_paths(name, own_bundle, skills_root=skills_root, anchor=anchor)
+            )
+    return {'global_skills': rows, 'missing_skills': missing, 'missing_probed': probed}
+
+
 def resolve_deliverable_skills(
     spec: Path,
     bundle: str | None = None,
@@ -292,11 +444,14 @@ __all__ = [
     'DELIVERABLES_HEADING',
     'DELIVERABLE_HEAD_RE',
     'NO_SKILLS_VALUE',
+    'STANDING_CONSTRAINTS_HEADING',
     'declared_persona',
     'declared_skills',
     'installed_bundle',
     'resolve_deliverable_skills',
+    'resolve_global_skills',
     'skill_exists',
     'skill_probe_paths',
     'spec_deliverables',
+    'standing_constraint_skills',
 ]
