@@ -33,12 +33,14 @@ gate question, and it owns the authorization vocabulary the push consults:
     state the conflict is not the question this gate exists to produce.
 
 ``push-authorization``
-    Decide whether a rebase or a force-push is authorized by the option the
-    operator actually selected. Authorization comes from the OPTION, never from a
-    truthy answer: each option declares the actions its own label names, and an
-    answer that resolves to no gate option, or to one that does not name the
-    requested action, is refused. A free-text "ok" therefore authorizes nothing.
-    The pre-push quality gate then runs on the rebased head before the push.
+    Decide whether a rebase, force-push or merge-queue enqueue is authorized by
+    the option the operator actually selected. Authorization comes from the
+    OPTION, never from a truthy answer: each option declares the actions its own
+    label names, and an answer that resolves to no gate option, or to one that
+    does not name the requested action, is refused. A free-text "ok" therefore
+    authorizes nothing. The pre-push quality gate then runs on the rebased head
+    before the push; the queue enqueue's ``--action merge-queue`` check requires
+    the affirmative queue option before anything is enqueued.
 
 Return shape (CLI emits TOON; programmatic callers consume the dict directly)::
 
@@ -122,7 +124,7 @@ CONTENT_CONFLICT = 'overlap_with_content_conflict'
 NEEDS_USER = 'needs_user'
 
 #: The actions an option can authorize, and the closed set this script decides.
-AUTHORIZABLE_ACTIONS: tuple[str, ...] = ('rebase', 'force-push')
+AUTHORIZABLE_ACTIONS: tuple[str, ...] = ('rebase', 'force-push', 'merge-queue')
 
 #: ``queue_wait`` values. ``forbidden`` means no merge-queue wait may follow this
 #: gate — scoped to the content-conflict question; ``permitted`` means the route
@@ -243,8 +245,9 @@ _MERGED_OPTIONS: tuple[dict[str, Any], ...] = (
 #: The option population for a non-content ``needs_user`` beside a required merge
 #: queue. That route skips the local rebase and force-push (the queue rebases and
 #: re-tests as the authoritative gate), so promising a rebase or force-push here
-#: would describe preparation the run will not perform. Neither option authorizes a
-#: local push: the label itself decides whether the run proceeds through the queue.
+#: would describe preparation the run will not perform. The affirmative option
+#: authorizes ONLY the queue enqueue action, checked by the merge path before
+#: enqueueing; the stop option authorizes nothing.
 _QUEUE_OVERLAP_OPTIONS: tuple[dict[str, Any], ...] = (
     {
         'label': 'Proceed through the required merge queue',
@@ -253,7 +256,7 @@ _QUEUE_OVERLAP_OPTIONS: tuple[dict[str, Any], ...] = (
             'against the latest base as the authoritative gate. No local rebase or force-push is '
             'performed.'
         ),
-        'authorizes': [],
+        'authorizes': ['merge-queue'],
     },
     {
         'label': 'Stop — do not enqueue the pull request',
@@ -681,9 +684,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             'Compose the branch-cleanup pre-rebase gate question from the conflict classifier verdict, '
-            'and decide whether an operator answer authorizes a rebase or a force-push. The gate '
-            'always names the conflicting files and the base, and forbids a merge-queue wait on the '
-            'needs_user path.'
+            'and decide whether an operator answer authorizes a rebase, a force-push or a merge-queue '
+            'enqueue. The gate always names the conflicting files and the base, and forbids a '
+            'merge-queue wait on the needs_user content-conflict path.'
         ),
         allow_abbrev=False,
     )
