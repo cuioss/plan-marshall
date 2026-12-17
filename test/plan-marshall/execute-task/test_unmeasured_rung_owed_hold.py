@@ -24,8 +24,9 @@ import uuid
 from argparse import Namespace
 from pathlib import Path
 
-from conftest import load_script_module
 from decision_check import VERDICT_RECORD_SCHEMA, verdict_record_digest
+
+from conftest import load_script_module
 
 _step = load_script_module('plan-marshall', 'manage-tasks', '_cmd_step.py', register=False)
 
