@@ -334,21 +334,17 @@ def test_emits_outcome_with_overrides(plan_context):
         steps=['src/main/java/A.java'],
     )
 
-    ns = Namespace(
+    ns = _finalize_step_ns(
         plan_id='outcome-overrides',
-        task_number=1,
+        task=1,
         step=1,
         outcome='done',
-        reason=None,
-        outcome_task_title='Overridden Title',
-        outcome_step_count=42,
-        outcome_caller='custom-bundle:custom-skill',
         reversal_status='clean',
         reversal_count=0,
-        reversal_not_checkable=None,
-        reversal_confirmed_reading=None,
-        reversal_worktree_digest=_current_worktree_digest('outcome-overrides', 1),
     )
+    ns.outcome_task_title = 'Overridden Title'
+    ns.outcome_step_count = 42
+    ns.outcome_caller = 'custom-bundle:custom-skill'
     cmd_finalize_step(ns)
 
     log_text = _read_work_log(plan_context.plan_dir_for('outcome-overrides'))

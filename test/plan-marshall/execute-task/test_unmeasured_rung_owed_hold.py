@@ -19,10 +19,13 @@ what makes the pair a discriminating fixture rather than a restatement.
 """
 
 import json
+import os
+import uuid
 from argparse import Namespace
 from pathlib import Path
 
 from conftest import load_script_module
+from decision_check import VERDICT_RECORD_SCHEMA, verdict_record_digest
 
 _step = load_script_module('plan-marshall', 'manage-tasks', '_cmd_step.py', register=False)
 
@@ -64,6 +67,29 @@ def _close_digest() -> str | None:
     return artifacts.current_worktree_state_digest(base) if isinstance(base, str) else None
 
 
+def _verdict_record_file(plan_id: str) -> str:
+    """Write the signed clean verdict record the closing step reads."""
+    record = {
+        'schema': VERDICT_RECORD_SCHEMA,
+        'status': 'clean',
+        'reversal_count': 0,
+        'not_checkable': [],
+        'confirmed_by_reading': [],
+        'decisions_count': 0,
+        'decision_ids': [],
+        'base_ref': 'a' * 40,
+        'worktree_digest': _close_digest(),
+        'diff_digest': '0' * 64,
+        'decisions_digest': '1' * 64,
+    }
+    record['verdict_digest'] = verdict_record_digest(record)
+    base = Path(os.environ.get('PLAN_BASE_DIR') or '.plan')
+    target = base / 'temp' / 'verdict-records' / f'{plan_id}-{uuid.uuid4().hex}.json'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(record, indent=2, sort_keys=True), encoding='utf-8')
+    return str(target)
+
+
 def _close(plan_id: str, number: int, *, owed: bool) -> dict:
     """Close one task's last step, optionally asking for the owed hold."""
     return _step.cmd_finalize_step(
@@ -75,11 +101,7 @@ def _close(plan_id: str, number: int, *, owed: bool) -> dict:
             reason=None,
             verification_owed=owed,
             verification_complete=False,
-            reversal_status='clean',
-            reversal_count=0,
-            reversal_not_checkable=None,
-            reversal_confirmed_reading=None,
-            reversal_worktree_digest=_close_digest(),
+            reversal_verdict_file=_verdict_record_file(plan_id),
         )
     )
 
