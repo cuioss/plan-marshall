@@ -715,7 +715,7 @@ def test_the_exclusion_bites_on_a_security_skill_in_a_read_profile():
 _RUBRIC_HEADING = '## 3. Code-review grading — `default:code-review`'
 _RUBRIC_FUNCTIONAL_HEADING = '## 2. Functional grading — `default:functional-review`'
 _RUBRIC_REVIEW = 'code'
-_RUBRIC_SECTION_CITATION_RE = re.compile(r'review-rubric\.md[^\n]*§ 3')
+_RUBRIC_SECTION_CITATION_RE = re.compile(r'review-rubric\.md[^\n]*§ 3(?!\d)')
 
 
 def _rubric_path() -> Path:
@@ -745,8 +745,10 @@ def test_rubric_states_it_is_the_only_place_the_blocking_line_is_stated():
 
 
 def test_code_review_body_cites_the_code_review_rubric_section():
-    """The code-review body points at review-rubric.md § 3."""
+    """The code-review body points at review-rubric.md § 3; § 30 is not the citation."""
     assert _RUBRIC_SECTION_CITATION_RE.search(_body()), 'workflow/code-review.md must cite review-rubric.md § 3'
+    assert _RUBRIC_SECTION_CITATION_RE.search('[review-rubric.md](../standards/review-rubric.md) § 3')
+    assert not _RUBRIC_SECTION_CITATION_RE.search('[review-rubric.md](../standards/review-rubric.md) § 30')
 
 
 def test_code_review_body_does_not_restate_the_rubric_blocking_line():

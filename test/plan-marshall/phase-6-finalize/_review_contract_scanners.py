@@ -238,15 +238,28 @@ def blocking_line_bullets(section: str, review: str) -> list[str]:
     if start is None:
         raise AssertionError(f'the blocking line label {label!r} is absent from the rubric section')
     bullets: list[str] = []
+    started = False
+    blank_seen = False
     for line in lines[start + 1 :]:
         stripped = line.strip()
         if not stripped:
-            if bullets:
-                break
+            if started:
+                blank_seen = True
             continue
-        if not stripped.startswith('- '):
+        if line.startswith('- '):
+            bullets.append(stripped[2:].strip())
+            started = True
+            blank_seen = False
+            continue
+        if started and line[:1].isspace():
+            bullets[-1] = f'{bullets[-1]} {stripped}'
+            blank_seen = False
+            continue
+        if started and blank_seen:
             break
-        bullets.append(stripped[2:].strip())
+        if started:
+            raise AssertionError(f'unexpected non-bullet line after the blocking line: {stripped!r}')
+        raise AssertionError(f'the blocking line label {label!r} carries no bullet clauses')
     if not bullets:
         raise AssertionError(f'the blocking line label {label!r} carries no bullet clauses')
     return bullets

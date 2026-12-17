@@ -499,7 +499,7 @@ def test_freeze_section_has_no_language_token():
 _RUBRIC_HEADING = '## 2. Functional grading — `default:functional-review`'
 _RUBRIC_CODE_HEADING = '## 3. Code-review grading — `default:code-review`'
 _RUBRIC_REVIEW = 'functional'
-_RUBRIC_SECTION_CITATION_RE = re.compile(r'review-rubric\.md[^\n]*§ 2')
+_RUBRIC_SECTION_CITATION_RE = re.compile(r'review-rubric\.md[^\n]*§ 2(?!\d)')
 
 
 def _rubric_path() -> Path:
@@ -529,8 +529,10 @@ def test_rubric_states_it_is_the_only_place_the_blocking_line_is_stated():
 
 
 def test_functional_review_body_cites_the_functional_rubric_section():
-    """The functional-review body points at review-rubric.md § 2."""
+    """The functional-review body points at review-rubric.md § 2; § 20 is not the citation."""
     assert _RUBRIC_SECTION_CITATION_RE.search(_body()), 'workflow/functional-review.md must cite review-rubric.md § 2'
+    assert _RUBRIC_SECTION_CITATION_RE.search('[review-rubric.md](../standards/review-rubric.md) § 2')
+    assert not _RUBRIC_SECTION_CITATION_RE.search('[review-rubric.md](../standards/review-rubric.md) § 20')
 
 
 def test_functional_review_body_does_not_restate_the_rubric_blocking_line():
@@ -599,6 +601,28 @@ def test_blocking_line_detector_flags_a_section_referenced_restatement():
     assert len(expected) == 1
     assert scan.blocking_line_restatements(citing, clauses) == []
     assert scan.blocking_line_restatements(restated, clauses) == expected
+
+
+def test_blocking_line_bullets_joins_an_indented_continuation_and_keeps_following_bullets():
+    """A wrapped bullet is joined and the rules after it stay in the extracted block."""
+    section = (
+        'The blocking line for the functional review:\n\n'
+        '- A first rule that wraps\n'
+        '  onto its continuation line.\n'
+        '- A second rule is blocking.\n'
+    )
+
+    bullets = scan.blocking_line_bullets(section, _RUBRIC_REVIEW)
+
+    assert bullets == ['A first rule that wraps onto its continuation line.', 'A second rule is blocking.']
+
+
+def test_blocking_line_bullets_refuses_an_unsupported_structure():
+    """An unindented non-bullet line inside the bullet block fails instead of returning partial rules."""
+    section = 'The blocking line for the functional review:\n\n- A rule\nnot a continuation\n- Another rule\n'
+
+    with pytest.raises(AssertionError, match='unexpected non-bullet line'):
+        scan.blocking_line_bullets(section, _RUBRIC_REVIEW)
 
 
 def test_blocking_line_section_absent_or_renamed_fails_loudly():
