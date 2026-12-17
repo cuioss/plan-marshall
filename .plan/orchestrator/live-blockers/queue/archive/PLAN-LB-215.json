@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-215",
+  "slug": "manifest-and-status-correctness-leftovers",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-215-manifest-and-status-correctness-leftovers",
+  "pr": "2154",
+  "landing": "landings/PLAN-LB-215.md",
+  "seq": 215
+}
