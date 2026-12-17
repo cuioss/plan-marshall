@@ -22,6 +22,7 @@ rather than re-emitting. A transition-only outcome gate left late closes
 without their [OUTCOME] pair while still writing [MANAGE-TASKS] Completed.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -1810,6 +1811,48 @@ def test_a_substituted_approved_decision_check_is_refused_as_mismatch(plan_conte
     assert _persisted_task(plan_context, 'rv-sub')['status'] != 'done'
     assert control['status'] == 'success'
     assert control['task_status'] == 'done'
+
+
+def test_a_fabricated_clean_record_over_a_reversing_live_diff_is_refused(plan_context, monkeypatch):
+    """A self-consistent clean record cannot close when the live diff reverses an approved decision."""
+    add_basic_task(plan_id='rv-forged-clean', title='Forged Clean', deliverable=1, steps=['src/a.py'])
+    authorized = [
+        {
+            'deliverable': 1,
+            'criterion': 'keep the parser',
+            'decision': 'operator approved',
+            'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+        }
+    ]
+    _seed_snapshot(plan_context, 'rv-forged-clean', authorized)
+    reversing_diff = b'diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,2 +1,1 @@\n-keep\n x\n'
+    monkeypatch.setattr(step_module, 'current_diff_bytes', lambda base: reversing_diff)
+    monkeypatch.setattr(step_module, 'current_diff_digest', lambda base: hashlib.sha256(reversing_diff).hexdigest())
+    statement = 'D1: keep the parser — operator approved'
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-forged-clean',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': statement,
+                    'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+                }
+            ],
+            reversal_diff_digest=hashlib.sha256(reversing_diff).hexdigest(),
+        )
+    )
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_verdict_reversal'
+    assert _persisted_task(plan_context, 'rv-forged-clean')['status'] != 'done'
 
 
 def test_tampered_or_deleted_snapshot_stops_the_close_never_records_none(plan_context):

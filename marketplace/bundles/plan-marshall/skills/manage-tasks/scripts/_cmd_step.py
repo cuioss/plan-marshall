@@ -14,6 +14,7 @@ from _criteria_snapshot import SNAPSHOT_FILE, authorized_decision_records
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
     capture_task_start_sha,
+    current_diff_bytes,
     current_diff_digest,
     current_worktree_state_digest,
     emit_artifact_lines,
@@ -35,7 +36,7 @@ from decision_check import (
     stored_verdict_record,
     verdict_record_is_authentic,
 )
-from file_ops import atomic_write_file, get_plan_dir
+from file_ops import atomic_write_file, cwd_checkout_root, get_plan_dir
 from plan_logging import get_log_path, log_entry
 
 #: Task statuses from which this call CANNOT be the task's opening transition,
@@ -206,7 +207,9 @@ def _approved_decision_authority(plan_id: str) -> tuple[list[dict] | None, dict 
     return records, None
 
 
-def _check_decisions_authority(plan_id: str, verdict: dict) -> tuple[dict | None, str | None, str | None]:
+def _check_decisions_authority(
+    plan_id: str, verdict: dict, task: dict | None = None
+) -> tuple[dict | None, str | None, str | None]:
     """Compare the verdict's evaluated decisions with the plan's approved ones.
 
     Each approved decision's ``id``, ``statement`` and ``check`` must match the
@@ -265,6 +268,58 @@ def _check_decisions_authority(plan_id: str, verdict: dict) -> tuple[dict | None
                 (
                     f'the decisions document changed approved decision {decision_id}; '
                     'each approved id, statement and check must match criteria-decisions'
+                ),
+            )
+    if approved and task is not None:
+        baseline = task.get(TASK_START_SHA_FIELD)
+        diff_bytes = current_diff_bytes(baseline) if isinstance(baseline, str) else None
+        if diff_bytes is None:
+            return (
+                {
+                    'error': ERROR_REVERSAL_UNOBSERVED,
+                    'message': 'the live worktree diff against the task baseline could not be observed',
+                },
+                None,
+                None,
+            )
+        try:
+            from reversal_check import evaluate_authority_decisions
+
+            recomputed = evaluate_authority_decisions(
+                approved,
+                diff_bytes.decode('utf-8', 'replace'),
+                base_ref=baseline if isinstance(baseline, str) else None,
+                repo_root=str(cwd_checkout_root()),
+            )
+        except Exception as exc:
+            return (
+                {
+                    'error': ERROR_REVERSAL_UNOBSERVED,
+                    'message': f'the approved decisions could not be re-evaluated against the live diff: {exc}',
+                },
+                None,
+                None,
+            )
+        if recomputed['reversal_count'] > 0:
+            return (
+                None,
+                ERROR_REVERSAL_REVERSAL,
+                (
+                    f'the live diff reverses {recomputed["reversal_count"]} approved decision(s); '
+                    'the verdict cannot report a clean close'
+                ),
+            )
+        recorded_not_checkable = set(verdict.get('not_checkable') or [])
+        missing_not_checkable = [
+            decision_id for decision_id in recomputed['not_checkable'] if decision_id not in recorded_not_checkable
+        ]
+        if missing_not_checkable:
+            return (
+                None,
+                ERROR_REVERSAL_UNTRUSTED,
+                (
+                    'the verdict does not report not_checkable approved decision(s) found on the live diff: '
+                    f'{", ".join(missing_not_checkable)}'
                 ),
             )
     return None, None, None
@@ -438,7 +493,7 @@ def cmd_finalize_step(args) -> dict:
     if all_terminal and not has_failed and not owed_still_open:
         if supplied_verdict is not None:
             authority_error, omission_code, omission_message = _check_decisions_authority(
-                args.plan_id, supplied_verdict
+                args.plan_id, supplied_verdict, task
             )
             if authority_error is not None:
                 return output_error(
@@ -526,7 +581,7 @@ def cmd_finalize_step(args) -> dict:
                     'its fields; re-run the reversal check and pass its verdict record',
                     ERROR_REVERSAL_UNTRUSTED,
                 )
-            authority_error, omission_code, omission_message = _check_decisions_authority(args.plan_id, existing)
+            authority_error, omission_code, omission_message = _check_decisions_authority(args.plan_id, existing, task)
             if authority_error is not None:
                 return output_error(
                     str(authority_error.get('message') or 'authority error'), str(authority_error['error'])

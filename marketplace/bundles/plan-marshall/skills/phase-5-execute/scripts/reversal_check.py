@@ -1165,6 +1165,24 @@ def _verdict_record(
     )
 
 
+def evaluate_authority_decisions(
+    decisions: list[dict[str, Any]],
+    diff_text: str,
+    *,
+    base_ref: str | None = None,
+    repo_root: str | None = None,
+) -> dict[str, Any]:
+    """Evaluate approved-decision records against ``diff_text`` for the close cross-check."""
+    changes = _parse_diff(diff_text)
+    base = _BaseTree(root=Path(repo_root or '.'), base_ref=base_ref)
+    evaluation = _evaluate(decisions, changes, base)
+    return {
+        'verdict': _verdict(evaluation, len(decisions)),
+        'reversal_count': len(evaluation.findings),
+        'not_checkable': list(evaluation.not_checkable),
+    }
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """Run the reversal check and emit its verdict."""
     try:

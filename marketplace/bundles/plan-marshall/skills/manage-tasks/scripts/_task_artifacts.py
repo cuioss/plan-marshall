@@ -98,13 +98,8 @@ def current_worktree_state_digest(base_sha: str) -> str | None:
     return worktree_state_digest(_checkout_root(), base_sha)
 
 
-def current_diff_digest(base_sha: str) -> str | None:
-    """Return the SHA-256 of the pinned-flag worktree diff against ``base_sha``, or ``None``.
-
-    Uses the same ``git diff`` flag list the documented reversal-check producer
-    recipe pins, so the closing step can compare it with the ``diff_digest`` a
-    verdict record carries.
-    """
+def current_diff_bytes(base_sha: str) -> bytes | None:
+    """Return the pinned-flag worktree diff bytes against ``base_sha``, or ``None``."""
     if not is_object_id(base_sha):
         return None
     try:
@@ -132,7 +127,15 @@ def current_diff_digest(base_sha: str) -> str | None:
         return None
     if completed.returncode != 0:
         return None
-    return hashlib.sha256(completed.stdout).hexdigest()
+    return completed.stdout
+
+
+def current_diff_digest(base_sha: str) -> str | None:
+    """Return the SHA-256 of the pinned-flag worktree diff against ``base_sha``, or ``None``."""
+    raw = current_diff_bytes(base_sha)
+    if raw is None:
+        return None
+    return hashlib.sha256(raw).hexdigest()
 
 
 def capture_task_start_sha(task: dict) -> str | None:
