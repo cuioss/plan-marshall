@@ -11,8 +11,9 @@ A check is a mapping with ``kind``, ``path`` and (for the two line kinds)
 ``value``. The readable kinds are ``line_preserved``, ``line_absent`` and
 ``path_preserved``; a path is a repository-relative key Git writes, with a
 leading ``./`` and trailing ``/`` normalized away. A spelling that normalizes
-to no key — ``.``, a leading ``/`` or a doubled ``/`` — is not a readable path
-and is refused rather than read as an untouched path.
+to no key — ``.``, a leading ``/``, a doubled ``/``, or a ``.``/``..`` path
+segment — is not a readable path and is refused rather than read as an
+untouched path.
 """
 
 from __future__ import annotations
@@ -36,9 +37,9 @@ def normalize_path(raw_path: str) -> str | None:
     """Return the canonical repository-relative key, or ``None`` when there is none.
 
     A leading ``./`` and trailing ``/`` spelling is normalized away. ``.``, a
-    leading ``/`` and a doubled ``/`` name no repository-relative key and are
-    refused: reading them as an unmatched (untouched) path would be a silent
-    pass over a misspelled decision.
+    leading ``/``, a doubled ``/`` and a ``.``/``..`` path segment name no
+    repository-relative key and are refused: reading them as an unmatched
+    (untouched) path would be a silent pass over a misspelled decision.
     """
     if not isinstance(raw_path, str):
         return None

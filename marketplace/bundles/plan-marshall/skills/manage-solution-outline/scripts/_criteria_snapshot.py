@@ -844,7 +844,15 @@ def authorized_decision_records(plan_id: str) -> dict[str, Any]:
     no recorded check is visible as an omission rather than silently absent
     from the decisions document the leaf assembles.
     """
-    state = snapshot_state(plan_id)
+    try:
+        state = snapshot_state(plan_id)
+    except OSError as exc:
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': 'snapshot_unreadable',
+            'message': f'{SNAPSHOT_FILE} could not be read: {exc}',
+        }
     if state in ('deleted', 'tampered'):
         return {
             'status': 'error',

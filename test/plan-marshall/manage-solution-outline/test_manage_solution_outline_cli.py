@@ -934,8 +934,11 @@ def test_main_criteria_state_reports_present_when_no_freeze_recorded(plan_contex
 
     present_code, present_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', present_id])
     frozen_code, frozen_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', frozen_id])
+    frozen_snapshot = _snapshot_file(Path(plan_context.plan_dir_for(frozen_id)))
+    frozen_snapshot.write_bytes(frozen_snapshot.read_bytes() + b' ')
+    tampered_code, tampered_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', frozen_id])
 
-    assert present_code == frozen_code == 0
+    assert present_code == frozen_code == tampered_code == 0
     present = parse_toon(present_out)
     frozen = parse_toon(frozen_out)
     assert present['state'] == 'present'
@@ -943,6 +946,8 @@ def test_main_criteria_state_reports_present_when_no_freeze_recorded(plan_contex
     assert present['digest_checked'] is False
     assert present['digest_matches'] is None
     assert frozen['state'] == 'frozen'
+    assert parse_toon(tampered_out)['state'] == 'tampered'
+    assert parse_toon(tampered_out)['digest_matches'] is False
 
 
 def test_main_criteria_state_reports_deleted_when_frozen_file_is_gone(plan_context, monkeypatch, capsys):
@@ -953,13 +958,19 @@ def test_main_criteria_state_reports_deleted_when_frozen_file_is_gone(plan_conte
     _snapshot_file(plan_dir).unlink()
 
     code, out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', plan_id])
+    tampered_id = 'so-cli-state-deleted-tampered-control'
+    tampered_dir = _criteria_plan(plan_context, tampered_id)
+    tampered_snapshot = _snapshot_file(tampered_dir)
+    tampered_snapshot.write_bytes(tampered_snapshot.read_bytes() + b' ')
+    tampered_code, tampered_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', tampered_id])
 
-    assert before_code == code == 0
+    assert before_code == code == tampered_code == 0
     assert parse_toon(before_out)['state'] == 'frozen'
     data = parse_toon(out)
     assert data['state'] == 'deleted'
     assert data['freeze_recorded'] is True
     assert data['digest_checked'] is False
+    assert parse_toon(tampered_out)['state'] == 'tampered'
 
 
 def test_main_criteria_state_reports_none_when_no_snapshot_and_no_freeze(plan_context, monkeypatch, capsys):
@@ -975,10 +986,14 @@ def test_main_criteria_state_reports_none_when_no_snapshot_and_no_freeze(plan_co
     assert parse_toon(none_out)['freeze_recorded'] is False
 
     frozen_id = 'so-cli-state-none-control'
-    _criteria_plan(plan_context, frozen_id)
+    frozen_dir = _criteria_plan(plan_context, frozen_id)
     control_code, control_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', frozen_id])
-    assert control_code == 0
+    frozen_snapshot = _snapshot_file(frozen_dir)
+    frozen_snapshot.write_bytes(frozen_snapshot.read_bytes() + b' ')
+    tampered_code, tampered_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', frozen_id])
+    assert control_code == tampered_code == 0
     assert parse_toon(control_out)['state'] == 'frozen'
+    assert parse_toon(tampered_out)['state'] == 'tampered'
 
 
 def test_main_criteria_state_unparseable_snapshot_is_a_read_failure_not_legacy(plan_context, monkeypatch, capsys):
@@ -991,11 +1006,17 @@ def test_main_criteria_state_unparseable_snapshot_is_a_read_failure_not_legacy(p
     control_code, control_out = _run_main(
         monkeypatch, capsys, ['criteria-state', '--plan-id', 'so-cli-state-readable-control']
     )
+    tampered_id = 'so-cli-state-unparseable-tampered-control'
+    tampered_dir = _criteria_plan(plan_context, tampered_id)
+    tampered_snapshot = _snapshot_file(tampered_dir)
+    tampered_snapshot.write_bytes(tampered_snapshot.read_bytes() + b' ')
+    tampered_code, tampered_out = _run_main(monkeypatch, capsys, ['criteria-state', '--plan-id', tampered_id])
 
-    assert code == control_code == 0
+    assert code == control_code == tampered_code == 0
     data = parse_toon(out)
     assert data['status'] == 'error'
     assert data['error'] == 'snapshot_unreadable'
     assert parse_toon(control_out)['state'] == 'present'
+    assert parse_toon(tampered_out)['state'] == 'tampered'
     assert _snapshot_file(plan_dir).is_file()
     assert _snapshot_file(control_plan_dir).is_file()

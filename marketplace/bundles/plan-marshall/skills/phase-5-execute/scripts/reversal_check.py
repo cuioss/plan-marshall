@@ -59,8 +59,8 @@ A ``check`` names one of three readable forms:
 
 ``path`` is the repository-relative path exactly as Git writes it (a leading
 ``./`` and a trailing ``/`` are normalized away); a spelling that normalizes to
-no key (``.``, a leading ``/`` or a doubled ``/``) is ``not_checkable`` and is
-never read as untouched. For the two line kinds, ``value`` is required beside
+no key (``.``, a leading ``/``, a doubled ``/`` or a ``.``/``..`` segment) is
+``not_checkable`` and is never read as untouched. For the two line kinds, ``value`` is required beside
 ``kind``. A multiline ``value`` cannot be matched against a line and is
 ``not_checkable``. A line kind whose ``path`` matches no changed file but has
 changed files under it (``path/``) is ``not_checkable``: a directory has no
