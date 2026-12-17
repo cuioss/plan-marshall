@@ -54,6 +54,7 @@ _PLAN = 'mark-step-build-verdict'
 _OTHER_TREE_SHA = 'd' * 64
 #: The tree an anchor has moved past: a row at the pinned CURRENT tree is "older".
 _MOVED_TREE_SHA = 'e' * 64
+_MAVEN = 'plan-marshall:build-maven:maven'
 #: A gate canonical the scope reader cannot parse: the row names no readable arm.
 _UNREADABLE_GATE_ARGS = 'quality-gate --fix'
 
@@ -1578,7 +1579,7 @@ def test_an_older_unreadable_arm_row_does_not_block_a_later_same_arm_gate_row(pl
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate'),
-            _build_row(plan_id, command_args='quality-gate -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='quality-gate -Ppre-commit', status='error'),
             _build_row(plan_id, command_args='quality-gate', status='success'),
         ],
     )
@@ -1591,8 +1592,8 @@ def test_an_older_unreadable_arm_row_does_not_block_a_later_same_arm_gate_row(pl
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate'),
-            _build_row(plan_id, command_args='quality-gate -Ppre-commit', status='error'),
-            _build_row(plan_id, command_args='quality-gate -Ppre-commit', status='success'),
+            _build_row(plan_id, notation=_MAVEN, command_args='quality-gate -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='quality-gate -Ppre-commit', status='success'),
         ],
     )
     admitted = _mark(plan_id)

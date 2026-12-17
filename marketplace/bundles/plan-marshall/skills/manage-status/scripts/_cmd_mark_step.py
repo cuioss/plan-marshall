@@ -692,7 +692,7 @@ def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...
         index += 1
     if arm is None:
         return None
-    return arm, tuple(goals), tuple(sorted(extras))
+    return arm, tuple(goals), tuple(extras)
 
 
 def _build_row_arm_token(entry: dict[str, Any]) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
@@ -715,6 +715,7 @@ def _build_row_arm_whole_tree_claim(entry: dict[str, Any]) -> bool:
     tokens = _row_payload_tokens(_row_with_routing_payload(entry))
     if tokens is None:
         return False
+    is_maven = entry.get('notation') == _MAVEN_BUILD_NOTATION
     index = 0
     arm_seen = False
     while index < len(tokens):
@@ -729,10 +730,10 @@ def _build_row_arm_whole_tree_claim(entry: dict[str, Any]) -> bool:
                 return False
             if _is_joined_scope_flag(token):
                 return False
-            if name in ('-P', '--activate-profiles', '-D'):
+            if is_maven and name in ('-P', '--activate-profiles', '-D'):
                 index += 1 if separator or index + 1 >= len(tokens) else 2
                 continue
-            if token.startswith(('-P', '-D')):
+            if is_maven and token.startswith(('-P', '-D')):
                 index += 1
                 continue
             # Any other option or unrecognized flag may narrow the run: fail closed.

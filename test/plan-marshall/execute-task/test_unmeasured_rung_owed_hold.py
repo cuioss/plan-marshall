@@ -24,7 +24,7 @@ import uuid
 from argparse import Namespace
 from pathlib import Path
 
-from decision_check import VERDICT_RECORD_SCHEMA, verdict_record_digest
+from decision_check import VERDICT_RECORD_SCHEMA, build_verdict_record
 
 from conftest import load_script_module
 
@@ -70,21 +70,22 @@ def _close_digest() -> str | None:
 
 def _verdict_record_file(plan_id: str) -> str:
     """Write the signed clean verdict record the closing step reads."""
-    record = {
-        'schema': VERDICT_RECORD_SCHEMA,
-        'status': 'clean',
-        'reversal_count': 0,
-        'not_checkable': [],
-        'confirmed_by_reading': [],
-        'decisions_count': 0,
-        'decision_ids': [],
-        'decision_bindings': [],
-        'base_ref': 'a' * 40,
-        'worktree_digest': _close_digest(),
-        'diff_digest': '0' * 64,
-        'decisions_digest': '1' * 64,
-    }
-    record['verdict_digest'] = verdict_record_digest(record)
+    record = build_verdict_record(
+        {
+            'schema': VERDICT_RECORD_SCHEMA,
+            'status': 'clean',
+            'reversal_count': 0,
+            'not_checkable': [],
+            'confirmed_by_reading': [],
+            'decisions_count': 0,
+            'decision_ids': [],
+            'decision_bindings': [],
+            'base_ref': 'a' * 40,
+            'worktree_digest': _close_digest(),
+            'diff_digest': '0' * 64,
+            'decisions_digest': '1' * 64,
+        }
+    )
     base = Path(os.environ.get('PLAN_BASE_DIR') or '.plan')
     target = base / 'temp' / 'verdict-records' / f'{plan_id}-{uuid.uuid4().hex}.json'
     target.parent.mkdir(parents=True, exist_ok=True)

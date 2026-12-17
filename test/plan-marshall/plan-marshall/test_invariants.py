@@ -252,23 +252,24 @@ def _current_worktree_digest(plan_id: str, task: int) -> str | None:
 
 def _write_invariant_verdict(plan_id: str, task: int) -> str:
     """Write a signed clean verdict record for the parser-derived finalize-step call."""
-    from decision_check import VERDICT_RECORD_SCHEMA, verdict_record_digest
+    from decision_check import VERDICT_RECORD_SCHEMA, build_verdict_record
 
-    record = {
-        'schema': VERDICT_RECORD_SCHEMA,
-        'status': 'clean',
-        'reversal_count': 0,
-        'not_checkable': [],
-        'confirmed_by_reading': [],
-        'decisions_count': 0,
-        'decision_ids': [],
-        'decision_bindings': [],
-        'base_ref': 'a' * 40,
-        'worktree_digest': _current_worktree_digest(plan_id, task),
-        'diff_digest': '0' * 64,
-        'decisions_digest': '1' * 64,
-    }
-    record['verdict_digest'] = verdict_record_digest(record)
+    record = build_verdict_record(
+        {
+            'schema': VERDICT_RECORD_SCHEMA,
+            'status': 'clean',
+            'reversal_count': 0,
+            'not_checkable': [],
+            'confirmed_by_reading': [],
+            'decisions_count': 0,
+            'decision_ids': [],
+            'decision_bindings': [],
+            'base_ref': 'a' * 40,
+            'worktree_digest': _current_worktree_digest(plan_id, task),
+            'diff_digest': '0' * 64,
+            'decisions_digest': '1' * 64,
+        }
+    )
     base = Path(os.environ.get('PLAN_BASE_DIR') or '.plan')
     target = base / 'temp' / 'verdict-records' / f'{plan_id}-invariant.json'
     target.parent.mkdir(parents=True, exist_ok=True)

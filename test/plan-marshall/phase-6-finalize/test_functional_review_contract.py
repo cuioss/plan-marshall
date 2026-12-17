@@ -659,10 +659,24 @@ def test_the_two_review_steps_read_their_own_rubric_sections():
 
 
 def _rubric_section_2_sentences() -> list[str]:
-    """Sentences of rubric section 2, derived from the rubric rather than copied."""
+    """Sentences of rubric section 2, derived line/cell by line/cell from the rubric."""
     section = scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
-    normalized = scan.normalize_prose(section)
-    return [sentence.strip() for sentence in re.split(r'(?<=[.!?])\s+', normalized) if len(sentence.strip()) > 40]
+    sentences: list[str] = []
+    for line in section.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith('|'):
+            cells = [cell.strip() for cell in stripped.strip('|').split('|')]
+        else:
+            cells = [stripped.lstrip('- ').strip()]
+        for cell in cells:
+            normalized = scan.normalize_prose(cell)
+            for sentence in re.split(r'(?<=[.!?])\s+', normalized):
+                sentence = sentence.strip()
+                if len(sentence) > 40:
+                    sentences.append(sentence)
+    return sentences
 
 
 def test_functional_review_body_contains_no_verbatim_rubric_section_2_sentence():
@@ -670,11 +684,20 @@ def test_functional_review_body_contains_no_verbatim_rubric_section_2_sentence()
     body_norm = scan.normalize_prose(_body())
     sentences = _rubric_section_2_sentences()
     assert sentences, 'control: rubric section 2 must yield sentences to check'
-    present = [sentence for sentence in sentences if sentence in body_norm]
-    assert not present, f'functional-review.md still restates rubric section 2 sentences: {present}'
+    assert 'every success criterion of the deliverable carries evidence.' in sentences
     assert 'a declared removal is accepted' in scan.normalize_prose(
         scan.rubric_section(_rubric_text(), _RUBRIC_HEADING)
     )
+    present = [sentence for sentence in sentences if sentence in body_norm]
+    assert not present, f'functional-review.md still restates rubric section 2 sentences: {present}'
+    copied_cell = scan.normalize_prose(_body() + '\nEvery success criterion of the deliverable carries evidence.\n')
+    assert [sentence for sentence in sentences if sentence in copied_cell] == [
+        'every success criterion of the deliverable carries evidence.'
+    ]
+    citation_only = scan.normalize_prose(
+        'The rubric grades this; see [review-rubric.md](../standards/review-rubric.md) section 2.\n'
+    )
+    assert not [sentence for sentence in sentences if sentence in citation_only]
 
 
 def test_scanner_extracts_whole_sentence_clause_from_unlabelled_rubric_bullets():

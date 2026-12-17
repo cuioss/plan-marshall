@@ -500,15 +500,15 @@ def test_a_plain_verify_success_does_not_clear_a_profile_specific_unreadable_row
 
 
 def test_a_same_arm_profile_success_clears_the_profile_specific_unreadable_row(plan_context, monkeypatch):
-    """Matched control: the SAME whole arm (``verify -Ppre-commit``) clears the unreadable row."""
+    """Matched control: the SAME whole Maven arm (``verify -Ppre-commit``) clears the unreadable row."""
     plan_id = 'mark-step-unreadable-pl-scope-flag-control'
     _make_plan(plan_id)
     _seed_build_rows(
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate'),
-            _build_row(plan_id, command_args='verify -Ppre-commit', status='error'),
-            _build_row(plan_id, command_args='verify -Ppre-commit'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit'),
         ],
     )
 
@@ -526,8 +526,8 @@ def test_a_different_profile_does_not_clear_an_unreadable_row(plan_context, monk
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate'),
-            _build_row(plan_id, command_args='verify -Ppre-commit', status='error'),
-            _build_row(plan_id, command_args='verify -Prelease'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Prelease'),
         ],
     )
 
@@ -545,8 +545,8 @@ def test_a_different_define_argument_does_not_clear_an_unreadable_row(plan_conte
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate'),
-            _build_row(plan_id, command_args='verify -DskipTests=true', status='error'),
-            _build_row(plan_id, command_args='verify -DskipTests=false'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=false'),
         ],
     )
 
@@ -558,8 +558,8 @@ def test_a_different_define_argument_does_not_clear_an_unreadable_row(plan_conte
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate'),
-            _build_row(plan_id, command_args='verify -DskipTests=true', status='error'),
-            _build_row(plan_id, command_args='verify -DskipTests=true'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true'),
         ],
     )
     admitted = _mark(plan_id)
@@ -575,8 +575,8 @@ def test_a_same_arm_define_success_clears_the_define_specific_unreadable_row(pla
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate'),
-            _build_row(plan_id, command_args='verify -DskipTests=true', status='error'),
-            _build_row(plan_id, command_args='verify -DskipTests=true'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true'),
         ],
     )
 
@@ -584,6 +584,49 @@ def test_a_same_arm_define_success_clears_the_define_specific_unreadable_row(pla
 
     assert result['status'] == 'success', result
     assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_repeated_define_arguments_keep_effective_order(plan_context, monkeypatch):
+    """Reversed repeated ``-D`` assignments are a different arm and do not clear the failure."""
+    plan_id = 'mark-step-unreadable-define-order'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(
+                plan_id, notation=_MAVEN, command_args='verify -DskipTests=true -DskipTests=false', status='error'
+            ),
+            _build_row(
+                plan_id, notation=_MAVEN, command_args='verify -DskipTests=false -DskipTests=true', status='success'
+            ),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
+def test_a_gradle_module_scoped_run_with_a_profile_flag_does_not_clear(plan_context, monkeypatch):
+    """A non-Maven row carrying ``-P`` never gains whole-tree coverage from the Maven exception."""
+    plan_id = 'mark-step-unreadable-gradle-profile'
+    _make_plan(plan_id)
+    gradle = 'plan-marshall:build-gradle:gradle'
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=gradle, command_args=':core:test -Pfoo=bar', status='error'),
+            _build_row(plan_id, notation=gradle, command_args=':core:test -Pfoo=bar', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
 
 
 def test_readable_row_supersession_is_not_affected_by_the_arm_widening(plan_context, monkeypatch):
