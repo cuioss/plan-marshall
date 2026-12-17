@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-217",
+  "slug": "reversal-check-verdict-record-and-recorded-decision-checks",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-217-reversal-check-verdict-record-and-recorded-decision-checks",
+  "pr": "2160",
+  "landing": "landings/PLAN-LB-217.md",
+  "seq": 217
+}
