@@ -52,21 +52,79 @@ def _entry(decision_id: str, check: dict | None = None) -> dict:
     return entry
 
 
-def _run_raw(tmp_path, decisions: dict, diff: str, capsys) -> tuple[int, str]:
+def _run_raw(
+    tmp_path,
+    decisions: dict,
+    diff: str,
+    capsys,
+    *,
+    base_ref: str | None = None,
+    repo_root: Path | None = None,
+) -> tuple[int, str]:
     """Write both inputs, run the script, and return ``(rc, raw stdout)``."""
     decisions_path = tmp_path / 'decisions.json'
     decisions_path.write_text(json.dumps(decisions), encoding='utf-8')
     diff_path = tmp_path / 'changes.patch'
     diff_path.write_text(diff, encoding='utf-8')
+    argv = ['check', '--decisions', str(decisions_path), '--diff', str(diff_path)]
+    if base_ref is not None:
+        argv.extend(['--base-ref', base_ref])
+    if repo_root is not None:
+        argv.extend(['--repo-root', str(repo_root)])
 
-    code = rc.main(['check', '--decisions', str(decisions_path), '--diff', str(diff_path)])
+    code = rc.main(argv)
     return code, capsys.readouterr().out
 
 
-def _run(tmp_path, decisions: dict, diff: str, capsys) -> tuple[int, dict]:
+def _run(
+    tmp_path,
+    decisions: dict,
+    diff: str,
+    capsys,
+    *,
+    base_ref: str | None = None,
+    repo_root: Path | None = None,
+) -> tuple[int, dict]:
     """Run the script and return ``(rc, parsed TOON)``."""
-    code, out = _run_raw(tmp_path, decisions, diff, capsys)
+    code, out = _run_raw(tmp_path, decisions, diff, capsys, base_ref=base_ref, repo_root=repo_root)
     return code, parse_toon(out)
+
+
+def _isolated_git_env() -> dict[str, str]:
+    """An environment that isolates git config for the fixture repositories."""
+    inherited = {
+        'GIT_DIR',
+        'GIT_WORK_TREE',
+        'GIT_INDEX_FILE',
+        'GIT_COMMON_DIR',
+        'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    }
+    env = {key: value for key, value in os.environ.items() if key not in inherited}
+    env.update({'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'})
+    return env
+
+
+def _base_repo(tmp_path: Path, files: dict[str, str], name: str = 'base-repo') -> tuple[Path, str]:
+    """Create a real git repository whose HEAD holds ``files``; return ``(root, head_sha)``."""
+    repo = tmp_path / name
+    repo.mkdir()
+    env = _isolated_git_env()
+
+    def _git(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(['git', '-C', str(repo), *arguments], check=True, capture_output=True, text=True, env=env)
+
+    _git('init', '-q')
+    _git('config', 'user.email', 'test@example.com')
+    _git('config', 'user.name', 'Test')
+    for relative, content in files.items():
+        target = repo / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding='utf-8')
+    _git('add', '-A')
+    _git('commit', '-q', '-m', 'base')
+    head = _git('rev-parse', 'HEAD').stdout.strip()
+    return repo, head
 
 
 def _modify(path: str, removed: tuple[str, ...], added: tuple[str, ...]) -> str:
@@ -1049,14 +1107,20 @@ def test_invalid_utf8_diff_is_a_structured_error(tmp_path, capsys):
 # ---------------------------------------------------------------------------
 
 
-def test_directory_path_preserved_reversal_when_every_changed_file_is_deleted(tmp_path, capsys):
-    """A directory path_preserved decision is a prefix: deleting every changed file under it reverses it."""
+def test_directory_path_preserved_reversal_when_every_base_file_is_deleted(tmp_path, capsys):
+    """Rewritten reason: the old prefix test read only changed files; a whole-directory decision needs the base tree.
+
+    Every file the directory holds at the base is deleted, so the reversal is decided from the
+    whole base directory.
+    """
+    repo, head = _base_repo(tmp_path, {'src/pkg/a.py': 'a = 1\n', 'src/pkg/sub/b.py': 'b = 2\n'})
     check = {'kind': 'path_preserved', 'path': 'src/pkg'}
     diff = _delete('src/pkg/a.py', ('a = 1',)) + _delete('src/pkg/sub/b.py', ('b = 2',))
-    code, payload = _run(tmp_path, _decisions(_entry('UA-030', check)), diff, capsys)
+    code, payload = _run(tmp_path, _decisions(_entry('UA-030', check)), diff, capsys, base_ref=head, repo_root=repo)
 
     assert code == 0
     assert payload['status'] == 'success'
+    assert payload['verdict'] == 'reversal'
     assert payload['checkable_count'] == 1
     assert payload['untouched_decided_path_count'] == 0
     assert payload['touched_not_reversed_count'] == 0
@@ -1064,6 +1128,35 @@ def test_directory_path_preserved_reversal_when_every_changed_file_is_deleted(tm
     assert payload['not_checkable'] == []
     assert payload['findings'][0]['decision'] == 'UA-030'
     assert payload['findings'][0]['path'] == 'src/pkg'
+    assert 'deleted every base file' in payload['findings'][0]['detail']
+    assert payload['decision_verdicts'][0]['verdict'] == 'reversal'
+
+
+def test_one_deleted_file_of_a_directory_that_keeps_others_is_touched_not_reversed(tmp_path, capsys):
+    """Edge: deleting one file of a directory that keeps others is touched-not-reversed; deleting every file is the control."""
+    repo, head = _base_repo(tmp_path, {'src/pkg/a.py': 'a = 1\n', 'src/pkg/b.py': 'b = 1\n'})
+    check = {'kind': 'path_preserved', 'path': 'src/pkg'}
+    keeps_others = _delete('src/pkg/a.py', ('a = 1',))
+    every_deleted = keeps_others + _delete('src/pkg/b.py', ('b = 1',))
+
+    code, kept = _run(
+        tmp_path, _decisions(_entry('UA-036', check)), keeps_others, capsys, base_ref=head, repo_root=repo
+    )
+    control_code, control = _run(
+        tmp_path, _decisions(_entry('UA-036', check)), every_deleted, capsys, base_ref=head, repo_root=repo
+    )
+
+    assert code == control_code == 0
+    assert kept['status'] == 'success'
+    assert kept['checkable_count'] == 1
+    assert kept['touched_not_reversed_count'] == 1
+    assert kept['reversal_count'] == 0
+    assert kept['not_checkable'] == []
+    assert kept['findings'] == []
+    assert kept['decision_verdicts'][0]['verdict'] == 'touched_not_reversed'
+    assert 'without deleting every base file' in kept['decision_verdicts'][0]['detail']
+    assert control['reversal_count'] == 1
+    assert control['decision_verdicts'][0]['verdict'] == 'reversal'
 
 
 def test_directory_path_preserved_control_with_one_file_changed_is_not_reversed(tmp_path, capsys):
@@ -1142,12 +1235,17 @@ def test_directory_path_preserved_untouched_is_untouched(tmp_path, capsys):
     assert payload['not_checkable'] == []
 
 
-@pytest.mark.parametrize('spelled', ['src/pkg', 'src/pkg/', './src/pkg/', 'src/pkg//'])
+@pytest.mark.parametrize('spelled', ['src/pkg', 'src/pkg/', './src/pkg/'])
 def test_directory_path_trailing_slash_spelling_matches_the_same_directory(tmp_path, capsys, spelled):
-    """A trailing-slash spelling normalizes to the same directory path as the plain spelling."""
+    """Rewritten reason: the old parametrization pinned a single deleted file as a reversal and ``src/pkg//`` as matching.
+
+    The whole-directory decision now reads the base tree, and a doubled slash is a spelling
+    that normalizes to no key, so only the single-trailing and ``./`` spellings remain here.
+    """
+    repo, head = _base_repo(tmp_path, {'src/pkg/a.py': 'a = 1\n'})
     check = {'kind': 'path_preserved', 'path': spelled}
     diff = _delete('src/pkg/a.py', ('a = 1',))
-    code, payload = _run(tmp_path, _decisions(_entry('UA-034', check)), diff, capsys)
+    code, payload = _run(tmp_path, _decisions(_entry('UA-034', check)), diff, capsys, base_ref=head, repo_root=repo)
 
     assert code == 0
     assert payload['status'] == 'success'
@@ -1157,6 +1255,98 @@ def test_directory_path_trailing_slash_spelling_matches_the_same_directory(tmp_p
     assert payload['reversal_count'] == 1
     assert payload['not_checkable'] == []
     assert payload['findings'][0]['path'] == 'src/pkg'
+
+
+@pytest.mark.parametrize('spelled', ['.', '/src/pkg', 'src//pkg', 'src/pkg//'])
+def test_spellings_that_normalize_to_no_key_are_not_checkable(tmp_path, capsys, spelled):
+    """Edge: a path spelling that normalizes to no key is not_checkable, never an untouched pass; the canonical spelling is the matched control."""
+    repo, head = _base_repo(tmp_path, {'src/pkg/a.py': 'a = 1\n'})
+    diff = _delete('src/pkg/a.py', ('a = 1',))
+    code, payload = _run(
+        tmp_path,
+        _decisions(_entry('UA-034', {'kind': 'path_preserved', 'path': spelled})),
+        diff,
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+    )
+    control_code, control = _run(
+        tmp_path,
+        _decisions(_entry('UA-034', {'kind': 'path_preserved', 'path': 'src/pkg'})),
+        diff,
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+    )
+
+    assert code == control_code == 0
+    assert payload['status'] == 'success'
+    assert payload['not_checkable'] == ['UA-034']
+    assert payload['checkable_count'] == 0
+    assert payload['untouched_decided_path_count'] == 0
+    assert payload['touched_not_reversed_count'] == 0
+    assert payload['reversal_count'] == 0
+    assert control['reversal_count'] == 1
+    assert control['not_checkable'] == []
+
+
+def test_directory_whose_base_contents_cannot_be_read_is_not_checkable(tmp_path, capsys):
+    """Edge: a directory whose base contents cannot be read is not_checkable, never a pass; the readable base is the matched control."""
+    repo, head = _base_repo(tmp_path, {'src/pkg/a.py': 'a = 1\n'})
+    check = {'kind': 'path_preserved', 'path': 'src/pkg'}
+    diff = _delete('src/pkg/a.py', ('a = 1',))
+
+    code, unreadable = _run(
+        tmp_path,
+        _decisions(_entry('UA-050', check)),
+        diff,
+        capsys,
+        base_ref='deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+        repo_root=repo,
+    )
+    control_code, readable = _run(
+        tmp_path, _decisions(_entry('UA-050', check)), diff, capsys, base_ref=head, repo_root=repo
+    )
+
+    assert code == control_code == 0
+    assert unreadable['status'] == 'success'
+    assert unreadable['not_checkable'] == ['UA-050']
+    assert unreadable['checkable_count'] == 0
+    assert unreadable['reversal_count'] == 0
+    assert unreadable['untouched_decided_path_count'] == 0
+    assert readable['not_checkable'] == []
+    assert readable['reversal_count'] == 1
+
+
+def test_a_directory_replaced_by_a_file_of_the_same_name_is_a_reversal(tmp_path, capsys):
+    """Edge: a directory replaced by a file of the same name is a reversal (the directory is gone); a file at another name is the matched control."""
+    repo, head = _base_repo(tmp_path, {'src/pkg/a.py': 'a = 1\n'})
+    check = {'kind': 'path_preserved', 'path': 'src/pkg'}
+
+    def _new_file(path: str) -> str:
+        return (
+            f'diff --git a/{path} b/{path}\n'
+            'new file mode 100644\n'
+            'index 0000000000000000000000000000000000000000..1111111111111111111111111111111111111111\n'
+            '--- /dev/null\n'
+            f'+++ b/{path}\n'
+            '@@ -0,0 +1,1 @@\n'
+            '+now a file\n'
+        )
+
+    replaced = _delete('src/pkg/a.py', ('a = 1',)) + _new_file('src/pkg')
+    control_diff = _delete('src/pkg/a.py', ('a = 1',)) + _new_file('src/other')
+    code, payload = _run(tmp_path, _decisions(_entry('UA-051', check)), replaced, capsys, base_ref=head, repo_root=repo)
+    control_code, control = _run(
+        tmp_path, _decisions(_entry('UA-051', check)), control_diff, capsys, base_ref=head, repo_root=repo
+    )
+
+    assert code == control_code == 0
+    assert payload['reversal_count'] == 1
+    assert payload['findings'][0]['path'] == 'src/pkg'
+    assert 'replaced the preserved directory src/pkg with a file' in payload['findings'][0]['detail']
+    assert control['reversal_count'] == 1
+    assert 'deleted every base file' in control['findings'][0]['detail']
 
 
 def test_a_file_path_decision_keeps_exact_file_behaviour(tmp_path, capsys):
@@ -1294,3 +1484,52 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
     assert payload['status'] == 'success'
     assert payload['reversal_count'] == 1
     assert payload['findings'][0]['path'] == 'parser.py'
+
+
+# ---------------------------------------------------------------------------
+# Recorded check on an approved decision (deliverable 2)
+# ---------------------------------------------------------------------------
+
+
+def test_a_recorded_check_is_checkable_and_an_unrecorded_decision_is_not_checkable(tmp_path, capsys):
+    """A decision with a recorded check is checkable; the unrecorded decision is visible in not_checkable; the recorded control is clean."""
+    recorded = _entry('UA-060', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
+    unrecorded = _entry('UA-061')
+    control_recorded = _entry('UA-061', {'kind': 'line_preserved', 'path': 'src/other.py', 'value': 'keep-me'})
+    diff = _modify('src/parser.py', ('keep-me',), ())
+
+    code, payload = _run(tmp_path, _decisions(recorded, unrecorded), diff, capsys)
+    control_code, control = _run(tmp_path, _decisions(recorded, control_recorded), diff, capsys)
+
+    assert code == control_code == 0
+    assert payload['status'] == 'success'
+    assert payload['verdict'] == 'reversal'
+    assert payload['checkable_count'] == 1
+    assert payload['not_checkable'] == ['UA-061']
+    assert payload['reversal_count'] == 1
+    assert {row['decision']: row['verdict'] for row in payload['decision_verdicts']} == {
+        'UA-060': 'reversal',
+        'UA-061': 'not_checkable',
+    }
+    assert control['checkable_count'] == 2
+    assert control['not_checkable'] == []
+    assert control['reversal_count'] == 1
+    assert control['verdict'] == 'reversal'
+
+
+def test_verdict_word_for_no_decisions_clean_and_not_checkable(tmp_path, capsys):
+    """The verdict word distinguishes none, clean and not_checkable for the closing finalize-step."""
+    diff = _modify('src/parser.py', ('a',), ())
+    no_decisions_code, no_decisions = _run(tmp_path, _decisions(), diff, capsys)
+    clean_code, clean = _run(
+        tmp_path,
+        _decisions(_entry('UA-070', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'zzz'})),
+        diff,
+        capsys,
+    )
+    not_checkable_code, not_checkable = _run(tmp_path, _decisions(_entry('UA-071')), diff, capsys)
+
+    assert no_decisions_code == clean_code == not_checkable_code == 0
+    assert no_decisions['verdict'] == 'none'
+    assert clean['verdict'] == 'clean'
+    assert not_checkable['verdict'] == 'not_checkable'
