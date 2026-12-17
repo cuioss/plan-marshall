@@ -669,8 +669,13 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize
   --plan-id {plan_id} \
   --task-number {task_number} \
   --step {step_number} \
-  --outcome done
+  --outcome done \
+  [--reversal-status {clean|reversal|not_checkable|none|error}] \
+  [--reversal-count N] [--reversal-not-checkable IDS] [--reversal-confirmed-reading IDS] \
+  [--reversal-worktree-digest SHA]
 ```
+
+The task-closing call carries the recorded reversal verdict fields (`status`, `reversal_count`, `not_checkable`, the confirmed-reading ids and the check's `worktree_digest`) — see [`../execute-task/SKILL.md`](../execute-task/SKILL.md) § "Approved-Decision Binding Contract" for the verdict and its refusal codes.
 
 ### Step 8: Log Task Completion
 
@@ -1622,6 +1627,9 @@ python3 .plan/execute-script.py plan-marshall:phase-5-execute:verify_failure_sco
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check check \
-  --decisions DECISIONS_JSON --diff DIFF_FILE
+  --decisions DECISIONS_JSON --diff DIFF_FILE \
+  [--base-ref TASK_START_SHA] [--repo-root REPO_ROOT]
 ```
+
+`--base-ref` names the task baseline a directory `path_preserved` decision is read from with `git ls-tree` (with `--repo-root`, default the current directory); without a readable base a directory decision is `not_checkable`. When `--base-ref` is supplied the success output also carries the `worktree_digest` of the evaluated state, which the closing `finalize-step` receives as `--reversal-worktree-digest`.
 

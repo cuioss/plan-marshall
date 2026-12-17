@@ -44,32 +44,16 @@ newly created file is untracked and appears in NEITHER form until it is staged.
 
 from __future__ import annotations
 
-import re
 import subprocess
 from pathlib import Path
 
 from file_ops import cwd_checkout_root
 from plan_logging import log_entry
+from worktree_digest import is_object_id, worktree_state_digest
 
 #: The task-record field holding the baseline SHA. Written by
 #: :func:`capture_task_start_sha`, read by :func:`emit_artifact_lines`.
 TASK_START_SHA_FIELD = 'task_start_sha'
-
-#: A well-formed git object id: hex only, between git's abbreviation floor (7)
-#: and a full SHA-256 (64). The bound is a strict ALLOWLIST, and that is what
-#: closes the argument-injection sink (CWE-88): the persisted baseline flows into
-#: ``git diff --name-status -M {base_sha}`` as an unseparated argument, so a
-#: recorded value such as ``--output=/path`` was consumed by git as an OPTION and
-#: redirected the diff. The value is plan-local state rather than remote input,
-#: but it is an unvalidated value reaching a subprocess argument sink and the
-#: guard is cheap.
-#:
-#: An end-of-options delimiter is deliberately NOT layered on top. A string this
-#: pattern admits cannot begin with ``-`` — the sink is already closed — and
-#: ``--end-of-options`` predates neither every git this project may run on nor a
-#: silent ``None`` return from :func:`_git` if it is rejected, which would turn a
-#: hardening measure into a silently empty artifact list.
-_OBJECT_ID_RE = re.compile(r'\A[0-9a-fA-F]{7,64}\Z')
 
 #: The caller prefix's first two segments. The third is the numeric task id — a
 #: documented exception to the two-segment ``(bundle:skill)`` convention, so a
@@ -106,17 +90,11 @@ def _checkout_root() -> Path:
     return Path(cwd_checkout_root())
 
 
-def is_object_id(value: object) -> bool:
-    """Return True when ``value`` is a well-formed git object id.
-
-    The one predicate both ends of the baseline field are held to: nothing that
-    fails it is persisted by :func:`capture_task_start_sha`, and nothing that
-    fails it reaches a git argument in :func:`artifact_messages`. Validating on
-    BOTH sides is deliberate — a record can be hand-edited, or written by a
-    version predating the write-side guard, so the read side cannot assume the
-    write side ran.
-    """
-    return isinstance(value, str) and bool(_OBJECT_ID_RE.match(value.strip()))
+def current_worktree_state_digest(base_sha: str) -> str | None:
+    """Return the worktree state digest for ``base_sha`` in the pinned checkout, or ``None``."""
+    if not is_object_id(base_sha):
+        return None
+    return worktree_state_digest(_checkout_root(), base_sha)
 
 
 def capture_task_start_sha(task: dict) -> str | None:
