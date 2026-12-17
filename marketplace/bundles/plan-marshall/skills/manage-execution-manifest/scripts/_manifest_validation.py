@@ -629,7 +629,8 @@ def _verify_canonicals_universe() -> set[str]:
 
     - the composer's authoritative ``_CANONICAL_TO_ROLE`` keys (the canonical→role
       table the composer already recognizes — ``quality-gate`` / ``verify`` /
-      ``module-tests`` / ``coverage`` / ``integration-tests`` / ``e2e``);
+      ``module-tests`` / ``coverage`` / ``compile`` / ``test-compile`` /
+      ``integration-tests`` / ``e2e``);
     - every ``ext-point-build-verify-step`` implementor's declared ``canonicals``
       list (the built-in ``canonical_verify.md`` declares ``quality-gate`` /
       ``module-tests`` / ``coverage``);
@@ -1003,7 +1004,7 @@ def check_emitted_steps_ascending_order(phase_6_steps: list[Any]) -> dict[str, A
 # alongside a ``not_necessary`` verdict is not a contradiction. Composing any of
 # the roles below IS: the verdict says nothing here can be built, while the step
 # demands build evidence that can never exist.
-_BUILD_EVIDENCE_ROLES = frozenset({'module-tests', 'coverage', 'integration', 'e2e'})
+_BUILD_EVIDENCE_ROLES = frozenset({'module-tests', 'coverage', 'integration', 'e2e', 'compile', 'test-compile'})
 
 # Phase-6 steps that gate on ``kind=build`` evidence. ``pre-push-quality-gate``
 # is the one such gate today; it is already dropped by its own pre-filter on a
@@ -1017,6 +1018,7 @@ def check_build_verdict_consistent(
     phase_6_steps: list[Any],
     footprint: list[Any],
     verdict: dict[str, Any] | None,
+    routed_steps: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, Any] | None:
     """Assert the composed manifest does not contradict the build/no-build verdict.
 
@@ -1059,6 +1061,10 @@ def check_build_verdict_consistent(
         verdict: the command-free ``should_execute_build`` result, or ``None``
             when no verdict could be obtained (also disables the assertion —
             an unobtainable verdict is not evidence of a contradiction).
+        routed_steps: step IDs appended by the ``execution_tier`` routing pass
+            from a task's declared command. A routed step is declared by its
+            task, not inferred from the footprint, so it is exempt from the
+            contradiction assertion even under a ``not_necessary`` verdict.
 
     Returns:
         ``None`` when consistent, otherwise a dict carrying ``phase``,
@@ -1081,9 +1087,12 @@ def check_build_verdict_consistent(
 
     reason = verdict.get('reason', '')
     role_cache: dict[str, str | None] = {}
+    routed = {canonicalize_step_key(step) for step in routed_steps if isinstance(step, str)}
 
     for step in phase_5_steps:
         if not isinstance(step, str):
+            continue
+        if canonicalize_step_key(step) in routed:
             continue
         if _role_of(step, role_cache) in _BUILD_EVIDENCE_ROLES:
             return {

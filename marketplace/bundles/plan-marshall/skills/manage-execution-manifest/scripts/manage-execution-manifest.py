@@ -121,6 +121,7 @@ from _manifest_rules import (
     _command_args_change_build,
     _footprint_has_role,
     _has_declared_lane_override,  # noqa: F401
+    _modules_from_command_args,
     _parse_canonical_flag,
     _parse_verification_command,
     _read_ci_provider,
@@ -185,6 +186,7 @@ from input_validation import (
     add_plan_id_arg,
     parse_args_with_toon_errors,
     require_valid_plan_id,
+    validate_module_name,
 )
 from marketplace_paths import (
     resolve_project_skill_path,
@@ -802,6 +804,7 @@ def _apply_canonical_verify_inactive(
     phase_5_steps: list[str],
     plan_id: str,
     role_cache: dict[str, str | None],
+    routed_steps: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[list[str], list[str]]:
     """Generic footprint pre-filter for ``default:verify:{canonical}`` steps.
 
@@ -811,6 +814,11 @@ def _apply_canonical_verify_inactive(
     is driven entirely by the ``_CANONICAL_TO_ROLE`` derivation and the
     ``_FOOTPRINT_GATED_CANONICAL_ROLES`` membership table, with no per-canonical
     branch in the code path.
+
+    A routed e2e step (one appended by the ``execution_tier`` routing pass from
+    a task's declared command, ``routed_steps``) is KEPT: the command has left
+    the task, so dropping its step would lose the declared e2e build entirely.
+    A routed non-e2e step is still pre-filtered by the same rule.
 
     Safety against no-evidence footprints: an UNRESOLVABLE footprint (``None`` —
     early compose at phase-4-plan, before the worktree is materialised) and a
@@ -826,10 +834,14 @@ def _apply_canonical_verify_inactive(
     if footprint is None or not footprint:
         return phase_5_steps, []
 
+    routed_canonical = {canonicalize_step_key(step) for step in routed_steps if isinstance(step, str)}
     kept: list[str] = []
     dropped: list[str] = []
     for step in phase_5_steps:
         role = _role_of(step, role_cache)
+        if role == 'e2e' and canonicalize_step_key(step) in routed_canonical:
+            kept.append(step)
+            continue
         gating_markers = _FOOTPRINT_GATED_CANONICAL_ROLES.get(role) if role else None
         if gating_markers is not None and not _footprint_has_role(footprint, gating_markers):
             dropped.append(step)
@@ -1078,7 +1090,7 @@ def _log_ceremony_finalize_selection(
 #   phase-5 step ID — the ``--canonical`` flag whenever present, otherwise a
 #   profile mapped via ``PROFILE_PATTERNS`` when the args change what it runs,
 #   otherwise the verb (``quality-gate`` / ``verify`` / ``module-tests`` /
-#   ``coverage``) — appends it (deduped) to
+#   ``coverage`` / ``compile`` / ``test-compile``) — appends it (deduped) to
 #   ``phase_5.verification_steps``, and removes the command from the task's
 #   verification list. The task may end up with an empty
 #   ``verification.commands`` list if every command routed to orchestrator —
@@ -1190,33 +1202,8 @@ def _invoke_architecture_resolve(
     return _invoke_architecture_resolve_cached(tuple(argv_extra), plan_id, top_level_plan_id)
 
 
-def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
-    """Resolve a verification command's canonical identity via ``architecture resolve``.
-
-    The canonical identity is the command's ``--canonical`` flag when it carries
-    one (a resolved build command names the canonical its argv belongs to),
-    otherwise a canonical derived from a ``-P`` profile when the command's args
-    change the build, otherwise the parsed verb. A module argument is passed
-    only when it is a plain positional token — a flag such as ``-Pe2e`` is not a
-    module name. When the canonical-specific resolve yields no execution tier
-    (for example a project without that profile), the verb resolves as a
-    fallback so the classifier still sees the command's tier.
-
-    Returns the resolve dict, or ``None`` on any failure — the composer
-    treats ``None`` as "non-build / unresolvable" and leaves the command
-    unrouted. See :func:`_invoke_architecture_resolve` for the shared
-    subprocess/parse contract.
-    """
-    parsed = _parse_verification_command(cmd)
-    if parsed is None:
-        return None
-    verb, command_args = parsed
-    parts = command_args.strip().split()
-    module = parts[1] if len(parts) >= 2 and not parts[1].startswith('-') else None
-    canonical = _parse_canonical_flag(cmd)
-    if canonical is None and _command_args_change_build(command_args):
-        canonical = _canonical_from_profile_args(command_args)
-    canonical = canonical or verb
+def _resolve_one_module_tier(verb: str, canonical: str, module: str | None, plan_id: str) -> dict[str, Any] | None:
+    """Resolve one module's command tier through ``architecture resolve``."""
     argv_extra = ['--command', canonical]
     if module:
         argv_extra.extend(['--module', module])
@@ -1231,6 +1218,82 @@ def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
         if fallback is not None:
             return fallback
     return result
+
+
+def _tier_timeout(result: dict[str, Any]) -> int:
+    """The result's integer timeout bound, or -1 when it carries none."""
+    value = result.get('bash_timeout_seconds')
+    return value if isinstance(value, int) else -1
+
+
+def _combine_module_tier_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine per-module tier resolutions into the aggregate command's decision.
+
+    A multi-module command runs every selected module in one invocation, and no
+    per-module measurement covers the combined run's duration: the aggregate is
+    therefore classified ``orchestrator`` until a measurement of the combined
+    command exists, carrying the largest module timeout when one was reported. A
+    single selected module keeps its own resolved result (the caller does not
+    reach this helper for one module).
+    """
+    combined = dict(results[0])
+    combined['execution_tier'] = 'orchestrator'
+    timeouts = [timeout for result in results if (timeout := _tier_timeout(result)) >= 0]
+    if timeouts:
+        combined['bash_timeout_seconds'] = max(timeouts)
+    if any('exceeds_bash_ceiling' in result for result in results):
+        combined['exceeds_bash_ceiling'] = any(result.get('exceeds_bash_ceiling') is True for result in results)
+    return combined
+
+
+def _resolve_command_tier(cmd: str, plan_id: str) -> dict[str, Any] | None:
+    """Resolve a verification command's canonical identity via ``architecture resolve``.
+
+    The canonical identity is the command's ``--canonical`` flag when it carries
+    one (a resolved build command names the canonical its argv belongs to),
+    otherwise a canonical derived from a ``-P`` profile when the command's args
+    change the build, otherwise the parsed verb. Module selectors are read by
+    :func:`_modules_from_command_args` — a plain positional token or Maven's
+    ``-pl`` / ``--projects`` list, normalized to architecture module names. Each
+    selected module is resolved individually; a selected module that cannot be
+    resolved fails closed (``None``), while a multi-module command is classified
+    orchestrator (no per-module measurement covers the combined run; see
+    :func:`_combine_module_tier_results`). When the canonical-specific resolve
+    yields no execution tier (for example a project without that profile), the
+    verb resolves as a fallback so the classifier still sees the command's tier.
+
+    Returns the resolve dict, or ``None`` on any failure — the composer
+    treats ``None`` as "non-build / unresolvable" and leaves the command
+    unrouted. See :func:`_invoke_architecture_resolve` for the shared
+    subprocess/parse contract.
+    """
+    parsed = _parse_verification_command(cmd)
+    if parsed is None:
+        return None
+    verb, command_args = parsed
+    modules = _modules_from_command_args(command_args)
+    if modules is None:
+        return None
+    for module in modules:
+        try:
+            validate_module_name(module)
+        except ValueError:
+            return None
+    canonical = _parse_canonical_flag(cmd)
+    if canonical is None and _command_args_change_build(command_args):
+        canonical = _canonical_from_profile_args(command_args)
+    canonical = canonical or verb
+    if not modules:
+        return _resolve_one_module_tier(verb, canonical, None, plan_id)
+    if len(modules) == 1:
+        return _resolve_one_module_tier(verb, canonical, modules[0], plan_id)
+    results: list[dict[str, Any]] = []
+    for module in modules:
+        result = _resolve_one_module_tier(verb, canonical, module, plan_id)
+        if not isinstance(result, dict):
+            return None
+        results.append(result)
+    return _combine_module_tier_results(results)
 
 
 # =============================================================================
@@ -1449,7 +1512,9 @@ def _plan_module_tests_chain_tail_deferral(
     return decisions, summary, set(by_group)
 
 
-def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tuple[int, list[tuple[Path, str]]]:
+def _route_task_verification_commands(
+    plan_id: str, body: dict[str, Any], routed_steps: set[str] | None = None
+) -> tuple[int, list[tuple[Path, str]]]:
     """Walk plan tasks; route verification commands by ``execution_tier``.
 
     For each ``TASK-*.json`` under ``{plan_dir}/tasks/``:
@@ -1469,19 +1534,19 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
       task's ``verification.commands`` while recording it in
       ``verification.routed_commands`` so a later compose re-derives the step
       from live resolution — no leaf ever runs an orchestrator-tier command
-      inline. A recorded command whose tier drops to per_task or fails to
-      resolve is restored to ``verification.commands``. Three kinds of command
-      stay with the task: the defensive raw-shell /
+      inline. ``compile`` and ``test-compile`` are resolvable verify canonicals
+      and route like every other build. A recorded command whose tier drops to
+      per_task or fails to resolve is restored to ``verification.commands``.
+      Three kinds of command stay with the task: the defensive raw-shell /
       non-``plan-marshall:build-`` case (verb unparseable); a changed-args
       command with no single derivable canonical, an unresolvable derived step
       or one that does not resolve for the project, or a canonical that maps
       only to the verb-only step the restriction would lose; and a verb that is
-      a KNOWN canonical build command with no phase-5 verify gate (``compile``
-      / ``test-compile`` — the build-phase canonicals the deriver legitimately
-      emits, whose ``verify:{verb}`` generalization does not resolve). Routing
-      the carve-out would append an unresolvable step and fail the whole
-      compose (``unresolvable_step``); keeping these with the task is the
-      per_task fallback the leaf re-resolves live.
+      a KNOWN canonical build command with no phase-5 verify gate (one whose
+      ``verify:{verb}`` generalization does not resolve). Routing the carve-out
+      would append an unresolvable step and fail the whole compose
+      (``unresolvable_step``); keeping these with the task is the per_task
+      fallback the leaf re-resolves live.
     - ``per_task`` → set ``verification.bash_timeout_seconds`` on the task
       (overwriting any prior value so re-compose is deterministic). When
       multiple ``per_task`` commands share a task, the maximum
@@ -1500,10 +1565,13 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
     routed ``verify:{verb}`` step fails compose after the task files would
     otherwise already have been rewritten, silently dropping the original
     verification command from disk.
+
+    ``routed_steps``, when supplied, collects every step ID appended from a
+    declared task command so the later footprint pre-filter can keep a routed
+    e2e step the task asked for after the command has left the task.
     """
     # The canonical build-command vocabulary registry — the single source of
-    # truth the build-phase-canonical carve-out below derives from (never a
-    # hand-listed copy of ``{compile, test-compile}``).
+    # truth the build-phase-canonical carve-out below derives from.
     from extension_base import ALL_CANONICAL_COMMANDS
 
     tasks_dir = get_plan_dir(plan_id) / 'tasks'
@@ -1712,17 +1780,16 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                     continue
                 if step_id is None:
                     candidate = f'verify:{verb}'
-                    # A build-phase canonical the deriver legitimately emits
-                    # (``compile`` / ``test-compile``) is a registered canonical
-                    # command with NO phase-5 verify gate, so its
-                    # ``verify:{verb}`` generalization does not resolve. Routing
-                    # it would append an unresolvable step and fail the WHOLE
-                    # compose (``unresolvable_step``) — the derive-verification →
-                    # compose routing mismatch this guard closes. Keep such a
-                    # command with the task (the per_task fallback the leaf
-                    # re-resolves live) rather than routing it to a nonexistent
-                    # gate. Restricted to KNOWN canonical commands so a genuinely
-                    # custom / typo'd verb still routes and fails loud, as before.
+                    # A KNOWN canonical build command with no phase-5 verify
+                    # gate would have an unresolvable ``verify:{verb}``
+                    # generalization. Routing it would append an unresolvable
+                    # step and fail the WHOLE compose (``unresolvable_step``),
+                    # so keep such a command with the task (the per_task
+                    # fallback the leaf re-resolves live) rather than routing it
+                    # to a nonexistent gate. Restricted to KNOWN canonical
+                    # commands so a genuinely custom / typo'd verb still routes
+                    # and fails loud, as before. ``compile`` and
+                    # ``test-compile`` resolve now and route normally.
                     if verb in ALL_CANONICAL_COMMANDS and not _check_step_resolvable(candidate, 'phase_5').get(
                         'resolvable'
                     ):
@@ -1755,6 +1822,8 @@ def _route_task_verification_commands(plan_id: str, body: dict[str, Any]) -> tup
                 if step_id not in seen_steps:
                     verification_steps.append(step_id)
                     seen_steps.add(step_id)
+                if routed_steps is not None:
+                    routed_steps.add(step_id)
                 routed_kept.append(raw)
                 continue
             if tier == 'per_task':
@@ -3057,7 +3126,8 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
     # and the touched task files from the live ``architecture resolve``
     # output. The adaptive-timeout infrastructure design carries the
     # recurrence signature and orchestrator-tier rationale.
-    mutated_tasks, pending_task_rewrites = _route_task_verification_commands(plan_id, body)
+    routed_step_ids: set[str] = set()
+    mutated_tasks, pending_task_rewrites = _route_task_verification_commands(plan_id, body, routed_step_ids)
     _log_execution_tier_routing(plan_id, mutated_tasks, list(body['phase_5'].get('verification_steps', [])))
 
     # Generic footprint pre-filter for canonical-verify steps. Runs AFTER the
@@ -3076,6 +3146,7 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
         list(body['phase_5'].get('verification_steps', [])),
         plan_id,
         canonical_verify_role_cache,
+        routed_step_ids,
     )
     if canonical_verify_dropped:
         _emit_decision_log(
@@ -3148,6 +3219,19 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
                 'early_terminate set to False',
             )
         body['phase_5']['verification_steps'] = composed_gates
+
+    # Persist which final verification steps were appended by the execution_tier
+    # routing pass from a task-declared command. The phase-5 whole-tree footprint
+    # gate consults this marker (canonical_verify.md § Footprint gate): a routed
+    # step is governed by its task declaration and runs even when the live
+    # footprint verdict is not_necessary, while footprint-inferred steps stay
+    # skippable.
+    routed_canonical_steps = {canonicalize_step_key(step) for step in routed_step_ids if isinstance(step, str)}
+    body['phase_5']['routed_verification_steps'] = [
+        step
+        for step in body['phase_5'].get('verification_steps', [])
+        if isinstance(step, str) and canonicalize_step_key(step) in routed_canonical_steps
+    ]
 
     # Per-step execution_tier stamping. Runs AFTER the final phase-5 verification
     # list is settled (six-row matrix, execution_tier COMMAND routing, and the
@@ -3430,6 +3514,7 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
         list(body['phase_6'].get('steps', [])),
         live_footprint_paths,
         _command_free_build_verdict(plan_id),
+        routed_steps=routed_step_ids,
     )
     if verdict_error is not None:
         _emit_decision_log(
