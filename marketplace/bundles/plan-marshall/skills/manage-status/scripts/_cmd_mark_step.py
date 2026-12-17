@@ -616,26 +616,99 @@ def _maven_value_taking_options() -> frozenset[str]:
     return frozenset(_VALUE_TAKING_OPTIONS)
 
 
-def _build_row_arm_token(entry: dict[str, Any]) -> str | None:
-    """Best-effort arm token for a row whose full scope could not be read.
+def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+    """Best-effort whole-arm signature for a row whose full scope could not be read.
 
     :func:`parse_row_scope` returns ``None`` for a row carrying an unknown flag
     (``verify -Ppre-commit``, from the ``plan-marshall:build-maven`` issuer), losing
-    the arm it ran too. The payload's first positional token — after recognized
-    scope flags and their value tokens using the shared scope-flag grammar, plus
-    the Maven executor's own value-taking-option grammar for a Maven row — still
-    names that arm (``verify``), so a later whole-tree success of the SAME arm can
-    supersede the unreadable row while another arm's success cannot. An unknown flag
-    before the arm returns ``None`` rather than guessing whether the next token is a
-    flag value; ``None`` when the row carries no payload token at all — the arm is
-    then unknown and nothing supersedes it. Recovery never grants whole-tree
-    coverage: :func:`parse_row_scope` still decides that and remains unreadable.
+    the arm it ran too. This helper reads the payload tokens after recognized
+    scope flags and their value tokens (plus the Maven executor's own
+    value-taking-option grammar): the first positional names the arm, and the
+    Maven profile (``-P``) and define (``-D``) tokens form the rest of the arm,
+    so ``verify -Ppre-commit`` and ``verify`` are DIFFERENT arms and a plain
+    ``verify`` success never clears an unreadable ``verify -Ppre-commit`` row.
+    An unknown flag before the arm returns ``None`` rather than guessing whether
+    the next token is a flag value; unknown flags after the arm are skipped.
     """
     tokens = _row_payload_tokens(_row_with_routing_payload(entry))
     if tokens is None:
         return None
     maven_options = _maven_value_taking_options() if entry.get('notation') == _MAVEN_BUILD_NOTATION else frozenset()
+    arm: str | None = None
+    extras: list[str] = []
     index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in _SCOPE_NEUTRAL_FLAGS:
+            index += 1
+            continue
+        if token.startswith('-'):
+            name, separator, inline = token.partition('=')
+            arity = _SCOPE_FLAGS.get(name)
+            if arity is not None:
+                index += 1 if separator else 1 + arity
+                continue
+            if name in ('-P', '--activate-profiles', '-D'):
+                if separator:
+                    extras.append(f'{name}={inline}')
+                    index += 1
+                elif index + 1 < len(tokens):
+                    extras.append(f'{name}={tokens[index + 1]}')
+                    index += 2
+                else:
+                    extras.append(token)
+                    index += 1
+                continue
+            if maven_options and (separator or (len(token) > 2 and (token.startswith('-P') or token.startswith('-D')))):
+                extras.append(token)
+                index += 1
+                continue
+            if not maven_options and (token.startswith('-P') or token.startswith('-D')):
+                extras.append(token)
+                index += 1
+                continue
+            if name in maven_options:
+                index += 1 if separator else 2
+                continue
+            if arm is None:
+                # An unrecognized flag before the arm could consume the next
+                # token as its value, so the arm is unknown rather than guessed.
+                return None
+            # Unknown flag after the arm: skip it and keep looking for profile
+            # and define tokens.
+            index += 1
+            continue
+        if arm is None and token:
+            arm = token
+        index += 1
+    if arm is None:
+        return None
+    return arm, tuple(sorted(extras))
+
+
+def _build_row_arm_token(entry: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+    """Backward-compatible name for :func:`_build_row_arm_signature`."""
+    return _build_row_arm_signature(entry)
+
+
+def _build_row_arm_whole_tree_claim(entry: dict[str, Any]) -> bool:
+    """Whether an unreadable row's token-level arm claims the WHOLE TREE.
+
+    A readable row answers through :func:`_build_row_covers_whole_tree`; this
+    fallback is for the same arm shape when a profile or define flag keeps the
+    strict reader from parsing it: a scope flag anywhere in the payload means it
+    is NOT a whole-tree observation, and an unknown flag after the arm does not
+    turn a whole-tree run into a scoped one.
+    """
+    scope = parse_row_scope(_row_with_routing_payload(entry))
+    if scope is not None:
+        return not scope.scope_tokens
+    tokens = _row_payload_tokens(_row_with_routing_payload(entry))
+    if tokens is None:
+        return False
+    maven_options = _maven_value_taking_options() if entry.get('notation') == _MAVEN_BUILD_NOTATION else frozenset()
+    index = 0
+    arm_seen = False
     while index < len(tokens):
         token = tokens[index]
         if token in _SCOPE_NEUTRAL_FLAGS:
@@ -645,22 +718,25 @@ def _build_row_arm_token(entry: dict[str, Any]) -> str | None:
             name, separator, _inline = token.partition('=')
             arity = _SCOPE_FLAGS.get(name)
             if arity is not None:
-                index += 1 + arity if not separator else 1
-                continue
-            if name in maven_options:
-                index += 1 if separator else 2
+                return False
+            if name in ('-P', '--activate-profiles', '-D'):
+                index += 1 if separator or index + 1 >= len(tokens) else 2
                 continue
             if maven_options and (separator or (len(token) > 2 and (token.startswith('-P') or token.startswith('-D')))):
                 index += 1
                 continue
-            # An unrecognized flag before the arm could consume the next token
-            # as its value, so the arm is unknown rather than guessed from a
-            # token that may be a flag's value.
-            return None
-        if token:
-            return token
+            if not maven_options and (token.startswith('-P') or token.startswith('-D')):
+                index += 1
+                continue
+            if name in maven_options:
+                index += 1 if separator else 2
+                continue
+            index += 1
+            continue
+        if token and not arm_seen:
+            arm_seen = True
         index += 1
-    return None
+    return arm_seen
 
 
 def _build_row_covers_whole_tree(entry: dict[str, Any]) -> bool:
@@ -730,22 +806,24 @@ def _unsuperseded_indexes(rows: list[dict[str, Any]]) -> list[int]:
     scoped green never supersedes a whole-tree red, and ``clean test`` never
     supersedes ``clean compile``. An unreadable row — one whose command arguments
     name no readable arm or scope — has no identity to match, so only a later
-    READABLE success that is a WHOLE-TREE observation OF THE SAME ARM supersedes
-    it: a narrower row, another arm's success or an unknown-arm row never clears
-    it. Its arm is read best-effort from the payload's first token
-    (:func:`_build_row_arm_token`), and a row whose arm is unknown is cleared by
-    nothing. An unreadable row therefore stays visible instead of silently
-    vanishing, and the tree is recovered by a same-arm whole-tree run or the
-    operator override.
+    READABLE-in-status success that is a WHOLE-TREE observation OF THE SAME WHOLE
+    ARM supersedes it: a narrower row, another arm's success or an unknown-arm
+    row never clears it. The arm is read best-effort from the payload's arm,
+    profile and define tokens (:func:`_build_row_arm_signature`), and a row whose
+    arm is unknown is cleared by nothing. An unreadable row therefore stays
+    visible instead of silently vanishing, and the tree is recovered by a
+    same-arm whole-tree run or the operator override.
     """
     indexes: list[int] = []
     for index, row in enumerate(rows):
         identity = _build_row_identity(row)
         later = rows[index + 1 :]
         if identity is None:
-            arm = _build_row_arm_token(row)
+            arm = _build_row_arm_signature(row)
             superseded = arm is not None and any(
-                _build_row_is_success(other) and _build_row_covers_whole_tree(other) and _build_row_arm(other) == arm
+                _build_row_is_success(other)
+                and _build_row_arm_whole_tree_claim(other)
+                and _build_row_arm_signature(other) == arm
                 for other in later
             )
         else:
