@@ -132,12 +132,35 @@ def test_non_content_needs_user_beside_a_required_queue_offers_no_local_rebase_o
     queue_labels = [option['label'] for option in queue_route['options']]
     assert any('Proceed through the required merge queue' in label for label in queue_labels)
     assert all('rebase' not in label.lower() and 'force-push' not in label.lower() for label in queue_labels)
-    assert all(option['authorizes'] == [] for option in queue_route['options'])
+    proceed = next(
+        option for option in queue_route['options'] if option['label'] == 'Proceed through the required merge queue'
+    )
+    stop = next(
+        option for option in queue_route['options'] if option['label'] == 'Stop — do not enqueue the pull request'
+    )
+    assert proceed['authorizes'] == ['merge-queue']
+    assert stop['authorizes'] == []
     assert 'merge queue' in queue_route['prompt_question'].lower()
     assert 'merge queue' in str(queue_route['prompt_description']).lower()
 
     local_labels = [option['label'] for option in local_route['options']]
     assert any('Rebase and force-push onto the base' in label for label in local_labels)
+
+
+def test_the_queue_proceed_option_alone_authorizes_the_enqueue():
+    """The merge path checks the selected option authorizes ``merge-queue`` before enqueueing."""
+    proceed = 'Proceed through the required merge queue'
+    stop = 'Stop — do not enqueue the pull request'
+
+    assert _conflict.authorize_push(proceed, 'merge-queue')['authorized'] is True
+    assert _conflict.authorize_push(stop, 'merge-queue')['authorized'] is False
+    assert _conflict.authorize_push('Rebase and force-push onto the base', 'merge-queue')['authorized'] is False
+    assert _conflict.authorize_push(proceed, 'force-push')['authorized'] is False
+    doc = _BRANCH_CLEANUP_DOC.read_text(encoding='utf-8')
+    blocks = [
+        block for block in doc.split('```')[1::2] if 'push-authorization' in block and '--action merge-queue' in block
+    ]
+    assert blocks, 'branch-cleanup.md carries no executable push-authorization --action merge-queue check'
 
 
 def test_a_non_content_needs_user_without_the_queue_keeps_safe_merge():

@@ -65,12 +65,19 @@ def _read(*comments: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _write_finding(plan_context: Any, plan_id: str, **overrides: Any) -> None:
+def _write_finding(
+    plan_context: Any,
+    plan_id: str,
+    *,
+    comment_id: str = 'review-1',
+    edit_term: str = '2026-11-07T10:00:00Z',
+    **overrides: Any,
+) -> None:
     record: dict[str, Any] = {
         'hash_id': 'aa0001',
         'type': 'pr-comment',
         'title': 'PR #7 review_body comment by coderabbitai (review-1)',
-        'detail': 'pr_number: 7\nkind: review_body\ncomment_id: review-1',
+        'detail': f'pr_number: 7\nkind: review_body\ncomment_id: {comment_id}\nedit_term: {edit_term}',
         'kind': 'review_body',
         'bot_kind': 'coderabbit',
         'author': 'coderabbitai',
@@ -133,17 +140,12 @@ def test_a_stated_reason_resolution_is_real_evidence(plan_context):
 
 def test_one_undisposed_body_finding_stays_incomplete_and_the_landing_claims_no_handled_count(plan_context):
     """A partial count is never a handled claim: the landing writes unknown while incomplete."""
-    _write_finding(
-        plan_context,
-        plan_context.plan_id,
-        detail='pr_number: 7\nkind: review_body\ncomment_id: review-1',
-        fix_commit_sha='abc1234',
-    )
+    _write_finding(plan_context, plan_context.plan_id, comment_id='review-1', fix_commit_sha='abc1234')
     _write_finding(
         plan_context,
         plan_context.plan_id,
         hash_id='aa0002',
-        detail='pr_number: 7\nkind: review_body\ncomment_id: review-2',
+        comment_id='review-2',
         resolution='pending',
     )
     read = _read(
@@ -196,26 +198,34 @@ def test_an_unreadable_findings_store_is_an_incomplete_read_not_a_clean_zero(pla
     assert verdict['merge_allowed'] is False
 
 
+_FACT_SAMPLES: dict[str, str] = {
+    'schema': 'landing-facts/1',
+    'plan_id': 'lifecycle-plan',
+    'pr': '#7',
+    'merge_state': 'merged',
+    'cleanup_owed': 'false',
+    'deliverables_total': '1',
+    'deliverables_done': '1',
+    'total_tokens': '10',
+    'steps': 'emit-landing:done',
+    'harness': 'opencode',
+    'model': 'deepseek-v4.1-flash/high',
+    'effort': 'high',
+    'plugin_version': '0.1',
+    'unresolved_review_threads': '0',
+    'review_body_findings_total': '1',
+    'review_body_findings_handled': '1',
+    'sonar_open_new_issues': 'n/a',
+}
+
+
 def _facts_landing(handled: str, total: str = '1') -> str:
-    lines = [
-        'schema=landing-facts/1',
-        'plan_id=lifecycle-plan',
-        'pr=#7',
-        'merge_state=merged',
-        'cleanup_owed=false',
-        'deliverables_total=1',
-        'deliverables_done=1',
-        'total_tokens=10',
-        'steps=emit-landing:done',
-        'harness=opencode',
-        'model=deepseek-v4.1-flash/high',
-        'effort=high',
-        'plugin_version=0.1',
-        'unresolved_review_threads=0',
-        f'review_body_findings_total={total}',
-        f'review_body_findings_handled={handled}',
-        'sonar_open_new_issues=n/a',
-    ]
+    unmapped = [key for key in _inbox.LANDING_REQUIRED_KEYS if key not in _FACT_SAMPLES]
+    assert not unmapped, f'LANDING_REQUIRED_KEYS carries {unmapped}, with no sample value in _FACT_SAMPLES'
+    values = {key: _FACT_SAMPLES[key] for key in _inbox.LANDING_REQUIRED_KEYS}
+    values['review_body_findings_total'] = total
+    values['review_body_findings_handled'] = handled
+    lines = [f'{key}={value}' for key, value in values.items()]
     return '```landing-facts\n' + '\n'.join(lines) + '\n```\n'
 
 
@@ -226,6 +236,33 @@ def test_the_drained_landing_completes_when_handled_is_measured_and_stays_incomp
     incomplete, gap = _inbox.check_landing_completeness(_facts_landing('unknown'))
     assert incomplete is False
     assert gap == ['review_body_findings_handled']
+
+
+def test_a_disposition_for_an_older_body_version_does_not_credit_the_edited_body(plan_context):
+    """A stored disposition binds to the body version it handled; an edited body stays undisposed."""
+    read = _read(_review_body(_OUTSIDE_DIFF_BODY))
+    _write_finding(
+        plan_context,
+        plan_context.plan_id,
+        edit_term='2026-01-01T00:00:00Z',
+        fix_commit_sha='abc1234',
+    )
+
+    stale = _verdict(read, plan_id=plan_context.plan_id)
+    _write_finding(
+        plan_context,
+        plan_context.plan_id,
+        hash_id='aa0003',
+        edit_term='2026-11-07T10:00:00Z',
+        fix_commit_sha='abc1234',
+    )
+    current = _verdict(read, plan_id=plan_context.plan_id)
+
+    assert stale['review_body_findings_handled_complete'] is False
+    assert stale['merge_allowed'] is False
+    assert stale['reason'] == 'body_findings_undisposed'
+    assert current['review_body_findings_handled_complete'] is True
+    assert current['merge_allowed'] is True
 
 
 def test_an_import_failure_of_the_findings_reader_is_reported_and_incomplete(plan_context, monkeypatch):
