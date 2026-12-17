@@ -669,8 +669,12 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize
   --plan-id {plan_id} \
   --task-number {task_number} \
   --step {step_number} \
-  --outcome done
+  --outcome done \
+  [--reversal-status {clean|reversal|not_checkable|none|error}] \
+  [--reversal-count N] [--reversal-not-checkable IDS] [--reversal-confirmed-reading IDS]
 ```
+
+The task-closing call carries the recorded reversal verdict fields (`status`, `reversal_count`, `not_checkable` and the confirmed-reading ids) — see [`../execute-task/SKILL.md`](../execute-task/SKILL.md) § "Approved-Decision Binding Contract" for the verdict and its refusal codes.
 
 ### Step 8: Log Task Completion
 

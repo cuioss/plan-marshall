@@ -23,6 +23,7 @@ without their [OUTCOME] pair while still writing [MANAGE-TASKS] Completed.
 """
 
 import json
+import os
 import subprocess
 from argparse import Namespace
 from pathlib import Path
@@ -616,9 +617,9 @@ def test_the_first_closing_finalize_still_emits_both_channels(plan_context, _art
 def test_a_finalize_on_an_already_open_baseline_less_task_stamps_no_late_baseline(plan_context, _artifact_repo):
     """A late capture would be taken AFTER the task's earlier edits landed.
 
-    The diff would then silently omit them — defeating `emit_artifact_lines`'
-    own honesty guard, which returns [] for a baseline-less task precisely
-    because a guessed base is worse than none.
+    Rewritten reason: the undo digest is now unwitnessable for a baseline-less
+    task, so the close fails closed as `reversal_verdict_unobserved` instead of
+    succeeding with an empty artifact list; the no-late-baseline assertion stands.
     """
     add_basic_task(
         plan_id='outcome-default',
@@ -634,7 +635,8 @@ def test_a_finalize_on_an_already_open_baseline_less_task_stamps_no_late_baselin
     result = cmd_finalize_step(_finalize_step_ns(plan_id='outcome-default', task=1, step=1, outcome='done'))
 
     assert _artifacts.TASK_START_SHA_FIELD not in _persisted_task(plan_context, 'outcome-default')
-    assert result['artifact_lines'] == 0
+    assert result['status'] == 'error'
+    assert result['error'] == 'reversal_verdict_unobserved'
 
 
 def test_a_finalize_on_a_pending_task_still_stamps_the_baseline(plan_context, _artifact_repo):
@@ -811,9 +813,10 @@ def test_a_file_created_after_the_first_finalize_is_reported_as_an_artifact(plan
 def test_a_late_close_over_an_update_done_task_emits_the_missing_outcome(plan_context):
     """The late-dispatch close: done via `update`, closed via `finalize-step`.
 
-    The update path writes no log line at all, so before the flag the
-    finalizing call wrote [MANAGE-TASKS] Completed (it fires on every terminal
-    close) but no [OUTCOME] — an unpaired Completed with no retry involved.
+    Rewritten reason: a closing finalize-step fails closed when the worktree
+    state cannot be observed against a baseline, so the task opens through
+    `update --status in_progress` first and records its baseline; the late-close
+    emission assertion stands.
     """
     add_basic_task(
         plan_id='outcome-late',
@@ -823,6 +826,7 @@ def test_a_late_close_over_an_update_done_task_emits_the_missing_outcome(plan_co
     )
     plan_dir = plan_context.plan_dir_for('outcome-late')
 
+    cmd_update(_update_ns(plan_id='outcome-late', number=1, status='in_progress'))
     cmd_update(_update_ns(plan_id='outcome-late', number=1, status='done'))
     assert '[OUTCOME]' not in _read_work_log(plan_dir)
 
@@ -837,7 +841,11 @@ def test_a_late_close_over_an_update_done_task_emits_the_missing_outcome(plan_co
 
 
 def test_a_second_late_close_does_not_duplicate_the_outcome(plan_context):
-    """The flag survives the late close: a further retry still emits exactly one."""
+    """The flag survives the late close: a further retry still emits exactly one.
+
+    Rewritten reason: the task opens through `update --status in_progress` first
+    so the closing reversal verdict has a baseline to bind to.
+    """
     add_basic_task(
         plan_id='outcome-late-retry',
         title='Late Retried Task',
@@ -846,6 +854,7 @@ def test_a_second_late_close_does_not_duplicate_the_outcome(plan_context):
     )
     plan_dir = plan_context.plan_dir_for('outcome-late-retry')
 
+    cmd_update(_update_ns(plan_id='outcome-late-retry', number=1, status='in_progress'))
     cmd_update(_update_ns(plan_id='outcome-late-retry', number=1, status='done'))
     cmd_finalize_step(_finalize_step_ns(plan_id='outcome-late-retry', task=1, step=1, outcome='done'))
     cmd_finalize_step(_finalize_step_ns(plan_id='outcome-late-retry', task=1, step=1, outcome='done'))
@@ -1155,8 +1164,9 @@ def _no_verdict_ns(plan_id, task=1, step=1, outcome='done'):
 
 
 def test_clean_reversal_verdict_is_recorded_and_closes_the_task(plan_context):
-    """Edge: a clean verdict closes the task and is stored on its record."""
+    """Edge: a clean verdict closes the task and is stored on its record; the reversal control refuses."""
     add_basic_task(plan_id='rv-clean', title='Clean Task', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-clean-control', title='Reversal Control', deliverable=1, steps=['src/a.py'])
 
     result = cmd_finalize_step(
         _finalize_step_ns(
@@ -1168,6 +1178,16 @@ def test_clean_reversal_verdict_is_recorded_and_closes_the_task(plan_context):
             reversal_count=0,
         )
     )
+    control = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-clean-control',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='reversal',
+            reversal_count=1,
+        )
+    )
 
     assert result['status'] == 'success'
     assert result['task_status'] == 'done'
@@ -1177,11 +1197,14 @@ def test_clean_reversal_verdict_is_recorded_and_closes_the_task(plan_context):
     assert verdict['reversal_count'] == 0
     assert verdict['not_checkable'] == []
     assert result['reversal_verdict']['status'] == 'clean'
+    assert control['status'] == 'error'
+    assert control['error'] == 'reversal_verdict_reversal'
 
 
 def test_reversal_verdict_refuses_to_close_and_hands_the_task_back(plan_context):
-    """Edge: a reversal refuses the close; the task stays not-done and the verdict is recorded."""
+    """Edge: a reversal refuses the close; the task stays not-done and the verdict is recorded; the clean control closes."""
     add_basic_task(plan_id='rv-reversal', title='Reversal Task', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-reversal-control', title='Clean Control', deliverable=1, steps=['src/a.py'])
 
     result = cmd_finalize_step(
         _finalize_step_ns(
@@ -1193,6 +1216,16 @@ def test_reversal_verdict_refuses_to_close_and_hands_the_task_back(plan_context)
             reversal_count=1,
         )
     )
+    control = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-reversal-control',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+        )
+    )
 
     assert result['status'] == 'error'
     assert result['error'] == 'reversal_verdict_reversal'
@@ -1201,6 +1234,8 @@ def test_reversal_verdict_refuses_to_close_and_hands_the_task_back(plan_context)
     assert persisted['steps'][0]['status'] == 'pending'
     assert persisted['reversal_verdict']['status'] == 'reversal'
     assert persisted['reversal_verdict']['reversal_count'] == 1
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
 
 
 def test_not_checkable_verdict_closes_only_when_confirmed_by_reading(plan_context):
@@ -1244,16 +1279,79 @@ def test_not_checkable_verdict_closes_only_when_confirmed_by_reading(plan_contex
 
 
 def test_closing_without_any_recorded_verdict_refuses(plan_context):
-    """Edge: no verdict at all refuses the close."""
+    """Edge: no verdict at all refuses the close; the verdict-carrying control closes."""
     add_basic_task(plan_id='rv-missing', title='No Verdict', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-missing-control', title='Verdict Control', deliverable=1, steps=['src/a.py'])
 
     result = cmd_finalize_step(_no_verdict_ns(plan_id='rv-missing'))
+    control = cmd_finalize_step(_finalize_step_ns(plan_id='rv-missing-control', task=1, step=1, outcome='done'))
 
     assert result['status'] == 'error'
     assert result['error'] == 'reversal_verdict_missing'
     persisted = _persisted_task(plan_context, 'rv-missing')
     assert persisted['status'] != 'done'
     assert 'reversal_verdict' not in persisted
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
+
+
+def test_a_verdict_with_an_unobserved_worktree_state_refuses_fail_closed(plan_context, monkeypatch):
+    """Edge: an unmeasurable worktree digest refuses the close; the observed-digest control closes."""
+    add_basic_task(plan_id='rv-unobserved', title='Unobserved', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-observed-control', title='Observed Control', deliverable=1, steps=['src/a.py'])
+    monkeypatch.setattr(step_module, '_worktree_digest', lambda task: None)
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-unobserved', task=1, step=1, outcome='done', reversal_status='clean', reversal_count=0
+        )
+    )
+    monkeypatch.setattr(step_module, '_worktree_digest', lambda task: 'observed-digest')
+    control = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-observed-control', task=1, step=1, outcome='done', reversal_status='clean', reversal_count=0
+        )
+    )
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_verdict_unobserved'
+    assert _persisted_task(plan_context, 'rv-unobserved')['status'] != 'done'
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
+
+
+def test_worktree_state_digest_changes_after_an_edit_and_matches_the_unchanged_control(tmp_path):
+    """The real digest producer is stable for an unchanged tree and changes after an edit and an untracked add."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    env = dict(os.environ)
+    env.update({'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_SYSTEM': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'})
+
+    def _git(*arguments: str) -> str:
+        completed = subprocess.run(
+            ['git', '-C', str(repo), *arguments], check=True, capture_output=True, text=True, env=env
+        )
+        return completed.stdout
+
+    _git('init', '-q')
+    _git('config', 'user.email', 'test@example.com')
+    _git('config', 'user.name', 'Test')
+    (repo / 'src.py').write_text('a = 1\n', encoding='utf-8')
+    _git('add', '-A')
+    _git('commit', '-q', '-m', 'base')
+    head = _git('rev-parse', 'HEAD').strip()
+
+    first = _artifacts.worktree_state_digest(repo, head)
+    unchanged = _artifacts.worktree_state_digest(repo, head)
+    (repo / 'src.py').write_text('a = 2\n', encoding='utf-8')
+    edited = _artifacts.worktree_state_digest(repo, head)
+    (repo / 'untracked.py').write_text('b = 1\n', encoding='utf-8')
+    untracked = _artifacts.worktree_state_digest(repo, head)
+
+    assert first is not None
+    assert first == unchanged
+    assert edited != first
+    assert untracked != edited
 
 
 def test_a_verdict_recorded_before_a_later_edit_refuses_as_stale(plan_context, monkeypatch):
@@ -1279,8 +1377,9 @@ def test_a_verdict_recorded_before_a_later_edit_refuses_as_stale(plan_context, m
 
 
 def test_task_of_a_plan_with_no_approved_decisions_closes_with_verdict_none(plan_context):
-    """Edge: no approved decisions closes, and the recorded verdict is none."""
+    """Edge: no approved decisions closes with verdict none; the missing-verdict control refuses."""
     add_basic_task(plan_id='rv-none', title='No Decisions', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-none-control', title='Missing Verdict Control', deliverable=1, steps=['src/a.py'])
 
     result = cmd_finalize_step(
         _finalize_step_ns(
@@ -1292,6 +1391,7 @@ def test_task_of_a_plan_with_no_approved_decisions_closes_with_verdict_none(plan
             reversal_count=0,
         )
     )
+    control = cmd_finalize_step(_no_verdict_ns(plan_id='rv-none-control'))
 
     assert result['status'] == 'success'
     assert result['task_status'] == 'done'
@@ -1299,11 +1399,14 @@ def test_task_of_a_plan_with_no_approved_decisions_closes_with_verdict_none(plan
     assert verdict['status'] == 'none'
     assert verdict['reversal_count'] == 0
     assert verdict['not_checkable'] == []
+    assert control['status'] == 'error'
+    assert control['error'] == 'reversal_verdict_missing'
 
 
 def test_error_verdict_refuses_to_close(plan_context):
-    """Edge: a check status: error verdict refuses the close and hands back."""
+    """Edge: a check status: error verdict refuses the close and hands back; the clean control closes."""
     add_basic_task(plan_id='rv-error', title='Error Verdict', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-error-control', title='Clean Control', deliverable=1, steps=['src/a.py'])
 
     result = cmd_finalize_step(
         _finalize_step_ns(
@@ -1315,7 +1418,10 @@ def test_error_verdict_refuses_to_close(plan_context):
             reversal_count=0,
         )
     )
+    control = cmd_finalize_step(_finalize_step_ns(plan_id='rv-error-control', task=1, step=1, outcome='done'))
 
     assert result['status'] == 'error'
     assert result['error'] == 'reversal_verdict_error'
     assert _persisted_task(plan_context, 'rv-error')['status'] != 'done'
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'

@@ -844,8 +844,27 @@ def authorized_decision_records(plan_id: str) -> dict[str, Any]:
     no recorded check is visible as an omission rather than silently absent
     from the decisions document the leaf assembles.
     """
+    state = snapshot_state(plan_id)
+    if state in ('deleted', 'tampered'):
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': f'frozen_snapshot_{state}',
+            'message': (
+                f'the status record froze a criteria snapshot that is now {state}; '
+                'no decision records can be assembled against it'
+            ),
+        }
     snapshot = read_snapshot(plan_id)
     if snapshot is None:
+        path = snapshot_path(plan_id)
+        if path.is_file():
+            return {
+                'status': 'error',
+                'plan_id': plan_id,
+                'error': 'snapshot_unreadable',
+                'message': _snapshot_read_failure(path) or f'{SNAPSHOT_FILE} could not be read',
+            }
         return {
             'status': 'error',
             'plan_id': plan_id,

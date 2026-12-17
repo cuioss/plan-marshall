@@ -6,14 +6,12 @@ Step management command handlers for manage-tasks.py.
 Contains: finalize-step, add-step, remove-step subcommands.
 """
 
-from pathlib import Path
-
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
     capture_task_start_sha,
+    current_worktree_state_digest,
     emit_artifact_lines,
     is_object_id,
-    worktree_state_digest,
 )
 from _tasks_core import (
     calculate_progress,
@@ -25,7 +23,7 @@ from _tasks_core import (
     parse_task_file,
     validate_step_intent,
 )
-from file_ops import atomic_write_file, cwd_checkout_root
+from file_ops import atomic_write_file
 from plan_logging import log_entry
 
 #: Task statuses from which this call CANNOT be the task's opening transition,
@@ -66,6 +64,7 @@ REVERSAL_STATUSES = ('clean', 'reversal', 'not_checkable', 'none', 'error')
 #: Refusal codes for a task close that cannot proceed.
 ERROR_REVERSAL_MISSING = 'reversal_verdict_missing'
 ERROR_REVERSAL_STALE = 'reversal_verdict_stale'
+ERROR_REVERSAL_UNOBSERVED = 'reversal_verdict_unobserved'
 ERROR_REVERSAL_REVERSAL = 'reversal_verdict_reversal'
 ERROR_REVERSAL_ERROR = 'reversal_verdict_error'
 ERROR_NOT_CHECKABLE_UNCONFIRMED = 'reversal_not_checkable_unconfirmed'
@@ -84,7 +83,7 @@ def _worktree_digest(task: dict) -> str | None:
     base = task.get(TASK_START_SHA_FIELD)
     if not isinstance(base, str) or not is_object_id(base):
         return None
-    return worktree_state_digest(Path(cwd_checkout_root()), base)
+    return current_worktree_state_digest(base)
 
 
 def _supplied_reversal_verdict(args) -> tuple[dict | None, dict | None]:
@@ -265,6 +264,12 @@ def cmd_finalize_step(args) -> dict:
 
     if all_terminal and not has_failed and not owed_still_open:
         digest = _worktree_digest(task)
+        if digest is None:
+            return output_error(
+                'the worktree state could not be observed against the task baseline, so the reversal verdict '
+                'cannot be bound to the task last edit',
+                ERROR_REVERSAL_UNOBSERVED,
+            )
         if supplied_verdict is not None:
             stored = _stored_reversal_verdict(supplied_verdict, digest)
             task[REVERSAL_VERDICT_FIELD] = stored

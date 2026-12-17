@@ -48,6 +48,8 @@ def normalize_path(raw_path: str) -> str | None:
     path = path.rstrip('/')
     if not path or path == '.' or path.startswith('/') or '//' in path:
         return None
+    if any(segment in ('.', '..', '') for segment in path.split('/')):
+        return None
     return path
 
 

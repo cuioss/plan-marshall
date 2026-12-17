@@ -1257,7 +1257,9 @@ def test_directory_path_trailing_slash_spelling_matches_the_same_directory(tmp_p
     assert payload['findings'][0]['path'] == 'src/pkg'
 
 
-@pytest.mark.parametrize('spelled', ['.', '/src/pkg', 'src//pkg', 'src/pkg//'])
+@pytest.mark.parametrize(
+    'spelled', ['.', '/src/pkg', 'src//pkg', 'src/pkg//', '././src/pkg', 'src/./pkg', 'src/../pkg']
+)
 def test_spellings_that_normalize_to_no_key_are_not_checkable(tmp_path, capsys, spelled):
     """Edge: a path spelling that normalizes to no key is not_checkable, never an untouched pass; the canonical spelling is the matched control."""
     repo, head = _base_repo(tmp_path, {'src/pkg/a.py': 'a = 1\n'})
@@ -1282,12 +1284,14 @@ def test_spellings_that_normalize_to_no_key_are_not_checkable(tmp_path, capsys, 
     assert code == control_code == 0
     assert payload['status'] == 'success'
     assert payload['not_checkable'] == ['UA-034']
+    assert payload['not_checkable_count'] == 1
     assert payload['checkable_count'] == 0
     assert payload['untouched_decided_path_count'] == 0
     assert payload['touched_not_reversed_count'] == 0
     assert payload['reversal_count'] == 0
     assert control['reversal_count'] == 1
     assert control['not_checkable'] == []
+    assert control['not_checkable_count'] == 0
 
 
 def test_directory_whose_base_contents_cannot_be_read_is_not_checkable(tmp_path, capsys):

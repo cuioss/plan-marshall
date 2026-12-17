@@ -246,7 +246,7 @@ python3 .plan/execute-script.py plan-marshall:manage-solution-outline:manage-sol
   --plan-id PLAN_ID
 ```
 
-Assembles the reversal-check decisions document from the snapshot's `authorized_changes`: one decision record per entry carrying its recorded `check` (or `null` when none was recorded, so the unrecorded decision is visible as `not_checkable`).
+Returns the snapshot's `authorized_changes` entries as decision records (`decisions[]`, one per entry, carrying its recorded `check` or `null` when none was recorded so the unrecorded decision is visible as `not_checkable`) for the leaf to write into the reversal-check decisions document. A frozen snapshot whose state is `tampered` or `deleted` is refused (`frozen_snapshot_tampered` / `frozen_snapshot_deleted`); an unparseable snapshot is `snapshot_unreadable`, never absence.
 
 ### deliverable-hashes
 

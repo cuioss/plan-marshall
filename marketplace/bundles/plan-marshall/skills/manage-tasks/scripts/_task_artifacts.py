@@ -171,6 +171,13 @@ def worktree_state_digest(root: Path, base_sha: str) -> str | None:
     return digest.hexdigest()
 
 
+def current_worktree_state_digest(base_sha: str) -> str | None:
+    """Return the worktree state digest for ``base_sha`` in the pinned checkout, or ``None``."""
+    if not is_object_id(base_sha):
+        return None
+    return worktree_state_digest(_checkout_root(), base_sha)
+
+
 def capture_task_start_sha(task: dict) -> str | None:
     """Record the worktree HEAD on ``task`` as the task's baseline, once.
 

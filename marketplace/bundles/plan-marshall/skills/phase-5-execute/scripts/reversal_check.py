@@ -8,7 +8,7 @@ rather than passing it.
 
 Usage:
     python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check check \
-        --decisions <json> --diff <file>
+        --decisions <json> --diff <file> [--base-ref <sha>] [--repo-root <dir>]
 
 Subcommands:
     check  Compare a unified diff against a list of approved decisions.
@@ -757,7 +757,7 @@ class _BaseTree:
             raise _BaseReadError('the base revision is not a well-formed git object id')
         try:
             completed = subprocess.run(
-                ['git', '-C', str(self.root), 'ls-tree', *options, '-z', base_ref, '--', path],
+                ['git', '--literal-pathspecs', '-C', str(self.root), 'ls-tree', *options, '-z', base_ref, '--', path],
                 capture_output=True,
                 check=False,
                 timeout=30,
@@ -815,9 +815,9 @@ def _evaluate(
     check cannot read (a binary change under a line kind, an ambiguous
     remove-and-re-add, a line kind over a directory path) — is named in
     ``not_checkable`` and is never counted as a pass. A ``path_preserved``
-    decision over a directory is decided from the whole directory at the base
-    when ``base`` carries an unreadable base, or when the directory's remaining
-    files cannot be known from the diff, the decision is ``not_checkable``.
+    decision over a directory is decided from the whole directory at the base;
+    when the base cannot be read, or the directory's remaining files cannot be
+    known from the diff, the decision is ``not_checkable``.
     Every decision is counted in exactly one of ``not_checkable``,
     ``untouched_decided_path_count``, ``touched_not_reversed_count`` or
     ``reversal_count`` (the findings), and ``checkable_count`` is the sum of the
@@ -1038,6 +1038,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 'untouched_decided_path_count': evaluation.untouched_decided_path_count,
                 'touched_not_reversed_count': evaluation.touched_not_reversed_count,
                 'not_checkable': evaluation.not_checkable,
+                'not_checkable_count': len(evaluation.not_checkable),
                 'reversal_count': len(evaluation.findings),
                 'findings': [finding.fields() for finding in evaluation.findings],
                 'decision_verdicts': evaluation.verdicts,
