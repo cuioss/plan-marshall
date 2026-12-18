@@ -134,6 +134,23 @@ def worktree_state_digest(root: Path, base_sha: str) -> str | None:
                 _feed(digest, b'submodule-deleted', path_bytes)
                 continue
             return None
+        if not (sub_root / '.git').exists():
+            # An UNINITIALIZED submodule (the empty directory ``git worktree add``
+            # leaves behind) has no repository of its own: recursing would let
+            # git resolve ``--show-toplevel`` to the parent worktree and fail the
+            # nested diff, turning every digest into None. Only an EMPTY
+            # directory may contribute its recorded gitlink object id as the
+            # stable token; a non-empty directory without ``.git`` holds content
+            # the digest cannot attribute, so it fails closed as None.
+            try:
+                has_entries = any(sub_root.iterdir())
+            except OSError:
+                return None
+            if has_entries:
+                return None
+            _feed(digest, b'submodule-uninitialized-path', path_bytes)
+            _feed(digest, b'submodule-gitlink', gitlink_sha.encode('ascii'))
+            continue
         sub_digest = worktree_state_digest(sub_root, gitlink_sha)
         if sub_digest is None:
             return None

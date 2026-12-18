@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 import reversal_check as rc
+from decision_check import verdict_record_digest, verdict_record_is_authentic
 from toon_parser import parse_toon
 
 _WORKFLOW_MD = (
@@ -29,14 +30,13 @@ _WORKFLOW_MD = (
 )
 
 
-def _documented_diff_flags() -> list[str]:
-    """Read the producer command's flag list from workflow.md."""
-    for line in _WORKFLOW_MD.read_text(encoding='utf-8').splitlines():
-        stripped = line.strip()
-        if stripped.startswith('git diff '):
-            command = stripped.split('>', 1)[0]
-            return [token for token in command.split() if token.startswith('--')]
-    raise AssertionError('workflow.md carries no git diff producer recipe')
+def _documented_diff(repo: Path, base_ref: str, output: Path) -> str:
+    """Run the producer command workflow.md documents and read its diff file."""
+    text = _WORKFLOW_MD.read_text(encoding='utf-8')
+    assert 'plan-marshall:phase-5-execute:reversal_check diff' in text
+    code = rc.main(['diff', '--base-ref', base_ref, '--repo-root', str(repo), '--output', str(output)])
+    assert code == 0
+    return output.read_text(encoding='utf-8')
 
 
 def _decisions(*entries: dict) -> dict:
@@ -60,6 +60,7 @@ def _run_raw(
     *,
     base_ref: str | None = None,
     repo_root: Path | None = None,
+    verdict_out: Path | None = None,
 ) -> tuple[int, str]:
     """Write both inputs, run the script, and return ``(rc, raw stdout)``."""
     decisions_path = tmp_path / 'decisions.json'
@@ -71,6 +72,8 @@ def _run_raw(
         argv.extend(['--base-ref', base_ref])
     if repo_root is not None:
         argv.extend(['--repo-root', str(repo_root)])
+    if verdict_out is not None:
+        argv.extend(['--verdict-out', str(verdict_out)])
 
     code = rc.main(argv)
     return code, capsys.readouterr().out
@@ -84,9 +87,18 @@ def _run(
     *,
     base_ref: str | None = None,
     repo_root: Path | None = None,
+    verdict_out: Path | None = None,
 ) -> tuple[int, dict]:
     """Run the script and return ``(rc, parsed TOON)``."""
-    code, out = _run_raw(tmp_path, decisions, diff, capsys, base_ref=base_ref, repo_root=repo_root)
+    code, out = _run_raw(
+        tmp_path,
+        decisions,
+        diff,
+        capsys,
+        base_ref=base_ref,
+        repo_root=repo_root,
+        verdict_out=verdict_out,
+    )
     return code, parse_toon(out)
 
 
@@ -548,6 +560,18 @@ def test_control_character_in_id_is_an_error(tmp_path, capsys):
     """A control character in an id could break the TOON envelope, so it is rejected."""
     code, payload = _run(
         tmp_path, _decisions({'id': 'UA' + chr(10) + '1', 'statement': 'x'}), _modify('src/x.py', ('a',), ()), capsys
+    )
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DECISIONS_INVALID
+
+
+@pytest.mark.parametrize('decision_id', ['UA,1', ' UA-1', 'UA-1 '])
+def test_an_id_that_confirmed_reading_cannot_name_is_rejected(tmp_path, capsys, decision_id):
+    """An accepted id must be representable in the comma-separated, trimmed confirmation input."""
+    code, payload = _run(
+        tmp_path, _decisions({'id': decision_id, 'statement': 'x'}), _modify('src/x.py', ('a',), ()), capsys
     )
 
     assert code == 0
@@ -1505,7 +1529,8 @@ def test_documented_recipe_reads_a_mnemonic_prefix_repository(tmp_path, capsys):
     _git('config', 'diff.external', 'true')
     _git('config', 'diff.notesdriver.textconv', 'echo TEXTCONV')
     _git('config', 'diff.submodule', 'log')
-    pinned = _git('diff', *_documented_diff_flags(), 'HEAD').stdout
+    head = _git('rev-parse', 'HEAD').stdout.strip()
+    pinned = _documented_diff(repo, head, tmp_path / 'pinned.patch')
 
     assert '\x1b[' not in pinned
     assert 'diff --git a/parser.py b/parser.py\n' in pinned
@@ -1583,3 +1608,278 @@ def test_verdict_word_for_no_decisions_clean_and_not_checkable(tmp_path, capsys)
     assert no_decisions['verdict'] == 'none'
     assert clean['verdict'] == 'clean'
     assert not_checkable['verdict'] == 'not_checkable'
+
+
+# ---------------------------------------------------------------------------
+# The verdict record binds the check's own output (deliverable 1)
+# ---------------------------------------------------------------------------
+
+
+def test_check_emits_an_integrity_digested_verdict_record(tmp_path, capsys):
+    """The check emits a verdict record whose own digest covers its fields and inputs."""
+    decision = _entry('UA-080', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
+    diff = _modify('src/parser.py', ('other',), ())
+
+    code, payload = _run(tmp_path, _decisions(decision), diff, capsys, verdict_out=tmp_path / 'verdict.json')
+
+    assert code == 0
+    record = payload['verdict_record']
+    assert record['schema'] == 'reversal-verdict/1'
+    assert record['status'] == 'clean'
+    assert record['reversal_count'] == 0
+    assert record['decision_ids'] == ['UA-080']
+    assert record['diff_digest'] and record['decisions_digest']
+    assert payload['verdict_digest'] == record['verdict_digest']
+    assert verdict_record_digest(record) == record['verdict_digest']
+    assert verdict_record_is_authentic(record)
+
+
+def test_a_digest_of_one_run_paired_with_fields_of_another_is_not_authentic(tmp_path, capsys):
+    """Changing a verdict field while keeping the emitted digest cancels authenticity."""
+    diff = _modify('src/parser.py', ('other',), ())
+    _code, payload = _run(
+        tmp_path,
+        _decisions(_entry('UA-081', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})),
+        diff,
+        capsys,
+        verdict_out=tmp_path / 'verdict.json',
+    )
+    record = dict(payload['verdict_record'])
+    record['status'] = 'reversal'
+    record['reversal_count'] = 1
+
+    assert payload['verdict_record']['verdict_digest'] == record['verdict_digest']
+    assert not verdict_record_is_authentic(record)
+
+
+def test_the_record_digest_covers_the_diff_and_decisions_bytes(tmp_path, capsys):
+    """The same verdict over different diff bytes yields a different record digest."""
+    decision = _entry('UA-082', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
+    diff_a = _modify('src/parser.py', ('other',), ())
+    diff_b = _modify('src/parser.py', ('different',), ())
+    decisions_dir = tmp_path / 'a'
+    decisions_dir.mkdir()
+    _code_a, payload_a = _run(decisions_dir, _decisions(decision), diff_a, capsys, verdict_out=decisions_dir / 'a.json')
+    _code_b, payload_b = _run(tmp_path, _decisions(decision), diff_b, capsys, verdict_out=tmp_path / 'b.json')
+
+    assert payload_a['verdict_record']['diff_digest'] != payload_b['verdict_record']['diff_digest']
+    assert payload_a['verdict_record']['verdict_digest'] != payload_b['verdict_record']['verdict_digest']
+
+
+def test_empty_diff_over_a_changed_tree_is_refused(tmp_path, capsys):
+    """An empty diff cannot carry a clean verdict while the tree differs from the base."""
+    repo, head = _base_repo(tmp_path, {'src/parser.py': 'keep-me\n'})
+    (repo / 'src/parser.py').write_text('changed\n', encoding='utf-8')
+    decision = _entry('UA-083', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
+
+    code, payload = _run(
+        tmp_path,
+        _decisions(decision),
+        '',
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+    )
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == 'diff_worktree_mismatch'
+
+
+def test_diff_missing_an_untracked_file_is_refused(tmp_path, capsys):
+    """A diff that never names an untracked file is refused rather than read as complete."""
+    repo, head = _base_repo(tmp_path, {'src/parser.py': 'keep-me\n'})
+    (repo / 'new.py').write_text('new = True\n', encoding='utf-8')
+    decision = _entry('UA-084', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
+
+    code, payload = _run(
+        tmp_path,
+        _decisions(decision),
+        '',
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+    )
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == 'diff_incomplete'
+
+
+def test_untracked_root_file_is_seen_from_a_subdirectory_repo_root(tmp_path, capsys):
+    """An untracked file at the repository root is listed even when --repo-root names a subdirectory."""
+    repo, head = _base_repo(tmp_path, {'src/parser.py': 'keep-me\n', 'sub/keep.txt': 'ok\n'})
+    (repo / 'forbidden.txt').write_text('BAD\n', encoding='utf-8')
+    sub = repo / 'sub'
+    decision = _entry('UA-091', {'kind': 'line_absent', 'path': 'forbidden.txt', 'value': 'BAD'})
+
+    code, payload = _run(tmp_path, _decisions(decision), '', capsys, base_ref=head, repo_root=sub)
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == 'diff_incomplete'
+
+
+def _git_diff_text(repo: Path, head: str) -> str:
+    from worktree_digest import _DIFF_FLAGS
+
+    completed = subprocess.run(
+        ['git', '-C', str(repo), *_DIFF_FLAGS, head],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=_isolated_git_env(),
+    )
+    return completed.stdout
+
+
+def test_a_non_empty_diff_captured_before_a_later_edit_is_refused(tmp_path, capsys):
+    """A stale non-empty diff is refused; the fresh diff over the later tree is the matched control."""
+    repo, head = _base_repo(tmp_path, {'src/parser.py': 'keep-me\na = 1\n'})
+    (repo / 'src/parser.py').write_text('keep-me\na = 2\n', encoding='utf-8')
+    old_diff = _git_diff_text(repo, head)
+    assert old_diff
+    (repo / 'src/parser.py').write_text('changed\na = 3\n', encoding='utf-8')
+    fresh_diff = _git_diff_text(repo, head)
+    decision = _entry('UA-085', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
+
+    code, stale = _run(
+        tmp_path,
+        _decisions(decision),
+        old_diff,
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+        verdict_out=tmp_path / 'stale-verdict.json',
+    )
+    control_code, control = _run(
+        tmp_path,
+        _decisions(decision),
+        fresh_diff,
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+        verdict_out=tmp_path / 'fresh-verdict.json',
+    )
+
+    assert code == control_code == 0
+    assert stale['status'] == 'error'
+    assert stale['error'] == 'diff_worktree_mismatch'
+    assert control['status'] == 'success'
+    assert control['verdict'] == 'reversal'
+
+
+def test_a_stale_record_diff_over_a_reverted_tree_is_refused(tmp_path, capsys):
+    """A stale diff over a clean tree is refused when emitting a verdict record."""
+    repo, head = _base_repo(tmp_path, {'src/parser.py': 'keep-me\na = 1\n'})
+    (repo / 'src/parser.py').write_text('keep-me\na = 2\n', encoding='utf-8')
+    stale_diff = _git_diff_text(repo, head)
+    (repo / 'src/parser.py').write_text('keep-me\na = 1\n', encoding='utf-8')
+    decision = _entry('UA-086', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
+
+    code, payload = _run(
+        tmp_path,
+        _decisions(decision),
+        stale_diff,
+        capsys,
+        base_ref=head,
+        repo_root=repo,
+        verdict_out=tmp_path / 'verdict.json',
+    )
+
+    assert code == 0
+    assert payload['status'] == 'error'
+    assert payload['error'] == 'diff_worktree_mismatch'
+
+
+def test_confirmed_reading_ids_are_trimmed(tmp_path, capsys):
+    """Whitespace around comma-separated confirmed-reading ids is trimmed."""
+    decisions_path = tmp_path / 'decisions.json'
+    decisions_path.write_text(json.dumps(_decisions(_entry('UA-090'))), encoding='utf-8')
+    diff_path = tmp_path / 'changes.patch'
+    diff_path.write_text(_modify('src/parser.py', ('a',), ()), encoding='utf-8')
+
+    verdict_path = tmp_path / 'verdict.json'
+    code = rc.main(
+        [
+            'check',
+            '--decisions',
+            str(decisions_path),
+            '--diff',
+            str(diff_path),
+            '--confirmed-reading',
+            ' UA-090 ',
+            '--verdict-out',
+            str(verdict_path),
+        ]
+    )
+    payload = parse_toon(capsys.readouterr().out)
+
+    assert code == 0
+    assert payload['status'] == 'success'
+    written = json.loads(verdict_path.read_text(encoding='utf-8'))
+    assert written['confirmed_by_reading'] == ['UA-090']
+
+
+def test_documented_diff_producer_refuses_an_invalid_base_ref(tmp_path, capsys):
+    """The producer refuses a non-object-id base before any git call and leaves no output file."""
+    output = tmp_path / 'diff.patch'
+    code = rc.main(['diff', '--base-ref', 'HEAD', '--output', str(output)])
+    payload = parse_toon(capsys.readouterr().out)
+
+    assert code == 1
+    assert payload['status'] == 'error'
+    assert payload['error'] == rc.ERROR_DIFF_BASE_INVALID
+    assert not output.exists()
+
+
+def test_verdict_out_writes_the_emitted_record(tmp_path, capsys):
+    """--verdict-out writes the same integrity-bound record the output carries."""
+    verdict_path = tmp_path / 'verdict.json'
+    decisions_path = tmp_path / 'decisions.json'
+    decisions_path.write_text(json.dumps(_decisions()), encoding='utf-8')
+    diff_path = tmp_path / 'changes.patch'
+    diff_path.write_text(_modify('src/parser.py', ('a',), ()), encoding='utf-8')
+
+    code = rc.main(
+        [
+            'check',
+            '--decisions',
+            str(decisions_path),
+            '--diff',
+            str(diff_path),
+            '--verdict-out',
+            str(verdict_path),
+        ]
+    )
+    payload = parse_toon(capsys.readouterr().out)
+    written = json.loads(verdict_path.read_text(encoding='utf-8'))
+
+    assert code == 0
+    assert written == payload['verdict_record']
+    assert written['status'] == 'none'
+    assert verdict_record_is_authentic(written)
+
+
+def test_multiline_statement_survives_the_echoed_verdict_record(tmp_path, capsys):
+    """A multi-line statement round-trips through stdout as the exact record written to disk."""
+    decision = {
+        'id': 'UA-100',
+        'statement': 'first line\nsecond line',
+        'check': {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'},
+    }
+    verdict_path = tmp_path / 'verdict.json'
+
+    code, payload = _run(
+        tmp_path,
+        _decisions(decision),
+        _modify('src/parser.py', ('other',), ()),
+        capsys,
+        verdict_out=verdict_path,
+    )
+
+    written = json.loads(verdict_path.read_text(encoding='utf-8'))
+    assert code == 0
+    assert payload['verdict_record'] == written
+    assert payload['verdict_record']['decision_bindings'][0]['statement'] == 'first line\nsecond line'
+    assert verdict_record_is_authentic(payload['verdict_record'])

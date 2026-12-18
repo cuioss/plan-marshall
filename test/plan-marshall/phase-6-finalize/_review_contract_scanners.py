@@ -277,22 +277,29 @@ def _bold_span_clauses(bold: str) -> list[str]:
     return [normalize_prose(part) for part in parts if part.strip()]
 
 
+def _first_sentence_clause(bullet: str) -> str:
+    """Return the normalized whole first sentence of an unlabelled rubric bullet."""
+    stripped = _SECTION_REF_RE.sub('', bullet.strip())
+    sentence = re.split(r'(?<=[.!?])\s+', stripped, maxsplit=1)[0].rstrip('.')
+    return normalize_prose(sentence)
+
+
 def blocking_line_distinguishing_clauses(bullets: list[str]) -> list[str]:
     """The distinguishing clause of each blocking-line bullet, read from the rubric.
 
-    A bullet's multi-word bold rule label is its distinguishing clause (a
-    leading relative clause after ``that`` is dropped, a comma enumeration
-    splits into its alternatives); a single-word bold label uses its subject
-    clause instead, and a bullet with no bold span uses its first sentence with
-    section cross-references removed. Every clause is normalized prose, so the
-    check is not tied to markdown emphasis.
+    A bullet's multi-word bold rule label is its distinguishing clause (a leading
+    relative clause after ``that`` is dropped, a comma enumeration splits into
+    its alternatives); a single-word bold label uses its subject clause instead.
+    A bullet carrying NO bold span contributes its whole first sentence (section
+    cross-references removed) as its clause, so a body restating that sentence is
+    caught too. Every clause is normalized prose, so the check is not tied to
+    markdown emphasis.
     """
     clauses: list[str] = []
     for bullet in bullets:
         bolds = _BOLD_SPAN_RE.findall(bullet)
         if not bolds:
-            sentence = _SECTION_REF_RE.sub('', bullet.split('. ')[0].rstrip('.'))
-            clauses.append(normalize_prose(sentence))
+            clauses.append(_first_sentence_clause(bullet))
             continue
         for bold in bolds:
             if ' ' in bold.strip():

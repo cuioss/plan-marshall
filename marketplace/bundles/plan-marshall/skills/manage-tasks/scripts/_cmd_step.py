@@ -7,10 +7,15 @@ Contains: finalize-step, add-step, remove-step subcommands.
 """
 
 import hashlib
+import json
+from pathlib import Path
 
+from _criteria_snapshot import SNAPSHOT_FILE, authorized_decision_records
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
     capture_task_start_sha,
+    current_diff_bytes,
+    current_diff_digest,
     current_worktree_state_digest,
     emit_artifact_lines,
     is_object_id,
@@ -25,9 +30,14 @@ from _tasks_core import (
     parse_task_file,
     validate_step_intent,
 )
-from decision_check import REVERSAL_STATUS_WORDS
-from file_ops import atomic_write_file, get_plan_dir
-from plan_logging import log_entry
+from constants import FILE_SOLUTION_OUTLINE
+from decision_check import (
+    REVERSAL_STATUS_WORDS,
+    stored_verdict_record,
+    verdict_record_is_authentic,
+)
+from file_ops import atomic_write_file, cwd_checkout_root, get_plan_dir
+from plan_logging import get_log_path, log_entry
 
 #: Task statuses from which this call CANNOT be the task's opening transition,
 #: because the record already says the task was observed running (or has already
@@ -73,6 +83,9 @@ ERROR_REVERSAL_REVERSAL = 'reversal_verdict_reversal'
 ERROR_REVERSAL_ERROR = 'reversal_verdict_error'
 ERROR_NOT_CHECKABLE_UNCONFIRMED = 'reversal_not_checkable_unconfirmed'
 ERROR_REVERSAL_STATUS_INVALID = 'reversal_status_invalid'
+ERROR_REVERSAL_UNTRUSTED = 'reversal_verdict_untrusted'
+ERROR_REVERSAL_DECISION_OMITTED = 'reversal_decision_omitted'
+ERROR_REVERSAL_DECISION_MISMATCH = 'reversal_decision_mismatch'
 
 
 def _split_ids(raw: object) -> list[str]:
@@ -90,80 +103,274 @@ def _worktree_digest(task: dict) -> str | None:
     return current_worktree_state_digest(base)
 
 
-def _supplied_reversal_verdict(args) -> tuple[dict | None, dict | None]:
-    """Return ``(verdict, error)`` read from the call's reversal flags.
+def _load_reversal_verdict(args) -> tuple[dict | None, dict | None]:
+    """Load the verdict record the reversal check emitted, or an error dict.
 
-    ``(None, None)`` means the call supplied no reversal flag at all.
+    ``(None, None)`` means the call supplied no verdict record at all.
     """
-    status = getattr(args, 'reversal_status', None)
-    count = getattr(args, 'reversal_count', None)
-    not_checkable = getattr(args, 'reversal_not_checkable', None)
-    confirmed = getattr(args, 'reversal_confirmed_reading', None)
-    worktree_digest = getattr(args, 'reversal_worktree_digest', None)
-    if status is None and count is None and not not_checkable and not confirmed and not worktree_digest:
+    path = getattr(args, 'reversal_verdict_file', None)
+    if not path:
         return None, None
-    if status is None:
+    try:
+        record = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
         return None, {
-            'error': ERROR_REVERSAL_STATUS_INVALID,
-            'message': '--reversal-status is required when reversal verdict flags are supplied',
+            'error': ERROR_REVERSAL_UNTRUSTED,
+            'message': f'the reversal verdict record could not be read: {exc}',
         }
+    if not verdict_record_is_authentic(record):
+        return None, {
+            'error': ERROR_REVERSAL_UNTRUSTED,
+            'message': (
+                'the supplied reversal verdict record is not a check-produced record: its digest does not '
+                'cover its fields; run the reversal check and pass the record it emits'
+            ),
+        }
+    status = record.get('status')
+    count = record.get('reversal_count')
     if status not in REVERSAL_STATUSES:
         return None, {
-            'error': ERROR_REVERSAL_STATUS_INVALID,
-            'message': f'--reversal-status must be one of {", ".join(REVERSAL_STATUSES)}',
+            'error': ERROR_REVERSAL_UNTRUSTED,
+            'message': f'the reversal verdict record status must be one of {", ".join(REVERSAL_STATUSES)}',
         }
-    if count is None:
-        count = 0
-    if not isinstance(count, int) or count < 0:
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         return None, {
-            'error': ERROR_REVERSAL_STATUS_INVALID,
-            'message': '--reversal-count must be zero or greater',
+            'error': ERROR_REVERSAL_UNTRUSTED,
+            'message': 'the reversal verdict record must carry a non-negative integer reversal_count',
         }
-    return {
-        'status': status,
-        'reversal_count': count,
-        'not_checkable': _split_ids(not_checkable),
-        'confirmed_by_reading': _split_ids(confirmed),
-        'worktree_digest': worktree_digest if isinstance(worktree_digest, str) and worktree_digest else None,
-    }, None
+    for field in ('not_checkable', 'confirmed_by_reading', 'decision_ids'):
+        value = record.get(field)
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            return None, {
+                'error': ERROR_REVERSAL_UNTRUSTED,
+                'message': f'the reversal verdict record field {field} must be a list of decision ids',
+            }
+    bindings = record.get('decision_bindings')
+    if not isinstance(bindings, list) or any(not isinstance(item, dict) for item in bindings):
+        return None, {
+            'error': ERROR_REVERSAL_UNTRUSTED,
+            'message': 'the reversal verdict record field decision_bindings must be a list of decision records',
+        }
+    worktree_digest = record.get('worktree_digest')
+    if worktree_digest is not None and not isinstance(worktree_digest, str):
+        return None, {
+            'error': ERROR_REVERSAL_UNTRUSTED,
+            'message': 'the reversal verdict record worktree_digest must be a string or absent',
+        }
+    return record, None
 
 
-def _approved_decisions_digest(plan_id: str) -> str | None:
-    """Return a digest of the plan's approved-decision surfaces, or ``None``.
+def _canonical_json(value: object) -> str:
+    """Canonical JSON used to compare one approved decision binding."""
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
 
-    Covers the solution outline, the criteria snapshot and the decision log so
-    a stored verdict cannot be reused after an operator records a new decision
-    in any of those files.
+
+def _missing_baseline_message(plan_id: str, task: dict, task_number: int | None = None) -> str:
+    """The actionable refusal sentence for a task that carries no readable baseline."""
+    raw_number = task.get('number', task_number)
+    label = f'TASK-{raw_number:03d}' if isinstance(raw_number, int) else 'the task'
+    number_arg = raw_number if isinstance(raw_number, int) else task_number
+    return (
+        f'{label} carries no readable {TASK_START_SHA_FIELD} baseline, '
+        'so the worktree state cannot be observed against the task start; record the baseline '
+        f'with `manage-tasks update --plan-id {plan_id} --task-number {number_arg} '
+        '--task-start-sha <start-commit-sha>` (the commit the task started from), then re-run '
+        'the reversal check and close'
+    )
+
+
+def _approved_decision_authority(plan_id: str) -> tuple[list[dict] | None, dict | None]:
+    """Return the approved decision records ``criteria-decisions`` reports, or an error.
+
+    ``snapshot_absent`` is the answered legacy absence (no approved decisions);
+    a tampered or deleted snapshot stops, and any authority that cannot be read
+    is refused as unobserved rather than read as no decisions.
     """
     try:
-        plan_dir = get_plan_dir(plan_id)
-    except Exception:
-        return None
-    digest = hashlib.sha256()
-    for relative in ('solution_outline.md', 'work/criteria-snapshot.json', 'logs/decision.log'):
-        path = plan_dir / relative
+        result = authorized_decision_records(plan_id)
+    except Exception as exc:
+        return None, {
+            'error': ERROR_REVERSAL_UNOBSERVED,
+            'message': f'the approved-decision authority could not be read: {exc}',
+        }
+    if not isinstance(result, dict) or result.get('status') != 'success':
+        code = result.get('error') if isinstance(result, dict) else None
+        message = result.get('message') if isinstance(result, dict) else None
+        if code == 'snapshot_absent':
+            return [], None
+        if code in ('frozen_snapshot_tampered', 'frozen_snapshot_deleted'):
+            return None, {'error': code, 'message': message or f'the approved-decision authority reported {code}'}
+        return None, {
+            'error': ERROR_REVERSAL_UNOBSERVED,
+            'message': f'the approved-decision authority could not be read: {message or code or "unknown failure"}',
+        }
+    decisions = result.get('decisions')
+    if not isinstance(decisions, list):
+        return None, {
+            'error': ERROR_REVERSAL_UNOBSERVED,
+            'message': 'the approved-decision authority returned no decisions list',
+        }
+    records: list[dict] = []
+    for decision in decisions:
+        if not isinstance(decision, dict) or not isinstance(decision.get('id'), str) or not decision['id']:
+            return None, {
+                'error': ERROR_REVERSAL_UNOBSERVED,
+                'message': 'the approved-decision authority returned a malformed decision record',
+            }
+        records.append(decision)
+    return records, None
+
+
+def _check_decisions_authority(
+    plan_id: str, verdict: dict, task: dict | None = None
+) -> tuple[dict | None, str | None, str | None]:
+    """Compare the verdict's evaluated decisions with the plan's approved ones.
+
+    Each approved decision's ``id``, ``statement`` and ``check`` must match the
+    binding the check recorded, so a document that reuses an approved id with a
+    harmless substituted check is refused. Returns
+    ``(error, refusal_code, message)``.
+    """
+    approved, authority_error = _approved_decision_authority(plan_id)
+    if authority_error is not None:
+        return authority_error, None, None
+    evaluated = verdict.get('decision_ids')
+    evaluated_ids = set(evaluated) if isinstance(evaluated, list) else set()
+    missing = [str(decision['id']) for decision in (approved or []) if str(decision['id']) not in evaluated_ids]
+    if missing:
+        return (
+            None,
+            ERROR_REVERSAL_DECISION_OMITTED,
+            (
+                f'the decisions document omitted approved decision(s): {", ".join(missing)}; '
+                'include every decision criteria-decisions returns for the plan'
+            ),
+        )
+    bindings = verdict.get('decision_bindings')
+    by_id = (
+        {
+            str(binding['id']): binding
+            for binding in bindings
+            if isinstance(binding, dict) and isinstance(binding.get('id'), str)
+        }
+        if isinstance(bindings, list)
+        else {}
+    )
+    for decision in approved or []:
+        decision_id = str(decision['id'])
+        binding = by_id.get(decision_id)
+        if binding is None:
+            return (
+                None,
+                ERROR_REVERSAL_DECISION_OMITTED,
+                f'the decisions document omitted approved decision {decision_id}',
+            )
+        expected = {
+            'id': decision_id,
+            'statement': decision.get('statement'),
+            'check': decision.get('check'),
+        }
+        actual = {
+            'id': decision_id,
+            'statement': binding.get('statement'),
+            'check': binding.get('check'),
+        }
+        if _canonical_json(expected) != _canonical_json(actual):
+            return (
+                None,
+                ERROR_REVERSAL_DECISION_MISMATCH,
+                (
+                    f'the decisions document changed approved decision {decision_id}; '
+                    'each approved id, statement and check must match criteria-decisions'
+                ),
+            )
+    if approved:
+        if verdict.get('status') == 'none':
+            return (
+                None,
+                ERROR_REVERSAL_UNTRUSTED,
+                'the verdict status none cannot accompany approved decisions; run the reversal check',
+            )
+        recorded_not_checkable = list(verdict.get('not_checkable') or [])
+        if recorded_not_checkable and verdict.get('status') in ('clean', 'none'):
+            return (
+                None,
+                ERROR_REVERSAL_UNTRUSTED,
+                'a clean or none verdict cannot carry not_checkable decisions',
+            )
+    if approved and task is not None:
+        baseline = task.get(TASK_START_SHA_FIELD)
+        if not isinstance(baseline, str) or not is_object_id(baseline):
+            return (
+                {
+                    'error': ERROR_REVERSAL_UNOBSERVED,
+                    'message': _missing_baseline_message(plan_id, task),
+                },
+                None,
+                None,
+            )
+        diff_bytes = current_diff_bytes(baseline)
+        if diff_bytes is None:
+            return (
+                {
+                    'error': ERROR_REVERSAL_UNOBSERVED,
+                    'message': 'the live worktree diff against the task baseline could not be observed',
+                },
+                None,
+                None,
+            )
         try:
-            data = path.read_bytes()
-        except FileNotFoundError:
-            digest.update(b'absent\0' + relative.encode() + b'\0')
-            continue
-        except OSError:
-            return None
-        digest.update(b'present\0' + relative.encode() + b'\0')
-        digest.update(len(data).to_bytes(8, 'big'))
-        digest.update(data)
-    return digest.hexdigest()
+            from reversal_check import evaluate_authority_decisions
+
+            recomputed = evaluate_authority_decisions(
+                approved,
+                diff_bytes.decode('utf-8', 'replace'),
+                base_ref=baseline,
+                repo_root=str(cwd_checkout_root()),
+            )
+        except Exception as exc:
+            return (
+                {
+                    'error': ERROR_REVERSAL_UNOBSERVED,
+                    'message': f'the approved decisions could not be re-evaluated against the live diff: {exc}',
+                },
+                None,
+                None,
+            )
+        if recomputed['reversal_count'] > 0:
+            return (
+                None,
+                ERROR_REVERSAL_REVERSAL,
+                (
+                    f'the live diff reverses {recomputed["reversal_count"]} approved decision(s); '
+                    'the verdict cannot report a clean close'
+                ),
+            )
+        recorded_ids = set(verdict.get('not_checkable') or [])
+        missing_not_checkable = [
+            decision_id for decision_id in recomputed['not_checkable'] if decision_id not in recorded_ids
+        ]
+        if missing_not_checkable:
+            return (
+                None,
+                ERROR_REVERSAL_UNTRUSTED,
+                (
+                    'the verdict does not report not_checkable approved decision(s) found on the live diff: '
+                    f'{", ".join(missing_not_checkable)}'
+                ),
+            )
+        if recomputed['verdict'] == 'not_checkable' and verdict.get('status') == 'clean':
+            return (
+                None,
+                ERROR_REVERSAL_UNTRUSTED,
+                'the live diff has not_checkable approved decisions but the verdict records status clean',
+            )
+    return None, None, None
 
 
 def _stored_reversal_verdict(verdict: dict) -> dict:
-    """Build the task-record verdict shape from a supplied verdict."""
-    return {
-        'status': verdict['status'],
-        'reversal_count': verdict['reversal_count'],
-        'not_checkable': list(verdict.get('not_checkable') or []),
-        'confirmed_by_reading': list(verdict.get('confirmed_by_reading') or []),
-        'worktree_digest': verdict.get('worktree_digest'),
-    }
+    """Build the task-record verdict shape from a check-produced record."""
+    return stored_verdict_record(verdict)
 
 
 def _reversal_refusal(verdict: dict) -> tuple[str, str] | None:
@@ -195,6 +402,37 @@ def _reversal_refusal(verdict: dict) -> tuple[str, str] | None:
                 f'not_checkable decisions were not recorded as confirmed by reading: {", ".join(missing)}',
             )
     return None
+
+
+def _approved_decisions_digest(plan_id: str) -> str | None:
+    """Return a digest of the plan's approved-decision surfaces, or ``None``.
+
+    Covers the solution outline, the criteria snapshot and the decision log so
+    a stored verdict cannot be reused after an operator records a new decision
+    in any of those files.
+    """
+    try:
+        plan_dir = get_plan_dir(plan_id)
+    except Exception:
+        return None
+    digest = hashlib.sha256()
+    surfaces = (
+        ('outline', plan_dir / FILE_SOLUTION_OUTLINE),
+        ('snapshot', plan_dir / SNAPSHOT_FILE),
+        ('decision-log', get_log_path(plan_id, 'decision')),
+    )
+    for label, path in surfaces:
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            digest.update(b'absent\0' + label.encode() + b'\0')
+            continue
+        except OSError:
+            return None
+        digest.update(b'present\0' + label.encode() + b'\0')
+        digest.update(len(data).to_bytes(8, 'big'))
+        digest.update(data)
+    return digest.hexdigest()
 
 
 def cmd_finalize_step(args) -> dict:
@@ -253,7 +491,7 @@ def cmd_finalize_step(args) -> dict:
     if prior_task_status not in _ALREADY_OPENED_TASK_STATUSES:
         capture_task_start_sha(task)
 
-    supplied_verdict, verdict_error = _supplied_reversal_verdict(args)
+    supplied_verdict, verdict_error = _load_reversal_verdict(args)
     if verdict_error is not None:
         return output_error(verdict_error['message'], verdict_error['error'])
 
@@ -297,6 +535,15 @@ def cmd_finalize_step(args) -> dict:
 
     if all_terminal and not has_failed and not owed_still_open:
         if supplied_verdict is not None:
+            authority_error, omission_code, omission_message = _check_decisions_authority(
+                args.plan_id, supplied_verdict, task
+            )
+            if authority_error is not None:
+                return output_error(
+                    str(authority_error.get('message') or 'authority error'), str(authority_error['error'])
+                )
+            if omission_code is not None:
+                return output_error(str(omission_message or ''), str(omission_code))
             refusal = _reversal_refusal(supplied_verdict)
             if refusal is not None:
                 stored = _stored_reversal_verdict(supplied_verdict)
@@ -311,23 +558,41 @@ def cmd_finalize_step(args) -> dict:
                 return output_error(refusal[1], refusal[0])
         digest = _worktree_digest(task)
         if digest is None:
-            return output_error(
-                'the worktree state could not be observed against the task baseline, so the reversal verdict '
-                'cannot be bound to the task last edit',
-                ERROR_REVERSAL_UNOBSERVED,
-            )
+            baseline = task.get(TASK_START_SHA_FIELD)
+            if not isinstance(baseline, str) or not is_object_id(baseline):
+                message = _missing_baseline_message(args.plan_id, task, args.task_number)
+            else:
+                message = (
+                    'the worktree state could not be observed against the task baseline, so the reversal verdict '
+                    'cannot be bound to the task last edit'
+                )
+            return output_error(message, ERROR_REVERSAL_UNOBSERVED)
         if supplied_verdict is not None:
             supplied_digest = supplied_verdict.get('worktree_digest')
             if not isinstance(supplied_digest, str) or not supplied_digest:
                 return output_error(
                     'the supplied reversal verdict carries no evaluated worktree digest; '
-                    'run the reversal check and pass its worktree_digest',
+                    'run the reversal check with --base-ref and pass the record it emits',
                     ERROR_REVERSAL_UNOBSERVED,
                 )
             if supplied_digest != digest:
                 return output_error(
                     'the supplied reversal verdict was produced for a different worktree state; '
-                    're-run the reversal check after the last edit and pass the new verdict',
+                    're-run the reversal check after the last edit and pass the new record',
+                    ERROR_REVERSAL_STALE,
+                )
+            baseline = task.get(TASK_START_SHA_FIELD)
+            expected_diff = current_diff_digest(baseline) if isinstance(baseline, str) else None
+            if expected_diff is None:
+                return output_error(
+                    'the live worktree diff against the task baseline could not be observed, so the '
+                    'reversal verdict cannot be bound to it',
+                    ERROR_REVERSAL_UNOBSERVED,
+                )
+            if supplied_verdict.get('diff_digest') != expected_diff:
+                return output_error(
+                    'the supplied reversal verdict was produced over a different diff than the live '
+                    'worktree carries; re-run the reversal check over the current diff',
                     ERROR_REVERSAL_STALE,
                 )
             decisions_digest = _approved_decisions_digest(args.plan_id)
@@ -337,16 +602,29 @@ def cmd_finalize_step(args) -> dict:
                     ERROR_REVERSAL_UNOBSERVED,
                 )
             stored = _stored_reversal_verdict(supplied_verdict)
-            stored['decisions_digest'] = decisions_digest
+            stored['approved_decisions_digest'] = decisions_digest
             task[REVERSAL_VERDICT_FIELD] = stored
         else:
             existing = task.get(REVERSAL_VERDICT_FIELD)
             if not isinstance(existing, dict):
                 return output_error(
                     'the closing finalize-step carries no reversal verdict and none was recorded; '
-                    'run the reversal check and record its verdict',
+                    'run the reversal check and pass its verdict record',
                     ERROR_REVERSAL_MISSING,
                 )
+            if not verdict_record_is_authentic(existing):
+                return output_error(
+                    'the recorded reversal verdict is not a check-produced record: its digest does not cover '
+                    'its fields; re-run the reversal check and pass its verdict record',
+                    ERROR_REVERSAL_UNTRUSTED,
+                )
+            authority_error, omission_code, omission_message = _check_decisions_authority(args.plan_id, existing, task)
+            if authority_error is not None:
+                return output_error(
+                    str(authority_error.get('message') or 'authority error'), str(authority_error['error'])
+                )
+            if omission_code is not None:
+                return output_error(str(omission_message or ''), str(omission_code))
             refusal = _reversal_refusal(existing)
             if refusal is not None:
                 log_entry(
@@ -362,13 +640,27 @@ def cmd_finalize_step(args) -> dict:
                     're-run the reversal check and record the verdict again',
                     ERROR_REVERSAL_STALE,
                 )
+            existing_baseline = task.get(TASK_START_SHA_FIELD)
+            existing_diff = current_diff_digest(existing_baseline) if isinstance(existing_baseline, str) else None
+            if existing_diff is None:
+                return output_error(
+                    'the live worktree diff against the task baseline could not be observed, so the '
+                    'recorded reversal verdict cannot be bound to it',
+                    ERROR_REVERSAL_UNOBSERVED,
+                )
+            if existing.get('diff_digest') != existing_diff:
+                return output_error(
+                    'the recorded reversal verdict was produced over a different diff than the live '
+                    'worktree carries; re-run the reversal check and record a fresh verdict',
+                    ERROR_REVERSAL_STALE,
+                )
             current_decisions = _approved_decisions_digest(args.plan_id)
             if current_decisions is None:
                 return output_error(
                     'the approved-decision state could not be observed, so the stored reversal verdict cannot be reused',
                     ERROR_REVERSAL_UNOBSERVED,
                 )
-            if existing.get('decisions_digest') != current_decisions:
+            if existing.get('approved_decisions_digest') != current_decisions:
                 return output_error(
                     'the approved-decision state changed after the reversal verdict was recorded; '
                     're-run the reversal check and record a fresh verdict',
@@ -376,7 +668,7 @@ def cmd_finalize_step(args) -> dict:
                 )
     elif supplied_verdict is not None:
         stored = _stored_reversal_verdict(supplied_verdict)
-        stored['decisions_digest'] = _approved_decisions_digest(args.plan_id)
+        stored['approved_decisions_digest'] = _approved_decisions_digest(args.plan_id)
         task[REVERSAL_VERDICT_FIELD] = stored
 
     # Mark step with outcome

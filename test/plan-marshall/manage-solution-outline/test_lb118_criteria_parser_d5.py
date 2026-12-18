@@ -333,8 +333,14 @@ def test_the_cited_lines_carry_no_transitional_wording_or_plan_id() -> None:
     assert 'no longer suppressed' not in texts['_review_support_integrity.py']
     assert 'It replaces a regex' not in texts['_criteria_snapshot.py']
     for label, text in texts.items():
-        # Derived from the general rule, not a hand list of plan ids.
-        assert re.search(r'PLAN-[A-Z]+-\d+', text) is None, label
+        # REWRITTEN (PLAN-LB-219 D6): review-rubric.md § 2 now carries the
+        # restored operator decision record references (PLAN-LB-70 D3e and D4c)
+        # verbatim from 01ab1ee06; the others still carry no plan id.
+        found = set(re.findall(r'PLAN-[A-Z]+-\d+', text))
+        if label == 'review-rubric.md':
+            assert found <= {'PLAN-LB-70'}, label
+        else:
+            assert not found, label
 
 
 def test_the_count_less_rule_sits_beside_the_four_cases_sentence() -> None:
@@ -350,6 +356,14 @@ def test_the_count_less_rule_sits_beside_the_four_cases_sentence() -> None:
     four_cases = 'A loss is reported in exactly four cases:'
     count_less = 'A declaration without a count decides a removal only, never a drop of a surviving test.'
     for label, text in texts.items():
-        assert four_cases in text, label
-        assert count_less in text, label
-        assert text.index(count_less) > text.index(four_cases), label
+        # REWRITTEN (PLAN-LB-219 D5): functional-review.md § 3e now cites rubric
+        # § 2 instead of restating the four-cases and count-less sentences; the
+        # rubric and the integrity helper still carry both sentences.
+        if label == 'functional-review.md § 3e':
+            assert 'review-rubric.md' in text and '§ 2' in text, label
+            assert four_cases not in text, label
+            assert count_less not in text, label
+        else:
+            assert four_cases in text, label
+            assert count_less in text, label
+            assert text.index(count_less) > text.index(four_cases), label

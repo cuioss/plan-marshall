@@ -472,13 +472,21 @@ def test_the_tie_is_stated_once_and_the_others_link():
         assert 'newest whole-tree gate row is green' not in text, f'{doc.name} restates the re-anchor rule'
 
 
-def test_scope_flag_values_are_skipped_when_reading_an_unreadable_rows_arm(plan_context, monkeypatch):
-    """A leading ``-pl`` and its value are not the arm; the next positional is."""
+def test_a_plain_verify_success_does_not_clear_a_profile_specific_unreadable_row(plan_context, monkeypatch):
+    """REWRITTEN (PLAN-LB-219 D7): a plain ``verify`` does NOT clear ``verify -Ppre-commit``.
+
+    The previous assertion pinned token-level supersession by the first positional
+    alone; the operator decided fail closed for this family (handle-open
+    2026-12-16, proposal 1), so the arm now includes the profile and ``-D``
+    arguments and only a success of the SAME whole arm clears the row. The paired
+    control is in the test below.
+    """
     plan_id = 'mark-step-unreadable-pl-scope-flag'
     _make_plan(plan_id)
     _seed_build_rows(
         monkeypatch,
         [
+            _build_row(plan_id, command_args='quality-gate'),
             _build_row(plan_id, command_args='-pl module-a verify -Ppre-commit', status='error'),
             _build_row(plan_id, command_args='verify'),
         ],
@@ -486,8 +494,292 @@ def test_scope_flag_values_are_skipped_when_reading_an_unreadable_rows_arm(plan_
 
     result = _mark(plan_id)
 
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def test_a_same_arm_profile_success_clears_the_profile_specific_unreadable_row(plan_context, monkeypatch):
+    """Matched control: the SAME whole Maven arm (``verify -Ppre-commit``) clears the unreadable row."""
+    plan_id = 'mark-step-unreadable-pl-scope-flag-control'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
     assert result['status'] == 'success', result
     assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_a_different_profile_does_not_clear_an_unreadable_row(plan_context, monkeypatch):
+    """A success of another profile is another arm and leaves the unreadable row standing."""
+    plan_id = 'mark-step-unreadable-different-profile'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Prelease'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
+def test_a_different_define_argument_does_not_clear_an_unreadable_row(plan_context, monkeypatch):
+    """A success with a different ``-D`` argument is another arm and does not clear the row."""
+    plan_id = 'mark-step-unreadable-different-define'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=false'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true'),
+        ],
+    )
+    admitted = _mark(plan_id)
+    assert admitted['status'] == 'success', admitted
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_different_goals_with_the_same_profile_do_not_clear_an_unreadable_maven_row(plan_context, monkeypatch):
+    """An unreadable ``clean test -Ppre-commit`` failure is not cleared by ``clean compile -Ppre-commit``."""
+    plan_id = 'mark-step-unreadable-maven-goals-profile'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean compile -Ppre-commit', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
+def test_a_same_arm_define_success_clears_the_define_specific_unreadable_row(plan_context, monkeypatch):
+    """A success of the SAME arm including its ``-D`` argument clears the unreadable row."""
+    plan_id = 'mark-step-unreadable-same-define'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -DskipTests=true'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_repeated_define_arguments_keep_effective_order(plan_context, monkeypatch):
+    """Reversed repeated ``-D`` assignments are a different arm and do not clear the failure."""
+    plan_id = 'mark-step-unreadable-define-order'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(
+                plan_id, notation=_MAVEN, command_args='verify -DskipTests=true -DskipTests=false', status='error'
+            ),
+            _build_row(
+                plan_id, notation=_MAVEN, command_args='verify -DskipTests=false -DskipTests=true', status='success'
+            ),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
+def test_a_gradle_module_scoped_run_with_a_profile_flag_does_not_clear(plan_context, monkeypatch):
+    """A non-Maven row carrying ``-P`` never gains whole-tree coverage from the Maven exception."""
+    plan_id = 'mark-step-unreadable-gradle-profile'
+    _make_plan(plan_id)
+    gradle = 'plan-marshall:build-gradle:gradle'
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=gradle, command_args=':core:test -Pfoo=bar', status='error'),
+            _build_row(plan_id, notation=gradle, command_args=':core:test -Pfoo=bar', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
+def test_readable_row_supersession_is_not_affected_by_the_arm_widening(plan_context, monkeypatch):
+    """Readable rows keep their same-identity supersession rule."""
+    plan_id = 'mark-step-readable-unaffected'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, command_args='quality-gate'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'success', result
+    assert _persisted_step(plan_id)['outcome'] == 'done'
+
+
+def test_a_goal_difference_in_the_unreadable_arm_does_not_clear(plan_context, monkeypatch):
+    """``clean test -Ppre-commit`` and ``clean compile -Ppre-commit`` are different arms."""
+    plan_id = 'mark-step-unreadable-goal-difference'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean compile -Ppre-commit', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test -Ppre-commit', status='success'),
+        ],
+    )
+    admitted = _mark(plan_id)
+    assert admitted['status'] == 'success', admitted
+
+
+def test_a_maven_resume_option_spelled_with_equals_does_not_clear(plan_context, monkeypatch):
+    """``--resume-from=module-a`` in both rows is a narrowed run, not whole-tree evidence."""
+    plan_id = 'mark-step-unreadable-resume-equals'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(
+                plan_id, notation=_MAVEN, command_args='verify -Ppre-commit --resume-from=module-a', status='error'
+            ),
+            _build_row(
+                plan_id, notation=_MAVEN, command_args='verify -Ppre-commit --resume-from=module-a', status='success'
+            ),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
+def test_a_maven_resume_option_in_the_clearing_row_does_not_clear(plan_context, monkeypatch):
+    """A row carrying ``-rf module-a`` may cover only part of the reactor and cannot clear."""
+    plan_id = 'mark-step-unreadable-resume-narrow'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit -rf module-a', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
+def test_different_build_notation_with_the_same_args_does_not_clear(plan_context, monkeypatch):
+    """A Gradle failure is not cleared by a Maven success carrying the same tokens."""
+    plan_id = 'mark-step-unreadable-notation-diff'
+    _make_plan(plan_id)
+    gradle = 'plan-marshall:build-gradle:gradle'
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=gradle, command_args='test -Pfoo=bar', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='test -Pfoo=bar', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
+def test_alternate_pom_failure_is_not_cleared_by_a_root_success(plan_context, monkeypatch):
+    """``-f standalone/pom.xml`` retains its identity in the unreadable arm signature."""
+    plan_id = 'mark-step-unreadable-alternate-pom'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(
+                plan_id,
+                notation=_MAVEN,
+                command_args='verify -f standalone/pom.xml -Ppre-commit',
+                status='error',
+            ),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
 
 
 def test_scope_flag_row_arm_control_a_different_arm_does_not_clear(plan_context, monkeypatch):
@@ -637,13 +929,19 @@ def test_a_maven_lax_checksums_boolean_does_not_misread_the_goal_as_its_value(pl
     assert _persisted_step(plan_id) is None
 
 
-def test_a_maven_value_taking_option_before_the_arm_still_recovers_the_arm(plan_context, monkeypatch):
-    """``-P pre-commit verify`` skips ``-P`` and its value, recovering arm ``verify``."""
+def test_a_maven_value_taking_option_before_the_arm_keeps_its_profile_in_the_arm(plan_context, monkeypatch):
+    """REWRITTEN (PLAN-LB-219 D7): ``-P pre-commit verify`` keeps its profile in the arm.
+
+    The previous assertion expected a later plain ``verify`` to clear the row; the
+    operator decided fail closed (handle-open 2026-12-16, proposal 1) so the arm
+    includes the profile, and only the SAME whole arm's success clears it.
+    """
     plan_id = 'mark-step-maven-option-before-arm'
     _make_plan(plan_id)
     _seed_build_rows(
         monkeypatch,
         [
+            _build_row(plan_id, command_args='quality-gate'),
             _build_row(plan_id, notation=_MAVEN, command_args='-P pre-commit verify', status='error'),
             _build_row(plan_id, notation=_MAVEN, command_args='verify'),
         ],
@@ -651,5 +949,17 @@ def test_a_maven_value_taking_option_before_the_arm_still_recovers_the_arm(plan_
 
     result = _mark(plan_id)
 
-    assert result['status'] == 'success', result
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='-P pre-commit verify', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='-P pre-commit verify'),
+        ],
+    )
+    admitted = _mark(plan_id)
+    assert admitted['status'] == 'success', admitted
     assert _persisted_step(plan_id)['outcome'] == 'done'
