@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-219",
+  "slug": "close-gate-binding-rubric-restatement-and-supersede-arm",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "rb-lb-219-close-gate-binding-rubric-restatement-and-supersede-arm",
+  "pr": "2163",
+  "landing": "landings/PLAN-LB-219.md",
+  "seq": 219
+}
