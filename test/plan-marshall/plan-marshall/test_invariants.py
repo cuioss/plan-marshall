@@ -251,12 +251,12 @@ def _current_worktree_digest(plan_id: str, task: int) -> str | None:
 
 
 def _write_invariant_verdict(plan_id: str, task: int) -> str:
-    """Write a signed clean verdict record for the parser-derived finalize-step call."""
+    """Write an integrity-digested clean verdict record for the finalize-step call."""
     import _task_artifacts as artifacts
     from decision_check import VERDICT_RECORD_SCHEMA, build_verdict_record
 
     head = artifacts._git(artifacts._checkout_root(), 'rev-parse', 'HEAD')
-    base = head.strip() if head else None
+    base_sha = head.strip() if head else None
     record = build_verdict_record(
         {
             'schema': VERDICT_RECORD_SCHEMA,
@@ -269,7 +269,7 @@ def _write_invariant_verdict(plan_id: str, task: int) -> str:
             'decision_bindings': [],
             'base_ref': 'a' * 40,
             'worktree_digest': _current_worktree_digest(plan_id, task),
-            'diff_digest': artifacts.current_diff_digest(base) if isinstance(base, str) else None,
+            'diff_digest': artifacts.current_diff_digest(base_sha) if isinstance(base_sha, str) else None,
             'decisions_digest': '1' * 64,
         }
     )

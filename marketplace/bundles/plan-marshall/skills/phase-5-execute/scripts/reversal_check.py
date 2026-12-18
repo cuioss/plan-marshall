@@ -89,11 +89,11 @@ untracked files; stage each new path with ``git add -N -- {path}`` first.
 created or deleted empty file be identified exactly; ``--submodule=short`` keeps
 a deleted submodule a normal block.
 
-When emitting a verdict record (``--verdict-out``), the check also refuses, as
+When writing a verdict record (``--verdict-out``), the check also refuses, as
 ``diff_worktree_mismatch``, a supplied diff that is not the live pinned-flag
 worktree diff against ``--base-ref`` (an empty or stale diff); either way it
 refuses, as ``diff_incomplete``, a diff that omits an untracked path the tree
-carries. Git's C-quoted path form in diff headers is decoded, and a binary or deleted
+carries. The bare check (no ``--verdict-out``) emits no verdict record. Git's C-quoted path form in diff headers is decoded, and a binary or deleted
 empty file — which carries no ``---`` / ``+++`` header — is recorded from its
 ``diff --git`` header so a ``path_preserved`` decision still sees the deletion.
 The check refuses, rather than reading as clean, a non-empty diff with no
@@ -1227,44 +1227,43 @@ def cmd_check(args: argparse.Namespace) -> int:
             ERROR_CONFIRMED_READING_INVALID,
             'every confirmed-reading id must name a decision the check reported not_checkable',
         )
-    record = _verdict_record(
-        status=status_word,
-        decisions=decisions,
-        confirmed_by_reading=confirmed_by_reading,
-        base_ref=base_ref,
-        diff_bytes=diff_bytes,
-        decisions_bytes=decisions_bytes,
-        worktree_digest=worktree_digest,
-        reversal_count=len(evaluation.findings),
-        not_checkable=evaluation.not_checkable,
-    )
     verdict_out = getattr(args, 'verdict_out', None)
+    record: dict[str, Any] | None = None
     if verdict_out:
+        record = _verdict_record(
+            status=status_word,
+            decisions=decisions,
+            confirmed_by_reading=confirmed_by_reading,
+            base_ref=base_ref,
+            diff_bytes=diff_bytes,
+            decisions_bytes=decisions_bytes,
+            worktree_digest=worktree_digest,
+            reversal_count=len(evaluation.findings),
+            not_checkable=evaluation.not_checkable,
+        )
         try:
             Path(verdict_out).write_text(json.dumps(record, indent=2, sort_keys=True) + '\n', encoding='utf-8')
         except OSError as exc:
             return _emit_error('verdict_out_unwritable', f'the verdict record could not be written: {exc}')
 
-    print(
-        serialize_toon(
-            {
-                'status': 'success',
-                'verdict': status_word,
-                'worktree_digest': worktree_digest,
-                'decisions_count': len(decisions),
-                'checkable_count': evaluation.checkable_count,
-                'untouched_decided_path_count': evaluation.untouched_decided_path_count,
-                'touched_not_reversed_count': evaluation.touched_not_reversed_count,
-                'not_checkable': evaluation.not_checkable,
-                'not_checkable_count': len(evaluation.not_checkable),
-                'reversal_count': len(evaluation.findings),
-                'findings': [finding.fields() for finding in evaluation.findings],
-                'decision_verdicts': evaluation.verdicts,
-                'verdict_digest': record['verdict_digest'],
-                'verdict_record': record,
-            }
-        )
-    )
+    output: dict[str, Any] = {
+        'status': 'success',
+        'verdict': status_word,
+        'worktree_digest': worktree_digest,
+        'decisions_count': len(decisions),
+        'checkable_count': evaluation.checkable_count,
+        'untouched_decided_path_count': evaluation.untouched_decided_path_count,
+        'touched_not_reversed_count': evaluation.touched_not_reversed_count,
+        'not_checkable': evaluation.not_checkable,
+        'not_checkable_count': len(evaluation.not_checkable),
+        'reversal_count': len(evaluation.findings),
+        'findings': [finding.fields() for finding in evaluation.findings],
+        'decision_verdicts': evaluation.verdicts,
+    }
+    if record is not None:
+        output['verdict_digest'] = record['verdict_digest']
+        output['verdict_record'] = record
+    print(serialize_toon(output))
     return 0
 
 

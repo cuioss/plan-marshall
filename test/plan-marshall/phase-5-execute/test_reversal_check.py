@@ -1608,7 +1608,7 @@ def test_check_emits_an_integrity_digested_verdict_record(tmp_path, capsys):
     decision = _entry('UA-080', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})
     diff = _modify('src/parser.py', ('other',), ())
 
-    code, payload = _run(tmp_path, _decisions(decision), diff, capsys)
+    code, payload = _run(tmp_path, _decisions(decision), diff, capsys, verdict_out=tmp_path / 'verdict.json')
 
     assert code == 0
     record = payload['verdict_record']
@@ -1630,6 +1630,7 @@ def test_a_digest_of_one_run_paired_with_fields_of_another_is_not_authentic(tmp_
         _decisions(_entry('UA-081', {'kind': 'line_preserved', 'path': 'src/parser.py', 'value': 'keep-me'})),
         diff,
         capsys,
+        verdict_out=tmp_path / 'verdict.json',
     )
     record = dict(payload['verdict_record'])
     record['status'] = 'reversal'
@@ -1646,8 +1647,8 @@ def test_the_record_digest_covers_the_diff_and_decisions_bytes(tmp_path, capsys)
     diff_b = _modify('src/parser.py', ('different',), ())
     decisions_dir = tmp_path / 'a'
     decisions_dir.mkdir()
-    _code_a, payload_a = _run(decisions_dir, _decisions(decision), diff_a, capsys)
-    _code_b, payload_b = _run(tmp_path, _decisions(decision), diff_b, capsys)
+    _code_a, payload_a = _run(decisions_dir, _decisions(decision), diff_a, capsys, verdict_out=decisions_dir / 'a.json')
+    _code_b, payload_b = _run(tmp_path, _decisions(decision), diff_b, capsys, verdict_out=tmp_path / 'b.json')
 
     assert payload_a['verdict_record']['diff_digest'] != payload_b['verdict_record']['diff_digest']
     assert payload_a['verdict_record']['verdict_digest'] != payload_b['verdict_record']['verdict_digest']
@@ -1784,6 +1785,7 @@ def test_confirmed_reading_ids_are_trimmed(tmp_path, capsys):
     diff_path = tmp_path / 'changes.patch'
     diff_path.write_text(_modify('src/parser.py', ('a',), ()), encoding='utf-8')
 
+    verdict_path = tmp_path / 'verdict.json'
     code = rc.main(
         [
             'check',
@@ -1793,13 +1795,16 @@ def test_confirmed_reading_ids_are_trimmed(tmp_path, capsys):
             str(diff_path),
             '--confirmed-reading',
             ' UA-090 ',
+            '--verdict-out',
+            str(verdict_path),
         ]
     )
     payload = parse_toon(capsys.readouterr().out)
 
     assert code == 0
     assert payload['status'] == 'success'
-    assert payload['verdict_record']['confirmed_by_reading'] == ['UA-090']
+    written = json.loads(verdict_path.read_text(encoding='utf-8'))
+    assert written['confirmed_by_reading'] == ['UA-090']
 
 
 def test_verdict_out_writes_the_emitted_record(tmp_path, capsys):

@@ -292,11 +292,11 @@ def _check_decisions_authority(
                 'the verdict status none cannot accompany approved decisions; run the reversal check',
             )
         recorded_not_checkable = list(verdict.get('not_checkable') or [])
-        if recorded_not_checkable and verdict.get('status') != 'not_checkable':
+        if recorded_not_checkable and verdict.get('status') in ('clean', 'none'):
             return (
                 None,
                 ERROR_REVERSAL_UNTRUSTED,
-                'a verdict carrying not_checkable decisions must record status not_checkable',
+                'a clean or none verdict cannot carry not_checkable decisions',
             )
     if approved and task is not None:
         baseline = task.get(TASK_START_SHA_FIELD)
