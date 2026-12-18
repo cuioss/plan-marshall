@@ -22,6 +22,7 @@ rather than re-emitting. A transition-only outcome gate left late closes
 without their [OUTCOME] pair while still writing [MANAGE-TASKS] Completed.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -35,6 +36,7 @@ from _manage_tasks_fixtures import (
     _finalize_step_ns,
     _next_ns,
     _update_ns,
+    _write_verdict_record,
     add_basic_task,
     cmd_finalize_step,
     cmd_next,
@@ -43,6 +45,7 @@ from _manage_tasks_fixtures import (
 )
 
 from conftest import add_skill_scripts_to_path, load_script_module
+from decision_check import VERDICT_RECORD_SCHEMA, verdict_record_digest
 
 add_skill_scripts_to_path('plan-marshall', 'manage-tasks')
 
@@ -332,21 +335,17 @@ def test_emits_outcome_with_overrides(plan_context):
         steps=['src/main/java/A.java'],
     )
 
-    ns = Namespace(
+    ns = _finalize_step_ns(
         plan_id='outcome-overrides',
-        task_number=1,
+        task=1,
         step=1,
         outcome='done',
-        reason=None,
-        outcome_task_title='Overridden Title',
-        outcome_step_count=42,
-        outcome_caller='custom-bundle:custom-skill',
         reversal_status='clean',
         reversal_count=0,
-        reversal_not_checkable=None,
-        reversal_confirmed_reading=None,
-        reversal_worktree_digest=_current_worktree_digest('outcome-overrides', 1),
     )
+    ns.outcome_task_title = 'Overridden Title'
+    ns.outcome_step_count = 42
+    ns.outcome_caller = 'custom-bundle:custom-skill'
     cmd_finalize_step(ns)
 
     log_text = _read_work_log(plan_context.plan_dir_for('outcome-overrides'))
@@ -1537,3 +1536,570 @@ def test_a_recorded_verdict_is_stale_when_approved_decisions_change(plan_context
     assert _persisted_task(plan_context, 'rv-decisions')['status'] != 'done'
     assert control['status'] == 'success'
     assert control['task_status'] == 'done'
+
+
+# =============================================================================
+# Tests: the close reads the check's verdict record, not free flags (deliverable 1)
+# =============================================================================
+
+
+def test_a_forged_verdict_record_is_refused_as_untrusted(plan_context):
+    """A verdict record whose digest does not cover its fields is refused; the authentic control closes."""
+    add_basic_task(plan_id='rv-forged', title='Forged', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-forged-control', title='Authentic Control', deliverable=1, steps=['src/a.py'])
+    digest = _current_worktree_digest('rv-forged', 1, 1)
+    record = {
+        'schema': VERDICT_RECORD_SCHEMA,
+        'status': 'clean',
+        'reversal_count': 0,
+        'not_checkable': [],
+        'confirmed_by_reading': [],
+        'decisions_count': 0,
+        'decision_ids': [],
+        'base_ref': 'a' * 40,
+        'worktree_digest': digest,
+        'diff_digest': '0' * 64,
+        'decisions_digest': '1' * 64,
+        'verdict_digest': 'f' * 64,
+    }
+    cut = Path(plan_context.plan_dir_for('rv-forged')) / 'forged-verdict.json'
+    cut.write_text(json.dumps(record), encoding='utf-8')
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-forged',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_verdict_file=str(cut),
+        )
+    )
+    control = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-forged-control',
+            task=1,
+            step=1,
+            outcome='done',
+        )
+    )
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_verdict_untrusted'
+    assert _persisted_task(plan_context, 'rv-forged')['status'] != 'done'
+    assert control['status'] == 'success'
+
+
+def test_a_reversal_record_paired_with_clean_fields_is_refused(plan_context):
+    """Changing a reversal verdict's fields while keeping its digest is refused; a real clean record closes."""
+    add_basic_task(plan_id='rv-swap', title='Swap', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-swap-control', title='Clean Control', deliverable=1, steps=['src/a.py'])
+    digest = _current_worktree_digest('rv-swap', 1, 1)
+    original = {
+        'schema': VERDICT_RECORD_SCHEMA,
+        'status': 'reversal',
+        'reversal_count': 1,
+        'not_checkable': [],
+        'confirmed_by_reading': [],
+        'decisions_count': 1,
+        'decision_ids': ['UA-1'],
+        'base_ref': 'a' * 40,
+        'worktree_digest': digest,
+        'diff_digest': '0' * 64,
+        'decisions_digest': '1' * 64,
+    }
+    original['verdict_digest'] = verdict_record_digest(original)
+    swapped = dict(original)
+    swapped['status'] = 'clean'
+    swapped['reversal_count'] = 0
+    cut = Path(plan_context.plan_dir_for('rv-swap')) / 'swapped-verdict.json'
+    cut.write_text(json.dumps(swapped), encoding='utf-8')
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(plan_id='rv-swap', task=1, step=1, outcome='done', reversal_verdict_file=str(cut))
+    )
+    control = cmd_finalize_step(_finalize_step_ns(plan_id='rv-swap-control', task=1, step=1, outcome='done'))
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_verdict_untrusted'
+    assert _persisted_task(plan_context, 'rv-swap')['status'] != 'done'
+    assert control['status'] == 'success'
+
+
+def test_a_supplied_record_over_a_different_diff_digest_refuses_as_stale(plan_context):
+    """A verdict whose diff digest is not the live pinned-flag diff refuses stale; the matching control closes."""
+    add_basic_task(plan_id='rv-diff-stale', title='Diff Stale', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-diff-stale-control', title='Diff Control', deliverable=1, steps=['src/a.py'])
+
+    stale = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-diff-stale',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_diff_digest='f' * 64,
+        )
+    )
+    control = cmd_finalize_step(_finalize_step_ns(plan_id='rv-diff-stale-control', task=1, step=1, outcome='done'))
+
+    assert stale['status'] == 'error'
+    assert stale['error'] == 'reversal_verdict_stale'
+    assert _persisted_task(plan_context, 'rv-diff-stale')['status'] != 'done'
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
+
+
+# =============================================================================
+# Tests: verdict none has an authority (deliverable 2)
+# =============================================================================
+
+
+def _seed_snapshot(
+    plan_context,
+    plan_id: str,
+    authorized_changes: list[dict],
+    *,
+    frozen: bool = False,
+    recorded_digest: str | None = None,
+    write_snapshot: bool = True,
+    snapshot_text: str | None = None,
+) -> Path:
+    plan_dir = Path(plan_context.plan_dir_for(plan_id))
+    (plan_dir / 'work').mkdir(parents=True, exist_ok=True)
+    snapshot_path = plan_dir / 'work' / 'criteria-snapshot.json'
+    if write_snapshot:
+        if snapshot_text is not None:
+            snapshot_path.write_text(snapshot_text, encoding='utf-8')
+        else:
+            snapshot_path.write_text(
+                json.dumps({'schema': 'criteria-snapshot/1', 'authorized_changes': authorized_changes}),
+                encoding='utf-8',
+            )
+    metadata: dict = {}
+    if frozen:
+        metadata['criteria_integrity'] = {
+            'snapshot_frozen': True,
+            'snapshot_digest': recorded_digest or '0' * 64,
+        }
+    (plan_dir / 'status.json').write_text(json.dumps({'metadata': metadata}), encoding='utf-8')
+    return plan_dir
+
+
+def test_a_plan_with_no_approved_decisions_closes_with_verdict_none(plan_context):
+    """An approved-decisions snapshot with no authorized changes closes with the verdict word none."""
+    add_basic_task(plan_id='rv-auth-none', title='None', deliverable=1, steps=['src/a.py'])
+    _seed_snapshot(plan_context, 'rv-auth-none', [])
+
+    result = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-auth-none', task=1, step=1, outcome='done', reversal_status='none', reversal_count=0
+        )
+    )
+
+    assert result['status'] == 'success'
+    assert result['task_status'] == 'done'
+    verdict = _persisted_task(plan_context, 'rv-auth-none')['reversal_verdict']
+    assert verdict['status'] == 'none'
+
+
+def test_an_approved_decision_omitted_from_the_document_refuses(plan_context):
+    """An empty decisions document cannot close while the authority returns an approved decision."""
+    add_basic_task(plan_id='rv-omit', title='Omit', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-omit-control', title='Present Control', deliverable=1, steps=['src/a.py'])
+    authorized = [
+        {
+            'deliverable': 1,
+            'criterion': 'keep the parser',
+            'decision': 'operator approved',
+            'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+        }
+    ]
+    _seed_snapshot(plan_context, 'rv-omit', authorized)
+    _seed_snapshot(plan_context, 'rv-omit-control', authorized)
+
+    omitted = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-omit',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='none',
+            reversal_count=0,
+            reversal_decision_ids='',
+        )
+    )
+    present = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-omit-control',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': 'D1: keep the parser — operator approved',
+                    'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+                }
+            ],
+        )
+    )
+
+    assert omitted['status'] == 'error'
+    assert omitted['error'] == 'reversal_decision_omitted'
+    assert _persisted_task(plan_context, 'rv-omit')['status'] != 'done'
+    assert present['status'] == 'success'
+    assert present['task_status'] == 'done'
+
+
+def test_a_substituted_approved_decision_check_is_refused_as_mismatch(plan_context):
+    """Reusing an approved id with a different check is refused; the matching binding control closes."""
+    add_basic_task(plan_id='rv-sub', title='Sub', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-sub-control', title='Match Control', deliverable=1, steps=['src/a.py'])
+    authorized = [
+        {
+            'deliverable': 1,
+            'criterion': 'keep the parser',
+            'decision': 'operator approved',
+            'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+        }
+    ]
+    _seed_snapshot(plan_context, 'rv-sub', authorized)
+    _seed_snapshot(plan_context, 'rv-sub-control', authorized)
+    statement = 'D1: keep the parser — operator approved'
+
+    substituted = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-sub',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': statement,
+                    'check': {'kind': 'line_preserved', 'path': 'src/other.py', 'value': 'harmless'},
+                }
+            ],
+        )
+    )
+    control = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-sub-control',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': statement,
+                    'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+                }
+            ],
+        )
+    )
+
+    assert substituted['status'] == 'error'
+    assert substituted['error'] == 'reversal_decision_mismatch'
+    assert _persisted_task(plan_context, 'rv-sub')['status'] != 'done'
+    assert control['status'] == 'success'
+    assert control['task_status'] == 'done'
+
+
+def test_a_fabricated_clean_record_over_a_reversing_live_diff_is_refused(plan_context, monkeypatch):
+    """A self-consistent clean record cannot close when the live diff reverses an approved decision."""
+    add_basic_task(plan_id='rv-forged-clean', title='Forged Clean', deliverable=1, steps=['src/a.py'])
+    authorized = [
+        {
+            'deliverable': 1,
+            'criterion': 'keep the parser',
+            'decision': 'operator approved',
+            'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+        }
+    ]
+    _seed_snapshot(plan_context, 'rv-forged-clean', authorized)
+    reversing_diff = b'diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,2 +1,1 @@\n-keep\n x\n'
+    monkeypatch.setattr(step_module, 'current_diff_bytes', lambda base: reversing_diff)
+    monkeypatch.setattr(step_module, 'current_diff_digest', lambda base: hashlib.sha256(reversing_diff).hexdigest())
+    statement = 'D1: keep the parser — operator approved'
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-forged-clean',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='clean',
+            reversal_count=0,
+            reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': statement,
+                    'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+                }
+            ],
+            reversal_diff_digest=hashlib.sha256(reversing_diff).hexdigest(),
+        )
+    )
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_verdict_reversal'
+    assert _persisted_task(plan_context, 'rv-forged-clean')['status'] != 'done'
+
+
+def test_tampered_or_deleted_snapshot_stops_the_close_never_records_none(plan_context):
+    """A tampered or deleted frozen snapshot stops the close with the authority's error."""
+    authorized = [{'deliverable': 1, 'criterion': 'c', 'decision': 'd', 'check': None}]
+    add_basic_task(plan_id='rv-tamper', title='Tamper', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-deleted', title='Deleted', deliverable=1, steps=['src/a.py'])
+    _seed_snapshot(plan_context, 'rv-tamper', authorized, frozen=True, recorded_digest='0' * 64)
+    _seed_snapshot(plan_context, 'rv-deleted', authorized, frozen=True, recorded_digest='0' * 64, write_snapshot=False)
+
+    tampered = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-tamper',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='none',
+            reversal_count=0,
+            reversal_decision_ids='authorized-1',
+        )
+    )
+    deleted = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-deleted',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='none',
+            reversal_count=0,
+            reversal_decision_ids='authorized-1',
+        )
+    )
+
+    assert tampered['status'] == 'error'
+    assert tampered['error'] == 'frozen_snapshot_tampered'
+    assert deleted['status'] == 'error'
+    assert deleted['error'] == 'frozen_snapshot_deleted'
+    assert _persisted_task(plan_context, 'rv-tamper')['status'] != 'done'
+    assert _persisted_task(plan_context, 'rv-deleted')['status'] != 'done'
+
+
+def test_unreadable_authority_is_refused_as_unobserved(plan_context):
+    """An authority whose snapshot cannot be read is never read as no approved decisions."""
+    add_basic_task(plan_id='rv-unreadable', title='Unreadable', deliverable=1, steps=['src/a.py'])
+    _seed_snapshot(plan_context, 'rv-unreadable', [], snapshot_text='{not json')
+
+    result = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-unreadable',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_status='none',
+            reversal_count=0,
+        )
+    )
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'reversal_verdict_unobserved'
+    assert _persisted_task(plan_context, 'rv-unreadable')['status'] != 'done'
+
+
+# =============================================================================
+# Tests: the owed close and the baseline-less rollout (deliverable 3)
+# =============================================================================
+
+
+def test_owed_close_after_a_build_rewrite_carries_a_fresh_verdict_and_closes(plan_context, monkeypatch):
+    """The owed close with a fresh record closes after the tree changes; the stale record refuses."""
+    add_basic_task(plan_id='rv-owed-fresh', title='Owed Fresh', deliverable=1, steps=['src/a.py'])
+    add_basic_task(plan_id='rv-owed-stale', title='Owed Stale', deliverable=1, steps=['src/a.py'])
+    monkeypatch.setattr(step_module, '_worktree_digest', lambda task: 'tree-after-build')
+    fresh = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-owed-fresh',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_worktree_digest='tree-after-build',
+        )
+    )
+    stale = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-owed-stale',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_worktree_digest='tree-before-rewrite',
+        )
+    )
+
+    assert fresh['status'] == 'success'
+    assert fresh['task_status'] == 'done'
+    assert stale['status'] == 'error'
+    assert stale['error'] == 'reversal_verdict_stale'
+
+
+def test_a_baseline_less_already_open_task_states_the_recovery_and_the_update_records_it(plan_context):
+    """A task with no task_start_sha refuses naming the exact recovery; the recorded baseline then closes."""
+    add_basic_task(plan_id='rv-nobaseline', title='No Baseline', deliverable=1, steps=['src/a.py'])
+    persisted = _persisted_task(plan_context, 'rv-nobaseline')
+    persisted['status'] = 'in_progress'
+    persisted.pop('task_start_sha', None)
+    _write_persisted_task(plan_context, 'rv-nobaseline', persisted)
+    head = _head_sha()
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-nobaseline',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_worktree_digest='digest',
+        )
+    )
+    recovered = cmd_update(
+        Namespace(
+            plan_id='rv-nobaseline',
+            task_number=1,
+            title=None,
+            description=None,
+            depends_on=None,
+            status=None,
+            domain=None,
+            profile=None,
+            skills=None,
+            deliverable=None,
+            cost_size=None,
+            predicted_cost_tokens=None,
+            envelope_id=None,
+            task_start_sha=head,
+        )
+    )
+    closed = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-nobaseline',
+            task=1,
+            step=1,
+            outcome='done',
+        )
+    )
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_verdict_unobserved'
+    assert 'manage-tasks update' in refused['message']
+    assert '--task-start-sha' in refused['message']
+    assert recovered['status'] == 'success'
+    assert recovered['task']['task_start_sha'] == head
+    assert _persisted_task(plan_context, 'rv-nobaseline')['task_start_sha'] == head
+    assert closed['status'] == 'success'
+    assert closed['task_status'] == 'done'
+
+
+def test_an_explicit_baseline_with_opening_status_is_applied_not_auto_captured(plan_context):
+    """--status in_progress --task-start-sha records the explicit baseline; the automatic capture is skipped."""
+    add_basic_task(plan_id='rv-update-explicit', title='Explicit Baseline', deliverable=1, steps=['src/a.py'])
+    supplied = 'a' * 40
+
+    result = cmd_update(
+        Namespace(
+            plan_id='rv-update-explicit',
+            task_number=1,
+            title=None,
+            description=None,
+            depends_on=None,
+            status='in_progress',
+            domain=None,
+            profile=None,
+            skills=None,
+            deliverable=None,
+            cost_size=None,
+            predicted_cost_tokens=None,
+            envelope_id=None,
+            task_start_sha=supplied,
+        )
+    )
+
+    assert result['status'] == 'success', result
+    persisted = _persisted_task(plan_context, 'rv-update-explicit')
+    assert persisted['status'] == 'in_progress'
+    assert persisted['task_start_sha'] == supplied
+
+
+def test_a_baseline_less_task_with_approved_decisions_states_the_exact_recovery(plan_context):
+    """The authority recompute does not hide the baseline-less recovery message."""
+    add_basic_task(plan_id='rv-nobaseline-auth', title='No Baseline Auth', deliverable=1, steps=['src/a.py'])
+    persisted = _persisted_task(plan_context, 'rv-nobaseline-auth')
+    persisted['status'] = 'in_progress'
+    persisted.pop('task_start_sha', None)
+    _write_persisted_task(plan_context, 'rv-nobaseline-auth', persisted)
+    authorized = [
+        {
+            'deliverable': 1,
+            'criterion': 'keep the parser',
+            'decision': 'operator approved',
+            'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+        }
+    ]
+    _seed_snapshot(plan_context, 'rv-nobaseline-auth', authorized)
+
+    refused = cmd_finalize_step(
+        _finalize_step_ns(
+            plan_id='rv-nobaseline-auth',
+            task=1,
+            step=1,
+            outcome='done',
+            reversal_decision_ids='authorized-1',
+            reversal_decision_bindings=[
+                {
+                    'id': 'authorized-1',
+                    'statement': 'D1: keep the parser — operator approved',
+                    'check': {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'},
+                }
+            ],
+        )
+    )
+
+    assert refused['status'] == 'error'
+    assert refused['error'] == 'reversal_verdict_unobserved'
+    assert 'manage-tasks update' in refused['message']
+    assert '--task-start-sha' in refused['message']
+
+
+def _head_sha() -> str:
+    completed = subprocess.run(
+        ['git', '-C', os.getcwd(), 'rev-parse', 'HEAD'],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return completed.stdout.strip()
+
+
+def test_execution_and_workflow_docs_name_the_owed_close_flags_and_baseline_rollout():
+    """execution.md names who runs the owed-close check and with which flags; workflow.md documents the rollout."""
+    root = Path(__file__).parents[3]
+    execution = (root / 'marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/execution.md').read_text(
+        encoding='utf-8'
+    )
+    workflow = (root / 'marketplace/bundles/plan-marshall/skills/phase-5-execute/standards/workflow.md').read_text(
+        encoding='utf-8'
+    )
+
+    assert 'ORCHESTRATOR runs the reversal check' in execution
+    assert '--verdict-out {verdict_file}' in execution
+    assert '--reversal-verdict-file {verdict_file}' in execution
+    assert '--base-ref {task_start_sha}' in execution
+    assert 'Baseline-less rollout' in workflow
+    assert '--task-start-sha <start-commit-sha>' in workflow
+    assert 'git rev-parse HEAD' in workflow

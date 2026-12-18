@@ -54,6 +54,7 @@ _PLAN = 'mark-step-build-verdict'
 _OTHER_TREE_SHA = 'd' * 64
 #: The tree an anchor has moved past: a row at the pinned CURRENT tree is "older".
 _MOVED_TREE_SHA = 'e' * 64
+_MAVEN = 'plan-marshall:build-maven:maven'
 #: A gate canonical the scope reader cannot parse: the row names no readable arm.
 _UNREADABLE_GATE_ARGS = 'quality-gate --fix'
 
@@ -1564,28 +1565,39 @@ def test_a_restamp_over_a_tree_observed_only_narrowly_is_refused(plan_context, m
 
 
 def test_an_older_unreadable_arm_row_does_not_block_a_later_same_arm_gate_row(plan_context, monkeypatch):
-    """A later readable whole-tree success of the SAME arm clears an old unparseable row.
+    """A later success of the SAME WHOLE arm clears the old unparseable row.
 
-    REWRITTEN (PLAN-LB-215 D5): the clearing row must share the unreadable row's
-    arm. A build tool can flag its own canonical (Maven's ``quality-gate`` IS
-    ``verify -Ppre-commit``), so its rows parse to no arm; the unreadable
-    ``quality-gate -Ppre-commit`` row is cleared by a later whole-tree
-    ``quality-gate`` success, not by another arm's success, while a narrower
-    green leaves it in place.
+    REWRITTEN (PLAN-LB-219 D7): the arm now includes profile and ``-D``
+    arguments, so a plain ``quality-gate`` success no longer clears an
+    unreadable ``quality-gate -Ppre-commit`` row (the profile difference keeps
+    it standing); only a success of the same whole arm clears it. The matched
+    control below shows the same-whole-arm success admitting the step.
     """
     plan_id = 'mark-step-build-verdict-old-unreadable'
     _make_plan(plan_id)
     _seed_build_rows(
         monkeypatch,
         [
-            _build_row(plan_id, command_args='quality-gate -Ppre-commit', status='error'),
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='quality-gate -Ppre-commit', status='error'),
             _build_row(plan_id, command_args='quality-gate', status='success'),
         ],
     )
 
     result = _mark(plan_id)
 
-    assert result['status'] == 'success', result
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='quality-gate -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='quality-gate -Ppre-commit', status='success'),
+        ],
+    )
+    admitted = _mark(plan_id)
+    assert admitted['status'] == 'success', admitted
     assert _persisted_step(plan_id)['outcome'] == 'done'
 
 

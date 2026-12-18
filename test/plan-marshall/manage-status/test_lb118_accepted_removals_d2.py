@@ -524,8 +524,16 @@ def test_the_three_texts_state_the_loss_cases_and_the_key_identically() -> None:
         ),
     }
     for label, text in texts.items():
-        assert LOSS_CASES_RULE in text, label
-        assert ACCEPTED_KEY_RULE in text, label
+        # REWRITTEN (PLAN-LB-219 D5): functional-review § 3e cites rubric § 2
+        # instead of restating the loss-cases and accepted-key sentences; the
+        # rubric and the integrity helper still carry both sentences.
+        if label == 'functional-review.md § 3e':
+            assert 'review-rubric.md' in text and '§ 2' in text, label
+            assert LOSS_CASES_RULE not in text, label
+            assert ACCEPTED_KEY_RULE not in text, label
+        else:
+            assert LOSS_CASES_RULE in text, label
+            assert ACCEPTED_KEY_RULE in text, label
 
 
 # =============================================================================

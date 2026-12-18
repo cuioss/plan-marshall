@@ -59,9 +59,25 @@ def _clean_env(home: Path, plan_base: Path) -> dict[str, str]:
             'HOME': str(home),
             'XDG_CONFIG_HOME': str(home / '.config'),
             'PLAN_BASE_DIR': str(plan_base),
+            # The recovery test examines failure output and regeneration, not
+            # argparse surface derivation: a cold per-test cache otherwise re-runs
+            # one --help subprocess per parser node (up to the 180s budget) in
+            # both fixture setup and the recovery call, exceeding the 300s timeout
+            # under CI load. Zero is the documented budget for "refresh mappings
+            # only" and keeps the generated executor's bootstrap imports intact.
+            'PM_SURFACE_BUDGET_SECONDS': '0',
         }
     )
     return env
+
+
+def _link_or_copy(source: str, destination: str) -> str:
+    """Hard-link a cache file when the filesystem allows it, else copy it."""
+    try:
+        os.link(source, destination)
+    except OSError:
+        return shutil.copy2(source, destination)
+    return destination
 
 
 @pytest.fixture()
@@ -82,7 +98,11 @@ def recovery_fixture():
         # Each bundle deploys as {cache_root}/{bundle}/{version}/ in the Claude cache.
         for source_bundle in sorted(MARKETPLACE_ROOT.iterdir()):
             if source_bundle.is_dir():
-                shutil.copytree(source_bundle, cache_root / source_bundle.name / CACHE_VERSION)
+                shutil.copytree(
+                    source_bundle,
+                    cache_root / source_bundle.name / CACHE_VERSION,
+                    copy_function=_link_or_copy,
+                )
         version_dir = cache_root / 'plan-marshall' / CACHE_VERSION
         (cache_root / 'dist-manifest.json').write_text(json.dumps({'version': CACHE_VERSION}), encoding='utf-8')
 

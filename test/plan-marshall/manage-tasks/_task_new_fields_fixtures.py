@@ -160,21 +160,10 @@ def _update_ns(
 
 
 def _finalize_step_ns(plan_id='test-plan', task=1, step=1, outcome='done', reason=None):
-    """Build Namespace for cmd_finalize_step."""
-    from _manage_tasks_fixtures import _current_worktree_digest
+    """Build Namespace for cmd_finalize_step through the shared verdict-record fixture."""
+    from _manage_tasks_fixtures import _finalize_step_ns as shared_finalize_ns
 
-    return Namespace(
-        plan_id=plan_id,
-        task_number=task,
-        step=step,
-        outcome=outcome,
-        reason=reason,
-        reversal_status='clean',
-        reversal_count=0,
-        reversal_not_checkable=None,
-        reversal_confirmed_reading=None,
-        reversal_worktree_digest=_current_worktree_digest(plan_id, task, step),
-    )
+    return shared_finalize_ns(plan_id=plan_id, task=task, step=step, outcome=outcome, reason=reason)
 
 
 def _next_tasks_ns(plan_id='test-plan'):

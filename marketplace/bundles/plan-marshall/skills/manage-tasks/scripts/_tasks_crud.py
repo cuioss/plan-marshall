@@ -29,7 +29,7 @@ import re
 import sys
 from pathlib import Path
 
-from _task_artifacts import capture_task_start_sha
+from _task_artifacts import TASK_START_SHA_FIELD, capture_task_start_sha, is_object_id
 from _tasks_core import (
     DELIVERABLE_ZERO_ORIGINS,
     find_task_file,
@@ -804,7 +804,11 @@ def cmd_update(args) -> dict:
         # re-reports its earlier run's files) and that is the deliberate direction —
         # re-basing would shrink the list to the post-reopening edits and drop
         # files the task really did write.
-        if args.status == 'in_progress' and prior_task_status != 'in_progress':
+        if (
+            args.status == 'in_progress'
+            and prior_task_status != 'in_progress'
+            and not getattr(args, 'task_start_sha', None)
+        ):
             capture_task_start_sha(task)
 
     # Handle new fields
@@ -849,6 +853,17 @@ def cmd_update(args) -> dict:
             return output_error(f'envelope-id must be a positive integer (1-based), got {args.envelope_id}')
         task['envelope_id'] = args.envelope_id
 
+    supplied_baseline = getattr(args, 'task_start_sha', None)
+    if supplied_baseline is not None:
+        if not isinstance(supplied_baseline, str) or not is_object_id(supplied_baseline):
+            return output_error(f'task-start-sha must be a well-formed git object id, got {supplied_baseline!r}')
+        existing_baseline = task.get(TASK_START_SHA_FIELD)
+        if isinstance(existing_baseline, str) and existing_baseline.strip():
+            return output_error(
+                f'task already records task_start_sha {existing_baseline}; the baseline is never moved forward'
+            )
+        task[TASK_START_SHA_FIELD] = supplied_baseline.strip()
+
     # Filename uses TASK-NNN format - doesn't change when title changes
     new_content = format_task_file(task)
     atomic_write_file(filepath, new_content)
@@ -864,6 +879,7 @@ def cmd_update(args) -> dict:
             'profile': task.get('profile'),
             'skills': task.get('skills', []),
             'status': task['status'],
+            'task_start_sha': task.get(TASK_START_SHA_FIELD),
             'cost_size': task.get('cost_size'),
             'predicted_cost_tokens': task.get('predicted_cost_tokens'),
             'envelope_id': task.get('envelope_id'),

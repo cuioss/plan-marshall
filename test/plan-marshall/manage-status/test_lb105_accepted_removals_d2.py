@@ -379,12 +379,16 @@ DECLARED_REMOVAL_RULE = 'A declared removal is accepted, and an undeclared one b
 
 
 def test_section_3e_and_the_rubric_state_the_declared_removal_rule_identically() -> None:
+    # REWRITTEN (PLAN-LB-219 D5): the rubric owns the rule once; functional-review
+    # § 3e cites rubric § 2 instead of restating the declared-removal sentence.
     finalize = get_skill_dir('plan-marshall', 'phase-6-finalize')
     section = (finalize / 'workflow' / 'functional-review.md').read_text(encoding='utf-8')
     rubric = (finalize / 'standards' / 'review-rubric.md').read_text(encoding='utf-8')
 
-    assert DECLARED_REMOVAL_RULE in section
     assert DECLARED_REMOVAL_RULE in rubric
+    assert 'Declared and accepted removals' in section
+    assert 'review-rubric.md' in section and '§ 2' in section
+    assert DECLARED_REMOVAL_RULE not in section
 
 
 # --- D2 (d): the new key is protected -------------------------------------------------------

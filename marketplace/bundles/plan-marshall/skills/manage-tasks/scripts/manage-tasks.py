@@ -88,7 +88,7 @@ from _cmd_envelope import cmd_pack_envelopes
 from _cmd_pre_commit_verify_freshness import cmd_pre_commit_verify_freshness
 from _cmd_qgate_mechanical import cmd_qgate_mechanical
 from _cmd_rename import cmd_rename_path
-from _cmd_step import REVERSAL_STATUSES, cmd_add_step, cmd_finalize_step, cmd_remove_step, cmd_update_step
+from _cmd_step import cmd_add_step, cmd_finalize_step, cmd_remove_step, cmd_update_step
 from _tasks_core import (
     CHANGED_FILES_FIELD,
     find_task_file,
@@ -199,6 +199,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_update.add_argument('--profile', help='Task profile (arbitrary key from marshal.json)')
     p_update.add_argument('--skills', help='Skills list (comma-separated bundle:skill format)')
     p_update.add_argument('--deliverable', type=int, help='Deliverable number (single integer)')
+    p_update.add_argument(
+        '--task-start-sha',
+        dest='task_start_sha',
+        default=None,
+        help='Record the task-start baseline on a task that carries none (a git object id; never overwrites one).',
+    )
     # Cost-field write-back (the only persistence path for the T-shirt cost
     # mechanism — the derive-cost-size / pack-envelopes compute verbs stay pure).
     p_update.add_argument(
@@ -344,41 +350,14 @@ def build_parser() -> argparse.ArgumentParser:
         help='The owed orchestrator-tier build reported green — close the held-open task.',
     )
     p_finalize.add_argument(
-        '--reversal-status',
-        dest='reversal_status',
-        choices=list(REVERSAL_STATUSES),
+        '--reversal-verdict-file',
+        dest='reversal_verdict_file',
         default=None,
         help=(
-            'The reversal-check verdict status recorded at the closing step: clean, reversal, '
-            'not_checkable, none (no approved decisions) or error. The closing step refuses to '
-            'close without a verdict recorded after the task last edit.'
+            'Path to the integrity-digested verdict record the reversal check emitted with --verdict-out. '
+            'The closing step reads the verdict from this record and refuses a verdict that is missing or '
+            'stale.'
         ),
-    )
-    p_finalize.add_argument(
-        '--reversal-count',
-        dest='reversal_count',
-        type=int,
-        default=None,
-        help='The reversal_count the reversal check reported.',
-    )
-    p_finalize.add_argument(
-        '--reversal-not-checkable',
-        dest='reversal_not_checkable',
-        default=None,
-        help='Comma-separated decision ids the reversal check reported not_checkable.',
-    )
-    p_finalize.add_argument(
-        '--reversal-confirmed-reading',
-        dest='reversal_confirmed_reading',
-        default=None,
-        help='Comma-separated not_checkable decision ids the leaf recorded as confirmed by reading.',
-    )
-    p_finalize.add_argument(
-        '--reversal-worktree-digest',
-        dest='reversal_worktree_digest',
-        default=None,
-        help='The worktree_digest the reversal check reported for the state it evaluated; the close refuses '
-        'when the worktree no longer matches it.',
     )
 
     # add-step
