@@ -1695,22 +1695,10 @@ def test_diff_missing_an_untracked_file_is_refused(tmp_path, capsys):
 
 
 def _git_diff_text(repo: Path, head: str) -> str:
+    from worktree_digest import _DIFF_FLAGS
+
     completed = subprocess.run(
-        [
-            'git',
-            '-C',
-            str(repo),
-            'diff',
-            '--no-renames',
-            '--no-ext-diff',
-            '--no-textconv',
-            '--full-index',
-            '--submodule=short',
-            '--no-color',
-            '--src-prefix=a/',
-            '--dst-prefix=b/',
-            head,
-        ],
+        ['git', '-C', str(repo), *_DIFF_FLAGS, head],
         check=True,
         capture_output=True,
         text=True,

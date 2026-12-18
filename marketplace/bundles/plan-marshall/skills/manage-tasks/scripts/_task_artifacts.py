@@ -50,7 +50,7 @@ from pathlib import Path
 
 from file_ops import cwd_checkout_root
 from plan_logging import log_entry
-from worktree_digest import is_object_id, worktree_state_digest
+from worktree_digest import _DIFF_FLAGS, is_object_id, worktree_state_digest
 
 #: The task-record field holding the baseline SHA. Written by
 #: :func:`capture_task_start_sha`, read by :func:`emit_artifact_lines`.
@@ -108,15 +108,7 @@ def current_diff_bytes(base_sha: str) -> bytes | None:
                 'git',
                 '-C',
                 str(_checkout_root()),
-                'diff',
-                '--no-renames',
-                '--no-ext-diff',
-                '--no-textconv',
-                '--full-index',
-                '--submodule=short',
-                '--no-color',
-                '--src-prefix=a/',
-                '--dst-prefix=b/',
+                *_DIFF_FLAGS,
                 base_sha,
             ],
             capture_output=True,

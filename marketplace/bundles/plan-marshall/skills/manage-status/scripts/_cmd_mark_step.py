@@ -622,7 +622,9 @@ def _is_joined_scope_flag(token: str) -> bool:
     return any(token.startswith(name) and len(token) > len(name) for name in names)
 
 
-def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
+def _build_row_arm_signature(
+    entry: dict[str, Any],
+) -> tuple[str, str, tuple[str, ...], tuple[str, ...]] | None:
     """Best-effort whole-arm signature for a row whose full scope could not be read.
 
     :func:`parse_row_scope` returns ``None`` for a row carrying an unknown flag
@@ -631,15 +633,19 @@ def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...
     scope flags and their value tokens (plus the Maven executor's own
     value-taking-option grammar): the first positional names the arm, the
     remaining positionals are the tool's goals (kept in order, so ``clean test``
-    and ``clean compile`` stay different arms), and the Maven profile (``-P``)
-    and define (``-D``) tokens are part of the arm too. An unknown flag before
-    the arm returns ``None`` rather than guessing whether the next token is a
-    flag value; unknown flags after the arm are skipped for the arm signature.
+    and ``clean compile`` stay different arms), the Maven profile (``-P``),
+    define (``-D``) and option/value pairs are part of the arm too, and the
+    build notation prefixes the signature so a Maven row can never match a
+    Gradle row carrying the same tokens. An unknown flag before the arm returns
+    ``None`` rather than guessing whether the next token is a flag value; unknown
+    flags after the arm are skipped for the arm signature.
     """
     tokens = _row_payload_tokens(_row_with_routing_payload(entry))
     if tokens is None:
         return None
-    maven_options = _maven_value_taking_options() if entry.get('notation') == _MAVEN_BUILD_NOTATION else frozenset()
+    raw_notation = entry.get('notation')
+    notation: str = raw_notation if isinstance(raw_notation, str) else ''
+    maven_options = _maven_value_taking_options() if notation == _MAVEN_BUILD_NOTATION else frozenset()
     arm: str | None = None
     goals: list[str] = []
     extras: list[str] = []
@@ -674,7 +680,27 @@ def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...
                 index += 1
                 continue
             if name in maven_options:
-                index += 1 if separator else 2
+                if separator:
+                    extras.append(f'{name}={inline}')
+                    index += 1
+                elif index + 1 < len(tokens):
+                    extras.append(f'{name}={tokens[index + 1]}')
+                    index += 2
+                else:
+                    extras.append(token)
+                    index += 1
+                continue
+            attached_maven = next(
+                (
+                    option
+                    for option in maven_options
+                    if len(option) == 2 and token.startswith(option) and len(token) > 2
+                ),
+                None,
+            )
+            if attached_maven is not None:
+                extras.append(token)
+                index += 1
                 continue
             if arm is None:
                 # An unrecognized flag before the arm could consume the next
@@ -692,10 +718,12 @@ def _build_row_arm_signature(entry: dict[str, Any]) -> tuple[str, tuple[str, ...
         index += 1
     if arm is None:
         return None
-    return arm, tuple(goals), tuple(extras)
+    return notation, arm, tuple(goals), tuple(extras)
 
 
-def _build_row_arm_token(entry: dict[str, Any]) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
+def _build_row_arm_token(
+    entry: dict[str, Any],
+) -> tuple[str, str, tuple[str, ...], tuple[str, ...]] | None:
     """Backward-compatible name for :func:`_build_row_arm_signature`."""
     return _build_row_arm_signature(entry)
 

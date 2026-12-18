@@ -144,7 +144,7 @@ from decision_check import (
     normalize_path,
 )
 from toon_parser import serialize_toon
-from worktree_digest import worktree_state_digest
+from worktree_digest import _DIFF_FLAGS, worktree_state_digest
 
 ERROR_DECISIONS_UNREADABLE = 'decisions_unreadable'
 ERROR_DECISIONS_INVALID = 'decisions_invalid'
@@ -1047,22 +1047,8 @@ def _emit_error(error: str, detail: str) -> int:
 
 
 def _live_diff_text(repo_root: Path, base_ref: str, *, timeout: int = 60) -> str | None:
-    """Return the current working tree's diff against ``base_ref`` with the pinned flags."""
-    arguments = [
-        'git',
-        '-C',
-        str(repo_root),
-        'diff',
-        '--no-renames',
-        '--no-ext-diff',
-        '--no-textconv',
-        '--full-index',
-        '--submodule=short',
-        '--no-color',
-        '--src-prefix=a/',
-        '--dst-prefix=b/',
-        base_ref,
-    ]
+    """Return the current working tree's diff against ``base_ref`` with the shared pinned flags."""
+    arguments = ['git', '-C', str(repo_root), *_DIFF_FLAGS, base_ref]
     try:
         completed = subprocess.run(arguments, capture_output=True, check=False, timeout=timeout)
     except (OSError, subprocess.SubprocessError):

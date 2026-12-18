@@ -707,8 +707,52 @@ def test_a_maven_resume_option_in_the_clearing_row_does_not_clear(plan_context, 
         monkeypatch,
         [
             _build_row(plan_id, command_args='quality-gate'),
-            _build_row(plan_id, command_args='verify -Ppre-commit', status='error'),
-            _build_row(plan_id, command_args='verify -Ppre-commit -rf module-a', status='success'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit -rf module-a', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
+def test_different_build_notation_with_the_same_args_does_not_clear(plan_context, monkeypatch):
+    """A Gradle failure is not cleared by a Maven success carrying the same tokens."""
+    plan_id = 'mark-step-unreadable-notation-diff'
+    _make_plan(plan_id)
+    gradle = 'plan-marshall:build-gradle:gradle'
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=gradle, command_args='test -Pfoo=bar', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='test -Pfoo=bar', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+
+
+def test_alternate_pom_failure_is_not_cleared_by_a_root_success(plan_context, monkeypatch):
+    """``-f standalone/pom.xml`` retains its identity in the unreadable arm signature."""
+    plan_id = 'mark-step-unreadable-alternate-pom'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(
+                plan_id,
+                notation=_MAVEN,
+                command_args='verify -f standalone/pom.xml -Ppre-commit',
+                status='error',
+            ),
+            _build_row(plan_id, notation=_MAVEN, command_args='verify -Ppre-commit', status='success'),
         ],
     )
 
