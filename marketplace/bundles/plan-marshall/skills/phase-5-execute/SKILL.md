@@ -1632,3 +1632,12 @@ python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check che
 
 `--base-ref` names the task baseline a directory `path_preserved` decision is read from with `git ls-tree` (with `--repo-root`, default the current directory); without a readable base a directory decision is `not_checkable`. When `--base-ref` is supplied the success output carries the `worktree_digest` of the evaluated state; `--confirmed-reading IDS` records the not_checkable decisions read by the leaf and `--verdict-out PATH` writes the integrity-digested `verdict_record` (also echoed in the success output) the closing `finalize-step` receives as `--reversal-verdict-file`; the bare check without `--verdict-out` emits no record.
 
+### reversal_check — diff
+
+```bash
+python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check diff \
+  --base-ref TASK_START_SHA [--repo-root REPO_ROOT] --output DIFF_FILE
+```
+
+The producer writes the pinned-flag worktree diff against `--base-ref` through the shared `worktree_digest._DIFF_FLAGS` tuple and exits non-zero without writing `--output` on failure; callers check its exit status before running `check`.
+

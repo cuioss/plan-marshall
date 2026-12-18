@@ -65,10 +65,11 @@ class BlockScalar(str):
     ``BlockScalar`` is a ``str``, so an in-process consumer reading the field
     compares, slices and writes it exactly as before.
 
-    **Scope: object values only.** A uniform-array row is one physical line, so a
-    ``BlockScalar`` used as a table CELL is emitted by the ordinary quoting path
-    and carries the same hazard a plain multi-line string does. Put opaque text in
-    an object field, never in a table column.
+    **Uniform-array cells.** A uniform-array row is one physical line. A cell
+    holding a string with a newline (plain or ``BlockScalar``) makes that array
+    fall back to the simple-array form: each dict becomes one JSON-quoted scalar
+    row, which :func:`parse_toon` restores verbatim, so the value is never
+    truncated and the document never gains a line at column zero.
 
     Round-trip: the body is carried VERBATIM — its opening and closing blank
     lines, the first line's own indentation, and every interior line all survive
@@ -768,8 +769,11 @@ def _serialize_block_scalar(key: str, value: str, prefix: str) -> list[str]:
 def _is_uniform_array(arr: list) -> tuple[bool, list[str]]:
     """Check if array is uniform (all dicts with compatible keys).
 
-    Returns True if all items are dicts. Uses union of all keys found,
-    allowing optional fields (missing keys serialize as empty).
+    Returns True if all items are dicts whose cell values can occupy one physical
+    table row. A string cell carrying a newline (a plain multi-line ``str`` or a
+    ``BlockScalar``) makes the array fall back to the simple-array form, where
+    each item is emitted as one JSON-quoted scalar row that
+    :func:`parse_toon` restores verbatim instead of breaking the row.
 
     Args:
         arr: List to check
@@ -791,6 +795,9 @@ def _is_uniform_array(arr: list) -> tuple[bool, list[str]]:
             if key not in seen_keys:
                 all_keys.append(key)
                 seen_keys.add(key)
+
+    if any(isinstance(value, str) and '\n' in value for item in arr for value in item.values()):
+        return False, []
 
     return True, all_keys
 

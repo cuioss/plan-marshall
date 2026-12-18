@@ -869,3 +869,35 @@ def test_plain_string_emission_is_unchanged_by_the_marker_type():
     """
     assert serialize_toon({'k': 'a\nb'}) == 'k: "a\nb"'
     assert value_needs_quoting('a\nb') is True
+
+
+def test_uniform_array_with_a_multiline_cell_falls_back_to_simple_json_rows():
+    """A multi-line cell cannot be one physical table row, so the array keeps its values whole."""
+    payload = {
+        'verdict_record': {
+            'status': 'clean',
+            'decision_bindings': [
+                {'id': 'UA-1', 'statement': 'first line\nsecond line', 'check': None},
+                {'id': 'UA-2', 'statement': 'plain', 'check': {'kind': 'line_preserved'}},
+            ],
+        }
+    }
+
+    rendered = serialize_toon(payload)
+    reparsed = parse_toon(_emitted(payload))
+
+    assert 'decision_bindings[2]{' not in rendered
+    assert reparsed == payload
+    assert reparsed['verdict_record']['decision_bindings'][0]['statement'] == 'first line\nsecond line'
+
+
+def test_block_scalar_cell_in_a_uniform_array_falls_back_and_round_trips():
+    """A BlockScalar table cell uses the same safe fallback instead of corrupting the document."""
+    payload = {'rows': [{'note': BlockScalar(OPAQUE_TEXT), 'kind': 'label'}, {'note': 'one line', 'kind': 'other'}]}
+
+    rendered = serialize_toon(payload)
+    reparsed = parse_toon(_emitted(payload))
+
+    assert 'rows[2]{' not in rendered
+    assert reparsed['rows'][0]['note'] == OPAQUE_TEXT
+    assert reparsed == payload

@@ -567,6 +567,26 @@ def test_a_different_define_argument_does_not_clear_an_unreadable_row(plan_conte
     assert _persisted_step(plan_id)['outcome'] == 'done'
 
 
+def test_different_goals_with_the_same_profile_do_not_clear_an_unreadable_maven_row(plan_context, monkeypatch):
+    """An unreadable ``clean test -Ppre-commit`` failure is not cleared by ``clean compile -Ppre-commit``."""
+    plan_id = 'mark-step-unreadable-maven-goals-profile'
+    _make_plan(plan_id)
+    _seed_build_rows(
+        monkeypatch,
+        [
+            _build_row(plan_id, command_args='quality-gate'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean test -Ppre-commit', status='error'),
+            _build_row(plan_id, notation=_MAVEN, command_args='clean compile -Ppre-commit', status='success'),
+        ],
+    )
+
+    result = _mark(plan_id)
+
+    assert result['status'] == 'error', result
+    assert result['error'] == 'build_verdict_unreadable'
+    assert _persisted_step(plan_id) is None
+
+
 def test_a_same_arm_define_success_clears_the_define_specific_unreadable_row(plan_context, monkeypatch):
     """A success of the SAME arm including its ``-D`` argument clears the unreadable row."""
     plan_id = 'mark-step-unreadable-same-define'

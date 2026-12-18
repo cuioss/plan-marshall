@@ -10,13 +10,18 @@ Usage:
     python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check check \
         --decisions <json> --diff <file> [--base-ref <sha>] [--repo-root <dir>] \
         [--confirmed-reading IDS] [--verdict-out PATH]
+    python3 .plan/execute-script.py plan-marshall:phase-5-execute:reversal_check diff \
+        --base-ref <sha> [--repo-root <dir>] --output <file>
 
 Subcommands:
     check  Compare a unified diff against a list of approved decisions.
+    diff   Write the pinned-flag worktree diff against the task baseline.
 
 Exit contract: a comparison that ran prints ``status: success``; an input the
 check cannot read prints ``status: error`` and exits 0 (the canonical
-operation-failure path — read ``status``, never the exit code).
+operation-failure path — read ``status``, never the exit code). The ``diff``
+producer exits non-zero on failure and writes no output file, so a caller
+checks its exit status before running ``check``.
 
 Decision document shape
 -----------------------
@@ -30,10 +35,12 @@ Decision document shape
                    "value": "def parse_legacy("}}
     ]}
 
-``id`` names the decision and is required, unique and free of control
-characters. ``check`` is optional: a decision recorded in prose only carries no
-``check`` (or a form this check cannot read), and is reported in
-``not_checkable`` — never counted as a pass.
+``id`` names the decision and is required, unique, free of control characters,
+commas and leading/trailing whitespace — every accepted id is therefore
+nameable in the comma-separated, trimmed ``--confirmed-reading`` input. ``check``
+is optional: a decision recorded in prose only carries no ``check`` (or a form
+this check cannot read), and is reported in ``not_checkable`` — never counted
+as a pass.
 
 A ``check`` names one of three readable forms:
 
@@ -76,14 +83,15 @@ The diff
 --------
 ``--diff`` names a unified diff of the TASK's changes, including its uncommitted
 working-tree edits — a leaf's edits are not committed until the deliverable's
-chain-tail. Its one producer recipe, with the flag list stated once and its
-producer exit status checked before this check runs, is in
-``../standards/workflow.md`` § "Reversal Check": it produces the diff against
-the task's recorded baseline without
+chain-tail. Its one producer is the ``diff`` subcommand, which runs
+``git diff`` with the pinned flag tuple owned by ``worktree_digest._DIFF_FLAGS``
+so the documented recipe cannot drift from the flags the check compares
+against: it produces the diff against the task's recorded baseline without
 rename or copy detection, so a rename or copy shows as a delete plus an add,
 with the path prefixes pinned so a local ``diff.mnemonicPrefix`` or
 ``diff.noprefix`` cannot change the header shape, and with color off so
-``color.ui=always`` cannot change the line shape. A single-operand diff omits
+``color.ui=always`` cannot change the line shape. Its documented invocation is
+in ``../standards/workflow.md`` § "Reversal Check". A single-operand diff omits
 untracked files; stage each new path with ``git add -N -- {path}`` first.
 ``--full-index`` makes every index side a full object name, which is what lets a
 created or deleted empty file be identified exactly; ``--submodule=short`` keeps
@@ -153,6 +161,8 @@ ERROR_DIFF_UNRECOGNIZED = 'diff_unrecognized'
 ERROR_DIFF_RENAME_SHAPE = 'diff_rename_shape'
 ERROR_DIFF_WORKTREE_MISMATCH = 'diff_worktree_mismatch'
 ERROR_DIFF_INCOMPLETE = 'diff_incomplete'
+ERROR_DIFF_BASE_INVALID = 'diff_base_invalid'
+ERROR_DIFF_PRODUCER_FAILED = 'diff_producer_failed'
 ERROR_CONFIRMED_READING_INVALID = 'confirmed_reading_invalid'
 
 # The alternatives are disjoint ([^"\\] excludes the backslash that \\. needs),
@@ -742,6 +752,11 @@ def _load_decisions(path: Path) -> tuple[list[dict[str, Any]], bytes]:
             raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] has no non-empty string "id"')
         if has_control(decision_id):
             raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] id carries a control character')
+        if ',' in decision_id or decision_id != decision_id.strip():
+            raise _DecisionsError(
+                ERROR_DECISIONS_INVALID,
+                f'decisions[{index}] id must not carry commas or leading/trailing whitespace',
+            )
         if decision_id in seen:
             raise _DecisionsError(ERROR_DECISIONS_INVALID, f'decisions[{index}] repeats id {decision_id!r}')
         seen.add(decision_id)
@@ -1059,10 +1074,26 @@ def _live_diff_text(repo_root: Path, base_ref: str, *, timeout: int = 60) -> str
 
 
 def _untracked_paths(repo_root: Path, *, timeout: int = 60) -> list[str] | None:
-    """Return the repository's untracked, non-ignored files, or ``None`` on failure."""
+    """Return the repository's untracked, non-ignored files, or ``None`` on failure.
+
+    ``--full-name`` and the ``:/`` pathspec make the listing repository-wide and
+    root-relative even when ``--repo-root`` names a subdirectory, matching the
+    paths a repository-root diff names.
+    """
     try:
         completed = subprocess.run(
-            ['git', '-C', str(repo_root), 'ls-files', '--others', '--exclude-standard', '-z'],
+            [
+                'git',
+                '-C',
+                str(repo_root),
+                'ls-files',
+                '--others',
+                '--exclude-standard',
+                '--full-name',
+                '-z',
+                '--',
+                ':/',
+            ],
             capture_output=True,
             check=False,
             timeout=timeout,
@@ -1253,6 +1284,57 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _emit_producer_error(error: str, detail: str) -> int:
+    """Report a failed producer run on stdout and return non-zero without writing output."""
+    flat_detail = ' '.join(detail.split())
+    print(serialize_toon({'status': 'error', 'error': error, 'detail': flat_detail}))
+    return 1
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    """Write the pinned-flag worktree diff against ``--base-ref`` to ``--output``.
+
+    The flag list comes from the shared ``worktree_digest._DIFF_FLAGS`` tuple, so
+    this producer and the check's live-diff comparison cannot drift. The output
+    file is written only after a successful diff.
+    """
+    base_ref = getattr(args, 'base_ref', None)
+    if not isinstance(base_ref, str) or not _OBJECT_ID_RE.match(base_ref):
+        return _emit_producer_error(
+            ERROR_DIFF_BASE_INVALID,
+            '--base-ref must be a well-formed git object id',
+        )
+    repo_root = Path(args.repo_root) if getattr(args, 'repo_root', None) else Path.cwd()
+    try:
+        completed = subprocess.run(
+            ['git', '-C', str(repo_root), *_DIFF_FLAGS, base_ref],
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _emit_producer_error(ERROR_DIFF_PRODUCER_FAILED, f'git diff could not run: {exc}')
+    if completed.returncode != 0:
+        detail = completed.stderr.decode('utf-8', 'replace').strip() or f'git diff exited {completed.returncode}'
+        return _emit_producer_error(ERROR_DIFF_PRODUCER_FAILED, detail)
+    output = Path(args.output)
+    try:
+        output.write_bytes(completed.stdout)
+    except OSError as exc:
+        return _emit_producer_error(ERROR_DIFF_PRODUCER_FAILED, f'the diff could not be written to {output}: {exc}')
+    print(
+        serialize_toon(
+            {
+                'status': 'success',
+                'base_ref': base_ref,
+                'output': str(output),
+                'diff_digest': hashlib.sha256(completed.stdout).hexdigest(),
+            }
+        )
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(
@@ -1291,6 +1373,31 @@ def main(argv: list[str] | None = None) -> int:
         help='Path to write the integrity-digested verdict record the closing finalize-step reads',
     )
     check_parser.set_defaults(func=cmd_check)
+
+    diff_parser = subparsers.add_parser(
+        'diff',
+        help='Write the pinned-flag worktree diff against the task baseline',
+        allow_abbrev=False,
+    )
+    diff_parser.add_argument(
+        '--base-ref',
+        dest='base_ref',
+        required=True,
+        help='The task baseline commit (git object id) the diff is taken against',
+    )
+    diff_parser.add_argument(
+        '--repo-root',
+        dest='repo_root',
+        default=None,
+        help='The repository git runs in (default: the current directory)',
+    )
+    diff_parser.add_argument(
+        '--output',
+        dest='output',
+        required=True,
+        help='Path the unified diff is written to after a successful diff',
+    )
+    diff_parser.set_defaults(func=cmd_diff)
 
     args = parser.parse_args(argv)
     rc: int = args.func(args)
