@@ -67,7 +67,7 @@ Present the newest-first list and have the user pick one via `AskUserQuestion`. 
 
 For the selected plan directory, read:
 - `request.md` — the original intent (what the plan set out to do).
-- `references.json` `modified_files` — the landed surface (which files actually changed when the plan merged).
+- `references.json` — the landed surface (which files the plan actually changed). Take the first source that resolves, in the order `resolve_footprint` in `plan-retrospective/scripts/_footprint_resolver.py` uses for archived plans: `realized_footprint`, the files changed by `merge_commit_sha`, the files changed by the merge commit of the PR in `pr_number`, then `modified_files`. If none resolves, report the surface as unavailable, not as empty.
 
 ```
 Read: .plan/local/archived-plans/{selected}/request.md
@@ -83,7 +83,7 @@ Perform the thorough, high-coverage comparison the pinned coverage cell (Step 0)
 
 ### Step 5: Spot-check artifacts on disk
 
-Spot-check **≥10%** of the `modified_files` against their on-disk state, reading each sampled artifact in full:
+Spot-check **≥10%** of the landed-surface files from Step 3 against their on-disk state, reading each sampled artifact in full:
 
 ```
 Read: {sampled modified file path}

@@ -103,7 +103,7 @@ The canonical Phase 6 ordering surrounding this step is:
 default:branch-cleanup (70) →
 project:finalize-step-deploy-target (81) →
 project:finalize-step-sync-plugin-cache (85) →
-default:record-metrics (990)
+default:record-metrics (998)
 ```
 
 `order: 85` places this step immediately after

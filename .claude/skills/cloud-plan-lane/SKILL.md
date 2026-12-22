@@ -32,14 +32,14 @@ records the carve-out. Specifically, within this lane:
 |---|---|
 | Build commands resolved via `architecture resolve` | **Superseded** — call `./pw` directly (§ Build gate) |
 | CI operations via `tools-integration-ci:ci` | **Superseded** — see § GitHub access |
-| GitHub access via `gh`, not MCP | **Superseded** — the GitHub MCP server is the cloud path (§ GitHub access) |
-| `.plan/` access through `execute-script.py` | **Narrowed** — the generated executor is git-ignored and absent from a clone, so no `manage-*` script is callable and that half of the rule cannot apply. But `.plan/marshal.json` is **git-tracked**, so a clone carries it: this lane MAY `Read` it directly for configuration it needs — the `automatic-review` step's `required_bots` / `optional_bots` is the case in point, and § Step 7 names the key path rather than it being restated here. Everything under `.plan/local/` is git-ignored, absent from a clone, and out of reach. The access is **read-only**: the lane writes nothing under `.plan/` at all |
+| GitHub access via the CI abstraction, not the GitHub MCP server | **Superseded** — the GitHub MCP server is the cloud path (§ GitHub access) |
+| `.plan/` access through `execute-script.py` | **Narrowed** — the generated executor is git-ignored and absent from a clone, so no `manage-*` script is callable and that half of the rule cannot apply. But `.plan/marshal.json` is **git-tracked**, so a clone carries it: this lane MAY `Read` it directly for configuration it needs — the `automatic-review` step's `required_bots` / `optional_bots` is the case in point, and § Step 7 names the key path rather than it being restated here. Everything under `.plan/local/` is git-ignored, absent from a clone, and out of reach. The access is **read-only**: the lane itself writes nothing under `.plan/`. The git-ignored files `./pw` creates there while it runs are the build's own and are allowed |
 | Temp files under `.plan/temp/` | **Superseded** — scratch goes in the system temp dir (`$TMPDIR`), never in the repository and never in `.plan/` |
 | Structured queries before Glob/Grep | **Not applicable** — `architecture` needs the executor; use Glob/Grep/Read |
 | Findings via `manage-findings` + `ext-triage-*` | **Superseded** — findings go in the run report (§ Report) |
 | Harness Sync after editing `marketplace/bundles/` | **Not applicable — and not owed.** `/sync-harnesses` is a machine-local build step: it reads the git-ignored `target/` and writes the harness install locations under the home directory (`~/.claude/` for Claude Code), neither of which this lane has or may touch. A cloud run **neither performs nor owes** a sync — the merged bundle source is authoritative, and refreshing a local cache is a local-developer concern, not a debt this run tracks or records |
 | No shell file operations | **Binds, with one clarification** — `git mv` and `mkdir -p` are permitted for Step 2's directory work; the rule's target is reading and searching file content, which still goes through Read/Glob/Grep |
-| Bash: one command per call / no shell constructs | **Superseded** — ordinary shell use is fine here, loops, `&&`/`;` and heredocs included. That rule is the documented basis for the PreToolUse hook's **R1** family (`platform-runtime/standards/pretooluse-enforcement.md`), and the hook cannot apply in this lane on two independent grounds: its context gate fires only for an `execution-context` sub-agent or a cwd under `.plan/local/worktrees/`, and it is installed machine-locally into `.claude/settings.local.json`, which a fresh clone does not carry. Prefer one heredoc over ten Bash calls where that is genuinely clearer — this epic is about what enters context, and a rule with no enforcer here is pure tool-call overhead |
+| Bash: one command per call / no shell constructs | **Superseded only where no enforcement surface is present**, which is the usual Claude cloud clone. There, ordinary shell use is fine, loops, `&&`/`;` and heredocs included. The rule is the documented basis for the PreToolUse hook's **R1** family (`platform-runtime/standards/pretooluse-enforcement.md`). That hook binds every session of this repository, root sessions included, wherever it is installed in `.claude/settings.local.json`. The OpenCode guard (`.opencode/plugin/guard.js`) ships with every clone. Where either is present, follow the rule |
 
 Every other rule in `CLAUDE.md` still binds — in particular the documentation standards and **No
 shell file operations**, whose remedy (the Read/Glob/Grep tools) is fully available in a cloud session. The closed branch-prefix set binds for branches this run
@@ -257,11 +257,8 @@ Record in the report which arrival this run was.
 **The invariant, independent of how the branch came to be: no work proceeds until the branch exists
 on `origin`.** Not one edit, not one commit.
 
-State it that way because the older wording — "push the branch immediately *on creation*" — keyed the
-obligation on the run **creating** a branch, and a cloud run never creates one: the paragraphs above
-tell it to keep its harness-assigned branch as-is. The instruction then read as inapplicable, and an
-observed run made three commits with nothing on the remote at all. A branch you were handed is no
-more published than one you cut.
+This covers a harness-assigned branch too: a branch you were handed is no more published than one you
+cut.
 
 So decide which arrival you are in, and act:
 
@@ -307,8 +304,6 @@ resolution lives entirely on the commit side.
 **A path outside the git working tree is not storage.** The scratchpad directory, `$TMPDIR`, `/tmp`,
 the home directory: every one of them is on the same reclaimed filesystem as the working tree, and
 none of them is any more durable than an uncommitted file. Writing something aside preserves nothing.
-An observed run captured expensive test fixtures into a scratchpad directory and described them as
-persisted "durably" — they were one reclaim from gone.
 
 The consequence is sharper than it looks: content that never enters the working tree is **invisible
 to "commit and push"**. No amount of pushing saves it, because there is nothing to push. So an
@@ -320,8 +315,8 @@ is call a scratch path durable.
 
 ## Step 3 — Establish the plan directory
 
-A plan arrives as a single file, e.g. `doc/plans/truthful-signals/010-my-plan.md`, authored from the
-template the authoring pass applies. If the plan you
+A plan arrives as a single file, e.g. `doc/plans/truthful-signals/010-my-plan.md`, in the shape
+`author-cloud-plan` lists under "The plan's shape". If the plan you
 were handed is not in that shape, do not silently proceed on a thinner brief — say so in the report,
 and flag any missing section that changes what you would build (deliverables, out-of-scope,
 claim labels).
@@ -330,7 +325,7 @@ claim labels).
 Check that the plan you were handed carries it, before moving the file:
 
 - **Present** — nothing to do.
-- **Absent** — restore it from the template verbatim as part of this step, and record the repair in
+- **Absent** — add `Skill: cloud-plan-lane` at the top as part of this step, and record the repair in
   the report. A plan without it is one careless hand-off away from being executed by a session that
   never loads this contract, which is the single failure that silently disables every gate below.
 
@@ -500,7 +495,7 @@ required, and treat a dirty result as a defect in the run rather than working ar
 git status --porcelain
 ```
 
-Two gates, because the quality gate and the test suite have **different** trigger surfaces:
+One gate, keyed on whether any Python changed:
 
 | Changed | Run |
 |---|---|
@@ -519,7 +514,8 @@ Two gates, because the quality gate and the test suite have **different** trigge
 condition 2, which re-runs it on the merged tree. The predicate and the commands are the ones stated
 here; what changes is only the tree they are run against.
 
-Both commands run from the repository root:
+Run `./pw` from the repository root. `./pw verify` is this gate; `./pw quality-gate` is the per-commit
+gate (§ Step 4):
 
 ```bash
 ./pw verify
@@ -532,18 +528,15 @@ Both commands run from the repository root:
 Narrower calls when you need them: `./pw module-tests` (tests only), `./pw compile`. Append a bundle
 name to scope to one module, e.g. `./pw verify plan-marshall`.
 
-**Running one test file to watch it fail first.** None of the `./pw` sub-commands runs a *single*
-test file — they are the whole suite or a whole module — and `pytest` is not on the session
-interpreter. When a new test warrants the red-before-green check (observe it fail before the fix
-exists, so a vacuous test cannot pass silently), run that one file through `uv` with the same
-interpreter pin `./pw` uses, from the repository root:
+**Running one test file.** `./pw module-tests` accepts a path relative to `test/`. Use it to watch a
+new test fail before the fix exists, so a vacuous test cannot pass silently, and to re-check a file you
+just edited:
 
 ```bash
-UV_PYTHON=3.12 UV_HTTP_TIMEOUT=600 uv run pytest {path/to/test_file.py}
+./pw module-tests {bundle}/{skill}/test_file.py --no-parallel
 ```
 
-This runs in seconds against one file instead of the whole `verify` suite, and never substitutes for
-the Step 5 gate — the full `./pw verify` still runs over the branch diff before the PR.
+This never substitutes for the Step 5 gate: the full `./pw verify` still runs before the PR.
 
 **Gate on the full `./pw verify` — the narrower calls do not add up to it.** `./pw verify` is exactly
 three sub-steps: **quality-gate** (`ruff`/`mypy` over `*.py` sources, SPDX, plugin-doctor),
@@ -555,17 +548,6 @@ shape is a dynamically-loaded class (`load_script_module`) bound to a module-lev
 as a type annotation — legal at runtime, but `mypy` rejects a variable used as a type, so it is green
 locally under the narrower calls and red on CI's `test-compile`. Run the full `./pw verify` (scope it
 to a bundle if you must, but keep all three sub-steps).
-
-**For fast iterative red/green checks on specific test files, `uv run` is far faster than `./pw` — but
-it is NOT the gate.** `uv` is on `PATH` in a cloud session and resolves the same pyproject-defined
-environment `./pw` uses, so `uv run python -m pytest <path> -o addopts=""` runs a targeted subset in
-about a second (after the first dependency fetch) instead of routing every check through
-`./pw module-tests` (whole-suite, minutes). Use it to iterate — confirming a test goes red before a fix
-and green after, or re-checking one file you just edited — and reserve the full `./pw verify` for the
-authoritative gate before the PR (nothing about the gate changes). The `-o addopts=""` clears the repo's
-default pytest options (coverage, `--durations`) for a clean single-file run; it alters nothing the gate
-checks. An observed run drove the red-first test verification and every incremental test-update check
-this way — order-of-seconds each — then ran `./pw verify` once, unchanged, as the gate.
 
 Give every `./pw` call a Bash timeout of at least **600000 ms (10 minutes)**.
 
@@ -1028,15 +1010,9 @@ answer; the run still owns the act of stopping on it, and must not launder the o
 open" are different claims. Writing the first is the same unmeasurable-rendered-as-measured defect
 this lane exists to catch, applied to the lane's own process.
 
-**The round budget is FIVE, unless the plan sets another.** It is not the run's to choose. The earlier
-rule — declare your own, up front — still handed the number to the party motivated to stop, and "up
-front" only stops a run picking the number at the moment it wants to quit; it does nothing about a run
-that picks two. Five is the default because it is where the one run that was correctly assessed as
-finished landed: its rounds 3–5 found nothing against the code and everything against its own report,
-which is the signal that the artefact has stopped improving. The twelve-round run is the reason the
-number alone is not enough — it kept finding real defects in its own fixes, so a fixed ceiling with no
-way to extend it would have stopped that run mid-repair. Hence a default plus a checkpoint, rather
-than either alone.
+**The round budget is FIVE, unless the plan sets another.** It is not the run's to choose,
+because the run is the party motivated to stop. It is a default plus a checkpoint: a fixed ceiling with
+no way to extend it would stop a run that is still finding real defects in its own fixes.
 
 Exhausting the budget is a **STOP CONDITION**. What happens next depends on whether anyone can be
 asked.
@@ -1076,8 +1052,8 @@ discloses its survivors, exactly as one that exited on a verifier's "nothing lef
 The budget, every extension and who granted it, the round that ended the loop, the verifier's last
 answer, and every survivor go in the report either way.
 
-⭐ **A stopped loop is not defect-free code, and the report must not blur them.** In the five-round run
-above the loop was correctly assessed as finished — and an external reviewer then found **two real
+⭐ **A stopped loop is not defect-free code, and the report must not blur them.** In one five-round run
+the loop was correctly assessed as finished — and an external reviewer then found **two real
 code defects** in the same diff, one of them a `Path.cwd()` fallback the run had seen and consciously
 left. What either exit licenses is stopping *this loop*; it licenses no claim about the code's
 correctness. Where a reviewer is still owed a look (§ Step 7), give it to them: this loop is not a
@@ -1098,7 +1074,7 @@ which one was used:
   package install. This is the expected path for a cloud run.
 - **`gh` CLI** — the expected path locally.
 
-`CLAUDE.md`'s "GitHub access — use `gh`, not MCP" rule is superseded **inside this lane only**, for
+`CLAUDE.md`'s "GitHub access" rule (CI abstraction, not the MCP server) is superseded **inside this lane only**, for
 this reason: the lane's whole purpose is to run in an environment where the plan-marshall CI
 abstraction that rule protects does not exist. Everywhere else in the repository the rule stands.
 
@@ -1131,9 +1107,7 @@ The label is a **spend** decision — never a claim that a diff has nothing a re
 merge-gate conditions 5 and 6, the review cycle, the recovery check, the closing self-check, the
 report schema, the Step 9 table, and any site added later — **points here and restates nothing**.
 That list is illustrative, not exhaustive: the obligation is on every passage, and a reader auditing
-"every site" greps rather than trusting an enumeration here. Restatement is how this rule drifted
-before — each edit corrected the site a finding named, and the next reader found the same claim
-stale somewhere else.
+"every site" greps rather than trusting an enumeration here.
 
 Compute the changed-path set from the same git evidence Step 5 uses (`git diff --name-only
 origin/main...HEAD`), **re-derived at creation** — commits land between Step 5 and the PR. Classify
@@ -1181,9 +1155,8 @@ later run that has no operator to ask, so a wrong path, an unobservable *done wh
 between deliverables, or an invented rationale is a defect that run will act on.
 
 ⛔ **R3 is a bare location test, deliberately.** Every path under `doc/plans/` is R3 — plans,
-records, epic READMEs, lane docs like `cloud-bridge.md`, the template. **Do not carve out records,
-and do not ask whether content changed.** Both refinements were tried and both failed, for reasons
-worth keeping:
+records, epic READMEs, lane docs. **Do not carve out records, and do not ask whether content
+changed.** Neither refinement works:
 
 - **A records carve-out is dead text.** Carve the records out by name and a `report-NN.md` holds two
   classes — R3 by location, non-reviewable by name — with opposite verdicts. The tie-break above
@@ -1839,11 +1812,11 @@ hold:**
    default to **not governed** — the reading that discloses a gap rather than explaining it away. What *is* disclosed on
    every labelled PR is the label decision itself, before creation, per § Step 7.
 
-   ⛔ **The example says "six attempts spent" for a reason.** A CodeRabbit line here reports a state
-   in which condition 6 is *satisfied* — never a bare countdown the run could still act on. Those
+   ⛔ **A CodeRabbit line here reports a state in which condition 6 is *satisfied*** — never a bare
+   countdown the run could still act on. Those
    states are the ones condition 6 names, and the disclosure borrows its token for each. **Read
    condition 6 for the list of arms rather than naming or counting them here** — any list given at
-   this distance goes stale, and one already did. Two states are not condition 6's and are disclosed
+   this distance goes stale. Two states are not condition 6's and are disclosed
    in addition — **PR-open review missed** and **post-open reviews suppressed** — each in its own
    words, per § Step 7, alongside whichever arm satisfied the condition. Do not substitute one for
    the other; they name opposite losses.
@@ -2013,8 +1986,7 @@ required-green gate to the queue, exactly as arming does when the PR is already 
 affordances, "Auto-merge arming"). The one ordering that stays non-negotiable: conditions 2–4 must be
 met and the report committed as the last pre-merge commit **before** arming (§ Step 8 condition 4),
 because arming locks the branch the instant the checks go green. Record it as arm-and-hand-off, noting
-the required check's in-progress state at arm time; an observed run armed with `verify` still running,
-and the queue landed the PR cleanly once `verify / conclusion` went green.
+the required check's in-progress state at arm time.
 
 **Manual read-polling is the in-session alternative to arm-and-hand-off while the session stays
 active.** "No way to block-until-landed" forbids a *blocking wait* — never `sleep` on GitHub in Bash
@@ -2025,8 +1997,7 @@ reachable operator, or one re-entered by any means — MAY drive the whole revie
 polling that read surface on each re-entry: read the checks and comments, handle every comment, finalize
 the report, arm auto-merge, and (since the same read reports `state: MERGED`) self-confirm the landing
 when the queue lands it. Arm-and-hand-off stays the completion for a run that cannot re-enter at all;
-this paragraph only records that a still-live session need not hand off blind, which is how an observed
-run drove a PR to a confirmed merge after both self-wake tools returned "requires approval".
+this paragraph only records that a still-live session need not hand off blind.
 
 **Record the merge commit outside the in-PR report.** The squash merge SHA does not exist until the
 merge completes, so it cannot appear in a report that was committed before the merge (condition 4
@@ -2071,7 +2042,7 @@ that its artifact exists on disk:
 | 6 Verification sub-agent | Findings and dispositions in the report; **which of the two exits ended the loop** — named with the same `verifier-clear` / `budget-exhausted` token the report header carries, plus the `non-converging` qualifier where it applies (§ Report) — the **budget that applied** (five, or the plan's) with **every extension and who granted it**, and the round that stopped it. Where the budget ran out with an operator reachable, that the boundary question was **put to them** and what they answered; where it ran out headless, that fact and the fallback taken. On the verifier exit: **the verifier's own last answer** — never the author's verdict — and the **evidence stronger than a read** it rests on, named. On the budget exit: that fact, with everything A forbids **fixed** regardless and what closing each remaining B survivor would take. Either way: each survivor — and each behavioural finding left `deferred` — listed individually with its (a) proof or (b) bound and confirmation it was **re-put to the verifier** in the stopping round; whether the late rounds' findings were **narrower and not merely fewer**; the **residue to assume remains**; and `Outcome` still reporting the deliverables, not the loop (§ Step 6, "When the loop stops") |
 | 7 PR cycle | PR exists; every comment dispositioned in the report; the participation table carries a verdict per reviewer and a `Reopens?` value wherever § Report requires one, and every `silent` verdict records one of three: what its recovery check found; that the PR carried `skip-bot-review` when the reviewers were triggered **and still carries it** and this reviewer honours the label, so no recovery was owed; or that the label was applied immediately after creation (`applied-late`), so the reviewers fired but no recovery was owed once it was on. The row also records the coverage-loss phrase for the label state, per § Step 7: **PR-open review missed** where the label was on at PR-open, **post-open reviews suppressed** where the PR was created open and labelled after. Take the phrase from the state, never from whether a removal happened later — a PR that was `applied-late` and then stripped is still the second phrase. An `unreadable` verdict means condition 3 is NOT established — the row is reported as **not done**, whatever the merge outcome |
 | 8 Merge gate | Conditions 1–4 and 6 met and auto-merge armed; where the base had advanced, the report names the shape used, the merge commit tested, and the gate's result on it (condition 2) — and a condition 2 that failed closed is reported as **not established**, with nothing armed. Either `state: MERGED` was confirmed after arming, **or** the session could not self-wake to watch the queue (§ Cloud session affordances) and delegated the landing to the orchestrator's collect — both are completed, neither is partial (§ Step 8). The merge commit is recorded to the operator, not in the pre-merge report |
-| 8 Bridge | No **status or bookkeeping** write landed under `doc/plans/` outside this plan's own directory — no ledger, no status file, no other plan's directory was touched; a **declared-deliverable** edit to a shared lane doc (e.g. `cloud-bridge.md`, `README.md`, the plan template) is permitted — and the report carries the PR number and per-deliverable outcome the orchestrator will collect from |
+| 8 Bridge | No **status or bookkeeping** write landed under `doc/plans/` outside this plan's own directory — no ledger, no status file, no other plan's directory was touched; a **declared-deliverable** edit to a shared lane doc (e.g. a `README.md`) is permitted — and the report carries the PR number and per-deliverable outcome the orchestrator will collect from |
 | 9 This check | Its result appended to the report |
 | 9 What have we learned | A contract-change proposal presented to the operator, or a recorded "none, because …" |
 
@@ -2081,17 +2052,14 @@ retroactively narrate it as complete. If a step can still be completed, complete
 **Re-verify every report claim about the working tree.** Claims about the *diff* are re-derived by the
 sweeps in § Step 6; claims about the *filesystem* are not — and the run's own build gate mutates the
 very tree the report describes. No gate can catch this, because the claim is about the filesystem
-rather than the code: the suite stays green while the sentence goes false. An observed report stated
-that `.plan/` carried only `marshal.json` and `project-architecture`, with no `logs/` and no `local/`.
-That was true when written; by the time the build gate had run, the same tree held
-`.plan/execute-script.py`, `.plan/temp/`, and a file under `.plan/local/logs/`.
+rather than the code: the suite stays green while the sentence goes false. The build gate itself
+creates `.plan/execute-script.py` and `.plan/temp/`, for example.
 
 **Re-verify every HISTORY claim too, whenever this run rebased.** A commit SHA quoted anywhere — a
 prior `report-NN.md`, this run's own report, a commit message, the PR description — is a claim about
 the branch under review, and a rebase makes every one of them false at once (§ Step 2, "A run resumed
 in a NEW session"). It is the same shape as the tree claim above and equally invisible: the suite
-stays green, the diff is unchanged, and only the citations rot. An observed run rebased nine commits
-and left two documents naming SHAs that existed on no branch under review. Re-derive each against the
+stays green, the diff is unchanged, and only the citations rot. Re-derive each against the
 current branch at the moment of the claim.
 
 So three claim classes, and only one is covered for free: **diff** claims are re-derived by the § Step
@@ -2275,9 +2243,7 @@ carries the same `Outcome: completed` as one that stopped on a verifier's all-cl
 what a collector reads. Naming the exit in the header (above) costs one line and makes the difference
 visible without hunting for this section. **A `non-converging` loop is the case that most needs
 saying**: the useful signal is not "verification finished" but *"each round is still finding defects at
-the same rate, and the rate is not decaying."* An observed run reached its fourth round finding **more**
-shipped-surface defects than its third, and a fifth party — an automated reviewer — then found a
-fail-open none of the four had caught.
+the same rate, and the rate is not decaying."*
 
 ## Reviewer participation
 The expected reviewer population **derived from configuration** — the `author_login` of each
@@ -2307,7 +2273,7 @@ were spent.
 
 **On every PR, labelled or not, name which arm of § Step 8 condition 6 was satisfied** — the arm
 **token**, in that condition's spelling. ⛔ **Do not enumerate the arms here**: a list at this
-distance goes stale, and the last one did. Read them from condition 6. A record that cannot name the
+distance goes stale. Read them from condition 6. A record that cannot name the
 arm cannot be checked against the gate. Some arms are reached with no retry log at all; the log's
 presence is not what names the arm.
 Where a `silent` verdict triggered the recovery check (§ Step 7), record what the check found and
@@ -2336,8 +2302,8 @@ Per-step verdict, and any step reported as not done. Which GitHub access path wa
 branch form was used (harness-assigned or run-created). The `skip-bot-review` decision, as five
 facts: **(1)** the state — `applied-at-creation`, `applied-late` (the PR-open trigger had already
 fired), `not-applied`, or `applied-then-removed` (with what triggered the removal); **(2)** the arm
-token from § Step 7's decision table, in that table's spelling (⛔ do not enumerate the arms here —
-the last enumeration went stale on a rename); **(3)** whether the label was read back; **(4)** where a label was applied, whether suppression was **verified**
+token from § Step 7's decision table, in that table's spelling (⛔ do not enumerate the arms
+here); **(3)** whether the label was read back; **(4)** where a label was applied, whether suppression was **verified**
 or **unverified** (§ Step 7's draft route, where the governing config could not be read) — `n/a`
 where no label was applied; and
 **(5)** the disclosure made to the operator before creation — or that no operator was reachable. The creation-time half of it cannot be taken back — the

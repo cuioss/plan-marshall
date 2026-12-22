@@ -107,7 +107,7 @@ issue: "https://github.com/org/repo/issues/123"
 - Step 5b owns the file move (lesson file leaves `lessons-learned/`, lands in `.plan/local/plans/{plan_id}/lesson-{lesson_id}.md`).
 - Step 5b.5 seeds `plan_source = {lesson_id}` so non-recipe routing is observable from status metadata.
 - Step 5c owns the routing decision (recipe vs. full pipeline) by reading the file Step 5b just placed. When doc-shaped, it overwrites `plan_source` to `"recipe"`; when code-shaped, the Step 5b.5 value is preserved.
-- Steps 6–11 are unaffected by auto-suggest — they always run regardless of `plan_source`. The recipe routing is consumed downstream by `phase-3-outline` Step 2.5 (loads `recipe-lesson-cleanup` when `recipe_key` is set).
+- Steps 6–11 are unaffected by auto-suggest — they always run regardless of `plan_source`. The recipe routing is consumed downstream by `phase-3-outline` Step 3 (loads `recipe-lesson-cleanup` when `recipe_key` is set).
 
 This separation keeps the lesson-conversion mechanics (file ownership) decoupled from the routing policy (which pipeline runs next) — either step can change without breaking the other.
 

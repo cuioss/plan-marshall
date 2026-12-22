@@ -165,4 +165,4 @@ python3 .plan/execute-script.py plan-marshall:manage-solution-outline:manage-sol
 - `plan-marshall:manage-config resolve-domain-skills` — Per-domain skill validation/expansion for the chosen profile
 - `plan-marshall:manage-architecture architecture module` — Module/package query
 - `plan-marshall:plan-marshall` recipe workflow — Sets metadata and invokes phase-3-outline
-- `plan-marshall:phase-3-outline` Step 2.5 — Loads this skill with input parameters
+- `plan-marshall:phase-3-outline` Step 3 — Loads this skill with input parameters

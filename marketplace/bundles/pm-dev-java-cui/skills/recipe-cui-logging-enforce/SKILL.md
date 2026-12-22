@@ -217,4 +217,4 @@ Execute in this order:
 - `pm-dev-java-cui:cui-logging` — Core logging standards and maintenance reference
 - `pm-dev-java-cui:cui-testing` — Test standards including LogAsserts
 - `plan-marshall:recipe-refactor-to-profile-standards` — Built-in recipe (same 4-step pattern)
-- `plan-marshall:phase-3-outline` Step 2.5 — Loads this skill with input parameters
+- `plan-marshall:phase-3-outline` Step 3 — Loads this skill with input parameters

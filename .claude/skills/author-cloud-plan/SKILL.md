@@ -25,10 +25,8 @@ plans run so far; this skill is where it lives so the next author does not redis
 ## When to load
 
 Load this while **authoring** a cloud plan — the create step, done locally.
-⚠ **This skill is the source of record for the rules below.** They were previously attributed to
-`doc/plans/cloud-bridge.md` and `doc/plans/_template/plan.md`; those files were retired with the
-`doc/plans/` tree, so the rules are stated here and cited nowhere else. A fresh clone needs nothing
-beyond this file to author a plan. It is not loaded by the run: the run loads `cloud-plan-lane`, and
+⚠ **This skill is the source of record for the rules below.** It is not loaded by the run: the run
+loads `cloud-plan-lane`, and
 loading authoring guidance into every cloud run would spend context on guidance the run can never use.
 
 ## Boundary — what this skill owns, and what it does not
@@ -40,14 +38,15 @@ the defect this boundary exists to prevent.
 
 ### OWNED-ELSEWHERE
 
-Each entry names the file that owns it. **None of these is restated as a rule below** — where the
-judgement touches one, it points here and adds only the cloud-specific increment.
+An entry that names a file is owned by that file. An entry that names none has no other home: its text
+here is the rule. **None of these is restated as a rule below** — where the judgement touches one, it
+points here and adds only the cloud-specific increment.
 
 - **Naming a cloud plan** `{NNN}-{orchestrator-slug}.md`, and the `{NNN}-` priority-prefix rules
   (numbered per epic from `010`, sparse in tens, fixed once handed to a session, prefix kept through
   the lifecycle; pre-scheme plans keep no prefix).
-- **The derive-from-spec order** (pick a staged plan → read the orchestrator spec → author from the
-  template → commit and push).
+- **The derive-from-spec order** (pick a staged plan → read the orchestrator spec → author in the
+  plan's shape below → commit and push).
 - **The carry-across set** from the orchestrator spec (problem and mechanism, deliverables,
   out-of-scope, expected surface, every claim label; a `HYPOTHESIS` stays a `HYPOTHESIS` with its
   artifact).
@@ -104,11 +103,6 @@ ever thins the remainder to pointers, the honest move is to delete this skill, n
 
 ## The judgement
 
-Each rule states its **grounding** — what happened that produced it — because a rule without its
-evidence is indistinguishable from a preference, and the first thing a later author will want to know
-is whether it was earned. The grounding is the two cloud plans run so far: plan `010`
-("cloud lane merges on unverified review coverage", PR #1112) and the plan that created this skill.
-
 ### 1. Self-sufficiency: the plan is the whole brief
 
 `.plan/` is git-ignored, so the orchestrator ledger, the plan specs, and the landing records are
@@ -116,12 +110,6 @@ is whether it was earned. The grounding is the two cloud plans run so far: plan 
 the run somewhere it cannot go. So: **restate inside the plan everything the run needs.** A
 machine-local path (`.plan/local/orchestrator/…`, a landing record) may appear **only** to tell the
 run not to look for it — never as a source it is expected to open.
-
-*Grounding.* Plan `010` needed its source incident's landing analysis
-(`.plan/local/orchestrator/…/landings/PLAN-CIS-021.md`). It restated everything it needed in its own
-Notes and wrote, in the plan: "machine-local and NOT visible from a cloud session … do not go looking
-for it." That worked — but it was written by hand, from judgement no skill carried. This rule is that
-judgement.
 
 ### 2. No operator: no deliverable may need a mid-run decision
 
@@ -131,11 +119,6 @@ requires a decision the run cannot make.** Where a decision is genuinely needed,
 deliverable to **record a proposal for the operator**, not to make the call. A change to a governing
 contract is the sharp case: it is never authored as "the run amends the contract."
 
-*Grounding.* Plan `010`'s run discovered mid-execution that the lane forbids self-approving a contract
-change; it correctly **recorded three contract proposals instead of shipping them**. A plan whose
-deliverable had *required* that decision would simply have stalled, with no operator to unblock it.
-Author the recording, not the decision, from the start.
-
 ### 3. Stop-condition deliverables: derive-or-halt, never fall back to hand-maintenance
 
 When a plan's scope rests on a premise that must be **derivable** — a population read from
@@ -143,12 +126,6 @@ configuration, a set computed from the tree — make that derivation the **first
 and author it to **HALT the plan** if the premise fails. Do **not** author a fallback that
 hand-maintains the artifact the derivation was supposed to produce: a hand-maintained list is usually
 the very defect class the plan is closing, so the fallback would reproduce it inside the fix.
-
-*Grounding.* Plan `010`'s D0 was written as a stop-condition: derive the expected reviewer population
-from the machine-readable registry, and "if the population cannot be derived from configuration, say
-so and stop." It paid off — the population *was* derivable, so the run never wrote the hand-maintained
-fallback that would have reproduced the defect. The stop-condition is the guard that makes the
-premise safe to build on; a plan that merely *hopes* the premise holds has no such guard.
 
 ### 4. Cold-read verification: for text whose value is what a reader does with it
 
@@ -161,32 +138,16 @@ lane's pre-PR verification sub-agent (`cloud-plan-lane` § Step 6) is the dispat
 is the authoring choice to *aim it at interpretation*, which the default "verify against requirements"
 pass does not do.
 
-*Grounding.* Plan `010`'s D2 changed the merge gate to **disclose** a review-coverage shortfall rather
-than **block** on it — a distinction a later reader must not collapse. (That remains the rule for every
-reviewer but one: `cloud-plan-lane` § Step 8 condition 6 gates the merge on CodeRabbit's review where
-the PR carries no `skip-bot-review` label, bounded by a retry budget so it delays rather than strands.
-Read the contract for the current gate; this paragraph is here for the cold-read lesson, not as a
-statement of it.) Its Verification had a sub-agent
-read the new text cold and state which it was; the cold read returned **DISCLOSE**, which is the only
-check that tests the thing that actually matters. Note the trap this skill's own author must avoid: a
-skill *is* a text-that-drives-a-reader deliverable, so authoring it without a cold read is this rule
-applied to everything except itself.
-
 ### 5. Evidence lives in the clone (self-sufficiency, applied to claim labels)
 
-The claim-label mechanics are owned by the template (§ Boundary → OWNED-ELSEWHERE): the label, the
+The claim-label mechanics are stated in § Boundary → OWNED-ELSEWHERE: the label, the
 named artifact, and the rule that an asserted absence is verified as a presence. The **cloud increment**
-is a single constraint the template does not carry: a claim's **confirm/refute artifact must be
+is one added constraint: a claim's **confirm/refute artifact must be
 reachable from the clone** — a git-tracked file, a directory listing, a commit — never a `.plan/` path
 or a machine-local record the run cannot open. And the **asserted absence** ("X does not exist, build
 it") is the highest-risk claim in a *cloud* plan in particular: the run cannot browse `.plan/` or ask
 the operator to sanity-check a "does not exist", so an unverified absence sends it to build something
 that may already exist, with nothing positioned to catch it.
-
-*Grounding.* This plan's own scoping premise was the asserted absence "`.claude/skills/` holds N
-skills and none covers cloud-plan authoring", with a **git-visible** artifact (a directory listing) and
-an instruction to re-derive it. Had the artifact been a `.plan/` record, the run could not have settled
-the premise at all.
 
 ### 6. A count is authored as a lead
 
@@ -196,27 +157,18 @@ instruction to **re-derive it**, because the clone the run sees is not guarantee
 author saw — a skill added or removed between authoring and execution silently invalidates a baked-in
 number.
 
-*Grounding.* This plan labelled its one count with an explicit **re-derive it, do not trust this
-count** instruction; plan `010` labelled the `1 of 3` coverage figure, the reviewer population, and
-its section enumeration all as leads. Every count that mattered was authored to be recomputed.
-
 ### 7. Out-of-scope names why — the only drift-stopper when no one is watching
 
-The template owns the out-of-scope section and its generic reason (§ Boundary → OWNED-ELSEWHERE). The
+The out-of-scope section and its generic reason are stated in § Boundary → OWNED-ELSEWHERE. The
 **cloud increment** is *why the reason is load-bearing here*: in a local run the operator is a
 backstop against scope creep, but a cloud run has none. The **written** out-of-scope boundary, each
 entry carrying the reason it is excluded, is therefore the *only* thing standing between the run and
 mid-run drift. An out-of-scope list without reasons is an assertion; with reasons it is an argument the
 run can hold the line against a tempting adjacent change with.
 
-*Grounding.* Plan `010` excluded "blocking a merge on bot participation" and named why (rate limits
-are routine; blocking would strand landings); this plan excluded merging authoring into
-`cloud-plan-lane` and named why (every cloud run would then load guidance it can never use). In both,
-the *reason* is what makes the boundary defensible mid-run, not just declared.
-
 ## Authoring order, and the self-check
 
-Author in the order § Path 1 sets (derive from the orchestrator spec, carry the labels across), and as
+Author in the derive-from-spec order (§ Boundary), carry the claim labels across, and as
 you write, apply the seven rules above. Before the plan is handed over, read it back once against this
 skill:
 

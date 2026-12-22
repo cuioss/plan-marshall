@@ -37,7 +37,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status metada
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status metadata --plan-id {plan_id} --set --field coverage_instruction --value {expanded_instruction}
 ```
 
-Consume the **expanded instruction** (NOT the raw cell) in Steps 2 and 3 below. `inherit/inherit` (the default) is behavior-preserving — Steps 2–3 run exactly as before (all bundles, today's per-package surface sweep). See `persona-plan-marshall-agent/standards/thoroughness.md` for the ladders and `coverage-gathering-contract.md` for the gather shape and cell→instruction table — restate neither here.
+Consume the **expanded instruction** (NOT the raw cell) in Steps 2 and 3 below. With `inherit/inherit` (the default), Steps 2–3 cover all bundles with the per-package surface sweep. See `persona-plan-marshall-agent/standards/thoroughness.md` for the ladders and `coverage-gathering-contract.md` for the gather shape and cell→instruction table — restate neither here.
 
 ### Step 1: Resolve Skills
 
@@ -63,7 +63,7 @@ python3 .plan/execute-script.py plan-marshall:manage-architecture:architecture m
 
 Present module list to user for filtering. User may select all or a subset.
 
-**Coverage breadth (from Step 0's expanded instruction)**: the gathered scope rung pre-filters this module list — `component` → one bundle/skill; `module` → a bundle set; `overall` → all bundles (today's default). `inherit/inherit` pre-filters nothing (today's all-bundle sweep).
+**Coverage breadth (from Step 0's expanded instruction)**: the gathered scope rung pre-filters this module list — `component` → one bundle/skill; `module` → a bundle set; `overall` → all bundles. `inherit/inherit` pre-filters nothing (all bundles).
 
 ### Step 3: Create Deliverables Per Bundle
 
@@ -93,7 +93,7 @@ Focus areas per deliverable:
 - Standards document cross-references
 - Script naming and output contract compliance
 
-**Coverage depth (from Step 0's expanded instruction)**: the gathered thoroughness rung sets each deliverable's focus depth — `T1`/`T2` → the frontmatter + enforcement-block surface above; `T3` → also trace standards cross-references; `T4`/`T5` → also build a cross-skill relation-graph and run a loop-until-dry completeness pass per bundle. Record the per-deliverable cell. `inherit/inherit` keeps today's surface-only depth.
+**Coverage depth (from Step 0's expanded instruction)**: the gathered thoroughness rung sets each deliverable's focus depth — `T1`/`T2` → the frontmatter + enforcement-block surface above; `T3` → also trace standards cross-references; `T4`/`T5` → also build a cross-skill relation-graph and run a loop-until-dry completeness pass per bundle. Record the per-deliverable cell. `inherit/inherit` uses the `T1`/`T2` surface depth.
 
 ### Step 4: Write Solution Outline
 

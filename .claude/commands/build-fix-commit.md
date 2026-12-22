@@ -20,15 +20,9 @@ Runs full project verification, fixes ALL issues iteratively until clean, then c
 
 ## WORKFLOW
 
-### Step 1: Initialize
+### Step 1: Set the limit
 
-Set up tracking variables:
-- `iteration = 0`
-- `max_iterations = 5`
-- `type_errors_fixed = 0`
-- `lint_errors_fixed = 0`
-- `test_failures_fixed = 0`
-- `total_edits = 0`
+Run at most 5 verification rounds.
 
 ### Step 2: Run Build Verification
 
@@ -53,18 +47,10 @@ These are mypy errors. For each:
 1. Read the file at the specified line using Read tool
 2. Analyze the error message (e.g., "Incompatible types", "Missing return type", "has no attribute")
 3. Apply the appropriate fix using Edit tool
-4. Increment `type_errors_fixed`
 
 **B. Lint Errors (category: lint_error)**
 
-These are ruff violations. Strategy:
-1. First, try auto-fix on all affected files:
-   ```bash
-   ruff check --fix <list-of-files>
-   ```
-2. Re-run build to check if issues resolved
-3. For remaining lint errors, read file and apply manual fix
-4. Increment `lint_errors_fixed` for each fixed
+These are ruff violations. `verify` already applies ruff's automatic fixes and formatting in place, so a reported lint error needs a manual fix: read the file and edit it.
 
 **C. Test Failures (category: test_failure)**
 
@@ -75,20 +61,10 @@ These are pytest failures. For each:
    - Test code (fix the test)
    - Production code (fix the production code)
 4. Apply fix using Edit tool
-5. Increment `test_failures_fixed`
 
 ### Step 4: Iterate
 
-```
-iteration++
-
-if iteration >= max_iterations:
-    Display remaining unfixed issues
-    Report: "Max iterations reached. {N} issues remain unfixed."
-    Abort workflow
-
-Go to Step 2 (re-run build)
-```
+Go back to Step 2 and re-run the build. If the fifth round still fails, stop and report the remaining issues with their file locations.
 
 ### Step 5: Commit All Changes
 
@@ -107,40 +83,18 @@ git add -A
 ```
 
 **C. Create commit with conventional format:**
+
+`{message}` is the `message` parameter or its default. `{summary}` is one line naming what was actually fixed. Keep the single quotes, so the shell expands nothing in either text, and write a literal `'` inside them as `'\''`.
+
 ```bash
-git commit -m "$(cat <<'EOF'
-fix(build): resolve verification errors
-
-- Fixed type annotations (mypy)
-- Applied linting fixes (ruff)
-- Resolved test failures
-
-Co-Authored-By: plan-marshall <noreply@cuioss.de>
-EOF
-)"
+git commit -m '{message}' -m '{summary}' -m 'Co-Authored-By: plan-marshall <noreply@cuioss.de>'
 ```
 
 ### Step 6: Display Summary
 
-```
-============================================================
-          Build-Fix-Commit Complete
-============================================================
+Report the build result, how many rounds it took, what was fixed, and the commit hash.
 
-Build Status: SUCCESS
-Iterations: {iteration}
-
-Issues Fixed:
-- Type errors (mypy): {type_errors_fixed}
-- Lint errors (ruff): {lint_errors_fixed}
-- Test failures (pytest): {test_failures_fixed}
-
-Total file edits: {total_edits}
-
-Commit: {commit_hash}
-```
-
-## CRITICAL RULES
+## Rules
 
 1. **Build Command**: Always use:
    ```bash
@@ -199,5 +153,5 @@ Commit: {commit_hash}
 
 ## RELATED
 
-- `pm-dev-python:plan-marshall-plugin` - Python build script
+- `plan-marshall:build-pyproject` - Python build script
 - `plan-marshall:workflow-integration-git` - Git commit standards

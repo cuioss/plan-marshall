@@ -142,4 +142,4 @@ python3 .plan/execute-script.py plan-marshall:manage-solution-outline:manage-sol
 - `plan-marshall:phase-6-finalize` `standards/finalize-step-simplify.md` — the cognitive simplification engine this recipe reuses (widened past the change-set cap).
 - `plan-marshall:extension-api` `standards/ext-point-verify.md` — the verify stage this recipe opts into via `metadata.verification_profile: quality`; the engine's findings pass the `persona-code-reviewer` adversarial-refute pass before triage.
 - `plan-marshall:recipe-refactor-to-profile-standards` — the sibling recipe whose module/package iteration scaffold this recipe mirrors.
-- `plan-marshall:phase-3-outline` Step 2.5 — loads this skill with input parameters.
+- `plan-marshall:phase-3-outline` Step 3 — loads this skill with input parameters.
