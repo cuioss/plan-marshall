@@ -20,7 +20,7 @@ python3 .plan/execute-script.py plan-marshall:build-pyproject:pyproject_build ru
 
 **Module filtering**: Append a bundle name inside `--command-args` (e.g. `"verify plan-marshall"`) to scope to a single bundle. Omit for all.
 
-## Executor Pattern (CRITICAL)
+## Executor Pattern
 
 All marketplace scripts run through the generated executor — never by direct path:
 

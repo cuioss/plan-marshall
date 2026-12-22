@@ -1,6 +1,6 @@
 ---
 name: recipe-modularization-audit-plan-marshall-skills
-description: Domain-invariant recipe that drives a modularization-audit campaign over a gathered skill corpus at a hard-coded T5/overall cell — detects over-long step sequences, numbering defects, and document bloat, and emits one extraction/renumber deliverable per offending skill
+description: Project-local recipe that drives a modularization-audit campaign over a gathered skill corpus at a hard-coded T5/overall cell — detects over-long step sequences, numbering defects, and document bloat, and emits one extraction/renumber deliverable per offending skill
 user-invocable: false
 mode: workflow
 allowed-tools: Read, Glob, Grep, Bash, AskUserQuestion, Skill
@@ -11,7 +11,7 @@ recipe_profile: implementation
 
 # Recipe: Modularization Audit for plan-marshall Skills
 
-Generic, domain-invariant recipe skill that drives a plan to **audit a corpus of skill documents for modularization opportunities** — over-long inline step sequences that belong in referenced sub-documents, numbering defects, and document bloat. Where `recipe-marshal-json-config-audit` audits the live `.plan/marshal.json` config file and `recipe-plugin-compliance` sweeps marketplace bundles for architecture compliance, this recipe inspects every `SKILL.md` and sub-document beneath a resolved target root and collects one remediation deliverable per offending skill.
+Project-local recipe skill that drives a plan to **audit a corpus of skill documents for modularization opportunities** — over-long inline step sequences that belong in referenced sub-documents, numbering defects, and document bloat. Where `recipe-marshal-json-config-audit` audits the live `.plan/marshal.json` config file and `recipe-plugin-compliance` sweeps marketplace bundles for architecture compliance, this recipe inspects every `SKILL.md` and sub-document beneath a resolved target root and collects one remediation deliverable per offending skill.
 
 Like `recipe-marshal-json-config-audit` it is an LLM-driven, SKILL.md-only deliverable-collection workflow (no scripts): the phase-3-outline recipe path loads it to produce a modularization-audit `solution_outline.md`.
 

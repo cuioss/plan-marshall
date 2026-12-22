@@ -1,6 +1,6 @@
 ---
 name: recipe-marshal-json-config-audit
-description: Domain-invariant recipe that audits and improves .plan/marshal.json across nine aspects (default-surfacing, dead-config, docs, naming, units, plus the D5 governance principles — ownership, house-rules, placement, anti-speculation) at a hard-coded T4/module cell
+description: Project-local recipe that audits and improves .plan/marshal.json across nine aspects (default-surfacing, dead-config, docs, naming, units, plus the D5 governance principles — ownership, house-rules, placement, anti-speculation) at a hard-coded T4/module cell
 user-invocable: false
 mode: workflow
 allowed-tools: Read, Glob, Bash, AskUserQuestion, Skill
@@ -11,7 +11,7 @@ recipe_profile: implementation
 
 # Recipe: marshal.json Configuration Audit
 
-Generic, domain-invariant recipe skill that drives a plan to **audit and improve `.plan/marshal.json`** — the project configuration file `setup` / `marshall-steward` seed and every phase consumes. Where `recipe-refactor-to-profile-standards` brings code into compliance with profile standards and `recipe-simplify-codebase` sweeps surplus structure, this recipe inspects the live configuration along nine aspects and collects one deliverable per aspect.
+Project-local recipe skill that drives a plan to **audit and improve `.plan/marshal.json`** — the project configuration file `setup` / `marshall-steward` seed and every phase consumes. Where `recipe-refactor-to-profile-standards` brings code into compliance with profile standards and `recipe-simplify-codebase` sweeps surplus structure, this recipe inspects the live configuration along nine aspects and collects one deliverable per aspect.
 
 The first five aspects are the structural-hygiene audit (default-surfacing, dead-config, docs, naming, units). Aspects 6–9 enforce the **config-design governance principles** — the ownership, house-rules, placement, and anti-speculation rules defined once in [`config-design-principles.md`](../../../marketplace/bundles/plan-marshall/skills/manage-config/standards/config-design-principles.md). The governance aspects xref that standard for every rule body and never inline it.
 
@@ -179,4 +179,4 @@ python3 .plan/execute-script.py plan-marshall:manage-solution-outline:manage-sol
 - `plan-marshall:manage-config` [`standards/config-design-principles.md`](../../../marketplace/bundles/plan-marshall/skills/manage-config/standards/config-design-principles.md) — the config-design governance rules (ownership, house-rules, field migration, placement, anti-speculation) that audit aspects 6–9 enforce. Single source of truth for every governance rule body; this recipe xrefs it and never inlines the rules.
 - `plan-marshall:recipe-simplify-codebase` — the sibling SKILL.md-only recipe whose deliverable-collection shape this recipe mirrors.
 - `plan-marshall:extension-api` `standards/ext-point-recipe.md` — the recipe extension point this skill implements; project-local recipes are discovered from `.claude/skills/recipe-*` by `manage-config list-recipes`.
-- `plan-marshall:phase-3-outline` Step 2.5 — loads this skill with input parameters.
+- `plan-marshall:phase-3-outline` Step 3 — loads this skill with input parameters.

@@ -101,7 +101,7 @@ Plans under `doc/plans/` execute **outside the plan-marshall command lifecycle**
 Skill: cloud-plan-lane
 ```
 
-It owns the plan directory lifecycle, the conditional Python build gate, the pre-PR verification sub-agent, the branch/PR/review-comment cycle, the merge gate, the persisted run report, and the closing self-check — including the `doc/plans/{epic}/{plan-name}/` tree layout a run creates. **The tree itself is not present in the repository**: every epic that ran in this lane has been ingested into the orchestrator ledger, so a lane run creates its own directory from the contract rather than joining an existing tree.
+It owns the plan directory lifecycle, the conditional Python build gate, the pre-PR verification sub-agent, the branch/PR/review-comment cycle, the merge gate, the persisted run report, and the closing self-check — including the `doc/plans/{epic}/{plan-name}/` tree layout a run creates. **The tree itself is not present in the repository**: a lane run creates its own directory from the contract.
 
 Within this lane only, these hard rules are superseded — the tooling they mandate depends on the generated executor, which does not exist in a fresh clone:
 
@@ -109,7 +109,7 @@ Within this lane only, these hard rules are superseded — the tooling they mand
 |-----------|-------------|
 | Build commands: resolve via architecture | `./pw verify` called directly, gated on a git-derived Python-change check |
 | CI operations: use abstraction layer | The GitHub MCP server (the cloud path) or `gh` directly |
-| GitHub access: `gh`, not MCP | The GitHub MCP server is the expected path in a cloud session |
+| GitHub access: CI abstraction, not the GitHub MCP server | The GitHub MCP server is the expected path in a cloud session |
 | `.plan/` access: scripts only | Narrowed — the generated executor is absent from a clone, so no `manage-*` script is callable. The lane MAY `Read` git-tracked `.plan/` configuration directly (`.plan/marshal.json`, e.g. the `automatic-review` step's `required_bots` / `optional_bots`); the git-ignored `.plan/local/` tree is absent and out of reach. Read-only — the lane writes nothing under `.plan/` |
 | Temp files under `.plan/temp/` | The system temp dir (`$TMPDIR`) — never the repository, never `.plan/` |
 | Structured queries first | Not applicable — `architecture` requires the executor; Glob/Grep/Read are used instead |

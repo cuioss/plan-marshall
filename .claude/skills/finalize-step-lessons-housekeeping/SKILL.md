@@ -51,7 +51,7 @@ This step edits tracked source (its Step 4b promotions write governing-skill doc
 - **before `default:pre-push-quality-gate` (10)** — so its promotion edits are linted in the same finalize run that wrote them, rather than surfacing as a lint failure on a later plan.
 - **before `default:push` (11) and `default:branch-cleanup` (70)** — so those edits are pushable onto the still-open feature branch and covered by the PR's CI run and review.
 
-This settle-band constraint **supersedes** the former requirement to run after `plan-marshall:plan-retrospective` (order 995): pushability of source edits outranks reading a retrospective artifact that this step already treats as best-effort. See [marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/source-edit-pushability.md](../../../marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/source-edit-pushability.md) for the governing contract.
+The step therefore runs before `plan-marshall:plan-retrospective` (order 995): pushability of source edits outranks reading the retrospective artifact, which this step treats as best-effort. See [marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/source-edit-pushability.md](../../../marketplace/bundles/plan-marshall/skills/phase-6-finalize/standards/source-edit-pushability.md) for the governing contract.
 
 ## HEAD-dependency
 
@@ -219,7 +219,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
   --fact work_performed=false
 ```
 
-**Out of scope — the classify/apply split.** Resolving the substrate explicitly closes the *which corpus did I read* question, not the *where may I write* one. Splitting this step into a main-anchored classify pass and a separately-scheduled pushable apply pass is deliberately NOT done here: it is a finalize band-contract change (whether a `mutates_source: true` step may run post-merge, and the reordering that follows) owned by `PLAN-CIS-034`.
+**Out of scope — the classify/apply split.** Resolving the substrate explicitly closes the *which corpus did I read* question, not the *where may I write* one. Splitting this step into a main-anchored classify pass and a separately-scheduled pushable apply pass is deliberately NOT done here: it would change the finalize band contract (whether a `mutates_source: true` step may run post-merge, and the reordering that follows).
 
 ### Step 2b: Select what this firing judges (the delta rule)
 
@@ -476,7 +476,7 @@ Omit `--fact classified_at=…` only when a per-lesson removal, promotion or ada
 | `affected_lessons resolve` returns `status: error` in Step 2b (the change list, the lessons store, a lesson file, or the component-to-directory mapping could not be looked at) | Non-fatal — fall back to a full run: judge the whole corpus, log the named `error`, and record Step 7 without the fact: Step 7 withholds `classified_at` after a Step 2b error, so the next firing judges the whole corpus. An error is never read as an empty delta. |
 | `affected_lessons resolve` returns `mode: full` in Step 2b | Not an error — one of the three full-run conditions holds (see Step 2b). Judge the whole corpus. `classified_at_absent` is the expected consequence of the dispatcher's commit re-stamp after a source-editing firing, and of Step 7 withholding the fact after a firing in which a per-lesson removal, promotion or adaptation failed or the Step 1 footprint read or the Step 2b call returned an error. A firing that ended at a Step 2 exit, or whose Step 2b call returned no payload, leaves the same shape. |
 | `affected_lessons resolve` returns `mode: delta` with no `affected` lessons | The empty delta: none — carry the previous result. Skip Steps 3 to 5, write the Step 6 aggregate entry with `examined=0`, and record Step 7 with every count but `{X}` at zero. |
-| Step completes | Record `mark-step-done --outcome done --display-detail "{N} rm, {P} promo, {M} adapt, {K} keep, {X} carried ({store_resolution} corpus)" --head-at-completion {sha} --fact work_performed=true`, plus the Step 7 work-log line naming `{corpus_path}`. Add `--fact classified_at={firing_started_at}` only when no per-lesson removal, promotion or adaptation failed in this firing the Step 1 footprint read succeeded, and Step 2b returned `mode: full` or `mode: delta` (not an error, and not no payload); otherwise the fact is withheld and the next firing judges the whole corpus. Every count this step reports rides with the substrate it was computed from. |
+| Step completes | Record `mark-step-done --outcome done --display-detail "{N} rm, {P} promo, {M} adapt, {K} keep, {X} carried ({store_resolution} corpus)" --head-at-completion {sha} --fact work_performed=true`, plus the Step 7 work-log line naming `{corpus_path}`. Add `--fact classified_at={firing_started_at}` only when no per-lesson removal, promotion or adaptation failed in this firing, the Step 1 footprint read succeeded, and Step 2b returned `mode: full` or `mode: delta` (not an error, and not no payload); otherwise the fact is withheld and the next firing judges the whole corpus. Every count this step reports rides with the substrate it was computed from. |
 
 The step's posture is **non-fatal throughout**: finalize must never abort because lessons housekeeping hit a snag on an individual lesson.
 
