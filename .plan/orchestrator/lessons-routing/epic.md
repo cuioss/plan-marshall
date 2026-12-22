@@ -820,6 +820,20 @@ Machine: Linux (`/home/oliver/git`). The ledger worktree was fast-forwarded onto
 
 Operator ruling: `-075` and `-083` were put as borderline medium/high and graded **high**. Checked at `cfbffc478`: `branch-cleanup.md:1961-1976` (the wait is `checks wait --adaptive` over all checks) and `:2118-2120` (the lock is released only after `switch-and-pull`), and `phase-6-finalize/SKILL.md:322` (the finalize entry reads `--phase 6-finalize` only). The other grades rest on the message text and the earlier indexes. Not landed by this run.
 
+### 2026-12-22 — inbox drain (136 messages, the `drain` action)
+
+Machine: Linux (`/home/oliver/git`). The ledger worktree was reset onto `origin/main` (`19597266b`) first, at the operator's request. Input: 136 live, valid `candidate-lesson` messages from `libraries-iteration-2` 117, `ui-extensibility` 16, `client-framework-aspects` 3, none a landing. Four read-only `execution-context-level-5` leaves drafted the grading; the orchestrator adjudicated. Per-message record: `lessons-archive/INDEX.md` § Sweep 2026-12-22.
+
+| Disposition | Messages | Where |
+|---|---|---|
+| high, filed to `live-blockers` | 7 in 5 filings, `lessons-routing-127`..`-131` | `live-blockers/inbox/` |
+| medium, archived | 13 | `inbox/archive/{sender}/` |
+| low, archived | 11 | same |
+| stale, archived | 13 | same |
+| already covered, archived | 92 | same |
+
+Operator ruling: the task-close bypass (`-128`), review steps recorded done unrun (`-129`), the refused waiver (`-130`) and the retrospective notation (`-131`) graded **high**; the uncounted mock `verify(...)` gap graded **medium**. `-127` (`review-gate` miss) is the orchestrator's grade. No domain-bundle item. Not landed by this run.
+
 ## START HERE
 
 ### Annotations
