@@ -84,10 +84,10 @@ git add -A
 
 **C. Create commit with conventional format:**
 
-`{message}` is the `message` parameter or its default. `{summary}` is one line naming what was actually fixed.
+`{message}` is the `message` parameter or its default. `{summary}` is one line naming what was actually fixed. Keep the single quotes, so the shell expands nothing in either text, and write a literal `'` inside them as `'\''`.
 
 ```bash
-git commit -m "{message}" -m "{summary}" -m "Co-Authored-By: plan-marshall <noreply@cuioss.de>"
+git commit -m '{message}' -m '{summary}' -m 'Co-Authored-By: plan-marshall <noreply@cuioss.de>'
 ```
 
 ### Step 6: Display Summary

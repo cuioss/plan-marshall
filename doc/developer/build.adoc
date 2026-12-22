@@ -14,6 +14,7 @@ This project uses https://pyprojectx.github.io/[Pyprojectx] for Python developme
 == Rationale
 
 Pyprojectx was chosen because it provides a proven, mvnw/gradlew-style wrapper for Python that requires only Python 3 on the host system. Unlike custom solutions, it is actively maintained (since 2022), supports multiple tools (uv, ruff, mypy, pytest), and provides reproducible builds via lock files.
+
 == Canonical Commands
 
 [IMPORTANT]

@@ -482,7 +482,7 @@ Two `plan.phase-5-execute` settings govern how often the execute phase commits a
 |===
 | Config key | Default | What it controls
 
-| `plan.phase-5-execute.commit_and_push` | `true` | When `true` (default), the execute loop commits per-deliverable and finalize pushes + opens a PR; when `false`, the run is local-only (the push and PR finalize steps are stripped by the manifest `commit_push_disabled` pre-filter).
+| `plan.phase-5-execute.commit_and_push` | `true` | When `true` (default), the execute loop commits per-deliverable and finalize pushes + opens a PR; when `false`, nothing is pushed: the manifest `commit_push_disabled` pre-filter drops `push` and the checks that only matter before a push (`pre-push-quality-gate`, `functional-review`, `code-review`). It does not drop `create-pr`.
 | `plan.phase-5-execute.per_deliverable_build` | `[default:verify:compile, default:verify:module-tests]` | List of canonical-verify step IDs run module-scoped at each per-deliverable chain-tail. The default runs compile + scoped module-tests; `[]` disables the focused build (end-of-phase sweep only). The retired enum strings (`off`/`compile-only`/`compile+scoped-test`/`full`) are rejected with a migration error.
 |===
 
