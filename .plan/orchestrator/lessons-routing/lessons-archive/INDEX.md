@@ -1724,3 +1724,41 @@ Machine: Linux (`/home/oliver/git`). The ledger worktree was fast-forwarded onto
 | **total** | **15** |
 
 Checked at `cfbffc478`: `branch-cleanup.md:1961-1976` and `:2118-2120` (the wait precedes the lock release), `phase-6-finalize/SKILL.md:322` (the entry query is `--phase 6-finalize`). Everything else rests on the message text and the earlier indexes. Not landed by this run.
+
+## Sweep 2026-12-22 — inbox drain, 136 messages (`drain` action)
+
+Machine: Linux (`/home/oliver/git`). Checked at `19597266b`, level with `origin/main`. Input: 136 live, valid
+`candidate-lesson` messages from `libraries-iteration-2` (`-013`..`-129`, 117), `ui-extensibility`
+(`-053`..`-068`, 16) and `client-framework-aspects` (`-088`..`-090`, 3), none a landing. Four read-only
+`execution-context-level-5` leaves drafted the grading; the orchestrator adjudicated and re-read the code of
+each filed item. No domain-bundle item. Message bodies are verbatim in `inbox/archive/{sender}/`.
+
+### Filed to `live-blockers` (5 filings, 7 messages)
+
+| Filing | Grade | Sources | Subject |
+|---|---|---|---|
+| `lessons-routing-127` | high (orchestrator) | `libraries-iteration-2-129` item 1 | `review-gate` reads findings under an unknown, uncounted review-body heading as zero and allows the merge |
+| `lessons-routing-128` | high (operator) | `-098`, `-126` | `manage-tasks update --status done` bypasses the owed-verification hold and the reversal-verdict gate |
+| `lessons-routing-129` | high (operator) | `-114` | A finalize review step can be recorded `done` at a new HEAD without running |
+| `lessons-routing-130` | high (operator) | `-035` | The re-fire waiver remedy is refused when reviews were validated at an earlier HEAD (rest of `-060`) |
+| `lessons-routing-131` | high (operator) | `-016`, `-043` | The retrospective is dispatched with a notation `resolve-workflow` rejects |
+
+`libraries-iteration-2-129` item 2 (a merged PR answers `required_review_missing`) is medium, not filed.
+
+### Archived (129 messages, not filed)
+
+| Level | Count | Messages |
+|---|---:|---|
+| stale | 13 | `libraries-iteration-2` `-023`, `-026`, `-028`, `-036`, `-050`, `-052`, `-056`, `-071`, `-100`, `-107`, `-115`; `ui-extensibility-056`, `-064` |
+| medium | 13 | `libraries-iteration-2` `-040`, `-041`, `-054`, `-058`, `-077`, `-096`, `-105`, `-108`; `ui-extensibility-058`, `-060`, `-062`, `-067`; `client-framework-aspects-089` |
+| low | 11 | `libraries-iteration-2` `-014`, `-031`, `-059`, `-060`, `-061`, `-062`, `-063`, `-084`, `-092`, `-113`; `ui-extensibility-063` |
+| covered | 92 | `libraries-iteration-2` (81) `-013`, `-015`, `-017`..`-022`, `-024`, `-025`, `-027`, `-029`, `-030`, `-032`..`-034`, `-037`..`-039`, `-042`, `-044`..`-049`, `-051`, `-053`, `-055`, `-057`, `-064`..`-070`, `-072`..`-076`, `-078`..`-083`, `-085`..`-091`, `-093`..`-095`, `-097`, `-099`, `-101`..`-104`, `-106`, `-109`..`-112`, `-116`..`-125`, `-127`, `-128`; `ui-extensibility` `-053`, `-054`, `-055`, `-057`, `-059`, `-061`, `-065`, `-066`, `-068`; `client-framework-aspects-088`, `-090` |
+
+The `-054` and `-058` medium rows include a gap read in code and not observed: the weakened-test check does not
+count mock `verify(...)` as an assertion (`_review_support_integrity.py` `ASSERTION_PATTERNS`); the operator
+graded it medium. `ui-extensibility-054` and `-066` (`architecture search --content` reports a clean zero over
+file types it never indexed) rest on the earlier `lessons-routing-051`, which `live-blockers` discarded as not
+blocking. `libraries-iteration-2-095` and `-112` are recurrence evidence for `lessons-routing-114`.
+
+Only the filed items were re-read in code by the orchestrator; the other grades rest on the leaves' reading.
+Not landed by this run.
