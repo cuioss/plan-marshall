@@ -13,8 +13,7 @@ This project uses https://pyprojectx.github.io/[Pyprojectx] for Python developme
 
 == Rationale
 
-Pyprojectx was chosen because it provides a proven, mvnw/gradlew-style wrapper for Python that requires only Python 3 on the host system. Unlike custom solutions, it is actively maintained (since 2022), supports multiple tools (uv, ruff, mypy, pytest), and provides reproducible builds via lock files. This approach avoids reinventing the wheel while matching industry best practices for 2025.
-
+Pyprojectx was chosen because it provides a proven, mvnw/gradlew-style wrapper for Python that requires only Python 3 on the host system. Unlike custom solutions, it is actively maintained (since 2022), supports multiple tools (uv, ruff, mypy, pytest), and provides reproducible builds via lock files.
 == Canonical Commands
 
 [IMPORTANT]
@@ -109,7 +108,7 @@ Tool configuration is in `pyproject.toml`:
 +
 The coverage denominator is deliberately restricted to `marketplace/bundles` — the surface this repository ships. It is governed by *two* sites, not one: `[tool.coverage.run].source` and `build.py:cmd_coverage`, which passes `--cov={bundle_path}` that pytest-cov applies over `source`. Editing `source` alone is inert.
 +
-Three surfaces are outside the denominator on purpose even though tests exercise them: `marketplace/targets/**` (24 test modules under `test/marketplace/`), `build.py` (`test/default/test_build_verify.py`), and `.claude/skills/**` (`test/finalize-step-deploy-target/` and `test/finalize-step-sync-plugin-cache/`). They are build- and developer-tooling surfaces, not shipped product, so counting them would dilute the figure the denominator exists to report.
+Three surfaces are outside the denominator on purpose even though tests exercise them: `marketplace/targets/**` (tests under `test/marketplace/`), `build.py` (`test/default/test_build_verify.py`), and `.claude/skills/**` (`test/finalize-step-deploy-target/` and `test/finalize-step-sync-plugin-cache/`). They are build- and developer-tooling surfaces, not shipped product, so counting them would dilute the figure the denominator exists to report.
 +
 Two conditions must both be met before widening is worth revisiting:
 +
@@ -189,7 +188,7 @@ A `…/.venv/bin/python3` path reporting 3.12 means the pin held. A `.pyprojectx
 
 ==== CI
 
-`.github/workflows/python-verify.yml` delegates to the SHA-pinned reusable workflow `cuioss/cuioss-organization/.github/workflows/reusable-pyprojectx-verify.yml@47273b80f2d215fd277883956000407eb708db15` (v0.39.0), whose `actions/setup-python` step is conditional: it runs only when a Python version is supplied, through either the reusable workflow's `python-version` input or the `pyprojectx.python-version` key of `.github/project.yml`. This repository sets neither, so `setup-python` is skipped and `./pw` bootstraps on the runner's default `python3`.
+`.github/workflows/python-verify.yml` delegates to the SHA-pinned reusable workflow `cuioss/cuioss-organization/.github/workflows/reusable-pyprojectx-verify.yml` (the workflow file carries the current pin), whose `actions/setup-python` step is conditional: it runs only when a Python version is supplied, through either the reusable workflow's `python-version` input or the `pyprojectx.python-version` key of `.github/project.yml`. This repository sets neither, so `setup-python` is skipped and `./pw` bootstraps on the runner's default `python3`.
 
 That is deliberate and sufficient. `setup-python` would pin only the *bootstrap* interpreter — the one that runs Pyprojectx, which now installs nothing but `uv` — while `UV_PYTHON` pins the interpreter the tools actually run on. Adding a `pyprojectx.python-version` key would therefore introduce a second interpreter declaration that governs a layer whose version no longer matters, inviting exactly the misreading this section previously documented: that the Pyprojectx venv is where the build happens. The single pin is the honest one.
 

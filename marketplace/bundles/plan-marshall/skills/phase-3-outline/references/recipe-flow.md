@@ -18,7 +18,7 @@ User request (free-form)                 User selects recipe + parameters
     confidence build)                        confidence=100)
         │                                        │
    phase-3-outline                          phase-3-outline
-   ┌────┴────┐                              Step 2.5 intercepts
+   ┌────┴────┐                              Step 3 intercepts
    │ detect  │                                   │
    │ change  │                              load recipe skill
    │ type    │                              with parameters
@@ -84,7 +84,7 @@ derive pkg_source        skill, change_type,     skill, change_type,
                    └────────────────────────────────────┘
 ```
 
-## Phase-3-Outline: Recipe Detection (Step 2.5)
+## Phase-3-Outline: Recipe Detection (Step 3)
 
 When phase-3-outline detects `plan_source == recipe`, it bypasses the normal change-type detection and skill routing entirely:
 
@@ -95,7 +95,7 @@ phase-3-outline
      │
      ├─ Step 2: Load inputs (request, domains, track, ...)
      │
-     ├─ Step 2.5: Recipe detection
+     ├─ Step 3: Recipe detection
      │       │
      │       ├── plan_source == recipe?
      │       │          │
@@ -130,17 +130,17 @@ phase-3-outline
      │       │              • deliverables
      │       │              • solution_outline.md
      │       │                      │
-     │       │    5. Skip to Step 11 (no Q-Gate)
+     │       │    5. Skip to Step 12 (no Q-Gate)
      │       │       Recipe output is deterministic —
      │       │       Q-Gate checks don't apply.
      │       │          │
      │       │     ┌────┴────┐
-     │       │     │   NO    │ → continue normal Steps 3-10
+     │       │     │   NO    │ → continue normal Steps 4-11
      │       │     └─────────┘   (detect change type, route by track)
      │       │
-     ├─ Step 3-10: Normal flow (skipped for recipes)
+     ├─ Step 4-11: Normal flow (skipped for recipes)
      │
-     └─ Step 11: Write solution and return
+     └─ Step 12: Write solution and return
 ```
 
 ## Unified Recipe Skill Interface
@@ -148,7 +148,7 @@ phase-3-outline
 Both built-in and custom recipe skills are loaded by phase-3-outline through the same call. The contract (load skill → write `solution_outline.md` → return) is identical; only the input field set differs by recipe kind — the built-in recipe spans every auto-detected domain, so it carries a multi-domain field set, whereas a custom recipe carries the single-domain set.
 
 ```text
-phase-3-outline Step 2.5
+phase-3-outline Step 3
      │
      │  Built-in recipe (multi-domain — spans ALL detected domains):
      │
@@ -177,7 +177,7 @@ phase-3-outline Step 2.5
      │    • change_type, execution_mode=automated, domain
      │    • module, profile, skills (resolved dynamically), files
      │
-     └── Returns to phase-3-outline → Step 11 (no Q-Gate)
+     └── Returns to phase-3-outline → Step 12 (no Q-Gate)
 ```
 
 For the built-in recipe the multi-domain field set is always populated — `recipe_domains` lists every auto-detected domain, `recipe_profile` is the single chosen profile (any value a detected domain exposes, not limited to `implementation`/`module_testing`), `recipe_package_source` is derived data-driven from that profile's declared package source, and one `recipe_selected_skills__{domain}` field is present per detected domain that exposes the profile. Custom recipes receive the single-domain `recipe_domain`/`recipe_profile`/`recipe_package_source` set if the extension declares `profile` and `package_source` on the recipe dict; otherwise they are empty strings and the custom skill must determine these values itself.
@@ -314,7 +314,7 @@ User: /plan-marshall action=recipe
          │
   ┌──────▼──────────────────────────┐
   │ phase-3-outline                 │
-  │   Step 2.5: plan_source=recipe  │
+  │   Step 3: plan_source=recipe    │
   │   → resolve-recipe              │
   │     → change_type=tech_debt     │
   │   → Skill: plan-marshall:recipe-  │

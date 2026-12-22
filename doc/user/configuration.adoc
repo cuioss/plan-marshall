@@ -423,7 +423,7 @@ The closed `lane.class` enum, the class→default-tier table, the resolution lat
 | Step kind | Example
 
 | **Built-in** (prefix `default:`)
-| `default:verify:quality-gate`, `default:verify:module-tests`, `default:verify:coverage` (phase-5 — canonical-verify form); `default:pre-push-quality-gate`, `default:commit-push`, `default:create-pr`, `default:ci-verify`, `default:sonar-roundtrip`, `default:lessons-capture`, `default:branch-cleanup`, `default:record-metrics`, `default:archive-plan` (phase-6, kebab-case, canonical default order).
+| `default:verify:quality-gate`, `default:verify:module-tests`, `default:verify:coverage` (phase-5 — canonical-verify form); `default:pre-push-quality-gate`, `default:push`, `default:create-pr`, `default:ci-verify`, `default:sonar-roundtrip`, `default:lessons-capture`, `default:branch-cleanup`, `default:record-metrics`, `default:archive-plan` (phase-6, kebab-case, canonical default order).
 
 | **Project-local** (prefix `project:`)
 | Loaded from `.claude/skills/finalize-step-<step>/` — a project-specific finalize step (e.g. a custom deploy or notification).
@@ -482,7 +482,7 @@ Two `plan.phase-5-execute` settings govern how often the execute phase commits a
 |===
 | Config key | Default | What it controls
 
-| `plan.phase-5-execute.commit_and_push` | `true` | When `true` (default), the execute loop commits per-deliverable and finalize pushes + opens a PR; when `false`, the run is local-only (the commit-push/push/PR finalize steps are stripped by the manifest `commit_push_disabled` pre-filter).
+| `plan.phase-5-execute.commit_and_push` | `true` | When `true` (default), the execute loop commits per-deliverable and finalize pushes + opens a PR; when `false`, the run is local-only (the push and PR finalize steps are stripped by the manifest `commit_push_disabled` pre-filter).
 | `plan.phase-5-execute.per_deliverable_build` | `[default:verify:compile, default:verify:module-tests]` | List of canonical-verify step IDs run module-scoped at each per-deliverable chain-tail. The default runs compile + scoped module-tests; `[]` disables the focused build (end-of-phase sweep only). The retired enum strings (`off`/`compile-only`/`compile+scoped-test`/`full`) are rejected with a migration error.
 |===
 
@@ -491,7 +491,7 @@ Set via `/marshall-steward` → Configuration, or directly:
 [source,bash]
 ----
 python3 .plan/execute-script.py plan-marshall:manage-config:manage-config \
-  plan phase-5-execute set --field per_deliverable_build --value compile-only
+  plan phase-5-execute set --field per_deliverable_build --value default:verify:compile
 ----
 
 [#merge-strategy]
@@ -599,7 +599,7 @@ The top-level `project` section holds the project's base branch and the closed b
 | Config key | Default | What it controls
 
 | `project.default_base_branch` | `main` | The project's canonical base branch. `phase-1-init` seeds `references.base_branch` from it; per-plan overrides via `manage-references set --field base_branch`.
-| `project.working_prefixes` | `["feature/", "fix/", "chore/"]` | The closed set of allowed working-branch prefixes. `manage-status create` validates `--worktree-branch` against this set. A structural test asserts every prefix is covered by a `.github/workflows/python-verify.yml` push trigger, so a dropped prefix that would make a PR unmergeable fails CI.
+| `project.working_prefixes` | `["feature/", "fix/", "chore/"]` | The closed set of allowed working-branch prefixes. `manage-status create` validates `--worktree-branch` against this set. In the Plan Marshall repository itself, a structural test asserts that `.github/workflows/python-verify.yml` builds every default prefix, through its `pull_request` trigger on `main` or a matching push trigger.
 | `project.pr_strategy` | `compact` | PR-consolidation policy (`compact` or `distinct`). Under `compact`, follow-up / config-migration / ad-hoc changes ride an already-pending related PR when the changed-file count stays within `project.pr_compact_max_changed_files`; under `distinct`, every such change opens its own separate PR. The `manage-config project pr-decision --changed-files N` verb applies this setting (with `pr_compact_max_changed_files`) and returns a `ride|split` decision — it is the consult surface every PR-opening flow uses. See link:../../marketplace/bundles/plan-marshall/skills/manage-config/standards/data-model.md[`data-model.md`] for the canonical per-key reference.
 | `project.pr_compact_max_changed_files` | `150` | The compact-strategy ceiling (int). Under `project.pr_strategy: compact`, a change riding an existing PR splits into its own PR once the changed-file count exceeds this value. Resolved together with `pr_strategy` by the `manage-config project pr-decision --changed-files N` consult verb.
 | `project.merge_queue_managed_externally` | `false` | Declares the repository's merge queue is owned by an org- or externally-managed ruleset rather than by Plan Marshall. When `true`, `marshall-steward` never creates, enables, or reconciles a queue, and the probe-backed set-time validation of `use_merge_queue` (see xref:parallelism-and-locking.adoc#merge-queue[Parallelism and Locking → Platform merge queue]) is short-circuited.
