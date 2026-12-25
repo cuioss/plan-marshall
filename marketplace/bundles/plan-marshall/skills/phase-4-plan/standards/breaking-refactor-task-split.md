@@ -34,7 +34,7 @@ Both tasks share the same `deliverable` number. When a deliverable's `profiles` 
 
 ## (c) The phase-5-execute planned-failure exception
 
-When a task with `profile: implementation` produces a verification failure that **exactly matches** the test-contract changes scoped to a downstream task with `depends_on` pointing back at the current task, the dispatcher MAY proceed to the dependent task without flagging the failure as an error. This is the **only** case in phase-5-execute where "tests fail" is the planned outcome of the implementation step.
+When a task with `profile: implementation` produces a verification failure that **exactly matches** the test-contract changes scoped to a downstream task with `depends_on` pointing back at the current task, the evaluator of that build MAY let the dependent task start without flagging the failure as an error. This is the **only** case in phase-5-execute where "tests fail" is the planned outcome of the implementation step.
 
 **Rationale**: The implementation task is by construction the cause of the test failure — the public contract changed, so tests pinning the old contract fail. Treating that failure as a verification error would block the test-contract task from running, even though the test-contract task is the documented remediation. The exception preserves the dispatcher's failure-handling discipline elsewhere by demanding tight boundary conditions before the failure is allowed through.
 
@@ -44,7 +44,14 @@ When a task with `profile: implementation` produces a verification failure that 
 2. **The downstream task must have explicit `depends_on` linkage to the current task.** A downstream task that happens to run after the implementation task without a `depends_on` edge does not qualify — the linkage must be declared at planning time, not inferred at execution time. A replacement batch created by the phase-5 `partial_envelope` recovery satisfies this condition when its edge, and the test-contract task's direct edge to it, is persisted to the task ledger before any replacement batch runs: the edge is declared for the replacement work, not inferred from it.
 3. **The verification failure must match the enumerated test set.** The set of failing tests reported by the implementation task's verification command must be a subset of the tests enumerated in the test-contract task's description. New failures (tests not on the list) are real regressions and must be triaged via the standard Step 11 path.
 
-When all three boundary conditions hold, phase-5-execute logs the planned-failure decision, marks the implementation task as `done` (not `blocked`), and proceeds to dispatch the test-contract task. After the test-contract task completes, the standard verification path resumes — the test-contract task itself must produce a green test run; if it does not, that is a real failure and must be triaged normally.
+**Who evaluates them.** The conditions bind both evaluators, and they are the same conditions for each: whoever reads the build's verdict applies them.
+
+- **The leaf** — for a build it ran itself, the phase-5-execute leaf applies the exception in its Step 11 ([`../../phase-5-execute/SKILL.md`](../../phase-5-execute/SKILL.md)).
+- **The orchestrator** — for a build the leaf handed back, the orchestrator applies the exception before it triages the red build ([`../../plan-marshall/workflow/execution.md`](../../plan-marshall/workflow/execution.md) § "Closing an owed task on a planned failure").
+
+When all three boundary conditions hold, the evaluator logs the planned-failure decision, marks the implementation task as `done` (not `blocked`), and lets the test-contract task start.
+
+**A build closed this way is not a green gate.** It shows only that nothing failed outside the plan. The test-contract task itself must produce a green test run; if it does not, that is a real failure and must be triaged normally. The end-of-phase gate still needs its own successful build.
 
 ## (d) Foundation + Sweep variant (broad breaking refactors)
 
@@ -84,7 +91,8 @@ Splitting into a foundation plan + a sweep plan keeps each plan's task count bou
 ## Cross-references
 
 - `../SKILL.md` — phase-4-plan workflow that allocates the two tasks per the rule in (b)
-- `../../phase-5-execute/SKILL.md` — phase-5-execute dispatcher that applies the planned-failure exception in (c)
+- `../../phase-5-execute/SKILL.md` — phase-5-execute leaf that applies the planned-failure exception in (c) to a build it ran itself
+- `../../plan-marshall/workflow/execution.md` — orchestrator that applies the same exception to a handed-back build
 - `../../manage-tasks/standards/task-contract.md` — task-record schema (steps, depends_on, profile)
 - `../../phase-2-refine/SKILL.md` — source of `compatibility` (breaking / deprecation / smart_and_ask / back-compat)
 - `../../ref-workflow-architecture/standards/change-types.md` — definitions of `tech_debt` and `feature_breaking`
