@@ -803,21 +803,34 @@ def test_a_file_created_after_the_first_finalize_is_reported_as_an_artifact(plan
 # =============================================================================
 #
 # A transition-only outcome gate left two closes without their [OUTCOME] pair
-# while still writing [MANAGE-TASKS] Completed: a LATE close over a task that
-# reached done WITHOUT a finalize-step call (flipped via `update --status
-# done`), and a close whose final step outcome was `skipped`. Both left an
-# unpaired Completed behind, which `pair_outcome_emissions` reports as
-# `unpaired_completed`. The gate is therefore the persisted `outcome_emitted`
-# flag: it fires once per task, including late closes, and a retry observes it.
+# while still writing [MANAGE-TASKS] Completed: a LATE close over a task whose
+# record reads done WITHOUT a finalize-step call, and a close whose final step
+# outcome was `skipped`. Both left an unpaired Completed behind, which
+# `pair_outcome_emissions` reports as `unpaired_completed`. The gate is
+# therefore the persisted `outcome_emitted` flag: it fires once per task,
+# including late closes, and a retry observes it.
 
 
-def test_a_late_close_over_an_update_done_task_emits_the_missing_outcome(plan_context):
-    """The late-dispatch close: done via `update`, closed via `finalize-step`.
+def _mark_done_without_a_closing_call(plan_context, plan_id: str) -> None:
+    """Persist an opened task as done while no closing `finalize-step` ran.
 
-    Rewritten reason: a closing finalize-step fails closed when the worktree
-    state cannot be observed against a baseline, so the task opens through
-    `update --status in_progress` first and records its baseline; the late-close
-    emission assertion stands.
+    No verb produces this state: `update` refuses `--status done` and
+    `finalize-step` emits its [OUTCOME] when it closes. A record an older run
+    left behind can still carry it, so the tests below write it directly. The
+    task opens through `update --status in_progress` first, because the late
+    close needs the baseline that call records.
+    """
+    cmd_update(_update_ns(plan_id=plan_id, number=1, status='in_progress'))
+    record = _persisted_task(plan_context, plan_id)
+    record['status'] = 'done'
+    _write_persisted_task(plan_context, plan_id, record)
+
+
+def test_a_late_close_over_a_done_task_emits_the_missing_outcome(plan_context):
+    """The late close: the record reads done, `finalize-step` runs afterwards.
+
+    Setup reason: `update --status done` is refused, so the done record is
+    written directly; every assertion is unchanged.
     """
     add_basic_task(
         plan_id='outcome-late',
@@ -827,8 +840,7 @@ def test_a_late_close_over_an_update_done_task_emits_the_missing_outcome(plan_co
     )
     plan_dir = plan_context.plan_dir_for('outcome-late')
 
-    cmd_update(_update_ns(plan_id='outcome-late', number=1, status='in_progress'))
-    cmd_update(_update_ns(plan_id='outcome-late', number=1, status='done'))
+    _mark_done_without_a_closing_call(plan_context, 'outcome-late')
     assert '[OUTCOME]' not in _read_work_log(plan_dir)
 
     result = cmd_finalize_step(_finalize_step_ns(plan_id='outcome-late', task=1, step=1, outcome='done'))
@@ -844,8 +856,8 @@ def test_a_late_close_over_an_update_done_task_emits_the_missing_outcome(plan_co
 def test_a_second_late_close_does_not_duplicate_the_outcome(plan_context):
     """The flag survives the late close: a further retry still emits exactly one.
 
-    Rewritten reason: the task opens through `update --status in_progress` first
-    so the closing reversal verdict has a baseline to bind to.
+    Setup reason: `update --status done` is refused, so the done record is
+    written directly; the assertion is unchanged.
     """
     add_basic_task(
         plan_id='outcome-late-retry',
@@ -855,8 +867,7 @@ def test_a_second_late_close_does_not_duplicate_the_outcome(plan_context):
     )
     plan_dir = plan_context.plan_dir_for('outcome-late-retry')
 
-    cmd_update(_update_ns(plan_id='outcome-late-retry', number=1, status='in_progress'))
-    cmd_update(_update_ns(plan_id='outcome-late-retry', number=1, status='done'))
+    _mark_done_without_a_closing_call(plan_context, 'outcome-late-retry')
     cmd_finalize_step(_finalize_step_ns(plan_id='outcome-late-retry', task=1, step=1, outcome='done'))
     cmd_finalize_step(_finalize_step_ns(plan_id='outcome-late-retry', task=1, step=1, outcome='done'))
 
@@ -893,6 +904,11 @@ def test_outcome_and_completed_pair_exactly_on_fixture_logs(plan_context):
     One normal close plus one late close: every Completed has its OUTCOME and
     vice versa — `unpaired_completed` and `unpaired_outcome` are both empty on
     a clean run.
+
+    Setup reason: `update --status done` is refused, so the done record of the
+    late task is written directly. The task is opened first, so its late close
+    really closes; the pairing is also read on the late log alone, because the
+    analyzer pairs by task number and both plans hold a TASK-001.
     """
     add_basic_task(
         plan_id='outcome-pairing',
@@ -910,11 +926,13 @@ def test_outcome_and_completed_pair_exactly_on_fixture_logs(plan_context):
     # BEFORE the emitting calls, or the lines fall back to the global log and
     # the plan-scoped read below sees nothing.
     plan_context.plan_dir_for('outcome-pairing')
-    plan_context.plan_dir_for('outcome-pairing-late')
+    late_plan_dir = plan_context.plan_dir_for('outcome-pairing-late')
 
     cmd_finalize_step(_finalize_step_ns(plan_id='outcome-pairing', task=1, step=1, outcome='done'))
-    cmd_update(_update_ns(plan_id='outcome-pairing-late', number=1, status='done'))
-    cmd_finalize_step(_finalize_step_ns(plan_id='outcome-pairing-late', task=1, step=1, outcome='done'))
+    _mark_done_without_a_closing_call(plan_context, 'outcome-pairing-late')
+    late = cmd_finalize_step(_finalize_step_ns(plan_id='outcome-pairing-late', task=1, step=1, outcome='done'))
+    assert late['task_complete'] is True
+    assert _analyze_logs.pair_outcome_emissions(_read_work_log(late_plan_dir).splitlines())['paired'] == 1
 
     lines: list[str] = []
     for plan_id in ('outcome-pairing', 'outcome-pairing-late'):
