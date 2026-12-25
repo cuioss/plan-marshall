@@ -63,9 +63,13 @@ def test_update_depends_on(plan_context):
     assert 'TASK-6' in get_result['task']['depends_on']
 
 
-@pytest.mark.parametrize('status', ['pending', 'in_progress', 'done', 'blocked', 'infeasible'])
+@pytest.mark.parametrize('status', ['pending', 'in_progress', 'blocked', 'infeasible'])
 def test_update_accepts_each_valid_status(plan_context, status):
-    """update --status accepts every member of the status enum, including infeasible."""
+    """update --status accepts every status it may write, including infeasible.
+
+    ``done`` is not in the list because only the closing ``finalize-step`` writes
+    it; ``test_manage_tasks_update_done_refused.py`` asserts its refusal.
+    """
     add_basic_task(plan_id=f'upd-status-{status}', title='Task', deliverable=1, steps=['src/main/java/File.java'])
 
     result = cmd_update(_update_ns(plan_id=f'upd-status-{status}', number=1, status=status))
