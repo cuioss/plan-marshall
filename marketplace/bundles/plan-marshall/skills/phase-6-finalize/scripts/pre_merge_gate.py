@@ -528,7 +528,7 @@ def _waiver_remedy(plan_id: str, steps: list[str], head: str) -> str:
         return ''
     named = ' '.join(f'--step {step}' for step in steps)
     return (
-        ' Or, only on the operator\'s own answer that a completed step need not run again, record the '
+        " Or, only on the operator's own answer that a completed step need not run again, record the "
         'waiver with `python3 .plan/execute-script.py plan-marshall:manage-status:manage-status '
         f'loop-back waive-refire --plan-id {plan_id} {named} --head {head} --rationale "{{rationale}}"`, '
         'which holds at that head alone, then re-run this merge.'
