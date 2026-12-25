@@ -526,7 +526,8 @@ python3 .plan/execute-script.py plan-marshall:extension-api:extension_api resolv
 ```
 
 Resolves `{bundle}:{skill}/{relative path}.md` (the `SKILL.md`, `workflow/` and `standards/` forms
-alike) to a verified absolute path: the worktree's `marketplace/bundles/…` copy when it exists,
+alike), or the bare `{bundle}:{skill}` that names the skill's `SKILL.md`, to a verified absolute path:
+the worktree's `marketplace/bundles/…` copy when it exists,
 otherwise the installed copy through the platform-runtime `layout bundle-cache-root` roots and
 `marketplace_bundles.resolve_bundle_path`. When neither exists it returns
 `error: workflow_not_found` naming every probed path.

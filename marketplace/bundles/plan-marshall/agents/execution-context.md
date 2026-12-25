@@ -111,7 +111,7 @@ python3 .plan/execute-script.py plan-marshall:extension-api:extension_api resolv
   --notation "{workflow}" --worktree {WORKTREE}
 ```
 
-The verb accepts the `{bundle}:{skill}/SKILL.md`, `{bundle}:{skill}/workflow/{file}.md` and `{bundle}:{skill}/standards/{file}.md` forms alike, and resolves in the order stated once in [`plan-marshall:extension-api/standards/ext-point-execution-context-workflow`](../skills/extension-api/standards/ext-point-execution-context-workflow.md) § "Workflow-Resolution Root": the worktree's own `marketplace/bundles/…` copy when it exists, otherwise the installed copy in the active target's deployed bundle cache. Its `path` field is the verified absolute path — `Read` that path.
+The verb accepts the `{bundle}:{skill}/SKILL.md`, bare `{bundle}:{skill}`, `{bundle}:{skill}/workflow/{file}.md` and `{bundle}:{skill}/standards/{file}.md` forms alike, and resolves in the order stated once in [`plan-marshall:extension-api/standards/ext-point-execution-context-workflow`](../skills/extension-api/standards/ext-point-execution-context-workflow.md) § "Workflow-Resolution Root": the worktree's own `marketplace/bundles/…` copy when it exists, otherwise the installed copy in the active target's deployed bundle cache. Its `path` field is the verified absolute path — `Read` that path.
 
 Never construct a workflow path by hand and never map a notation only to `marketplace/bundles/`: a consumer repository has no such tree, and a hand-built path there either points at nothing or at a stale tree. The verb is the one resolution path on every target.
 

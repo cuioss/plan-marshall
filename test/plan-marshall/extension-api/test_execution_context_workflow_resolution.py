@@ -14,7 +14,7 @@ from pathlib import Path
 
 import extension_api
 import pytest
-from _dispatch_roster import parse_roster
+from _dispatch_roster import parse_roster, section_lines
 
 from conftest import MARKETPLACE_ROOT
 from marketplace.targets.antigravity.emitter import emit_bundles as emit_antigravity
@@ -30,6 +30,7 @@ STANDARD = (
     / 'standards'
     / 'ext-point-execution-context-workflow.md'
 )
+EXTENSION_API_SKILL = MARKETPLACE_ROOT / 'plan-marshall' / 'skills' / 'extension-api' / 'SKILL.md'
 ROSTER = MARKETPLACE_ROOT / 'plan-marshall' / 'skills' / 'phase-6-finalize' / 'standards' / 'dispatch-inline-split.md'
 OPENCODE_CONFIG = MARKETPLACE_ROOT.parent / 'targets' / 'opencode'
 ANTIGRAVITY_CONFIG = MARKETPLACE_ROOT.parent / 'targets' / 'antigravity'
@@ -137,6 +138,22 @@ def test_the_worktree_paragraph_pins_the_declared_exception() -> None:
     assert 'Edit / Write / Read / `git -C`' in paragraph or 'Edit / Write' in paragraph, (
         'the paragraph does not name the tool calls `WORKTREE` governs'
     )
+
+
+@pytest.mark.parametrize(
+    ('document', 'heading', 'form'),
+    [
+        (STANDARD, '### Addressing', '`{bundle}:{skill}`'),
+        (STANDARD, '### Addressing', '`{bundle}:{skill}/SKILL.md`'),
+        (EXTENSION_API_SKILL, '### extension_api — resolve-workflow', '`{bundle}:{skill}`'),
+        (EXTENSION_API_SKILL, '### extension_api — resolve-workflow', '`{bundle}:{skill}/{relative path}.md`'),
+    ],
+    ids=['standard-bare', 'standard-explicit', 'skill-bare', 'skill-explicit'],
+)
+def test_the_addressing_documents_name_every_accepted_form(document: Path, heading: str, form: str) -> None:
+    section = section_lines(document.read_text(encoding='utf-8'), heading, stop_prefixes=('## ', '### '))
+
+    assert form in '\n'.join(section)
 
 
 # =============================================================================
