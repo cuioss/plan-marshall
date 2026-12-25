@@ -442,7 +442,7 @@ compared on **blast radius**:
 
 | Side | Source | What it yields |
 |---|---|---|
-| The row | `args`, at `--command-args` | The canonical it ran and its blast radius. Which positionals are scope depends on the row's own `notation`: a pyproject row takes the non-flag tokens that follow the canonical (its positionals are modules), an npm/Maven/Gradle row takes only a KNOWN scope-bearing flag's value (maven `-pl` / `--projects`, npm `--workspace`) because its positionals are goals, tasks or scripts. A known non-narrowing companion (`-am` / `--also-make`) is ignored. No scope tokens AND no flag means whole-tree. The Gradle submodule shape is the one positional exception: a `:module:`-prefixed task list — one task or several — reads as the narrow scoped row it was, its scope being the subproject path derived from the task tokens; a payload whose derivation is empty (`: :`) is unreadable, never whole-tree. npm keeps the drop, so a `:`-prefixed script name still yields its `--workspace` scope. Two positionals under any other notation, and any OTHER flag, make the row unreadable, never whole-tree |
+| The row | `args`, at `--command-args` | The canonical it ran and its blast radius. Which positionals are scope depends on the row's own `notation`: a pyproject row takes the non-flag tokens that follow the canonical (its positionals are modules), an npm/Maven/Gradle row takes only a KNOWN scope-bearing flag's value (maven `-pl` / `--projects`, npm `--workspace`) because its positionals are goals, tasks or scripts. A known non-narrowing companion (`-am` / `--also-make`) is ignored. No scope tokens AND no flag means whole-tree. The Gradle submodule shape is the one positional exception: a `:module:`-prefixed task list — one task or several — reads as the narrow scoped row it was, its scope being the subproject path derived from the task tokens; a payload whose derivation is empty (`: :`) is unreadable, never whole-tree. npm keeps the drop, so a `:`-prefixed script name still yields its `--workspace` scope. Two positionals under any other notation, and any OTHER flag (a declared gate's Maven profile excepted, see below), make the row unreadable, never whole-tree |
 | The row | `outcome.tests_run` + `outcome.tests_population` | Whether it MEASURED that it executed zero tests |
 | The change | the live plan footprint via `_test_scope_divergence.resolve_test_scope`, with the registered targets and the bundle modules from the shared helpers `_test_scope_targets.resolve_registered_targets` and `resolve_bundle_modules` | The module set a scoped run must cover, and whether only a whole-tree run will do |
 
@@ -475,12 +475,17 @@ arguments and the executor's is therefore gone. A known scope-bearing flag
 contributes its value to the scope. Every other flag makes the row **unreadable**
 — the `-k foo` of a test filter and the `--timeout 900` of the executor are
 indistinguishable there, and either read as "no scope" would assert whole-tree
-over a run that may have been narrowed. The one exception is a flag known NOT to
+over a run that may have been narrowed. There are two exceptions. The first is a
+flag known NOT to
 narrow the run — maven's `-am` / `--also-make`, which only adds the selected
 modules' dependencies and is always emitted beside `-pl`: ignoring it cannot
 widen a claim, so the row stays readable and its `-pl` scope is still judged. A
 neutral flag with NO scope of any kind (`package -am`) is unreadable instead,
-because nothing selected the modules. An unreadable row contributes no coverage
+because nothing selected the modules. The second is a Maven profile activation
+(`verify -Ppre-commit`) in a row whose `args` declare `--canonical quality-gate`,
+the form a Maven project's gate resolves to: the row reads as its own canonical
+(`verify`), and without that declaration it stays unreadable. `parse_row_scope`
+in `scripts/_freshness_crosscheck.py` states the exact terms. An unreadable row contributes no coverage
 and is never labelled whole-tree; the inability is recorded, and no requirement
 is credited to it. It also does not certify a **whole-tree** change: there the
 gate refuses (`build_scope_unreadable_for_whole_tree_change`) rather than pass on a
@@ -520,7 +525,7 @@ owners:
 |---|---|---|
 | `analysis_vocabulary_unimportable` | The canonical→analyses map (`_build_examined`) could not be imported | **This check is broken** — a deployment or `PYTHONPATH` fault, not a quiet pass. |
 | `required_coverage_unknown` | The live footprint or the registered-target set could not be resolved | The plan state — a worktree not yet materialised, or an unreadable marketplace root. |
-| `build_scope_unreadable` | No candidate row can be read for scope: none carries a usable `--command-args`, or every canonical it names is outside the vocabulary, or a row carries a flag that is neither a known scope-bearing one (`-pl`/`--projects`, `--workspace`) nor the known non-narrowing `-am`/`--also-make` | The producer when no row carries `--command-args` (something wrote rows the dispatch boundary would not have written); otherwise the argv's lost quoting, which is why an unknown flag is unreadable rather than guessed at. An unknown CANONICAL shares this token because both are inabilities, but only an unreadable row reaches the whole-tree refusal: a row whose scope is readable and adequate stays an inability that passes. |
+| `build_scope_unreadable` | No candidate row can be read for scope: none carries a usable `--command-args`, or every canonical it names is outside the vocabulary, or a row carries a flag that is neither a known scope-bearing one (`-pl`/`--projects`, `--workspace`) nor one of the two exceptions stated above | The producer when no row carries `--command-args` (something wrote rows the dispatch boundary would not have written); otherwise the argv's lost quoting, which is why an unknown flag is unreadable rather than guessed at. An unknown CANONICAL shares this token because both are inabilities, but only an unreadable row reaches the whole-tree refusal: a row whose scope is readable and adequate stays an inability that passes. |
 
 `build_scope_unreadable_for_whole_tree_change` is NOT in this vocabulary: it is a
 JOINT reason, one the selection takes when these unreadable rows meet a change that
