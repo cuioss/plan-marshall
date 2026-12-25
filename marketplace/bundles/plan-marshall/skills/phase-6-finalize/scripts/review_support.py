@@ -446,8 +446,8 @@ def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str 
     The answer is :func:`_grade_round`'s. EVERY answer replaces the recorded round,
     an error and an invalid verdict included: those record ``may_close: false``, so
     a round that could not be graded never leaves an earlier closing record standing.
-    The head and the digest are read BEFORE grading, so a commit or an edit that
-    lands while the round is graded is not recorded as graded.
+    The head is read BEFORE grading, so a commit that lands while the round is
+    graded is not recorded as the head it graded.
 
     A record that could not be written does not change the answer. It is reported as
     ``round_recorded: false`` with ``round_record_error``.
