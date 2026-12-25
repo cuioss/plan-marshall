@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-220",
+  "slug": "review-gate-reads-new-review-body-and-quotes",
+  "workstream": "WS-05",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-220-review-gate-reads-new-review-body-and-quotes",
+  "pr": "2183",
+  "landing": "landings/PLAN-LB-220.md",
+  "seq": 220
+}
