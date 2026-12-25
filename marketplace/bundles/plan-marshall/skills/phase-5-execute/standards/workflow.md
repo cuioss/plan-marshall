@@ -102,7 +102,7 @@ The script refuses a diff it cannot read — the script's module docstring § *T
 
 ### Progress Update
 
-After each step completion:
+After each step completion except the last open one, whose call closes the task after verification (see [`execute-task/SKILL.md`](../../execute-task/SKILL.md) § "Step: Resolve the Execution Tier"):
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize-step \
   --plan-id {plan_id} \

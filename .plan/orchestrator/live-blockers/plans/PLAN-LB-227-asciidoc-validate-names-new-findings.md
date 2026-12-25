@@ -52,10 +52,13 @@ Done when: `asciidoc validate --baseline-ref REF` reports exactly the findings a
 
 - OBSERVED: `validate` takes `--path`, `--format` and `--ignore` only — read at
   `marketplace/bundles/pm-documents/skills/ref-asciidoc/scripts/asciidoc.py` (`:51-60`).
+  - verdict: corroborated | checked_at: 41260903e | by: live-blockers/cleanup | rescoped: n/a | evidence: asciidoc.py validate subparser takes --path, --format and --ignore; file unchanged since staging
 - OBSERVED: the verb answers `non_compliant` on any error or warning in the files read, with totals over all of them — read at
   `marketplace/bundles/pm-documents/skills/ref-asciidoc/scripts/_cmd_validate.py` § `cmd_validate` (`:126-163`).
+  - verdict: corroborated | checked_at: 41260903e | by: live-blockers/cleanup | rescoped: n/a | evidence: cmd_validate answers non_compliant when total errors or total warnings are not zero over all files read
 - HYPOTHESIS: `check_file_compliance` can be split so that it checks content that is not on disk — confirm/refute at the same
   file (`:79-123`) (verify-at-outline).
+  - verdict: corroborated | checked_at: 41260903e | by: live-blockers/cleanup | rescoped: n/a | evidence: check_file_compliance reads the file in its first line and works on the content string alone afterwards, so the check can be split from the read
 
 ## Expected Surface
 

@@ -586,7 +586,7 @@ Returns next task with status `pending` or `in_progress`, including embedded goa
 For each step in task's `steps[]` array:
 1. Parse the step text
 2. Execute the action (delegate if specified) — when delegating to a subagent via `Task:`, `Skill:` (prompt-accepting), or `execution-context`, the subagent inherits the pinned cwd per the **Dispatch Protocol** section above; pass `plan_id` as the structured input and optionally embed the reminder header.
-3. Mark step complete via `manage-tasks:finalize-step`
+3. Mark step complete via `manage-tasks:finalize-step` — every step except the last open one, whose call closes the task after verification (see [`../execute-task/SKILL.md`](../execute-task/SKILL.md) § "Step: Resolve the Execution Tier")
 
 **Per-task seam routing — resolved by the orchestrator, not here.** This envelope resolves no sub-agent seam of its own: the main-context orchestrator resolved the platform-runtime sub-agent seam for this envelope before dispatching it, at its per-harness dispatch branch ([`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Orchestrator per-harness dispatch branch") — native where the harness exposes a spawning tool, otherwise the explicit logged inline branch under `dispatch_mode: inline` — and that branch writes the envelope's one dispatch-boundary row when this envelope returns. The seam decision is therefore per envelope, not per task, and usage propagates as `unknown` on every path where no dispatch happened.
 
@@ -947,7 +947,7 @@ The payload is emitted through the canonical `serialize_toon`, so both path list
 2. The downstream task has explicit `depends_on: [TASK-{current_task_number}]` linkage declared at planning time. A downstream task that happens to run later without a `depends_on` edge does NOT qualify. A replacement batch created by the `partial_envelope` recovery ([`standards/recovery.md`](standards/recovery.md)) satisfies this condition when its edge, and the test-contract task's direct edge to it, are persisted to the task ledger before any replacement batch runs.
 3. The set of failing tests reported by the implementation task's verification command is a subset of the tests enumerated in the downstream task's description. New failures (tests not on the list) are real regressions and MUST fall through to standard triage.
 
-When all three boundary conditions hold, log the planned-failure decision, mark the implementation task as `done` (not `blocked`), and proceed to the next task in the queue (which will be the test-contract task by `depends_on` ordering):
+When all three boundary conditions hold, log the planned-failure decision, mark the implementation task as `done` (not `blocked`) with the closing `finalize-step`, and proceed to the next task in the queue (which will be the test-contract task by `depends_on` ordering):
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
@@ -1127,7 +1127,7 @@ The orchestrator-side handling — resolving the `verification-feedback` target 
 **11e** (orchestrator-owned): The orchestrator inspects the `verification-feedback` return per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md):
 
 - If `fix_tasks_created > 0` → increment `verify_iteration` in task metadata, reset the verification task to `pending`, continue the execution loop (fix tasks will execute before the re-queued verification task via `depends_on`).
-- If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete (all findings suppressed / accepted / `taken_into_account`).
+- If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete: finalize every open step, the last one with the closing `finalize-step`; a verification-owed task has no open step, so repeat its last step with `--verification-complete` (all findings suppressed / accepted / `taken_into_account`).
 - If `overflow_deferred > 0` → leave the verification task `pending`; the orchestrator re-fires the triage dispatch on the next phase-5-execute entry (the iteration cap is unchanged).
 
 ### Step 11b: Final Quality Sweep (After All Tasks)

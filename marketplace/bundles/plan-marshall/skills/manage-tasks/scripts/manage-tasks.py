@@ -194,7 +194,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_update.add_argument('--title', help='New title')
     p_update.add_argument('--description', help='New description')
     p_update.add_argument('--depends-on', nargs='*', help='Update dependencies (TASK-N references or "none" to clear)')
-    p_update.add_argument('--status', help='New status (pending/in_progress/done/blocked/infeasible)')
+    p_update.add_argument(
+        '--status',
+        help='New status (pending/in_progress/blocked/infeasible); done is refused, finalize-step closes a task',
+    )
     add_domain_arg(p_update, required=False)
     p_update.add_argument('--profile', help='Task profile (arbitrary key from marshal.json)')
     p_update.add_argument('--skills', help='Skills list (comma-separated bundle:skill format)')

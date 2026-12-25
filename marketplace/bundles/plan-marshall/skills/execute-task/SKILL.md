@@ -108,26 +108,59 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks read \
 
 Extract key fields: `domain`, `profile`, `skills`, `description`, `steps`, `verification`, `depends_on`. Verify `profile` matches the expected profile for this execution.
 
+### Step: Resolve the Execution Tier
+
+The `finalize-step` call on the task's last open step closes the task, so the leaf settles before that call whether the task's verification runs here or is owed to the orchestrator. Resolve every build the verification names live and read its `execution_tier`:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-architecture:architecture \
+  --plan-id {plan_id} resolve --command {resolve_command} --module {module} \
+  --audit-plan-id {plan_id}
+```
+
+`{resolve_command}` per profile is stated in Step: Run Verification. The implementation profile also resolves the wider `module-tests` run of its Step 5 (b), and the verification profile resolves each step's command instead.
+
+| Live `execution_tier` | Verification | Task-closing `finalize-step` |
+|-----------------------|--------------|------------------------------|
+| `per_task` for every build | Runs inline | After the green run, without `--verification-owed` |
+| `orchestrator` for a build | Handed back to the orchestrator; every `per_task` build still runs inline first and must be green | On the hand-back, with `--verification-owed` |
+| `orchestrator`, and the task is stamped `verification.owed_rung: deferred` | Not handed back; the chain-tail task owes the build | After the inline runs are green, without `--verification-owed` |
+
+Two closes stand on a red run, and neither is decided here. Each uses the same closing `finalize-step`, after every other open step is finalized:
+
+- the planned-failure exception of a breaking refactor — see [`../phase-4-plan/standards/breaking-refactor-task-split.md`](../phase-4-plan/standards/breaking-refactor-task-split.md) § "(c) The phase-5-execute planned-failure exception";
+- a verification task whose findings triage settled without a fix task — see [`../phase-5-execute/SKILL.md`](../phase-5-execute/SKILL.md) § "Step 11: Triage Verification Failure".
+
 ### Step: Mark Step Complete
 
-After completing each step:
+After completing each step except the last open one:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize-step \
   --plan-id {plan_id} --task-number {task_number} --step {N} --outcome done
 ```
 
-The leaf passes `--verification-owed` on the task-closing `finalize-step`
-call only on the orchestrator-tier branch — when the live
-`execution_tier` re-resolve routed the task verification to the
-orchestrator and the wider run was handed back. On a `per_task`
-verification it closes without the flag. The profile name alone never
-triggers the hold — see `manage-tasks/SKILL.md`
-§ "Finalize-step verification-owed flag contract".
+The last open step stays open until its row in Step: Resolve the Execution Tier
+allows the close. Its call closes the task and carries the reversal verdict (see
+[Approved-Decision Binding Contract](#approved-decision-binding-contract)):
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize-step \
+  --plan-id {plan_id} --task-number {task_number} --step {last_step} --outcome done \
+  [--verification-owed] [--reversal-verdict-file PATH]
+```
+
+The leaf passes `--verification-owed` only on the orchestrator-tier hand-back
+branch. The profile name alone never triggers the hold — see
+`manage-tasks/SKILL.md` § "Finalize-step verification-owed flag contract".
+
+A pass observed at a HEAD before the current one does not discharge an owed gate.
+A green run counts for the state it ran on: after a later commit or edit the gate
+is owed again, and only a run on the current state clears it.
 
 ### Step: Run Verification
 
-After all steps complete, run task verification using commands from `task.verification.commands`.
+After the work of every step is done, run task verification using commands from `task.verification.commands`.
 
 **Sub-step: Auto-inject `--plan-id` for Bucket B commands**
 
@@ -174,7 +207,7 @@ Where `{resolve_command}` depends on profile: `implementation` → `quality-gate
 
 ### Step: Handle Verification Results
 
-**If verification passes**: Mark task done via `manage-tasks update --status done`.
+**If verification passes**: close the task with the closing `finalize-step` on its last open step (Step: Mark Step Complete). It is the only call that closes a task; `manage-tasks update` refuses to.
 
 **If verification fails**:
 1. Analyze error output and identify failing component
@@ -281,7 +314,7 @@ Apply throughout all subsequent steps:
 1. **Understand Context**: Read affected files (`step.target`) if they exist. Use `architecture files --module {module}` to enumerate the module's components and `architecture which-module --path P` / `architecture find --pattern P` for module-spanning lookups; fall back to `Grep` for content-level searches inside known files and `Glob` for sub-module path patterns or when the architecture verb returns elision. Apply domain knowledge from loaded skills. **Opt-in LSP lookup:** when a language server is configured and reachable for the task's language — `plan-marshall:lsp-client`'s `preflight` returns `state: ready` — you MAY locate symbols by coordinate with its `lookup` verb (`definition` / `references` / `document-symbol` / `workspace-symbol`) instead of reading whole files; a `provider_count: 1` result with an empty `locations[]` is a real "found nothing", distinct from a `degraded` (no-server) return. When `preflight` returns `not_configured` or `unreachable`, use the `architecture` / `Grep` / `Glob` / `Read` ladder above — behaviour is byte-identical to a project that never configured a server. See [`../lsp-client/SKILL.md`](../lsp-client/SKILL.md) § Canonical invocations. *How completely the in-radius items are read and how deeply their relations are traced is the task's declared* thoroughness *over its declared* scope *— see the two-dial coverage contract (thoroughness ladder T1–T5, scope ladder, grade-to-the-floor, coupling constraint `reject thoroughness ≥ T4 ∧ scope < component`) in [`persona-plan-marshall-agent/standards/thoroughness.md`](../persona-plan-marshall-agent/standards/thoroughness.md).*
 2. **Plan Implementation**: For each step, determine changes needed, domain skill patterns to apply, modification order, and integration considerations.
 3. **Implement Changes**: For each step — create new files with `Write`, modify existing files with `Edit`. Apply domain patterns and maintain existing code style. **Opt-in LSP rename:** for a multi-file symbol rename with a configured, reachable server, `plan-marshall:lsp-client`'s `edit` verb produces a `WorkspaceEdit`, captures its footprint from the edit, applies it, and re-runs diagnostics — a worsened diagnostic set fails the step and rolls the change back. ⛔ **A `failed` return does not by itself mean the edit was rejected — read the `reason`.** `diagnostics_worsened` is the rejection: the parser found new errors, they are listed in `new_diagnostics[]`, and you investigate them rather than forcing the edit. `diagnostics_unavailable` is the opposite — the server produced **no verdict**, so nothing is known about the edit and there are no diagnostics to investigate; re-apply the change through `Edit` and judge it on the Step 5 build instead. Your tree is unmodified either way, and `phase` says by which route: `before` means the baseline verdict was missing and nothing was ever written (so `rolled_back: false` here means *nothing to roll back*), `after` means the edit was applied and restored. `phase: before` is what **every** call returns against a server that answers only pull-style diagnostic requests. `unsupported_resource_operation` and `apply_failed` mean the verb refused or could not complete the write. The refusal happens before any file is touched, so nothing on disk changed; `apply_failed` restores every file already written and reports the outcome in `rolled_back` — ⛔ read that flag **together with** `restore_error`, never alone, because the one state that leaves the tree partly edited is `rolled_back: false` *with* a `restore_error` — and that field is derived by re-reading the files, so a write the filesystem refused outright (a read-only path, EPERM) reports no `restore_error`, because it damaged nothing. A `degraded` return is "unavailable" (fall back to `Edit`). This does not replace Step 5 verification — `lsp-client`'s `diagnose` is a pre-build signal that **supplements, never replaces**, the quality gate.
-4. **Mark Step Complete** (common step)
+4. **Resolve the Execution Tier**, then **Mark Step Complete** (common steps) — for every step but the last open one, whose call closes the task in step 6
 5. **Run Verification** — the per-task gate is two complementary checks: (a) the static-analysis `quality-gate` canonical, then (b) a **task-scoped breakable-test** `module-tests` run over exactly the tests the task's own change could break.
 
    **(a) Static-analysis gate** — resolve command: `quality-gate` (mypy + ruff on the touched production sources). Resolve it through the architecture-resolved envelope and honour `execution_tier` (run `per_task` inline, hand `orchestrator`-tier back — the leaf-no-background-build invariant in the Enforcement block).
@@ -358,7 +391,7 @@ This skill runs as a leaf inside the `execution-context` envelope — it issues 
 1. **Understand Implementation Context**: Use `architecture files --module {module}` to enumerate the module's components and `architecture find --pattern '*{name}*'` for module-spanning lookups; fall back to `Grep` for content-level searches inside known files and `Glob` for sub-module path patterns or when the architecture verb returns elision. Read and examine the matched implementation files. Identify testable elements: public methods, edge cases, error conditions, input validation, integration points. (Opt-in: when a language server is configured and reachable, `plan-marshall:lsp-client`'s `lookup` verb locates symbols by coordinate without reading whole files; on `not_configured` / `unreachable` the ladder above is byte-identical — see [`../lsp-client/SKILL.md`](../lsp-client/SKILL.md).)
 2. **Plan Test Implementation**: For each step, determine test scenarios, test structure (unit vs integration per domain skills), assertions needed, setup/teardown requirements.
 3. **Implement Tests**: For each step — create new test files with `Write`, modify existing test files with `Edit`. Follow the AAA pattern (Arrange-Act-Assert). Include positive and negative test cases with descriptive names.
-4. **Mark Step Complete** (common step)
+4. **Resolve the Execution Tier**, then **Mark Step Complete** (common steps) — for every step but the last open one, whose call closes the task in step 6
 5. **Run Verification** — resolve command: `verify` (full verify pipeline for the module — quality-gate + module-tests)
 6. **Handle Verification Results**:
 
@@ -387,7 +420,7 @@ This skill runs as a leaf inside the `execution-context` envelope — it issues 
 
       ⛔ **The coverage pair is TRI-STATE, and both fields move together.** `log_enumerates_nodeids: null` with `log_nodeid_count: null` means the log was never opened at all (the empty-identifier vacuous pass), so no population was counted. `false` / `0` is the different, measured fact that the log WAS read and reported no test outcome. Never read a `null` as a `false`.
 
-   4. On `status: success` with `passed: true`: proceed to the standard "Mark task done" path.
+   4. On `status: success` with `passed: true`: close the task with the closing `finalize-step` (common step: Handle Verification Results).
    5. On `status: success` with `passed: false`: do NOT mark the task `done` — the run was silently incomplete. Log, mark the task `requires_attention`, and surface the mismatch in the return value:
 
    ```bash
@@ -481,7 +514,7 @@ Run verification commands without modifying files.
 
    Check exit code and output of the executed command. This step mirrors the Common Workflow → Step: Run Verification sub-step; see that section for the authoritative whitelist of `Bucket B` notations, the no-inject pass-through rule for `Bucket A` `manage-*` notations, and the rationale for skipping injection when the command already supplies `--plan-id` or an explicit `--project-dir`.
 
-3. **Mark Step Complete** (common step)
+3. **Mark Step Complete** (common step) — the steps are the verification here, so a step whose command ran inline is finalized once that command reported green. When Step 2b handed commands off to the orchestrator, finalize every other step first, the other handed-off ones included, then the last open step with `--verification-owed`: the hold opens only once every step is terminal
 4. **Handle Failures**: This is a verification task — do NOT modify source files. Report failures with structured output for triage. If verification fails, mark task as `blocked`.
 5. **Record Lessons** (on unexpected failures or environment issues), **Return Results**
 

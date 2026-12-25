@@ -15,10 +15,12 @@ import pytest
 from _manage_tasks_fixtures import (
     _add_ns,
     _add_task,
+    _finalize_step_ns,
     _update_ns,
     add_basic_task,
     build_task_toon,
     cmd_add,
+    cmd_finalize_step,
     cmd_update,
     parse_stdin_task,
 )
@@ -161,18 +163,22 @@ def test_add_assigns_live_envelope_with_cost_fields_on_packed_plan(plan_context)
 
 
 def test_add_opens_trailing_envelope_when_no_live_envelope(plan_context):
-    """commit-add with no live envelope opens a trailing one and reports the manifest gap."""
+    """commit-add with no live envelope opens a trailing one and reports the manifest gap.
+
+    The first task is closed through ``finalize-step`` because ``update`` refuses
+    ``--status done``.
+    """
     add_basic_task(plan_id='add-trailing', title='First', deliverable=1, steps=['src/main/java/First.java'])
     cmd_update(
         _update_ns(
             plan_id='add-trailing',
             number=1,
-            status='done',
             cost_size='S',
             predicted_cost_tokens=20000,
             envelope_id=1,
         )
     )
+    assert cmd_finalize_step(_finalize_step_ns(plan_id='add-trailing', task=1, step=1))['task_status'] == 'done'
 
     result = add_basic_task(
         plan_id='add-trailing',
