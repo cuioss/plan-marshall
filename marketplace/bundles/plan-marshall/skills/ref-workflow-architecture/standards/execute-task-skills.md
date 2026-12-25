@@ -142,7 +142,7 @@ Extract key fields:
 
 ### Mark Step Complete
 
-After completing each step:
+After completing each step except the last open one, whose call closes the task (see [Handle Verification Results](#handle-verification-results)):
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize-step \
@@ -156,7 +156,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize
 
 ### Run Verification
 
-After all steps complete, run task verification.
+After the work of every step is done, run task verification.
 
 Execute the verification commands from `task.verification.commands`. Every task SHOULD have commands populated by the plan phase (copied from the deliverable).
 
@@ -181,14 +181,18 @@ Where `{resolve_command}` depends on the profile:
 
 ### Handle Verification Results
 
-**If verification passes**:
+**If verification passes**, close the task with the closing `finalize-step` on its last open step:
 
 ```bash
-python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks update \
+python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize-step \
   --plan-id {plan_id} \
   --task-number {task_number} \
-  --status done
+  --step {last_step} \
+  --outcome done \
+  [--reversal-verdict-file PATH]
 ```
+
+A verification owed to the orchestrator tier closes with `--verification-owed` instead. The tier is resolved before this call; the order and the branches are stated in [`execute-task/SKILL.md`](../../execute-task/SKILL.md) § "Step: Resolve the Execution Tier".
 
 **If verification fails**:
 

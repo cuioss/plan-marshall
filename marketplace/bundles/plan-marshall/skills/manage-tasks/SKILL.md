@@ -67,7 +67,7 @@ Script: `plan-marshall:manage-tasks:manage-tasks`
 | `prepare-add` | `--plan-id [--slot]` | Allocate a scratch path under `<plan>/work/pending-tasks/` (Step 1 of add flow) |
 | `commit-add` | `--plan-id [--slot]` | Read the prepared TOON file, validate, create TASK-NNN.json, delete scratch (Step 3 of add flow) |
 | `batch-add` | `--plan-id (--tasks-file PATH \| --tasks-json JSON \| stdin)` | Atomically create N tasks from a JSON array. Preferred form is `--tasks-file PATH` pointing at a staged plan-relative file (e.g. `work/tasks-batch.json`); `--tasks-json` and stdin remain available for trivial payloads. The two flags are mutually exclusive. All-or-nothing semantics: if any entry fails validation, no `TASK-NNN.json` is written. |
-| `update` | `--plan-id --task-number [--title] [--description] [--depends-on] [--status] [--domain] [--profile] [--skills] [--deliverable] [--task-start-sha] [--cost-size] [--predicted-cost-tokens] [--envelope-id]` | Update task metadata. `--task-start-sha` records the task-start baseline on a task that carries none (a well-formed git object id; never overwrites an existing baseline) — the documented recovery for an already-`in_progress` task left baseline-less by an older run. The three cost-field flags are the refresh path for the T-shirt cost mechanism — they persist `cost_size` (`XS`/`S`/`M`/`L`/`XL`/`XXL`), `predicted_cost_tokens` (non-negative int), and `envelope_id` (1-based positive int) onto the task record, mirroring the read shape surfaced by `next` and `get`. The `derive-cost-size` / `pack-envelopes` compute verbs stay pure; this verb is where their output lands on disk. `commit-add` stamps the same three fields at creation. |
+| `update` | `--plan-id --task-number [--title] [--description] [--depends-on] [--status] [--domain] [--profile] [--skills] [--deliverable] [--task-start-sha] [--cost-size] [--predicted-cost-tokens] [--envelope-id]` | Update task metadata. `--status done` is refused with `task_close_requires_finalize_step` and nothing is written, the call's other fields included: only the closing `finalize-step` closes a task, because it carries the verification-owed hold and the reversal-verdict gate — see "Finalize-step verification-owed flag contract" below. `--task-start-sha` records the task-start baseline on a task that carries none (a well-formed git object id; never overwrites an existing baseline) — the documented recovery for an already-`in_progress` task left baseline-less by an older run. The three cost-field flags are the refresh path for the T-shirt cost mechanism — they persist `cost_size` (`XS`/`S`/`M`/`L`/`XL`/`XXL`), `predicted_cost_tokens` (non-negative int), and `envelope_id` (1-based positive int) onto the task record, mirroring the read shape surfaced by `next` and `get`. The `derive-cost-size` / `pack-envelopes` compute verbs stay pure; this verb is where their output lands on disk. `commit-add` stamps the same three fields at creation. |
 | `remove` | `--plan-id --task-number` | Remove a task |
 | `list` | `--plan-id [--status] [--deliverable] [--ready] [--domain] [--profile]` | List all tasks; `--domain` / `--profile` filter the result set |
 | `read` | `--plan-id --task-number` | Read single task details |
@@ -1318,9 +1318,12 @@ LOOP:
 Implement agents execute steps:
 ```text
 1. manage-tasks read --plan-id {plan_id} --task-number {N}
-2. FOR EACH step: execute → finalize-step --outcome done|failed
-3. RUN verification
+2. FOR EACH step but the last open one: execute → finalize-step --outcome done|failed
+3. EXECUTE the last step, RUN verification
+4. CLOSE the task: finalize-step on the last step
 ```
+
+The tier that decides how the closing call is made is resolved before it — see [`../execute-task/SKILL.md`](../execute-task/SKILL.md) § "Step: Resolve the Execution Tier".
 
 ---
 
@@ -1427,7 +1430,7 @@ supplied the array is read from stdin.
 python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks update \
   --plan-id PLAN_ID --task-number N \
   [--title TEXT] [--description TEXT] [--depends-on REFS ...] \
-  [--status {pending|in_progress|done|blocked|infeasible}] \
+  [--status {pending|in_progress|blocked|infeasible}] \
   [--domain DOMAIN] [--profile PROFILE] [--skills CSV] [--deliverable N] \
   [--cost-size {XS|S|M|L|XL|XXL}] [--predicted-cost-tokens N] [--envelope-id N]
 ```
@@ -1579,6 +1582,7 @@ Deterministically packs the plan's tasks (number order) into budget-bounded exec
 | `missing_required` | Required field missing (title, deliverable, domain, profile, skills, steps) |
 | `circular_dependency` | Task dependency creates a cycle (detected during `next`) |
 | `invalid_outcome` | Step outcome not `done`, `skipped`, or `failed` |
+| `task_close_requires_finalize_step` | `update` was asked to set a task `done`; only the closing `finalize-step` does |
 | `plan_dir_not_found` | Plan directory doesn't exist |
 
 ---
