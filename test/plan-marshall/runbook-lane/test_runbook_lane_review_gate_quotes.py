@@ -110,14 +110,16 @@ def test_an_unterminated_collapsed_section_blocks() -> None:
 
 
 @pytest.mark.parametrize(
-    'own_text',
+    ('own_text', 'looks', 'quotes'),
     [
-        f'<details>\n<summary>Analysis</summary>\n{_CONCERN}\n</details>\n',
-        f'<blockquote>\n{_CONCERN}\n</blockquote>\n',
-        f'> [!WARNING]\n> {_CONCERN}\n',
-        f'```text\n> {_CONCERN}\n```\n',
+        (f'<details>\n<summary>Analysis</summary>\n{_CONCERN}\n</details>\n', 'Analysis', 'Learnings used'),
+        (f'<blockquote>\n{_CONCERN}\n</blockquote>\n', f'\n{_CONCERN}', f'\n> {_CONCERN}'),
+        (f'> [!WARNING]\n> {_CONCERN}\n', '[!WARNING]', 'WARNING'),
+        (f'```text\n> {_CONCERN}\n```\n', '```', ''),
     ],
     ids=['other-collapsed-section', 'html-layout-container', 'alert', 'fenced-line'],
 )
-def test_text_that_only_looks_quoted_is_the_reviewers_own(own_text: str) -> None:
+def test_text_that_only_looks_quoted_is_the_reviewers_own(own_text: str, looks: str, quotes: str) -> None:
+    """The control turns the one feature that makes the text the reviewer's own into a quote."""
     _assert_blocks(_verdict(_THANKS + own_text))
+    _assert_discharged(_verdict(_THANKS + own_text.replace(looks, quotes)))

@@ -253,12 +253,15 @@ def test_a_captured_body_shape_reads_its_architecture_and_body_only_findings() -
 
 @pytest.mark.parametrize('title', ['🧹 Nitpick comments (2)', '🧹 Nitpick comments: 2', '🔎 Potential issues (2)'])
 def test_an_older_section_counts_the_same_with_and_without_the_layout_marker(title: str) -> None:
+    """The control puts a badge group beside the section: it adds its own finding alone."""
     section = f'<details>\n<summary>{title}</summary>\nfirst\nsecond\n</details>\n'
 
     without, with_marker = _verdict(section), _verdict(_PREAMBLE + section)
+    beside = _verdict(_PREAMBLE + section + _group('Major', '· 1', _body_entry(_ID_A)))
 
     assert without['review_body_findings_total'] == with_marker['review_body_findings_total'] == 2
     assert _sections(without) == _sections(with_marker)
+    assert _sections(beside) == {**_sections(without), 'major': 1}
 
 
 # --- fail closed -------------------------------------------------------------------------
@@ -285,11 +288,13 @@ def test_a_marker_whose_thread_is_in_the_read_was_read() -> None:
 
 
 def test_a_marker_beside_parsed_findings_is_counted_normally() -> None:
+    """The only variable is the block's title: a findings section, or one nobody reads."""
     body = f'<details>\n<summary>🧹 Nitpick comments</summary>\nrename\n<!-- cr-comment:v1:{_ID_A} -->\n</details>\n'
 
-    verdict = _verdict(body)
+    verdict, unread = _verdict(body), _verdict(body.replace('🧹 Nitpick comments', 'Notes'))
 
     assert (verdict['reason'], _sections(verdict)) == ('body_findings_undisposed', {'nitpick': 1})
+    assert unread['reason'] == 'undecidable_read', unread
 
 
 def test_a_counted_layout_group_that_is_no_summary_is_undecidable() -> None:
