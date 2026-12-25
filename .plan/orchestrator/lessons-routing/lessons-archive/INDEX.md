@@ -1762,3 +1762,73 @@ blocking. `libraries-iteration-2-095` and `-112` are recurrence evidence for `le
 
 Only the filed items were re-read in code by the orchestrator; the other grades rest on the leaves' reading.
 Not landed by this run.
+
+## Sweep 2026-12-25 — inbox drain, 48 messages (`drain` action)
+
+Machine: macOS (`/Users/oliver/git`). Checked at `01f18ff13`; the ledger worktree was fast-forwarded onto
+`origin/main` first (3 behind, 0 ahead). Input: 48 live, valid `candidate-lesson` messages from
+`ui-extensibility` (`-069`..`-113`, 45), `configurable-content-implementation` (`-001`, `-002`) and
+`ui-improvements-orchestrator` (`-002`), none a landing. Graded in the orchestrator session, no leaf dispatched.
+Message bodies are verbatim in `inbox/archive/{sender}/`.
+
+### Filed to `live-blockers` (4 filings, 6 messages)
+
+| Filing | Grade | Sources | Subject |
+|---|---|---|---|
+| `lessons-routing-132` | high (operator) | `configurable-content-implementation-001` | `review-gate` reads a concern phrase the reviewer only quotes as an open concern |
+| `lessons-routing-133` | high (operator) | `ui-extensibility-112` | An owed build with planned test failures deadlocks the task chain; the planned-failure exception covers the leaf only |
+| `lessons-routing-134` | high (operator) | `ui-extensibility-079`, `-094`, `-100` | The build-verdict tie cannot read a `verify -Ppre-commit` gate row |
+| `lessons-routing-135` | low, domain | `ui-extensibility-088` | `pm-documents:ref-asciidoc` `asciidoc validate` has no baseline mode |
+
+`-134` lifts a subject that earlier sweeps graded medium (Audit-Notary `2026-12-06-22-001`, `ui-extensibility-003`,
+`-027`, `-043`).
+
+### Amended into still-queued filings (5 messages, each now revision 1 with the full body)
+
+| Filing | Sources | Added |
+|---|---|---|
+| `lessons-routing-127` | `ui-extensibility-069`, `ui-improvements-orchestrator-002` | The `actionable-findings-layout:v1` markup, three parser gaps, five more pull requests |
+| `lessons-routing-128` | `ui-extensibility-086` | The owed hold is also lost because `execute-task` closes the last step before the tier is resolved |
+| `lessons-routing-131` | `ui-extensibility-097`, `-101` | The same `workflow_not_found` for the bare `plan-marshall:automatic-review` |
+
+### Archived (37 messages, not filed)
+
+| Level | Count | Messages |
+|---|---:|---|
+| medium | 2 | `ui-extensibility-076`, `-104` (`build-npm` has no `resolve-test-scope` verb, so every npm task pays one rejected call and falls back to a module-wide hand-back; the fallback works) |
+| low | 1 | `ui-extensibility-093` (the `automatic-review` record does not say that the final head went unreviewed, or why; the outcome was within policy) |
+| covered | 34 | See the clusters below |
+
+Covered clusters (`ui-extensibility` unless named):
+
+- Project skills under `.claude/skills/` are not probed: `configurable-content-implementation-002`; `pm-mcp-core-m2-m4-262` (medium), related `lessons-routing-121`. Still true at `spec_skills.py:174-226`.
+- Scope-creep check asks again about accepted residuals and fix-task files: `-070`, `-081`, `-110`; TokenSheriff `2026-11-13-06-006`, `libraries-iteration-2-122`.
+- Pair token on the bare-name `--finished-review-bots` flag: `-071`, `-083`; `client-framework-aspects-087`.
+- `architecture --plan-id P search`: `-072`, `-105`; `libraries-iteration-2-002` (medium). The form parses at `01f18ff13`: a run with an unresolvable plan answered `worktree_resolution_failed` with exit 2, the exit code logged as `argparse_rejection`. That this was the cause in the two plans is likely, not shown.
+- Invented verbs and flags: `-073`, `-077`, `-084`, `-091`, `-092`, `-099`, `-106`, `-107`, `-108`; `-044` and `-100`. `phase-3-outline/SKILL.md:785` still reads `qgate add/query/resolve`.
+- A commit without its change-ledger row: `-074`, `-109`; `-087`, `PLAN-LB-126`, `libraries-iteration-2-104`. The two different shas in `-109` are unexplained.
+- Build-server wait lines flood the work log: `-075`, `-103`; the medium wait-log cluster.
+- Retrospective footprint of a stacked delivery: `-078`; `2026-10-13-14-002`, `pm-mcp-core-m2-m4-v2-043`.
+- File count against the per-PR review limit at outline: `-080`; `-050`, Audit-Notary `2026-12-11-07-004`.
+- The outline keeps "open question" wording after the operator answered: `-082`, `-098`; `2026-09-22-18-001`.
+- Dispatch-boundary rows without key or tokens: `-085`, `-113`; the measurement cluster, FOCUS RULE.
+- A leaf leaves a build wait running in the background: `-087`; `lessons-routing-114`, `libraries-iteration-2-095`.
+- Outline scope taken from named pages, not from a search for the restated statement: `-089`, `-090`; `-049`.
+- Learned build timeout too short under load: `-095`; the build-timeout medium cluster.
+- A docs-only loop-back repeats the whole gate cycle: `-096`; the re-fire cost cluster, FOCUS RULE.
+- `sonar-roundtrip` fails closed on a docs-only PR: `-102`; `pm-mcp-core-m2-m4-v2-039`. Sonar is not enabled.
+- `architecture search --content` returns no line numbers to leaves without Grep: `-111`; `libraries-iteration-2-084`, `-051`.
+
+### Dispositions
+
+| Disposition | Count |
+|---|---|
+| filed (4 filings) | 6 |
+| amended into a queued filing | 5 |
+| medium | 2 |
+| low | 1 |
+| covered | 34 |
+| **total** | **48** |
+
+The filed and amended items were re-read in code at `01f18ff13`; `review-gate` and the build-verdict tie were not
+run. The other grades rest on the message text and the earlier indexes. Not landed by this run.

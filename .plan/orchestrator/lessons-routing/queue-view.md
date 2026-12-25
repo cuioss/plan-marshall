@@ -4,7 +4,7 @@
 
 ## START HERE
 
-**Resume anchor**: 2026-12-22 (Linux): inbox drained, 136 messages, queue empty. Filed lessons-routing-127..-131 to live-blockers (5 high); rest archived, record in lessons-archive/INDEX.md Sweep 2026-12-22. Ledger committed in the _orchestrator worktree, NOT landed. Next: land, or cleanup (epic.md above 80000 bytes).
+**Resume anchor**: 2026-12-25 (macOS): inbox drained, 48 messages, queue empty. Filed lessons-routing-132..-135 to live-blockers (3 high, 1 low domain item) and amended -127, -128, -131; rest archived, record in lessons-archive/INDEX.md Sweep 2026-12-25. The operator then ordered the land; read land status for its state. Next: cleanup (epic.md above 80000 bytes).
 **Phase**: orchestrating
 **Archived**: 0 rows in queue/archive/, 0 files in plans/archive/ and 0 charters in workstreams/archive/
 **Parked**:

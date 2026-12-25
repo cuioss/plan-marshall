@@ -834,6 +834,20 @@ Machine: Linux (`/home/oliver/git`). The ledger worktree was reset onto `origin/
 
 Operator ruling: the task-close bypass (`-128`), review steps recorded done unrun (`-129`), the refused waiver (`-130`) and the retrospective notation (`-131`) graded **high**; the uncounted mock `verify(...)` gap graded **medium**. `-127` (`review-gate` miss) is the orchestrator's grade. No domain-bundle item. Not landed by this run.
 
+### 2026-12-25 — inbox drain (48 messages, the `drain` action)
+
+Machine: macOS (`/Users/oliver/git`). The ledger worktree was fast-forwarded onto `origin/main` (`01f18ff13`) first. Input: 48 live, valid `candidate-lesson` messages from `ui-extensibility` 45, `configurable-content-implementation` 2, `ui-improvements-orchestrator` 1, none a landing. Graded in the orchestrator session, no leaf dispatched. Per-message record: `lessons-archive/INDEX.md` § Sweep 2026-12-25.
+
+| Disposition | Messages | Where |
+|---|---|---|
+| filed to `live-blockers` | 6 in 4 filings, `lessons-routing-132`..`-135` (3 high, 1 low domain item) | `live-blockers/inbox/` |
+| added to queued filings with `inbox amend` | 5, into `-127`, `-128` and `-131` | same |
+| medium, archived | 2 | `inbox/archive/{sender}/` |
+| low, archived | 1 | same |
+| already covered, archived | 34 | same |
+
+Operator ruling: the quoted concern phrase (`-132`), the planned-failure deadlock (`-133`) and the unreadable `verify -Ppre-commit` gate row (`-134`) graded **high**; `-134` lifts a subject earlier drains kept at medium. Not landed by this run.
+
 ## START HERE
 
 ### Annotations
