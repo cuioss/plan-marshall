@@ -777,7 +777,7 @@ def _refuse_close_through_update(plan_id: str, task_number: int, task: dict) -> 
         f'--reversal-verdict-file PATH'
     )
     if task.get('verification_owed'):
-        close = f'after the owed build is green, {close} --verification-complete'
+        close = f'once the owed build has reported and admits the close, {close} --verification-complete'
     return output_error(
         f'update does not set status done: {state}. '
         f'A task closes through the closing finalize-step call on its last step: {close}',
