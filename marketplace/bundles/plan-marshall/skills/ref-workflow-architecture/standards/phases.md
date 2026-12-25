@@ -275,9 +275,9 @@ The plan-marshall bundle implements a 6-phase execution model for structured tas
 │     │       a. Read affected files                                 │       │
 │     │       b. Apply domain patterns                               │       │
 │     │       c. Implement changes                                   │       │
-│     │       d. Mark step complete                                  │       │
+│     │       d. Mark step complete (all but the last)               │       │
 │     │    5. Run verification                                       │       │
-│     │    6. Mark task complete                                     │       │
+│     │    6. Close the task (finalize-step on the last step)        │       │
 │     │                                                              │       │
 │     └──────────────────────────────────────────────────────────────┘       │
 │                                                                             │

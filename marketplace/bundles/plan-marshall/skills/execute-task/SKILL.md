@@ -118,13 +118,15 @@ python3 .plan/execute-script.py plan-marshall:manage-architecture:architecture \
   --audit-plan-id {plan_id}
 ```
 
-`{resolve_command}` per profile is stated in Step: Run Verification.
+`{resolve_command}` per profile is stated in Step: Run Verification. The implementation profile also resolves the wider `module-tests` run of its Step 5 (b), and the verification profile resolves each step's command instead.
 
 | Live `execution_tier` | Verification | Task-closing `finalize-step` |
 |-----------------------|--------------|------------------------------|
 | `per_task` for every build | Runs inline | After the green run, without `--verification-owed` |
 | `orchestrator` for a build | Handed back to the orchestrator; every `per_task` build still runs inline first and must be green | On the hand-back, with `--verification-owed` |
 | `orchestrator`, and the task is stamped `verification.owed_rung: deferred` | Not handed back; the chain-tail task owes the build | After the inline runs are green, without `--verification-owed` |
+
+Two closes stand on a red run, and the phase-5-execute triage step decides both, not this skill: the planned-failure exception of a breaking refactor, and a verification task whose findings triage settled without a fix task. Each uses the same closing `finalize-step` — see [`../phase-5-execute/SKILL.md`](../phase-5-execute/SKILL.md) § "Step 11: Triage Verification Failure".
 
 ### Step: Mark Step Complete
 
@@ -509,7 +511,7 @@ Run verification commands without modifying files.
 
    Check exit code and output of the executed command. This step mirrors the Common Workflow → Step: Run Verification sub-step; see that section for the authoritative whitelist of `Bucket B` notations, the no-inject pass-through rule for `Bucket A` `manage-*` notations, and the rationale for skipping injection when the command already supplies `--plan-id` or an explicit `--project-dir`.
 
-3. **Mark Step Complete** (common step) — the steps are the verification here, so a step whose command ran inline is finalized once that command reported green. When Step 2b handed a command off to the orchestrator, the last open step closes the task with `--verification-owed`
+3. **Mark Step Complete** (common step) — the steps are the verification here, so a step whose command ran inline is finalized once that command reported green. When Step 2b handed commands off to the orchestrator, finalize every other step first, the other handed-off ones included, then the last open step with `--verification-owed`: the hold opens only once every step is terminal
 4. **Handle Failures**: This is a verification task — do NOT modify source files. Report failures with structured output for triage. If verification fails, mark task as `blocked`.
 5. **Record Lessons** (on unexpected failures or environment issues), **Return Results**
 

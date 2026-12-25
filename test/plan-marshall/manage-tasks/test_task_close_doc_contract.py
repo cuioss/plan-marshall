@@ -8,9 +8,10 @@ around the verification-owed hold. The document population is derived from the
 tree: every ``*.md`` under ``marketplace/bundles/``. A document states the
 refusal without spelling the call as one command.
 
-The execute documents carry two further obligations: the step that handles a
-green verification names the closing ``finalize-step``, and the execution tier
-is resolved before the step that closes the task.
+The documents that walk a leaf through a task carry further obligations: they
+keep the last open step for the call that closes the task, the step that reads
+a green verification names that call, and the execution tier is resolved before
+it.
 """
 
 from __future__ import annotations
@@ -25,11 +26,18 @@ from conftest import MARKETPLACE_ROOT
 _SKILLS = MARKETPLACE_ROOT / 'plan-marshall' / 'skills'
 _EXECUTE_TASK = _SKILLS / 'execute-task' / 'SKILL.md'
 _EXECUTE_TASK_SKILLS = _SKILLS / 'ref-workflow-architecture' / 'standards' / 'execute-task-skills.md'
+_PHASE_5 = _SKILLS / 'phase-5-execute' / 'SKILL.md'
+_PHASE_5_WORKFLOW = _SKILLS / 'phase-5-execute' / 'standards' / 'workflow.md'
 
 _TIER_HEADING = '### Step: Resolve the Execution Tier'
 _CLOSE_HEADING = '### Step: Mark Step Complete'
 
-_CLOSE_THROUGH_UPDATE_RE = re.compile(r'\bupdate\b[^`|]*--status[ =]+["\']?done\b')
+_CLOSING_CALL = 'close the task with the closing `finalize-step`'
+_LAST_STEP_KEPT = 'except the last open one'
+_STALE_PASS_RULE = 'A pass observed at a HEAD before the current one does not discharge an owed gate'
+
+_CLOSE_THROUGH_UPDATE_RE = re.compile(r'\bupdate(?![-\w])[^`|]*--status[ =]+(?:["\']?done\b|\{[^}]*\bdone\b)')
+_SPLIT_SPANS_RE = re.compile(r'`[^`]*\bupdate`\s+(?:with|using|and)\s+`--status[ =]+done`')
 _LINE_CONTINUATION_RE = re.compile(r'\\\n\s*')
 _INLINE_CODE_RE = re.compile(r'(?<!`)`([^`]+)`(?!`)')
 
@@ -41,19 +49,22 @@ assert _DOCS, f'No markdown document found under {MARKETPLACE_ROOT} — the swee
 def _closes_through_update(text: str) -> list[str]:
     """Return every command in ``text`` that sets a task done through ``update``.
 
-    A command is one line after shell continuations are joined, or one inline
-    code span whatever its line wrapping.
+    A command is one line after shell continuations are joined, one inline code
+    span whatever its line wrapping, or a verb span joined to a flag span by
+    ``with``, ``using`` or ``and``. A value set that lists ``done`` counts too.
     """
     joined = _LINE_CONTINUATION_RE.sub(' ', text)
     spans = [' '.join(span.split()) for span in _INLINE_CODE_RE.findall(joined)]
-    return [chunk for chunk in [*joined.splitlines(), *spans] if _CLOSE_THROUGH_UPDATE_RE.search(chunk)]
+    commands = [chunk for chunk in [*joined.splitlines(), *spans] if _CLOSE_THROUGH_UPDATE_RE.search(chunk)]
+    return [*commands, *_SPLIT_SPANS_RE.findall(joined)]
 
 
-def _section(text: str, heading: str) -> str:
-    """Return the body of the section that starts at ``heading``."""
-    assert heading in text, f'section {heading!r} not found'
+def _section(path: Path, heading: str) -> str:
+    """Return the section of ``path`` that starts at ``heading``, whitespace collapsed."""
+    text = path.read_text(encoding='utf-8')
+    assert heading in text, f'section {heading!r} not found in {path}'
     body = text.split(heading, 1)[1]
-    return re.split(r'\n#{2,3} ', body, maxsplit=1)[0]
+    return ' '.join(re.split(r'\n#{2,3} ', body, maxsplit=1)[0].split())
 
 
 def _tier_precedes_close(text: str) -> bool:
@@ -80,8 +91,10 @@ def test_no_shipped_document_closes_a_task_through_update():
         'Mark task done via `manage-tasks update\n  --status done`.',
         '```bash\nmanage-tasks update \\\n  --plan-id {plan_id} \\\n  --status done\n```\n',
         'manage-tasks update --task-number 1 --status=done',
+        'Mark task done: `manage-tasks update` with\n`--status done`.',
+        'manage-tasks update \\\n  --plan-id PLAN_ID \\\n  [--status {pending|done|blocked}]',
     ],
-    ids=['inline', 'wrapped-inline', 'fenced-continuation', 'equals-form'],
+    ids=['inline', 'wrapped-inline', 'fenced-continuation', 'equals-form', 'split-spans', 'value-set'],
 )
 def test_the_detector_fires_on_each_form_of_the_bypass(text):
     """A document can spell the call in any of these forms."""
@@ -96,8 +109,20 @@ def test_the_detector_fires_on_each_form_of_the_bypass(text):
         '| `update` | `--status done` is refused |',
         '```bash\nmanage-tasks update --title X\nmanage-tasks list --status done\n```\n',
         'manage-tasks finalize-step --task-number 1 --step 1 --outcome done',
+        'Mark task blocked: `manage-tasks update` with\n`--status blocked`.',
+        'manage-tasks update \\\n  --plan-id PLAN_ID \\\n  [--status {pending|blocked}]',
+        'manage-status update-phase --plan-id PLAN_ID --phase PHASE --status {pending|done}',
     ],
-    ids=['other-status', 'fenced-other-status', 'refusal-statement', 'list-after-update', 'closing-call'],
+    ids=[
+        'other-status',
+        'fenced-other-status',
+        'refusal-statement',
+        'list-after-update',
+        'closing-call',
+        'split-spans-other-status',
+        'value-set-without-done',
+        'phase-status',
+    ],
 )
 def test_the_detector_stays_silent_on_everything_else(text):
     """Other statuses, the refusal itself and other verbs are not the bypass."""
@@ -105,16 +130,37 @@ def test_the_detector_stays_silent_on_everything_else(text):
 
 
 @pytest.mark.parametrize(
-    ('path', 'heading'),
+    ('path', 'heading', 'rule'),
     [
-        (_EXECUTE_TASK, '### Step: Handle Verification Results'),
-        (_EXECUTE_TASK_SKILLS, '### Handle Verification Results'),
+        (_EXECUTE_TASK, '### Step: Handle Verification Results', _CLOSING_CALL),
+        (_EXECUTE_TASK_SKILLS, '### Handle Verification Results', _CLOSING_CALL),
+        (_EXECUTE_TASK, _CLOSE_HEADING, _LAST_STEP_KEPT),
+        (_EXECUTE_TASK_SKILLS, '### Mark Step Complete', _LAST_STEP_KEPT),
+        (_PHASE_5, '### Step 6: Execute Steps', _LAST_STEP_KEPT),
+        (_PHASE_5_WORKFLOW, '### Progress Update', _LAST_STEP_KEPT),
+        (_EXECUTE_TASK, _CLOSE_HEADING, _STALE_PASS_RULE),
     ],
-    ids=['execute-task', 'execute-task-skills'],
+    ids=[
+        'execute-task-green-run',
+        'execute-task-skills-green-run',
+        'execute-task-last-step',
+        'execute-task-skills-last-step',
+        'phase-5-last-step',
+        'phase-5-workflow-last-step',
+        'execute-task-pass-at-another-head',
+    ],
 )
-def test_a_green_verification_closes_through_finalize_step(path: Path, heading: str):
-    """The step that reads the verification result names the call that closes the task."""
-    assert 'finalize-step' in _section(path.read_text(encoding='utf-8'), heading)
+def test_the_section_states_the_closing_rule_once(path: Path, heading: str, rule: str):
+    """Each section a leaf reads on its way to the close states its rule.
+
+    The control is the same section without that one phrase: nothing else in
+    the section satisfies the check, so a mere mention of ``finalize-step``
+    does not.
+    """
+    section = _section(path, heading)
+
+    assert rule in section
+    assert rule not in section.replace(rule, '', 1)
 
 
 def test_the_tier_is_resolved_before_the_task_closing_step():
@@ -127,10 +173,3 @@ def test_the_tier_is_resolved_before_the_task_closing_step():
 
     assert _tier_precedes_close(text)
     assert not _tier_precedes_close(exchanged)
-
-
-def test_the_closing_step_does_not_accept_a_pass_at_an_earlier_head():
-    """An owed gate is discharged by a run on the current HEAD only."""
-    closing = ' '.join(_section(_EXECUTE_TASK.read_text(encoding='utf-8'), _CLOSE_HEADING).split())
-
-    assert 'A pass observed at a HEAD before the current one does not discharge an owed gate' in closing
