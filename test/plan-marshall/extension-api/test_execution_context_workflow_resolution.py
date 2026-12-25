@@ -12,7 +12,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import extension_api
 import pytest
+from _dispatch_roster import parse_roster
 
 from conftest import MARKETPLACE_ROOT
 from marketplace.targets.antigravity.emitter import emit_bundles as emit_antigravity
@@ -28,6 +30,7 @@ STANDARD = (
     / 'standards'
     / 'ext-point-execution-context-workflow.md'
 )
+ROSTER = MARKETPLACE_ROOT / 'plan-marshall' / 'skills' / 'phase-6-finalize' / 'standards' / 'dispatch-inline-split.md'
 OPENCODE_CONFIG = MARKETPLACE_ROOT.parent / 'targets' / 'opencode'
 ANTIGRAVITY_CONFIG = MARKETPLACE_ROOT.parent / 'targets' / 'antigravity'
 
@@ -134,6 +137,44 @@ def test_the_worktree_paragraph_pins_the_declared_exception() -> None:
     assert 'Edit / Write / Read / `git -C`' in paragraph or 'Edit / Write' in paragraph, (
         'the paragraph does not name the tool calls `WORKTREE` governs'
     )
+
+
+# =============================================================================
+# The finalize roster's own notations resolve
+# =============================================================================
+
+
+def _bundle_skill_steps(roster_text: str) -> list[str]:
+    """Return the dispatched roster steps whose prefix names a marketplace bundle.
+
+    ``default:`` and ``project:`` are registry prefixes, not bundles, so the
+    bundle directories decide which steps are skill notations.
+    """
+    bundles = {path.name for path in MARKETPLACE_ROOT.iterdir() if path.is_dir()}
+    steps = [step for step in parse_roster(roster_text, '## Dispatched steps') if step.partition(':')[0] in bundles]
+    assert steps, 'the dispatched roster names no bundle-prefixed step, so nothing would be resolved'
+    return steps
+
+
+@pytest.mark.parametrize('suffix', ['', '/SKILL.md'], ids=['as-written', 'explicit'])
+def test_every_bundle_skill_step_of_the_roster_resolves(suffix: str) -> None:
+    """Each step resolves in this repository's own tree; no installed copy can answer for it."""
+    unresolved = {}
+    for step in _bundle_skill_steps(ROSTER.read_text(encoding='utf-8')):
+        bundle, _, skill = step.partition(':')
+        expected = MARKETPLACE_ROOT / bundle / 'skills' / skill / 'SKILL.md'
+        result = extension_api.resolve_workflow(step + suffix, str(MARKETPLACE_ROOT.parent.parent), cache_roots=())
+        if result.get('path') != str(expected.resolve()):
+            unresolved[step] = result
+
+    assert not unresolved
+
+
+def test_a_roster_without_a_bundle_skill_step_is_reported() -> None:
+    roster = '## Dispatched steps\n\n- `default:push` — x\n- `project:finalize-step-x` — x\n'
+
+    with pytest.raises(AssertionError, match='names no bundle-prefixed step'):
+        _bundle_skill_steps(roster)
 
 
 # =============================================================================
