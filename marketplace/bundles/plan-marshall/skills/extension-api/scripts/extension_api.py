@@ -198,6 +198,8 @@ def cmd_derivation_resolvers_list(args) -> dict[str, Any]:
 _WORKFLOW_NOTATION_SEPARATOR = ':'
 _WORKFLOW_PATH_SEPARATOR = '/'
 _WORKFLOW_SUFFIX = '.md'
+#: The document a bare ``{bundle}:{skill}`` notation names.
+_WORKFLOW_SKILL_DOCUMENT = 'SKILL.md'
 _WORKFLOW_NOT_FOUND = 'workflow_not_found'
 
 
@@ -214,27 +216,32 @@ def _is_single_component(name: str) -> bool:
 
 
 def parse_workflow_notation(notation: str) -> tuple[str, str, str] | None:
-    """Split ``{bundle}:{skill}/{relative path}.md`` into its three components.
+    """Split a workflow notation into ``(bundle, skill, relative path)``.
+
+    Two forms are accepted: ``{bundle}:{skill}/{relative path}.md``, and the bare
+    ``{bundle}:{skill}``, which names that skill's ``SKILL.md`` and nothing else.
 
     Returns ``None`` for any shape a workflow document cannot take, so the caller
     reports one ``workflow_not_found`` error instead of constructing a path from
-    a malformed notation. Rejected shapes: a missing ``:`` or ``/``, an empty
-    ``bundle`` or ``skill``, a component that is not a single directory name
-    (absolute, ``.``/``..``, or carrying a separator), a path that does not end
-    in ``.md`` or does not live at the skill root / under ``workflow/`` or
-    ``standards/``, and any ``.``/``..``/empty path segment. The location
-    restriction keeps a reference or contract document from being dispatched as
-    a workflow body.
+    a malformed notation. Rejected shapes: a missing ``:``, an empty ``bundle``
+    or ``skill``, a component that is not a single directory name (absolute,
+    ``.``/``..``, or carrying a separator), a ``/`` with no path after it, a path
+    that does not end in ``.md`` or does not live at the skill root / under
+    ``workflow/`` or ``standards/``, and any ``.``/``..``/empty path segment. The
+    location restriction keeps a reference or contract document from being
+    dispatched as a workflow body.
     """
     bundle, separator, remainder = notation.partition(_WORKFLOW_NOTATION_SEPARATOR)
     if not separator or not _is_single_component(bundle):
         return None
     skill, path_separator, relative = remainder.partition(_WORKFLOW_PATH_SEPARATOR)
-    if not path_separator or not _is_single_component(skill) or not relative:
+    if not _is_single_component(skill):
         return None
+    if not path_separator:
+        return bundle, skill, _WORKFLOW_SKILL_DOCUMENT
     if not relative.endswith(_WORKFLOW_SUFFIX):
         return None
-    if not (relative == 'SKILL.md' or relative.startswith(('workflow/', 'standards/'))):
+    if not (relative == _WORKFLOW_SKILL_DOCUMENT or relative.startswith(('workflow/', 'standards/'))):
         return None
     if any(segment in ('', '.', '..') for segment in relative.split(_WORKFLOW_PATH_SEPARATOR)):
         return None
@@ -265,7 +272,8 @@ def resolve_workflow(
     No path logic is written here: both probes delegate to the resolvers above.
 
     Args:
-        notation: ``{bundle}:{skill}/{relative path}.md``.
+        notation: Either form :func:`parse_workflow_notation` accepts. The payload
+            echoes it as passed.
         worktree: The leaf's working directory (``.`` for the main checkout).
         cache_roots: Explicit installed-bundle roots, for a caller that has
             already resolved them (tests, and a future target-addressed caller).
@@ -287,7 +295,8 @@ def resolve_workflow(
             'notation': notation,
             'detail': (
                 'a workflow notation must be {bundle}:{skill}/{relative path}.md '
-                '(e.g. plan-marshall:phase-6-finalize/standards/push.md)'
+                '(e.g. plan-marshall:phase-6-finalize/standards/push.md) or the bare {bundle}:{skill} '
+                "of a skill's own SKILL.md (e.g. plan-marshall:plan-retrospective)"
             ),
             'worktree_probe': '',
             'installed_probes': [],
@@ -377,13 +386,16 @@ def main() -> int:
 
     workflow_parser = subparsers.add_parser(
         'resolve-workflow',
-        help='Resolve a {bundle}:{skill}/{path}.md workflow notation to a verified absolute path',
+        help='Resolve a {bundle}:{skill}[/{path}.md] workflow notation to a verified absolute path',
         allow_abbrev=False,
     )
     workflow_parser.add_argument(
         '--notation',
         required=True,
-        help='Workflow notation, e.g. plan-marshall:phase-6-finalize/standards/push.md',
+        help=(
+            'Workflow notation, e.g. plan-marshall:phase-6-finalize/standards/push.md; '
+            "a bare {bundle}:{skill} names the skill's SKILL.md"
+        ),
     )
     workflow_parser.add_argument(
         '--worktree',
