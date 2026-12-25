@@ -937,6 +937,22 @@ def test_an_unreadable_verdict_file_leaves_no_closing_round_behind(env: Env) -> 
     assert (_recorded_round('code')['may_close'], _recorded_round('code')['digest']) == (False, 'unknown')
 
 
+def test_a_grading_that_raises_leaves_no_closing_round_behind(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The failure stays visible to the caller, and the earlier closing round does not survive it."""
+    head = _round_env(env)
+    _validate(env, CLEAN_VERDICTS['code'], kind='code', verifier=ACCEPT)
+    assert _recorded_round('code')['may_close'] is True
+
+    def _raise(*_args: Any) -> None:
+        raise ValueError('undecodable citation')
+
+    monkeypatch.setattr(review_support, 'validate_code', _raise)
+    with pytest.raises(ValueError, match='undecodable citation'):
+        _validate(env, CLEAN_VERDICTS['code'], kind='code', verifier=ACCEPT)
+
+    assert (_recorded_round('code')['may_close'], _recorded_round('code')['head']) == (False, head)
+
+
 @pytest.mark.parametrize('tree', ['nested', 'gone'])
 def test_an_unresolvable_head_is_recorded_as_unknown_never_as_another_trees(env: Env, tree: str) -> None:
     """A directory that is no checkout of its own must not lend the enclosing checkout's head."""

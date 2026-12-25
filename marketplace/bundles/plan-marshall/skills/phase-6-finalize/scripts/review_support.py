@@ -24,7 +24,7 @@ instead of re-deriving it in prose:
   answer is also recorded in the plan's status record as the round of that kind —
   the head checked out when the verb ran, ``may_close`` and the graded file's
   digest — and ``round_recorded`` says whether that record landed
-  (``round_record_error`` names why when it did not). ``mark-step-done`` reads the
+  (``round_record_error`` is present when it did not). ``mark-step-done`` reads the
   record: a review step is ``done`` only at the head its closing round recorded.
 * ``accept-scope`` — record operator-requested files as accepted scope in the
   plan status record, each entry naming the path plus a content hash of the file
@@ -443,9 +443,10 @@ def _graded_head(plan_id: str) -> str | None:
 def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str | None) -> dict[str, Any]:
     """Answer for one review round and record that answer as the round of its kind.
 
-    The answer is :func:`_grade_round`'s. EVERY answer is written over the recorded
-    round, an error and an invalid verdict included: those record ``may_close: false``,
-    so a round that could not be graded does not leave an earlier closing one in place.
+    The answer is :func:`_grade_round`'s. EVERY call is written over the recorded
+    round. An error, an invalid verdict and a grading that raises all record
+    ``may_close: false``, so a round that could not be graded does not leave an
+    earlier closing one in place.
     The head is the one checked out when this call starts, read BEFORE grading, so a
     commit that lands while the round is graded is not recorded as the head it graded.
 
@@ -458,12 +459,15 @@ def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str 
         digest = path_digest(Path(verdict_file))
     except OSError:
         digest = None
-    payload = _grade_round(plan_id, kind, verdict_file, verifier_file)
-    record = review_round_record(kind, head, payload.get('may_close') is True, digest)
-    round_field: dict[str, Any] = {REVIEW_ROUND_KEYS[kind]: record}
-    # The writer's lock creates the plan directory it sits in, so a plan with no
-    # status record is not handed to it: validating a mistyped id leaves no trace.
-    recorded = base_path('plans', plan_id, STATUS_FILE).is_file() and record_integrity(plan_id, **round_field)
+    payload: dict[str, Any] = {}
+    try:
+        payload = _grade_round(plan_id, kind, verdict_file, verifier_file)
+    finally:
+        record = review_round_record(kind, head, payload.get('may_close') is True, digest)
+        round_field: dict[str, Any] = {REVIEW_ROUND_KEYS[kind]: record}
+        # The writer's lock creates the plan directory it sits in, so a plan with no
+        # status record is not handed to it: validating a mistyped id leaves no trace.
+        recorded = base_path('plans', plan_id, STATUS_FILE).is_file() and record_integrity(plan_id, **round_field)
     payload['round_recorded'] = recorded
     payload['round_head'] = record['head']
     if not recorded:

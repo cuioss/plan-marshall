@@ -530,7 +530,7 @@ The refusal exists because the recorded SHA carries two independent loads, and a
 
 **Review-round tie (finalize review steps)**:
 
-`--outcome done` on the `6-finalize` steps `functional-review` and `code-review` claims that the review closed at `--head-at-completion`. The claim rests on the review's own recorded round: every `review_support validate` answer records its round (kind, the head checked out when it validated, `may_close`, digest of the graded file) under `metadata.criteria_integrity`, and a later round of the same kind replaces it. The call is refused, and **writes nothing**, unless the recorded round of that kind may close and its head is exactly the claimed one. A first completion, a re-stamp of an existing `done` and a `--force` write are held to the same check. The outcomes `skipped`, `loop_back` and `failed`, and every other step, are not.
+`--outcome done` on the `6-finalize` steps `functional-review` and `code-review` claims that the review closed at `--head-at-completion`. The claim rests on the review's own recorded round: every `review_support validate` answer records its round (kind, the head checked out when it validated, `may_close`, digest of the graded file) under `metadata.criteria_integrity`, and a later round of the same kind replaces it. A record that could not be written is reported in that answer as `round_recorded: false`. The call is refused, and **writes nothing**, unless the recorded round of that kind may close and its head is exactly the claimed one. A first completion, a re-stamp of an existing `done` and a `--force` write are held to the same check. The outcomes `skipped`, `loop_back` and `failed`, and every other step, are not.
 
 | Code | Meaning |
 |------|---------|

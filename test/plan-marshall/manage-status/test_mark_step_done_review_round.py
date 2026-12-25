@@ -280,7 +280,9 @@ def test_the_operator_close_records_done_without_a_closing_round(heads: Heads, s
     _record(step, _round(step, heads.new, may_close=False))
     looped = _mark(step, heads.new, '--loop-back-target', '6-finalize', outcome='loop_back')
     assert looped['status'] == 'success'
+    before = heads.status_path.read_bytes()
     assert _mark(step, heads.new)['error'] == 'review_round_not_closing'
+    assert heads.status_path.read_bytes() == before
 
     closed = _loop_back.cmd_loop_back_close(
         Namespace(
@@ -357,6 +359,7 @@ def test_the_validators_own_record_decides_the_completion(
     verifier.write_text(json.dumps({'grading_supported': True, 'may_close': True, 'reason': 'ok'}), encoding='utf-8')
     answer = review_support.run_validate(PLAN_ID, 'code', str(findings), str(verifier) if verified else None)
     assert answer['may_close'] is verified
+    before = heads.status_path.read_bytes()
 
     result = _mark(CODE, heads.new)
 
@@ -364,3 +367,4 @@ def test_the_validators_own_record_decides_the_completion(
         assert result['status'] == 'success', result
     else:
         _assert_refused(result, 'review_round_not_closing', heads.new, heads.new)
+        assert heads.status_path.read_bytes() == before
