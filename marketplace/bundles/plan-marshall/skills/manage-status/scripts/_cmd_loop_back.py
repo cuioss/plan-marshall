@@ -61,6 +61,14 @@ re-fire waiver on each head-dependent step the operator names. Every input is
 validated before the first write — a named finding that is not pending in the
 ``6-finalize`` Q-Gate store stops the call with nothing written.
 
+``waive-refire`` records the operator's re-fire waiver and closes nothing. It
+answers for steps that completed at an earlier HEAD, which ``close`` refuses to
+close at a HEAD they were not validated at. It stamps the same waiver ``close``
+stamps, resolves no finding, and leaves every other key of each step's record as
+it was. The list is waived whole or not at all, the waiver names the plan
+worktree's current HEAD and holds for that HEAD alone, and one decision-log line
+records the decision.
+
 The verdict travels in the TOON per the output contract — every verb exits 0 on
 every verdict. A store this module cannot interpret is reported as an error
 rather than read as an empty budget: reading it as empty would hand the source
@@ -74,6 +82,7 @@ from typing import Any
 from _cmd_mark_step import (
     FIX_CAUSE,
     LOOP_BACK_CAUSES,
+    REFIRE_WAIVER_KEY,
     cmd_mark_step_done,
     find_step_record,
     write_refire_waiver,
@@ -84,10 +93,11 @@ from _criteria_snapshot import (
     record_accepted_removals,
     record_accepted_unrequested_changes,
 )
+from _git_helpers import git_head
 from _locks_core import rmw_json
 from _status_core import get_status_path, require_status, write_status
 from _step_key_canonical import canonicalize_step_key
-from file_ops import now_utc_iso
+from file_ops import WorktreeResolutionError, now_utc_iso, resolve_plan_context
 from plan_logging import log_decision
 
 BUDGETS_KEY = 'loop_back_budgets'
@@ -391,9 +401,14 @@ def _log_grant_decision(plan_id: str, source: str, rounds: int, reason: str, gra
         f'(plan-marshall:manage-status:loop-back-grant) Granted {rounds} loop-back round(s) '
         f'to {source}: {reason} (granted_by={granted_by})'
     )
+    return _write_decision_line(plan_id, message)
+
+
+def _write_decision_line(plan_id: str, message: str) -> str | None:
+    """Write one decision-log line; return ``None``, or the reason it was not written."""
     try:
         logged = log_decision(plan_id, message, CLOSE_PHASE)
-    except Exception as exc:  # a failed log write must not fail the persisted grant
+    except Exception as exc:  # a failed log write must not fail the persisted decision
         return f'{type(exc).__name__}: {exc}'
     if logged.get('status') != 'success':
         return str(logged.get('message') or logged.get('error') or 'decision log write failed')
@@ -848,6 +863,158 @@ def _stamp_refire_waivers(
             for name in waived
         ]
     return waived_steps, waiver_refusals
+
+
+def _record_operator_waivers(plan_id: str, waived: list[str], head: str, basis: str) -> tuple[bool, list[str]]:
+    """Stamp every named waiver, or none, in one locked update.
+
+    The steps are judged again on the document as it is under the guard, so a
+    step re-fired since the caller read the status refuses the whole list. A list
+    whose every record already carries this waiver leaves the file untouched.
+
+    Returns ``(changed, refusals)``. Refusals mean nothing was written, a guard
+    that timed out included.
+    """
+    changed = False
+    refusals: list[str] = []
+
+    def _apply(current: dict[str, Any]) -> dict[str, Any]:
+        nonlocal changed
+        waiver = {'head': head, 'basis': basis}
+        for name in waived:
+            record = find_step_record(current, CLOSE_PHASE, name)
+            held = record.get(REFIRE_WAIVER_KEY) if isinstance(record, dict) else None
+            refusal = write_refire_waiver(current, CLOSE_PHASE, name, head, basis)
+            if refusal is not None:
+                refusals.append(refusal)
+            elif held != waiver:
+                changed = True
+        if refusals or not changed:
+            raise _NoWaiverStamped
+        current['updated'] = now_utc_iso()
+        return current
+
+    try:
+        rmw_json(get_status_path(plan_id), _apply)
+    except _NoWaiverStamped:
+        return False, refusals
+    except OSError as exc:
+        # rmw_json's guard timeout is a TimeoutError, an OSError subclass.
+        return False, [f'step {name!r} in phase {CLOSE_PHASE!r} was not waived ({exc})' for name in waived]
+    return changed, refusals
+
+
+def _worktree_head(plan_id: str) -> str | None:
+    """Return the full HEAD SHA of the plan's working tree, or ``None`` when it cannot be read.
+
+    There is no fallback to the inherited cwd: the caller may run from the main
+    checkout while the plan lives in a worktree, and that checkout's HEAD says
+    nothing about the merge candidate.
+    """
+    try:
+        return git_head(resolve_plan_context(plan_id, ensure=False).worktree_path)
+    except (WorktreeResolutionError, OSError, RuntimeError):
+        return None
+
+
+def _waive_error(plan_id: str, error: str, steps: list[str], message: str, **extra: Any) -> dict[str, Any]:
+    """Build a ``waive-refire`` refusal; every one of them leaves the status document untouched."""
+    return {
+        'status': 'error',
+        'plan_id': plan_id,
+        'error': error,
+        'steps': steps,
+        'waived_steps': [],
+        'message': f'{message} Nothing was written.',
+        **extra,
+    }
+
+
+def cmd_loop_back_waive_refire(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Record the operator's re-fire waiver on completed steps, closing nothing."""
+    status = require_status(args)
+    if status is None:
+        return None
+
+    plan_id = args.plan_id
+    steps = _unique([canonicalize_step_key(name) for name in args.step])
+    rationale = (args.rationale or '').strip()
+    head = (args.head or '').strip()
+
+    if not all(steps):
+        return _waive_error(plan_id, 'invalid_argument', steps, '--step must be non-empty.')
+    if not rationale:
+        return _waive_error(
+            plan_id,
+            'blank_rationale',
+            steps,
+            '--rationale must state why the steps need not run again; a blank rationale is refused.',
+        )
+    if not _FULL_SHA_RE.match(head):
+        return _waive_error(
+            plan_id,
+            'invalid_head',
+            steps,
+            f'--head {head!r} is not a full commit SHA. Resolve it with git rev-parse HEAD; an abbreviation is refused.',
+        )
+    not_waivable = [name for name in steps if not _holds_done_record(status, name)]
+    if not_waivable:
+        return _waive_error(
+            plan_id,
+            'step_not_waivable',
+            steps,
+            f'Each --step must already hold a done record; these do not: {", ".join(not_waivable)}. '
+            'Re-run them instead.',
+            not_waivable=not_waivable,
+        )
+    # A waiver is honoured only at the head it names, so one naming any other
+    # commit would be recorded as a decision and never read as one.
+    current_head = _worktree_head(plan_id)
+    if current_head is None:
+        return _waive_error(
+            plan_id,
+            'worktree_head_unreadable',
+            steps,
+            "The HEAD of the plan's working tree could not be read, so --head is not shown to be current.",
+        )
+    if head != current_head:
+        return _waive_error(
+            plan_id,
+            'head_not_current',
+            steps,
+            f"--head {head} is not the HEAD of the plan's working tree ({current_head}).",
+            current_head=current_head,
+        )
+
+    basis = f'operator waiver: {rationale}'
+    changed, refusals = _record_operator_waivers(plan_id, steps, head, basis)
+    if refusals:
+        return _waive_error(
+            plan_id,
+            'waiver_not_recorded',
+            steps,
+            'The waiver could not be recorded; see waiver_refusals.',
+            waiver_refusals=refusals,
+        )
+    result: dict[str, Any] = {
+        'status': 'success',
+        'plan_id': plan_id,
+        'waived_steps': steps,
+        'head': head,
+        'basis': basis,
+        'changed': changed,
+    }
+    if changed:
+        # The waiver is persisted above; a line that did not land is reported, never raised.
+        log_error = _write_decision_line(
+            plan_id,
+            f'(plan-marshall:manage-status:loop-back-waive-refire) Operator waived the re-fire of '
+            f'{", ".join(steps)} at {head}: {rationale}',
+        )
+        result['decision_logged'] = log_error is None
+        if log_error is not None:
+            result['decision_log_error'] = log_error
+    return result
 
 
 def cmd_loop_back_close(args: argparse.Namespace) -> dict | None:
