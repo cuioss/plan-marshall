@@ -255,6 +255,22 @@ def test_footprint_includes_uncommitted_working_tree_state(tmp_path):
     assert 'scratch.txt' in data['files']
 
 
+def test_base_ref_is_never_read_as_a_git_option(tmp_path):
+    """A base ref that spells a git option fails instead of taking effect.
+
+    In-process callers pass the recorded base branch without resolving it first.
+    Without ``--end-of-options``, ``git diff --output=<path>...HEAD`` then succeeds
+    and writes a file at the given path.
+    """
+    repo = tmp_path / 'worktree'
+    _build_absorb_scenario(repo)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        _core.compute_plan_branch_diff(repo, f'--output={tmp_path / "planted"}')
+
+    assert list(tmp_path.glob('planted*')) == []
+
+
 def test_footprint_has_no_ledger_intersection_fields(tmp_path):
     """The drift-accounting fields from the old ledger-intersecting verb
     (``dropped``, ``phantom``, ``references_count``) must NOT appear — there
