@@ -212,7 +212,7 @@ else
   fi
 
   echo "Downloading Plan Marshall (${REF}) from ${ARCHIVE_URL}..."
-  curl -fsSL "$ARCHIVE_URL" | tar -xz -C "$TMP_DIR" --strip-components=1
+  curl --proto '=https' --tlsv1.2 -fsSL "$ARCHIVE_URL" | tar -xz -C "$TMP_DIR" --strip-components=1
   SOURCE_DIR="$TMP_DIR"
 fi
 
