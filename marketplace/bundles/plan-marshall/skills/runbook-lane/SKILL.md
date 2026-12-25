@@ -236,12 +236,12 @@ python3 .plan/execute-script.py plan-marshall:runbook-lane:runbook_lane review-g
 
 Decides the merge gate's review condition (section 7) from the surfaces read on the head. The verb
 fetches the provider's comment data ONCE, in-process, and derives both views it needs from that one
-snapshot: the raw bodies for the required-reviewer check, and the flattened display form for the
-finding parser. One fetch is the contract — two reads could show the halves different moments, and a
+snapshot: the raw bodies for the required-reviewer check and the thread-concern check, and the
+flattened display form for the finding parser. One fetch is the contract — two reads could show the halves different moments, and a
 review landing between them would be credited by one half and unseen by the other. From the
 snapshot it reads the unresolved review threads with their `path:line`, and the body of every
 reviewer's review, whose `inline`, `duplicate`, `outside-diff`, `nitpick`,
-`followup`, `additional` and `minor` sections are parsed into individually identified findings. A
+`followup`, `additional`, `major`, `minor` and `trivial` sections are parsed into individually identified findings. A
 section contributes the count its title declares (`(N)` or `: N`); with none declared, it contributes
 the larger of its per-row `cr-comment` markers and its nested per-file block counts, and a non-empty
 block with neither reads as one finding (an empty block reads as none). A counted title that matches
@@ -250,8 +250,23 @@ count as `unclassified` findings, and each finding a POSITIVE count declares blo
 is disposed of like any other (a declared `0` declares no finding to dispose of). A counted title the
 parser cannot read through — a wrapper declaring more findings than the sections it encloses account
 for, one carrying content beside them, or one enclosing a section with no closed block of its own —
-stops the gate as `undecidable_read` instead of being read as fewer. Each
-`--disposition` is one progress-file line, repeated once per finding. The lifecycle producer passes `--plan-id` instead, which reads the plan's `pr-comment` findings store as the review-bot handling record: each parsed finding maps to its source review-body comment's recorded disposition (`fixed` requires a stamped fix commit; every other terminal resolution requires a stated reason; the live comment's body-version edit term and stored raw-body digest must match; a pending, missing or version-mismatched record handles none). The verdict reports `review_body_findings_handled_complete` — `true` when every parsed finding is disposed (or the total is zero) — so a producer can tell a measured handled count from an incomplete one; a missing or unreadable store leaves it incomplete.
+stops the gate as `undecidable_read` instead of being read as fewer.
+
+A body carrying the reviewer's `actionable-findings-layout` marker names each group only in the
+`alt` text of a badge image, with the count behind a middle dot. Each such group contributes the
+larger of its declared count and its entries; counted groups nested in it are read as groups of
+their own, and are added when its declared count does not cover them. An architecture entry with no
+count contributes one finding of its own. An entry whose inline thread is in the same read is left out, because
+the thread already counts it; an architecture entry that only refers to a thread is not. A badge
+name the parser does not know contributes as `unclassified`, with no entry left out. Three things
+stop the gate as `undecidable_read` instead of being read as fewer: a layout group that never
+closes, holds content before its title or states a number that is not a readable count; a layout
+body with a findings group or an architecture row outside everything that was read, or with a
+findings marker that stands in no `<summary>`-titled section or outnumbers the findings its sections
+yielded; and any body that yields no finding while it carries a findings marker. A marker that a
+thread in the read carries, or that is quoted as a code span, is no such marker.
+
+Each `--disposition` is one progress-file line, repeated once per finding. The lifecycle producer passes `--plan-id` instead, which reads the plan's `pr-comment` findings store as the review-bot handling record: each parsed finding maps to its source review-body comment's recorded disposition (`fixed` requires a stamped fix commit; every other terminal resolution requires a stated reason; the live comment's body-version edit term and stored raw-body digest must match; a pending, missing or version-mismatched record handles none). The verdict reports `review_body_findings_handled_complete` — `true` when every parsed finding is disposed (or the total is zero) — so a producer can tell a measured handled count from an incomplete one; a missing or unreadable store leaves it incomplete.
 
 **The `--disposition` value is `{reviewer} {section} {id} — {sha|reason}`**, exactly the tail of the
 progress line, with no `finding: ` prefix: `reviewer` is the bot kind the registry reports for that
@@ -268,12 +283,14 @@ the finding's, so a lane or human reply below it never discharges the concern, a
 a lane reply can itself contain the vocabulary); an acknowledgement the bot appends by editing
 its original comment in place discharges only the markers BEFORE it — a marker written after the
 last unnegated acknowledgement (`Addressed in \`<sha>\``, `fixed in …`) remains a concern, and a
-negated acknowledgement (`not addressed in …`) does not discharge a concern marker;
+negated acknowledgement (`not addressed in …`) does not discharge a concern marker; both are read
+from the bot's own words only, so a Markdown block quote and a closed learnings section are left
+out, while a section that never closes is read as the bot's own text;
 a disposition line names no real evidence
 (`disposition_unparsable` — a commit sha or a stated reason; a placeholder such as `TBD`, `-` or
 `n/a` is not evidence); or the read is undecidable (`undecidable_read`) — a failed or truncated
 provider read, a record kind the verb does not know, a review body with no attributable author, a
-counted heading whose block never closes, one of the counted-wrapper shapes above, or a count above
+counted heading whose block never closes, one of the counted-wrapper or layout shapes above, or a count above
 the enumeration cap (per heading, for the inline status line, or for the whole body). An undecidable
 read is a stop, never a pass. Otherwise it
 answers `merge_allowed: true` with `all_handled`, and reports `unresolved_review_threads`,

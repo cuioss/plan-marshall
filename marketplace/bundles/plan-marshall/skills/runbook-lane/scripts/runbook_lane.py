@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import os
 import re
@@ -3202,6 +3203,17 @@ _CONCERN_DISCHARGE_RE = re.compile(
 #: this tuple, not by an entry of their own.
 _ACK_NEGATIONS = ('not', 'never')
 
+#: The normalised titles of the collapsed section in which a reviewer repeats stored
+#: learnings, OBSERVED in thread replies on ``cuioss/plan-marshall#2163``.
+_LEARNINGS_TITLES = ('learnings used', 'learnings added')
+
+#: A Markdown block quote line, and the first line of an alert, which shares its prefix.
+_QUOTE_LINE_RE = re.compile(r' {0,3}>(?P<text>.*)$')
+_ALERT_RE = re.compile(r'\s*\[![A-Za-z]+\]')
+
+#: A line that opens or closes a code fence.
+_FENCE_LINE_RE = re.compile(r'[ \t]*(?P<run>`{3,}|~{3,})(?P<rest>.*)$')
+
 _SUMMARY_RE = re.compile(r'<summary>(?P<title>.*?)</summary>', re.IGNORECASE | re.DOTALL)
 #: The count a reviewer declares at the end of a ``<summary>`` title, in either
 #: OBSERVED spelling: a parenthesised ``(N)`` (``Nitpick comments (2)``) or a
@@ -3218,6 +3230,63 @@ _COUNT_TITLE_NOISE_RE = re.compile(r'[^a-z0-9\- ():]+')
 #: ``cuioss/plan-marshall#1940`` (``<!-- cr-comment:v1:…``). A section that declares
 #: no count states its findings one per marker, so the markers are its count.
 _ROW_MARKER_RE = re.compile(r'<!--\s*cr-comment:v1:')
+
+#: The same marker with the finding id it names. An inline thread's opening comment carries
+#: the marker of the finding it states, which is what ties a layout entry to its thread.
+_ROW_MARKER_ID_RE = re.compile(r'<!--\s*cr-comment:v1:([0-9a-fA-F]+)')
+
+#: The marker as the WHOLE content of a code span: a mention of it, not a finding.
+_QUOTED_ROW_MARKER_RE = re.compile(r'<!--\s*cr-comment:v1:[^\s<>]*\s*(?:-->)?')
+
+#: The marker of the layout whose group names are badge images, OBSERVED on
+#: ``cuioss/plan-marshall#2156``, ``#2157``, ``#2160`` and ``#2163``. The version is not
+#: pinned: a later one that keeps the shape is read, and a findings group or an architecture
+#: row left over in another shape is a stop.
+_LAYOUT_MARKER_RE = re.compile(r'<!--\s*actionable-findings-layout:', re.IGNORECASE)
+
+#: The badge names of that layout, matched as the WHOLE ``alt`` text. They are not rows of
+#: :data:`_REVIEW_BODY_SECTIONS`, which matches a prefix of plain title text: there
+#: ``major`` and ``minor`` are the severity word that opens one finding's row.
+_BADGE_SECTIONS = {
+    'outside diff': 'outside-diff',
+    'major': 'major',
+    'minor': 'minor',
+    'nitpick': 'nitpick',
+    'trivial': 'trivial',
+    'additional comments': 'additional',
+}
+
+#: The ``alt`` text of an image in a title. Decorative icons carry an empty one.
+_BADGE_ALT_RE = re.compile(r'<img\b[^<>]*?\balt="([^"<>]*)"', re.IGNORECASE)
+
+#: Everything a counted group's title says after its badge: the count, in any spelling.
+_BADGE_COUNT_RE = re.compile(r'(?:·\s*)?(?:\((?P<paren>[0-9]+)\)|:?\s*(?P<bare>[0-9]+))')
+
+#: A title that declares a middle-dot count and whose badge states no name.
+_UNNAMED_GROUP_RE = re.compile(r'(?P<name>.*?)·\s*(?P<count>[0-9]+)')
+
+#: A title that opens with a number and is not a count: a group in a count spelling this
+#: parser does not know, or an entry whose claim begins with a number.
+_NUMBER_FIRST_RE = re.compile(r'(?:·\s*)?[(:]?\s*[0-9]')
+
+#: An entry that points at its inline thread, and the link fragment that names the finding.
+#: Neither the tag nor the link text may run past the next tag of its kind, so an unfinished
+#: link costs one scan to the next one and never a scan of the whole body.
+_INLINE_ENTRY_RE = re.compile(
+    r'<a\b(?P<tag>[^<>]*)>[^<]*(?:<(?!/?a\b)[^<]*)*</a>\s*<!--\s*actionable-inline:',
+    re.IGNORECASE,
+)
+_FINDING_LINK_RE = re.compile(r'#finding-([0-9a-f]+)', re.IGNORECASE)
+
+#: One architecture finding, or one architecture context note nested in an inline entry.
+_ARCHITECTURE_ROW_RE = re.compile(r'<!--\s*actionable-architecture-row:start\b', re.IGNORECASE)
+
+#: A positive middle-dot count that closes a markdown heading or an inline element. The
+#: layout reader takes every ``<summary>`` it can read as a group, so a count left over
+#: outside a declared non-finding block is a group in a shape it does not know.
+_UNREAD_GROUP_RE = re.compile(
+    r'·\s*\(?0*[1-9][0-9]*\)?\s*(?:\*\*|<|$)|#{2,6}\s[^#<·]*·\s*\(?0*[1-9][0-9]*\b',
+)
 
 #: A ``<details>`` open or close tag, used to find the container a ``<summary>``
 #: sits in.
@@ -3353,6 +3422,9 @@ _ROW_LOCATION_RE = re.compile(r'\b[\w./-]+\.[A-Za-z0-9]+\s*:\s*\d+')
 #: is its own claim; a count above this is a body the gate refuses to materialize rather
 #: than one it trusts, because enumerating it would exhaust the process before any verdict.
 _MAX_ENUMERATED_FINDINGS = 1000
+
+#: The most levels of counted groups inside counted groups the layout reader follows.
+_MAX_NESTED_GROUPS = 8
 
 
 def _owned_blocks(body: str, heading_end: int) -> list[tuple[int, int]]:
@@ -4448,12 +4520,235 @@ def _count_body_headings(
     return findings, inline_from_sections, None
 
 
+def _title_text(title: str) -> str:
+    """Return a title's visible text on one line, its markup dropped and entities decoded."""
+    return ' '.join(html.unescape(re.sub(r'<[^<>]+>', ' ', title)).split())
+
+
+def _badge_title(title: str) -> tuple[str, int | None] | None:
+    """Return ``(group name, declared count)`` for a badge-layout title, or ``None``.
+
+    The name is the badge image's ``alt`` text. A title whose badge states no name is
+    still a group when it declares a middle-dot count: its name is then whatever stands
+    before the dot, possibly nothing, which no table knows. The count is ``None`` for an
+    entry, whose title goes on in prose — so a claim that ends in a number is no count.
+    """
+    text = _title_text(title)
+    # Text after the dot is an entry's claim, never a block label: a claim may begin with
+    # the very words a file list is titled with.
+    if not text.startswith('·') and _is_non_finding_title(text):
+        return None
+    name = ' '.join(html.unescape(' '.join(_BADGE_ALT_RE.findall(title))).split())
+    if name:
+        counted = _BADGE_COUNT_RE.fullmatch(text)
+        if counted is None:
+            return name, None
+        return name, _parse_declared_count(counted.group('paren') or counted.group('bare'))
+    unnamed = _UNNAMED_GROUP_RE.fullmatch(text)
+    if unnamed is None:
+        return None
+    return unnamed.group('name').strip(), _parse_declared_count(unnamed.group('count'))
+
+
+def _layout_group_count(
+    block: str, declared: int | None, thread_finding_ids: frozenset[str], depth: int = 0
+) -> tuple[int, int]:
+    """Return ``(findings stated, findings no inline thread carries)`` for one layout group.
+
+    Counted blocks nested in the group are read first, each as a group of its own. A
+    declared count that covers them states what is left beside them; one that is smaller
+    does not account for them and stands for the group's own findings alone.
+    """
+    if depth > _MAX_NESTED_GROUPS:
+        # Deeper than any review nests: a count above the cap makes the caller stop.
+        return _MAX_ENUMERATED_FINDINGS + 1, _MAX_ENUMERATED_FINDINGS + 1
+    nested_stated = nested_open = 0
+    nested_spans: list[tuple[int, int]] = []
+    for summary in _SUMMARY_RE.finditer(block):
+        if nested_spans and summary.start() < nested_spans[-1][1]:
+            continue
+        title = summary.group('title')
+        badge = _badge_title(title)
+        count = _heading_section(title)[1] if badge is None else badge[1]
+        if not count:
+            continue
+        opener, close = _enclosing_block_span(block, summary.start())
+        stated, still_open = _layout_group_count(block[summary.end() : close], count, thread_finding_ids, depth + 1)
+        nested_stated += stated
+        nested_open += still_open
+        nested_spans.append((opener, max(close, summary.end())))
+
+    own = 1 if declared is None else declared
+    if nested_stated <= own:
+        own -= nested_stated
+    entries, covered = _own_layout_entries(_blank_spans(block, nested_spans), declared, thread_finding_ids)
+    own = max(own, entries)
+    return own + nested_stated, max(0, own - covered) + nested_open
+
+
+def _own_layout_entries(block: str, declared: int | None, thread_finding_ids: frozenset[str]) -> tuple[int, int]:
+    """Return ``(entries, entries whose thread is in the read)`` a group states itself.
+
+    The entries are the inline links, the body-only row markers and the architecture rows.
+    An architecture row inside a collapsed block of its own is one of two things. Beside
+    other entries it is context nested in one of them, and in a group without any it is the
+    entry. Either way the links and markers in that collapsed block only refer to other
+    findings, so they are neither an entry nor covered here.
+
+    An uncounted block holding an architecture row is that architecture finding itself, so
+    nothing it refers to covers it.
+    """
+    rows = list(_ARCHITECTURE_ROW_RE.finditer(block))
+    if declared is None and rows:
+        return max(len(rows), len(_INLINE_ENTRY_RE.findall(block)) + len(_ROW_MARKER_RE.findall(block))), 0
+    collapsed = {_enclosing_block_span(block, row.start()) for row in rows}
+    outside = _blank_spans(block, [(opener, close) for opener, close in collapsed if opener != close])
+    links = [
+        found.group(1)
+        for entry in _INLINE_ENTRY_RE.finditer(outside)
+        if (found := _FINDING_LINK_RE.search(entry.group('tag'))) is not None
+    ]
+    entries = len(links) + len(_ROW_MARKER_RE.findall(outside)) + len(_ARCHITECTURE_ROW_RE.findall(outside))
+    entry_ids = {finding_id.lower() for finding_id in links + _ROW_MARKER_ID_RE.findall(outside)}
+    return entries or len(rows), len(entry_ids & thread_finding_ids)
+
+
+def _read_layout_groups(
+    body: str, thread_finding_ids: frozenset[str]
+) -> tuple[list[tuple[str, int]], list[tuple[int, int]], str | None]:
+    """Read the badge groups of an ``actionable-findings-layout`` body.
+
+    Returns the ``(section, count)`` rows in body order, the spans they were read from, and
+    a stop reason when a group's extent or count cannot be read. A body without the layout
+    marker has no such group. Only the OUTERMOST badge block is a group or an architecture
+    entry: a badge block nested inside one is part of it (:func:`_layout_group_count`).
+
+    A name in no table is ``unclassified`` and counts in full, threads included: what an
+    unknown group states is unknown, so nothing about it is assumed to be read elsewhere.
+    """
+    groups: list[tuple[str, int]] = []
+    spans: list[tuple[int, int]] = []
+    if _LAYOUT_MARKER_RE.search(body) is None:
+        return groups, spans, None
+    read_to = 0
+    for summary in _SUMMARY_RE.finditer(body):
+        if summary.start() < read_to:
+            continue
+        badge = _badge_title(summary.group('title'))
+        if badge is None:
+            continue
+        name, declared = badge
+        opener, _close = _enclosing_block_span(body, summary.start())
+        close = None if opener == summary.start() else _block_close(body, opener)
+        closing_tag = None if close is None else _DETAILS_TOKEN_RE.match(body, close)
+        if close is None or closing_tag is None:
+            return [], [], f'the layout group {name!r} is never closed, so its findings cannot be read'
+        opening_tag = _DETAILS_TOKEN_RE.match(body, opener)
+        if opening_tag is None or body[opening_tag.end() : summary.start()].strip():
+            return [], [], f'the layout group {name!r} holds content before its title, which no reader places'
+        block = body[summary.end() : close]
+        if (
+            declared is None
+            and _NUMBER_FIRST_RE.match(_title_text(summary.group('title')))
+            and _ARCHITECTURE_ROW_RE.search(block) is None
+        ):
+            return [], [], f'the layout group {name!r} states a number that cannot be read as its count'
+        section = _BADGE_SECTIONS.get(name.lower())
+        _stated, still_open = _layout_group_count(
+            block,
+            declared,
+            thread_finding_ids if section is not None else frozenset(),
+        )
+        groups.append((section or _UNCLASSIFIED_SECTION, still_open))
+        read_to = closing_tag.end()
+        spans.append((opener, read_to))
+    return groups, spans, None
+
+
+def _unread_markers(body: str, thread_finding_ids: frozenset[str]) -> list[int]:
+    """Return the offsets of the row markers in ``body`` that no thread in the read carries.
+
+    A marker that is the whole content of a code span is a mention of it, not a finding.
+    """
+    quoted = {
+        start
+        for start, end in _code_span_contents(body)
+        if _QUOTED_ROW_MARKER_RE.fullmatch(body[start:end]) is not None
+    }
+    unread: list[int] = []
+    for marker in _ROW_MARKER_RE.finditer(body):
+        identified = _ROW_MARKER_ID_RE.match(body, marker.start())
+        covered = identified is not None and identified.group(1).lower() in thread_finding_ids
+        if not covered and marker.start() not in quoted:
+            unread.append(marker.start())
+    return unread
+
+
+def _outside_every_section(body: str, offsets: list[int]) -> bool:
+    """Whether one of ``offsets`` lies in no block that a findings title or a count heads."""
+    read_to = 0
+    pending = list(offsets)
+    for token in _DETAILS_TOKEN_RE.finditer(body):
+        if not pending:
+            return False
+        if token.start() < read_to or token.group(0).startswith('</'):
+            continue
+        title = _block_summary_title(body, token.start())
+        close = _block_close(body, token.start())
+        if title is None or close is None or _heading_section(title)[0] is None:
+            continue
+        pending = [offset for offset in pending if not token.start() < offset < close]
+        read_to = close
+    return bool(pending)
+
+
+def _states_an_unread_group(body: str) -> bool:
+    """Whether a counted group in an unknown shape stands outside every non-finding block."""
+    match = _UNREAD_GROUP_RE.search(body)
+    while match is not None:
+        if not _inside_non_finding_block(body, match.start()):
+            return True
+        _opener, close = _enclosing_block_span(body, match.start())
+        match = _UNREAD_GROUP_RE.search(body, max(close, match.end()))
+    return False
+
+
+def _unread_findings_reason(body: str, thread_finding_ids: frozenset[str], section_findings: int) -> str | None:
+    """Name what shows that ``body`` states findings no reader counted.
+
+    ``body`` has the layout groups blanked, and ``section_findings`` is what its other
+    sections yielded: a row marker with no thread in the read is a finding nobody read when
+    the markers outnumber those findings or when it stands outside every section. In a
+    layout body so is a counted group in a shape no reader knows and an architecture row
+    outside every group, however many findings were read beside it.
+    """
+    unread = _unread_markers(body, thread_finding_ids)
+    if len(unread) > section_findings or _outside_every_section(body, unread):
+        return (
+            f'a review body carries {len(unread)} cr-comment finding marker(s) that the '
+            f'{section_findings} finding(s) read from its sections do not account for'
+        )
+    if _LAYOUT_MARKER_RE.search(body) is None:
+        return None
+    if not _states_an_unread_group(body) and _ARCHITECTURE_ROW_RE.search(body) is None:
+        return None
+    return 'an actionable-findings-layout review body states a findings group that could not be read'
+
+
+def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """Return ``text`` with every span overwritten by spaces, so all offsets stay valid."""
+    for start, end in spans:
+        text = text[:start] + ' ' * (end - start) + text[end:]
+    return text
+
+
 def _body_findings(
     reviewer: str,
     body: str,
     bot_kind: str,
     counters: dict[str, int] | None = None,
     raw_body: str | None = None,
+    thread_finding_ids: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, str]], str | None]:
     """Parse one review body into its findings, or name what makes it unreadable.
 
@@ -4497,6 +4792,14 @@ def _body_findings(
     A count larger than :data:`_MAX_ENUMERATED_FINDINGS` — per heading, for the inline
     supplement, or for the body's total — is a stop: a body that declares it would
     enumerate that many rows, so the gate names it rather than allocating them.
+
+    The badge groups of the ``actionable-findings-layout`` are read first and blanked, so
+    the heading shapes above see only what that reader did not consume
+    (:func:`_read_layout_groups`). ``thread_finding_ids`` names the findings this
+    reviewer's inline threads carry in the same read; a layout entry naming one of them is
+    left out here because its thread counts it. A body that yields nothing, and a layout
+    body whatever it yields, is a stop while it still states a finding nobody read
+    (:func:`_unread_findings_reason`).
     """
     counters = counters if counters is not None else {}
     # Quoted markup inside a fence is prose (see `_mask_fenced_code`): mask it before
@@ -4505,6 +4808,17 @@ def _body_findings(
     # and reading it as an empty block is the under-count this gate forbids.
     source_body = body
     body = _mask_fenced_code(body, raw_body)
+    layout_groups, layout_spans, stop = _read_layout_groups(body, thread_finding_ids)
+    if stop is not None:
+        return [], stop
+    layout_total = sum(count for _section, count in layout_groups)
+    if layout_total > _MAX_ENUMERATED_FINDINGS:
+        return [], (
+            f'{layout_total} findings declared by the layout groups of one body, above the '
+            f'{_MAX_ENUMERATED_FINDINGS} this gate will enumerate'
+        )
+    body = _blank_spans(body, layout_spans)
+    source_body = _blank_spans(source_body, layout_spans)
     sources = _body_sources(body)
     transparent, stop = _transparent_wrappers(body, sources, source_body)
     if stop is not None:
@@ -4561,12 +4875,16 @@ def _body_findings(
     # The COMBINED cap is checked BEFORE the supplement is minted: allocating it
     # first and testing the total afterwards built the very row list the cap exists
     # to bound. The count is the same either way; only the allocation moves.
-    if len(findings) + supplement > _MAX_ENUMERATED_FINDINGS:
-        return [], (
-            f'{len(findings) + supplement} findings in one body, above the '
-            f'{_MAX_ENUMERATED_FINDINGS} this gate will enumerate'
-        )
+    total = len(findings) + supplement + layout_total
+    if total > _MAX_ENUMERATED_FINDINGS:
+        return [], (f'{total} findings in one body, above the {_MAX_ENUMERATED_FINDINGS} this gate will enumerate')
+    if total == 0 or _LAYOUT_MARKER_RE.search(body) is not None:
+        unread = _unread_findings_reason(body, thread_finding_ids, len(findings))
+        if unread is not None:
+            return [], unread
     findings.extend(_numbered_findings(reviewer, 'inline', supplement, counters))
+    for section, count in layout_groups:
+        findings.extend(_numbered_findings(reviewer, section, count, counters))
     return findings, None
 
 
@@ -4649,6 +4967,86 @@ def _threads(comments: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return grouped
 
 
+def _thread_finding_ids(threads: dict[str, list[dict[str, Any]]], reviewer: str) -> frozenset[str]:
+    """Return the finding ids the threads ``reviewer`` OPENED carry.
+
+    Only the opening comment counts, and only the reviewer's own: a reply or another
+    author's comment can quote a marker without stating its finding, and so can a code fence.
+    """
+    openings = [str(thread[0].get('body') or '') for thread in threads.values() if _reviewer_of(thread[0]) == reviewer]
+    return frozenset(
+        finding_id.lower()
+        for opening in openings
+        for finding_id in _ROW_MARKER_ID_RE.findall(_mask_fenced_code(opening, opening))
+    )
+
+
+def _without_learnings(body: str) -> str:
+    """Return ``body`` without its CLOSED collapsed learnings sections.
+
+    A learnings section repeats text the reviewer stored from earlier discussions. A
+    section that never closes is kept: where it ends is unknown, so its text cannot be told
+    from the reviewer's own.
+    """
+    structure = _mask_fenced_code(body, body)
+    pieces: list[str] = []
+    position = 0
+    for token in _DETAILS_TOKEN_RE.finditer(structure):
+        if token.start() < position or token.group(0).startswith('</'):
+            continue
+        title = _block_summary_title(structure, token.start())
+        if title is None or _normalise_section_title(title) not in _LEARNINGS_TITLES:
+            continue
+        close = _block_close(structure, token.start())
+        closing_tag = None if close is None else _DETAILS_TOKEN_RE.match(structure, close)
+        if closing_tag is None:
+            continue
+        pieces.append(body[position : token.start()])
+        position = closing_tag.end()
+    pieces.append(body[position:])
+    return '\n'.join(pieces)
+
+
+def _without_block_quotes(body: str) -> str:
+    """Return ``body`` without the lines of its Markdown block quotes.
+
+    An alert (``> [!WARNING]``) is written with the quote prefix but is the reviewer's own
+    statement, and a ``>`` line inside a code fence is code; both are kept. An HTML
+    ``<blockquote>`` is kept too: the reviewer lays out its own findings in one.
+    """
+    kept: list[str] = []
+    fence: str | None = None
+    in_quote = in_alert = False
+    for line in body.splitlines():
+        marker = _FENCE_LINE_RE.match(line)
+        if fence is not None:
+            kept.append(line)
+            if marker is not None and marker.group('run').startswith(fence) and not marker.group('rest').strip():
+                fence = None
+            continue
+        quote = _QUOTE_LINE_RE.match(line)
+        if quote is None:
+            in_quote = False
+            fence = marker.group('run') if marker is not None else None
+            kept.append(line)
+            continue
+        if not in_quote:
+            in_quote, in_alert = True, _ALERT_RE.match(quote.group('text')) is not None
+        if in_alert:
+            kept.append(line)
+    return '\n'.join(kept)
+
+
+def _own_words(body: str) -> str:
+    """Return the reviewer's own statement in a RAW comment body, on one line.
+
+    Quoted text is not a statement about this thread, so neither a concern marker nor a
+    negation in it counts. The raw body is needed because a block quote is a property of
+    lines, which the display form no longer has.
+    """
+    return ' '.join(_without_block_quotes(_without_learnings(body)).split())
+
+
 def _has_negation(text: str) -> bool:
     """Whether ``text`` contains a negation word or contraction.
 
@@ -4715,11 +5113,14 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     appear only before it are the original text the appendage answers, and the
     thread is discharged. A comment it cannot place this way fails closed — the
     marker stands.
+
+    Marker and acknowledgement are both read from the reviewer's own words
+    (:func:`_own_words`), so ``thread`` carries RAW comment bodies.
     """
     last = next((comment for comment in reversed(thread) if _bot_of(comment)), None)
     if last is None:
         return False
-    body = str(last.get('body') or '')
+    body = _own_words(str(last.get('body') or ''))
     ack_end = _acknowledgement_end(body)
     if ack_end is not None:
         body = body[ack_end:].lower()
@@ -4881,9 +5282,10 @@ def _read_review_surfaces(pr_number: int, project_dir: Path) -> dict[str, Any]:
     """Read a pull request's comment surfaces ONCE, raw, in-process.
 
     One fetch is the point. The findings parser reads the DISPLAY form (every body
-    flattened to one line, which is what ``ci pr comments`` prints) and the
-    required-reviewer check reads the RAW form (a coverage-marker opener is the bot's
-    own claim only at the start of a line), and two fetches could show the two halves
+    flattened to one line, which is what ``ci pr comments`` prints), while the
+    required-reviewer check and the thread check read the RAW form (a coverage-marker
+    opener is the bot's own claim only at the start of a line, and so is a block quote a
+    quote), and two fetches could show the two halves
     different moments: a review or a thread landing between them would be credited by
     one and unseen by the other, so the gate could answer ``all_handled`` over findings
     it never read. The provider data is therefore fetched here, once, and the verdict
@@ -5038,8 +5440,8 @@ def _review_gate_verdict(
         }
 
     # The findings parser reads the DISPLAY form, derived here from the one snapshot
-    # this verdict decides on: the required-reviewer check below reads the same
-    # snapshot's raw bodies. One fetch, two views, no window between them. The flatten
+    # this verdict decides on: the thread check and the required-reviewer check below read
+    # the same snapshot's raw bodies. One fetch, two views, no window between them. The flatten
     # reads every entry before the dict filter below reaches one, so an entry that is
     # not a mapping raises here; the guard classifies that as a stop, because a crash
     # states no verdict at all.
@@ -5065,7 +5467,9 @@ def _review_gate_verdict(
             'reason': 'undecidable_read',
             'detail': f'unrecognised review-surface record kind(s): {", ".join(unrecognised)}',
         }
-    threads = _threads(comments)
+    # The threads keep their RAW bodies: which lines of a comment are quoted is lost in the
+    # display form.
+    threads = _threads([entry for entry in read.get('comments') or [] if isinstance(entry, dict)])
     unresolved, remains = _review_thread_rows(threads)
 
     findings: list[dict[str, str]] = []
@@ -5099,6 +5503,7 @@ def _review_gate_verdict(
             _bot_of(comment),
             counters.setdefault(reviewer, {}),
             raw_body=raw_bodies.get(str(comment.get('id')), str(comment.get('body') or '')),
+            thread_finding_ids=_thread_finding_ids(threads, reviewer),
         )
         if undecidable is not None:
             return {**base, 'merge_allowed': False, 'reason': 'undecidable_read', 'detail': undecidable}
