@@ -57,23 +57,11 @@ def _done_record(head: str) -> dict[str, Any]:
     }
 
 
-def _parse(plan_id: str, steps: list[str], head: str, rationale: str = _RATIONALE) -> Namespace:
-    step_args = [token for step in steps for token in ('--step', step)]
-    return parse_ns(
-        'plan-marshall',
-        'manage-status',
-        'manage-status.py',
-        'loop-back',
-        'waive-refire',
-        '--plan-id',
-        plan_id,
-        *step_args,
-        '--head',
-        head,
-        '--rationale',
-        rationale,
-        register=False,
-    )
+def _parse(verb: str, plan_id: str, steps: list[str], head: str, rationale: str, *extra: str) -> Namespace:
+    step_args = [f'--step={step}' for step in steps]
+    values = [f'--plan-id={plan_id}', f'--head={head}', f'--rationale={rationale}']
+    argv = ['loop-back', verb, *values, *step_args, *extra]
+    return parse_ns('plan-marshall', 'manage-status', 'manage-status.py', *argv, register=False)
 
 
 def _handler() -> Any:
@@ -96,16 +84,16 @@ def heads(tmp_path, monkeypatch) -> SimpleNamespace:
 
 @pytest.fixture
 def waive(plan_context, heads, monkeypatch):
-    """Call the verb with the plan's worktree pinned to the real repository."""
+    """Call the verb with the plan's worktree pinned to ``heads.repo``; ``None`` is unresolvable."""
+
+    def _resolve(_plan_id: str, *, ensure: bool = True) -> SimpleNamespace:
+        if heads.repo is None:
+            raise _handler().WorktreeResolutionError('the plan worktree could not be resolved')
+        return SimpleNamespace(worktree_path=str(heads.repo))
 
     def _waive(plan_id: str, steps: list[str], head: str | None = None, rationale: str = _RATIONALE) -> dict[str, Any]:
-        args = _parse(plan_id, steps, heads.current if head is None else head, rationale)
-        monkeypatch.setattr(
-            _handler(),
-            'resolve_plan_context',
-            lambda _plan_id, *, ensure=True: SimpleNamespace(worktree_path=str(heads.repo)),
-            raising=False,
-        )
+        args = _parse('waive-refire', plan_id, steps, heads.current if head is None else head, rationale)
+        monkeypatch.setattr(_handler(), 'resolve_plan_context', _resolve)
         return _call(args)
 
     return _waive
@@ -174,26 +162,8 @@ def test_a_close_at_the_same_unvalidated_head_is_still_refused(plan_context, hea
     plan_id = 'waive-refire-close-control'
     _make_plan(plan_id, {_STEP: _done_record(heads.earlier), _OTHER_STEP: _done_record(heads.earlier)})
     before = _status_bytes(plan_id)
-    args = parse_ns(
-        'plan-marshall',
-        'manage-status',
-        'manage-status.py',
-        'loop-back',
-        'close',
-        '--plan-id',
-        plan_id,
-        '--step',
-        _STEP,
-        '--head',
-        heads.current,
-        '--rationale',
-        _RATIONALE,
-        '--waive-refire',
-        _OTHER_STEP,
-        register=False,
-    )
 
-    result = _call(args)
+    result = _call(_parse('close', plan_id, [_STEP], heads.current, _RATIONALE, f'--waive-refire={_OTHER_STEP}'))
 
     assert result['error'] == 'close_head_not_validated', result
     assert _status_bytes(plan_id) == before
@@ -292,12 +262,13 @@ def test_a_head_that_is_not_the_current_full_sha_is_refused(waive, heads, spell,
     assert _status_bytes(plan_id) == before
 
 
-def test_an_unreadable_worktree_head_is_refused_not_assumed_current(waive, heads, tmp_path):
+@pytest.mark.parametrize('worktree', ['no-such-worktree', None], ids=['missing', 'unresolvable'])
+def test_an_unreadable_worktree_head_is_refused_not_assumed_current(waive, heads, tmp_path, worktree):
     """With no HEAD to compare against, the named head is unproven and nothing is written."""
-    plan_id = 'waive-refire-head-unreadable'
+    plan_id = f'waive-refire-head-unreadable-{worktree is None}'.lower()
     _make_plan(plan_id, {_STEP: _done_record(heads.earlier)})
     before = _status_bytes(plan_id)
-    heads.repo = tmp_path / 'no-such-worktree'
+    heads.repo = tmp_path / worktree if worktree else None
 
     result = waive(plan_id, [_STEP])
 

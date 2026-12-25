@@ -907,9 +907,9 @@ def _record_operator_waivers(plan_id: str, waived: list[str], head: str, basis: 
 def _worktree_head(plan_id: str) -> str | None:
     """Return the full HEAD SHA of the plan's working tree, or ``None`` when it cannot be read.
 
-    There is no fallback to the inherited cwd: the caller may run from the main
-    checkout while the plan lives in a worktree, and that checkout's HEAD says
-    nothing about the merge candidate.
+    A plan with a worktree is read at that worktree wherever the caller runs from,
+    and a worktree that cannot be resolved is ``None``, never another checkout's
+    HEAD. A plan with no worktree is read at the checkout the call runs in.
     """
     try:
         return git_head(resolve_plan_context(plan_id, ensure=False).worktree_path)

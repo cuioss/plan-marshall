@@ -1231,7 +1231,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-b
 **Parameters**:
 - `--plan-id` (required): Plan identifier
 - `--step` (required, repeatable): A `6-finalize` step whose re-fire is waived. Each must hold a `done` record.
-- `--head` (required): The current HEAD of the plan's worktree as a **full** commit SHA. For a plan with no worktree it is the main checkout's HEAD.
+- `--head` (required): The current HEAD of the plan's worktree as a **full** commit SHA. For a plan with no worktree it is the HEAD of the checkout the call runs in.
 - `--rationale` (required): The operator's reason. It is persisted in the waiver's `basis`.
 
 Each named step's `done` record gains the waiver described under "Re-fire waiver (`refire_waiver`)" in [mark-step-done](#mark-step-done), and nothing else changes: no finding is resolved, no outcome changes, and no `head_at_completion` moves. The next commit voids the waiver, and a new head needs a new answer.
