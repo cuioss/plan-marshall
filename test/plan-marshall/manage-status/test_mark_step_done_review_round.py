@@ -101,7 +101,7 @@ def _step_record(step: str, phase: str = PHASE) -> dict[str, Any]:
 
 
 def _assert_refused(result: dict[str, Any], code: str, claimed: str, recorded: str) -> None:
-    assert (result['status'], result['error']) == ('error', code)
+    assert (result['status'], result.get('error')) == ('error', code), result
     assert (result['claimed_head'], result['recorded_head']) == (claimed, recorded)
     assert claimed in result['message']
     assert recorded in result['message']
@@ -183,12 +183,12 @@ def test_a_round_whose_head_was_unresolvable_never_matches(heads: Heads) -> None
     ],
 )
 def test_a_record_with_an_unreadable_field_is_refused_as_unobserved(heads: Heads, damage: dict[str, Any]) -> None:
-    _record(FUNCTIONAL, _round(FUNCTIONAL, heads.new, **damage))
+    _record(FUNCTIONAL, {**_round(FUNCTIONAL, heads.new), **damage})
     before = heads.status_path.read_bytes()
 
     result = _mark(FUNCTIONAL, heads.new)
 
-    assert result['error'] == 'review_round_unreadable'
+    assert result.get('error') == 'review_round_unreadable', result
     assert result['claimed_head'] == heads.new
     assert heads.status_path.read_bytes() == before
 
