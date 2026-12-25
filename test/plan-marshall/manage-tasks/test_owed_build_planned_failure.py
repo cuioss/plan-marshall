@@ -31,6 +31,7 @@ _EXECUTION_MD = _SKILLS / 'plan-marshall' / 'workflow' / 'execution.md'
 _SPLIT_MD = _SKILLS / 'phase-4-plan' / 'standards' / 'breaking-refactor-task-split.md'
 
 _HANDLER_HEADING = '### Orchestrator-tier phase-5 verification (await-long-running)'
+_PROCEDURE_HEADING = '#### Closing an owed task on a planned failure'
 _EXCEPTION_TITLE = '(c) The phase-5-execute planned-failure exception'
 _EXCEPTION_LINK = '../../phase-4-plan/standards/breaking-refactor-task-split.md'
 _TRIAGE = 'verification-feedback'
@@ -45,8 +46,19 @@ _ERROR_ROW_ELEMENTS = {
     'logs the decision': 'Planned-failure exception applied',
     'triages when a condition fails': 'any condition does not hold',
     'triages a failure with no test identity': 'no test identity',
-    'triages an incomplete failing set': 'complete failing set',
+    'judges the complete failing set': 'complete failing set',
+    'triages an incomplete failing set': 'cannot be read in full',
     'keeps the triage route': _TRIAGE,
+}
+
+#: What the row's procedure must say for the close to succeed and stay not-green.
+_PROCEDURE_ELEMENTS = {
+    'reads the raw log, not the capped rows': 'raw test log',
+    'finds the owed tasks': 'owed_ids',
+    'runs a fresh reversal check': 'always runs a fresh reversal check',
+    'passes the fresh verdict': '--reversal-verdict-file',
+    'records no executed step': 'Write no `record-step --outcome executed` row',
+    'keeps the ordinary queue peek': 'Pre-dispatch queue peek',
 }
 
 #: What the exception's own section must say about who applies it and what it proves.
@@ -105,6 +117,15 @@ def test_error_row_losing_one_element_is_reported(element):
     assert element in _missing(damaged, _ERROR_ROW_ELEMENTS)
 
 
+def test_the_procedure_states_every_step_the_close_depends_on():
+    """The shipped procedure is complete; the control is the row, which only points to it."""
+    procedure = _section(_EXECUTION_MD.read_text(encoding='utf-8'), _PROCEDURE_HEADING)
+
+    assert _missing(procedure, _PROCEDURE_ELEMENTS) == []
+    assert _PROCEDURE_HEADING.lstrip('# ') in _status_row('error')
+    assert _missing(_status_row('error'), _PROCEDURE_ELEMENTS) == list(_PROCEDURE_ELEMENTS)
+
+
 def test_error_row_tests_the_exception_before_it_triages():
     """The order is the contract; the control is the same row with triage put first."""
     row = _status_row('error')
@@ -146,10 +167,10 @@ def test_exception_section_losing_one_element_is_reported(element):
 # --- the behaviour both halves rely on -------------------------------------
 
 
-def _finalize(plan_id: str, *, owed: bool = False, complete: bool = False) -> dict:
-    """Finalize the implementation task's only step with the given close flags."""
+def _finalize_owed(plan_id: str, *, complete: bool) -> dict:
+    """Finalize the implementation task's only step as owed, with or without the close flag."""
     ns = _finalize_step_ns(plan_id=plan_id, task=1, step=1, outcome='done')
-    ns.verification_owed = owed
+    ns.verification_owed = True
     ns.verification_complete = complete
     return cmd_finalize_step(ns)
 
@@ -164,7 +185,7 @@ def _plan_with_owed_implementation(plan_id: str, *, test_task_depends_on: str = 
         steps=['src/test/java/ATest.java'],
         depends_on=test_task_depends_on,
     )
-    assert _finalize(plan_id, owed=True)['verification_owed'] is True
+    assert _finalize_owed(plan_id, complete=False)['verification_owed'] is True
 
 
 def test_the_dependent_task_waits_while_the_build_is_owed(plan_context):
@@ -181,12 +202,12 @@ def test_the_dependent_task_waits_while_the_build_is_owed(plan_context):
 
 
 def test_the_owed_close_releases_the_dependent_task(plan_context):
-    """The close frees the dependent; the control repeats the finalize without the close flag."""
+    """`--verification-complete` frees the dependent; the control differs only in that flag."""
     _plan_with_owed_implementation('owed-closed')
     _plan_with_owed_implementation('owed-still-held')
 
-    closed = _finalize('owed-closed', complete=True)
-    still_held = _finalize('owed-still-held', owed=True)
+    closed = _finalize_owed('owed-closed', complete=True)
+    still_held = _finalize_owed('owed-still-held', complete=False)
 
     assert closed['task_status'] == 'done'
     assert cmd_next(_next_ns(plan_id='owed-closed'))['next']['task_number'] == 2
