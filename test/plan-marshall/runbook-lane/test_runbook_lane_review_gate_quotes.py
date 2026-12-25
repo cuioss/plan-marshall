@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""``review-gate`` tests a resolved thread's concern against the reviewer's OWN words.
+
+A reviewer quotes earlier text in a block quote and in a collapsed learnings section. A
+concern phrase or a negation that stands only there is not the reviewer's statement
+about this thread. The learnings markup is captured from thread replies on this
+repository's pull requests, with the text shortened; it is data only.
+"""
+
+from __future__ import annotations
+
+from typing import Any, cast
+
+import pytest
+
+from conftest import load_script_module
+
+lane = load_script_module('plan-marshall', 'runbook-lane', 'runbook_lane.py', 'runbook_lane_review_quotes_mod')
+
+_ACK = 'Addressed in `abc1234`.'
+_THANKS = '`@octocat`, thank you for the correction. I withdraw the finding.\n\n'
+_CONCERN = 'The guard is not addressed in the caller.'
+
+
+def _learnings(text: str, *, title: str = 'Learnings used', closed: bool = True) -> str:
+    return (
+        f'---\n\n<details>\n<summary>{title}</summary><blockquote>\n\n<dl>\n<dd>\n<br>\n\n'
+        f'```\nLearnt from: octocat\nRepo: cuioss/plan-marshall\n\nLearning: {text}\n```\n\n'
+        '</dd>\n</dl>\n</blockquote>' + ('</details>\n' if closed else '\n')
+    )
+
+
+def _verdict(*bodies: str) -> dict[str, Any]:
+    comments = [
+        {
+            'kind': 'inline',
+            'id': f'c-{number}',
+            'thread_id': 'T1',
+            'author': 'coderabbitai',
+            'body': body,
+            'path': 'src/a.py',
+            'line': 3,
+            'resolved': True,
+        }
+        for number, body in enumerate(bodies)
+    ]
+    read = {'status': 'success', 'complete': True, 'comments': comments}
+    return cast(dict[str, Any], lane._review_gate_verdict(7, read, [], []))
+
+
+def _assert_blocks(verdict: dict[str, Any]) -> None:
+    assert (verdict['merge_allowed'], verdict['reason']) == (False, 'thread_concern_remains'), verdict
+    assert [row['location'] for row in verdict['threads']] == ['src/a.py:3']
+
+
+def _assert_discharged(verdict: dict[str, Any]) -> None:
+    assert (verdict['merge_allowed'], verdict['reason']) == (True, 'all_handled'), verdict
+    assert 'threads' not in verdict
+
+
+@pytest.mark.parametrize('title', ['Learnings used', 'Learnings added', '✏️ Learnings added', '🧠 Learnings used'])
+def test_a_marker_only_in_a_quoted_learning_is_discharged(title: str) -> None:
+    """The control moves the same sentence out of the learning into the reviewer's own text."""
+    _assert_discharged(_verdict(_THANKS + _learnings(_CONCERN, title=title)))
+    _assert_blocks(_verdict(_THANKS + _CONCERN + '\n\n' + _learnings('Read the guard.', title=title)))
+
+
+def test_a_marker_only_in_a_block_quote_is_discharged() -> None:
+    """The control drops the quote prefix and nothing else."""
+    _assert_discharged(_verdict(f'{_THANKS}> {_CONCERN}\n\nThat reading was wrong.'))
+    _assert_blocks(_verdict(f'{_THANKS}{_CONCERN}\n\nThat reading was wrong.'))
+
+
+def test_a_marker_in_the_reviewers_own_text_beside_a_quote_blocks() -> None:
+    quote = '> The caller was changed.\n\n'
+
+    _assert_blocks(_verdict(quote + 'The defect still applies.'))
+    _assert_blocks(_verdict(quote + 'The defect still\napplies.'))
+    _assert_discharged(_verdict('> The defect still applies.\n\nThe caller was changed.'))
+
+
+@pytest.mark.parametrize(
+    'quoted',
+    ['> That is not correct.\n', _learnings('This is not the convention here.')],
+    ids=['block-quote', 'learnings'],
+)
+def test_a_negation_only_inside_a_quote_does_not_withdraw_an_acknowledgement(quoted: str) -> None:
+    """The control states a negation in the reviewer's own words below the acknowledgement."""
+    original = 'The defect still applies.\n\n'
+
+    _assert_discharged(_verdict(f'{original}{_ACK}\n\n{quoted}'))
+    _assert_blocks(_verdict(f'{original}{_ACK}\n\nThat is not correct.\n'))
+
+
+def test_a_quoted_acknowledgement_discharges_nothing() -> None:
+    _assert_blocks(_verdict(f'The defect still applies.\n\n> {_ACK}\n'))
+    _assert_discharged(_verdict(f'The defect still applies.\n\n{_ACK}\n'))
+
+
+def test_an_unterminated_collapsed_section_blocks() -> None:
+    """Where the section ends is unknown, so its text is read as the reviewer's own."""
+    _assert_blocks(_verdict(_THANKS + _learnings(_CONCERN, closed=False)))
+    _assert_discharged(_verdict(_THANKS + _learnings(_CONCERN, closed=True)))
+
+
+@pytest.mark.parametrize(
+    'own_text',
+    [
+        f'<details>\n<summary>Analysis</summary>\n{_CONCERN}\n</details>\n',
+        f'<blockquote>\n{_CONCERN}\n</blockquote>\n',
+        f'> [!WARNING]\n> {_CONCERN}\n',
+        f'```text\n> {_CONCERN}\n```\n',
+    ],
+    ids=['other-collapsed-section', 'html-layout-container', 'alert', 'fenced-line'],
+)
+def test_text_that_only_looks_quoted_is_the_reviewers_own(own_text: str) -> None:
+    _assert_blocks(_verdict(_THANKS + own_text))
