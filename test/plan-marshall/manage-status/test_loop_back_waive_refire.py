@@ -61,7 +61,8 @@ def _parse(verb: str, plan_id: str, steps: list[str], head: str, rationale: str,
     step_args = [f'--step={step}' for step in steps]
     values = [f'--plan-id={plan_id}', f'--head={head}', f'--rationale={rationale}']
     argv = ['loop-back', verb, *values, *step_args, *extra]
-    return parse_ns('plan-marshall', 'manage-status', 'manage-status.py', *argv, register=False)
+    args: Namespace = parse_ns('plan-marshall', 'manage-status', 'manage-status.py', *argv, register=False)
+    return args
 
 
 def _handler() -> Any:

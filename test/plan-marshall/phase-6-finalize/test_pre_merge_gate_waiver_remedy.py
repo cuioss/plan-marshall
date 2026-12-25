@@ -49,7 +49,7 @@ def _commit(repo: Path, text: str) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path) -> Path:
+def repo(tmp_path: Path) -> Path:
     root = tmp_path / 'candidate-repo'
     root.mkdir()
     _git(root, 'init')
