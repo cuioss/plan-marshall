@@ -517,6 +517,26 @@ def _classify_verdict_currency(step: str, project_dir: str, recorded_sha: str, h
     )
 
 
+def _waiver_remedy(plan_id: str, steps: list[str], head: str) -> str:
+    """Name the call that records the operator's waiver for ``steps`` at ``head``.
+
+    Empty when ``steps`` is: only a completed step can be waived, and naming any
+    other would refuse the whole call. ``{rationale}`` is the one value left open,
+    because the reason is the operator's to give. It sits in single quotes: the
+    TOON this message travels in escapes a double quote, and the printed command
+    must run as printed.
+    """
+    if not steps:
+        return ''
+    named = ' '.join(f'--step {step}' for step in steps)
+    return (
+        " Or, only on the operator's own answer that a completed step need not run again, record the "
+        f'waiver with `python3 .plan/execute-script.py {_MANAGE_STATUS_NOTATION} loop-back waive-refire '
+        f"--plan-id {plan_id} {named} --head {head} --rationale '{{rationale}}'`, "
+        'which holds at that head alone, then re-run this merge.'
+    )
+
+
 def _head_binding_refusal(
     plan_id: str,
     project_dir: str,
@@ -600,6 +620,7 @@ def _head_binding_refusal(
         lambda step, directory, recorded: _classify_verdict_currency(step, directory, recorded, head)
     )
     offending: list[dict[str, str]] = []
+    waivable: list[str] = []
     for step_id in sorted(phase_steps):
         record = phase_steps[step_id]
         if not isinstance(record, dict):
@@ -636,6 +657,7 @@ def _head_binding_refusal(
             verdict = classify(step_id, project_dir, recorded_sha)
             if verdict.get('status') == 'success' and verdict.get('verdict') == 'preserved':
                 continue
+            waivable.append(step_id)
         offending.append({'step': step_id, 'recorded_head': recorded_sha, 'head': head})
     if not offending:
         return None, evidence
@@ -650,10 +672,9 @@ def _head_binding_refusal(
         'message': (
             'The merge candidate is not the HEAD the head-dependent gates validated '
             f'({", ".join(item["step"] for item in offending)}). Re-run those steps on '
-            'the current tree. An operator re-fire waiver is honoured only at the head it '
-            'names: record it with `loop-back close --waive-refire` at the candidate head, '
-            'then re-run this merge. A merge authorization does NOT cover this gap: it '
-            'authorizes a review or CI gap, never a tree the gates never examined.'
+            f'the current tree.{_waiver_remedy(plan_id, waivable, head)} A merge authorization does '
+            'NOT cover this gap: it authorizes a review or CI gap, never a tree the gates '
+            'never examined.'
         ),
     }
     if unconsulted:

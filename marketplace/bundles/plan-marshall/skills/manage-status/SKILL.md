@@ -562,7 +562,7 @@ status.metadata.phase_steps[{phase}][{step}] = {
 }
 ```
 
-`refire_waiver` is the one key in this shape that `mark-step-done` never writes. It is stamped onto an existing `done` record by [`loop-back close`](#loop-back-close) and is described under "Re-fire waiver (`refire_waiver`)" below.
+`refire_waiver` is the one key in this shape that `mark-step-done` never writes. It is stamped onto an existing `done` record by [`loop-back close`](#loop-back-close) or [`loop-back waive-refire`](#loop-back-waive-refire) and is described under "Re-fire waiver (`refire_waiver`)" below.
 
 Both the `metadata` and `phase_steps` containers are created on demand. Without `--force`, a non-dict (bare-string) entry is rejected with `error: legacy_string_entry`; `--force` migrates it to the dict shape above and preserves its prior outcome — see conflict semantics below. The `head_at_completion`, `loop_back_target`, and `facts` keys are only present when the corresponding flag was supplied (per the `_build_entry` helper); `loop_back_target` is structurally guaranteed to be present iff `outcome == "loop_back"`.
 
@@ -584,9 +584,9 @@ A head-dependent step whose `done` record sits at an older HEAD is re-fired when
 
 - `head` — the HEAD the waiver holds for, as a full commit SHA. A reader honours the waiver only while the live HEAD equals it; at any other HEAD the waiver is void and the step re-fires as it would with no waiver at all.
 - The readers are the phase-6-finalize dispatcher's re-entry table (which skips the step) and [`pre_merge_gate merge`](../phase-6-finalize/scripts/pre_merge_gate.py) (whose head binding does not count the step as ungated at its waiver head), and both apply that same equality. No other script reads the key: [`test_refire_waiver_readers.py`](../../../../../test/plan-marshall/manage-status/test_refire_waiver_readers.py) enumerates every script under the bundles that names it, so a third reader fails there until it is classified.
-- `basis` — why the re-fire was waived: the step that was closed and the operator's rationale.
+- `basis` — why the re-fire was waived: the operator's rationale, prefixed `operator close of {step}: ` when a close stamped it and `operator waiver: ` when `waive-refire` did.
 - The waiver is a **sibling** key. The record's `outcome`, `head_at_completion`, `facts` and firing history are left exactly as they were: the step stays `done` at the anchor it actually completed at, and the waiver says only that its staleness at `head` was accepted. It is never recorded as a `skipped` outcome — the `phase_steps_complete` handshake counts `skipped` on a required step as incomplete, and overwriting the anchor would claim the step ran against a tree it never saw.
-- It is written only by `loop-back close`, and only onto a step that already holds a `done` record. A step with any other outcome, or with no record, is refused.
+- It is written only by `loop-back close` and `loop-back waive-refire`, and only onto a step that already holds a `done` record. A step with any other outcome, or with no record, is refused.
 - It does not survive a real re-fire. A `mark-step-done` that changes the record builds the new entry from its own arguments, so the waiver is dropped with the record it answered for. An unchanged, idempotent re-call writes nothing and so leaves it in place.
 
 **Semantics**:
@@ -1211,6 +1211,55 @@ not_pending[1]:
 ```
 
 A failure after step 1 is not a refusal, because the step is by then recorded `done`. It returns `error: close_incomplete` carrying the same fields as a success plus `not_accepted`, `state_error` and `waiver_refusals`, so the caller can see exactly which part of the close did not land. A finding already resolved is no longer pending — drop it from `--accept` on a re-run.
+
+#### loop-back waive-refire
+
+Record the operator's re-fire waiver on completed `6-finalize` steps, and close nothing.
+
+**When to use it instead of a close.** `close` ends a step on residual findings at the head the step was validated at, and refuses any other head with `close_head_not_validated`. Use `waive-refire` when the steps are already `done`, HEAD has moved since, and the operator decides they need not run again at the new head. That is the state [`pre_merge_gate merge`](../phase-6-finalize/scripts/pre_merge_gate.py) refuses with `merge_candidate_not_gated`, and its message prints this call.
+
+⛔ A waiver is the operator's decision. Record it only on the operator's own answer, never on the run's judgement that a change looks harmless.
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back waive-refire \
+  --plan-id {plan_id} \
+  --step {step} [--step {step}]... \
+  --head {full_sha} \
+  --rationale {rationale}
+```
+
+**Parameters**:
+- `--plan-id` (required): Plan identifier
+- `--step` (required, repeatable): A `6-finalize` step whose re-fire is waived. Each must hold a `done` record.
+- `--head` (required): The current HEAD of the plan's worktree as a **full** commit SHA. For a plan with no worktree it is the HEAD of the checkout the call runs in.
+- `--rationale` (required): The operator's reason. It is persisted in the waiver's `basis`.
+
+Each named step's `done` record gains the waiver described under "Re-fire waiver (`refire_waiver`)" in [mark-step-done](#mark-step-done), and nothing else changes: no finding is resolved, no outcome changes, and no `head_at_completion` moves. The next commit voids the waiver, and a new head needs a new answer.
+
+**The list is waived whole or not at all.** Every input is validated before the write, and the steps are checked again under the status guard. A refusal carries `steps`, an empty `waived_steps` and one of these codes; [Error Responses](#error-responses) states each cause: `invalid_argument`, `blank_rationale`, `invalid_head`, `step_not_waivable`, `worktree_head_unreadable`, `head_not_current`, `waiver_not_recorded`.
+
+**Return fields**:
+
+| Field | Meaning |
+|-------|---------|
+| `waived_steps` | The steps whose `done` record carries the waiver, as canonical keys |
+| `head` / `basis` | The values stamped on each waiver |
+| `changed` | `false` when every named step already carried this exact waiver; nothing is written or logged then |
+| `decision_logged` | Present when `changed` is `true`: whether the decision-log line naming the steps, the head and the rationale was written |
+| `decision_log_error` | Present when that line was not written; the waiver stays in place |
+
+**Output** (TOON):
+```toon
+status: success
+plan_id: my-feature
+waived_steps[2]:
+  - code-review
+  - functional-review
+head: 76c7200b6f1d2c3a4b5e6f708192a3b4c5d6e7f8
+basis: "operator waiver: the last commit only rewords a comment"
+changed: true
+decision_logged: true
+```
 
 ### get-context
 
@@ -2239,6 +2288,15 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-b
 
 Records the `6-finalize` step `done` at `FULL_SHA` as an operator override (facts `may_close=operator_override`, `acceptance=operator_override`, `work_performed=true`), appends the head to `metadata.functional_review_override_heads` when the step is `functional-review`, resolves exactly the `--accept` findings `accepted` with the rationale, resolves the step's pending state findings by the rule key `{STEP_ID}-state`, and stamps `refire_waiver = {head, basis}` on each `--waive-refire` step's `done` record. Everything is validated before the first write. Returns `step`, `outcome`, `head`, `may_close`, `acceptance`, `rationale`, `accepted_count`, `accepted[]`, `state_rule`, `state_findings_resolved`, `waived_steps[]`, `override_head_recorded` and — when the override-head write failed — `override_head_error` with the close reported `close_incomplete`; a `warning` the completion returned (for example an unknown halt-answer dispatch context) is forwarded on the response, including on `close_incomplete`. See § [loop-back close](#loop-back-close) under Operations.
 
+### loop-back — waive-refire
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back waive-refire \
+  --plan-id PLAN_ID --step STEP_ID [--step STEP_ID]... --head FULL_SHA --rationale TEXT
+```
+
+Stamps the operator's `refire_waiver = {head, basis}` on each named step's `done` record and changes nothing else. Returns `waived_steps[]`, `head`, `basis`, `changed`, `decision_logged` and `decision_log_error`. See § [loop-back waive-refire](#loop-back-waive-refire) under Operations.
+
 ### change-type-heuristic
 
 ```bash
@@ -2335,7 +2393,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status self-t
 | `conflict` | 0 | `mark-step-done`: the requested outcome differs from the recorded one, the `(recorded, requested)` pair is outside the unforced transition table (`_TRANSITIONS_LEGAL_WITHOUT_FORCE` in `scripts/_cmd_mark_step.py`, the single source), and `--force` was not supplied. Nothing is written. |
 | `legacy_string_entry` | 0 | `mark-step-done`: existing entry uses the pre-migration bare-string shape; caller must migrate to dict shape before retrying |
 | `invalid_outcome` | 0 | `mark-step-done`: outcome not in `done`/`skipped`/`loop_back`/`failed` |
-| `invalid_argument` | 0 | `mark-step-done`: empty `--phase` or `--step` |
+| `invalid_argument` | 0 | `mark-step-done`: empty `--phase` or `--step`. `loop-back close` / `loop-back waive-refire`: empty `--step`. |
 | `missing_loop_back_target` | 0 | `mark-step-done`: `--outcome=loop_back` supplied without `--loop-back-target`. The flag is REQUIRED on every loop_back outcome (no backwards-compat fallback). |
 | `invalid_loop_back_target` | 0 | `mark-step-done`: `--loop-back-target` value not in `5-execute`/`6-finalize`. (Argparse `choices` normally catches this at parse time; this error fires only when the validation is bypassed at the API layer.) |
 | `unexpected_loop_back_target` | 0 | `mark-step-done`: `--loop-back-target` supplied alongside an outcome other than `loop_back`. The flag is FORBIDDEN on `done`/`skipped`/`failed` outcomes. |
@@ -2375,10 +2433,13 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status self-t
 | `invalid_budget_store` | 0 | `loop-back admit` / `loop-back grant`: `metadata.loop_back_budgets`, the source's entry, or its `spent` / `granted` / `grants` value does not have the documented shape. Nothing is written, and the store is not read as an empty budget. Exit code is 0 — the caller branches on the TOON `error` field. |
 | `blank_reason` | 0 | `loop-back grant`: `--reason` is empty or whitespace only. A round beyond the configured ceiling must be traceable to a stated reason, so nothing is written. Exit code is 0. |
 | `invalid_rounds` | 0 | `loop-back grant`: `--rounds` is below one. Nothing is written. Exit code is 0. |
-| `blank_rationale` | 0 | `loop-back close`: `--rationale` is empty or whitespace only. An operator close must be traceable to a stated reason, so nothing is written. Exit code is 0. |
-| `invalid_head` | 0 | `loop-back close`: `--head` is not a full commit SHA. An abbreviation is refused because the re-fire waiver is honoured by equality against the live HEAD. Nothing is written. Exit code is 0. |
+| `blank_rationale` | 0 | `loop-back close` / `loop-back waive-refire`: `--rationale` is empty or whitespace only. An operator decision must be traceable to a stated reason, so nothing is written. Exit code is 0. |
+| `invalid_head` | 0 | `loop-back close` / `loop-back waive-refire`: `--head` is not a full commit SHA. An abbreviation is refused because the re-fire waiver is honoured by equality against the live HEAD. Nothing is written. Exit code is 0. |
 | `close_head_not_validated` | 0 | `loop-back close`: `--head` differs from the head the step's last record was completed at (`validated_head`). A close at a later head would record the step done at a tree the review never examined, so it is refused; re-run the review at the closing head, then close. Nothing is written. Exit code is 0. |
-| `step_not_waivable` | 0 | `loop-back close`: a `--waive-refire` step is the step being closed, or holds no `done` record. The offending steps are listed as `not_waivable`. Nothing is written. Exit code is 0. |
+| `step_not_waivable` | 0 | `loop-back close`: a `--waive-refire` step is the step being closed, or holds no `done` record. `loop-back waive-refire`: a `--step` holds no `done` record. The offending steps are listed as `not_waivable`. Nothing is written. Exit code is 0. |
+| `head_not_current` | 0 | `loop-back waive-refire`: `--head` is a full SHA but not the HEAD of the plan's working tree, which the payload carries as `current_head`. A waiver at another head would never be honoured. Nothing is written. Exit code is 0. |
+| `worktree_head_unreadable` | 0 | `loop-back waive-refire`: the HEAD of the plan's working tree could not be read, so `--head` is not shown to be current. Nothing is written. Exit code is 0. |
+| `waiver_not_recorded` | 0 | `loop-back waive-refire`: the status document could not be updated — the status guard timed out, or a step lost its `done` record after validation. `waiver_refusals` names each cause. Nothing is written. Exit code is 0. |
 | `accepted_scope_head_mismatch` | 0 | `loop-back close`: the evidence-root checkout HEAD is not the closing reviewed head; the accepted scope would bind content the review did not grade. The payload carries `checkout_head` and `closing_head`. Nothing is written. Exit code is 0. |
 | `accepted_scope_head_unreadable` | 0 | `loop-back close`: the evidence-root checkout HEAD could not be read, so the accepted scope is not bound to reviewed content. Nothing is written. Exit code is 0. |
 | `finding_not_pending` | 0 | `loop-back close`: an `--accept` hash id names no pending finding of the `6-finalize` Q-Gate store. The offending ids are listed as `not_pending`. Nothing is written. Exit code is 0. |
