@@ -100,12 +100,12 @@ jobs:
 
       - name: Install the generator's declared dependencies
         # The generator reads component frontmatter with `yaml.safe_load`, so it
-        # is no longer stdlib-only. `pyproject.toml` is the single source of
-        # truth for the constraint; deriving it here keeps CI from carrying a
-        # second copy that could drift from it.
+        # is no longer stdlib-only. `uv.lock` is the single source of truth for
+        # the version and its hashes; deriving them here keeps CI from carrying
+        # a second copy that could drift from it.
         run: |
-          python3 -c "import pathlib, tomllib; print('\n'.join(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['dependencies']))" > /tmp/generator-requirements.txt
-          python3 -m pip install -r /tmp/generator-requirements.txt
+          python3 .github/scripts/locked-requirements.py > "${RUNNER_TEMP}/generator-requirements.txt"
+          python3 -m pip install --require-hashes --only-binary :all: -r "${RUNNER_TEMP}/generator-requirements.txt"
 
       - name: Regenerate target directory
         env:
