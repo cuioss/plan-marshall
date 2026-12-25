@@ -224,7 +224,11 @@ def _set_depends_on(plan_id: str, number: int, depends_on: list[str]) -> None:
 
 
 def _set_status(plan_id: str, number: int, status: str) -> None:
-    """Retroactively set a task's ``status`` field."""
+    """Retroactively set a task's ``status`` field.
+
+    Not for ``done``: ``update`` refuses that value, so a test that needs a
+    closed task closes it through ``_finalize_step``.
+    """
     result = cmd_update(_variant(_UPDATE_ARGS, plan_id=plan_id, task_number=number, status=status))
     assert result.get('status') == 'success', f'update failed: {result}'
 
@@ -712,7 +716,7 @@ def test_unfinished_tasks_count_returns_pending_row_count(plan_context, stub_run
     _add_task(plan_id, 'T3', 3)
     to_mark_done = 3 - pending_count
     for n in range(1, to_mark_done + 1):
-        _set_status(plan_id, n, 'done')
+        _finalize_step(plan_id, n, 1, 'done')
 
     result = inv._capture_unfinished_tasks_count(plan_id, {}, '5-execute')
 
@@ -732,8 +736,8 @@ def test_unfinished_tasks_count_drift_across_phases(plan_context, stub_run_scrip
     during_execute = inv._capture_unfinished_tasks_count(plan_id, {}, '5-execute')
 
     # Complete every task — pending queue drains to zero.
-    _set_status(plan_id, 1, 'done')
-    _set_status(plan_id, 2, 'done')
+    _finalize_step(plan_id, 1, 1, 'done')
+    _finalize_step(plan_id, 2, 1, 'done')
     after_execute = inv._capture_unfinished_tasks_count(plan_id, {}, '6-finalize')
 
     assert during_execute == 2, f'expected 2 pending mid-execute, got {during_execute}'
@@ -809,7 +813,7 @@ def test_unfinished_tasks_count_zero_when_all_done(plan_context, stub_run_script
     """Both buckets empty → invariant returns 0."""
     plan_id = 'inv-unfinished-zero'
     _add_task(plan_id, 'T1', 1)
-    _set_status(plan_id, 1, 'done')
+    _finalize_step(plan_id, 1, 1, 'done')
 
     result = inv._capture_unfinished_tasks_count(plan_id, {}, '6-finalize')
 

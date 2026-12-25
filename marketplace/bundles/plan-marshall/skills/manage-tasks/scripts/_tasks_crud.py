@@ -71,6 +71,14 @@ _SLOT_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 #: phase-4-plan/standards/cost-sizing.md.
 _VALID_COST_SIZES = COST_SIZES
 
+#: The task statuses ``update --status`` writes. ``done`` is not one of them:
+#: only the closing ``finalize-step`` writes it, because that call carries the
+#: verification-owed hold and the reversal-verdict gate.
+_UPDATABLE_STATUSES = ('pending', 'in_progress', 'blocked', 'infeasible')
+
+#: Error code of the ``update --status done`` refusal.
+TASK_CLOSE_REQUIRES_FINALIZE_STEP = 'task_close_requires_finalize_step'
+
 
 def _get_pending_dir(plan_id: str):
     """Return the script-owned scratch directory for pending task definitions."""
@@ -752,8 +760,37 @@ def cmd_batch_add(args) -> dict:
     }
 
 
+def _refuse_close_through_update(plan_id: str, task_number: int, task: dict) -> dict:
+    """Build the refusal ``update --status done`` returns; the caller writes nothing.
+
+    A task held open by ``verification_owed`` is pointed at the owed close: a
+    plain ``finalize-step --outcome done`` would drop the hold before the build
+    it waits for has reported.
+    """
+    current_status = task.get('status')
+    if current_status == 'done':
+        state = f'TASK-{task_number} is already done and its record is unchanged'
+    else:
+        state = f'TASK-{task_number} stays {current_status} and nothing was written'
+    close = (
+        f'finalize-step --plan-id {plan_id} --task-number {task_number} --step N --outcome done '
+        f'--reversal-verdict-file PATH'
+    )
+    if task.get('verification_owed'):
+        close = f'once the owed build has reported and admits the close, {close} --verification-complete'
+    return output_error(
+        f'update does not set status done: {state}. '
+        f'A task closes through the closing finalize-step call on its last step: {close}',
+        TASK_CLOSE_REQUIRES_FINALIZE_STEP,
+    )
+
+
 def cmd_update(args) -> dict:
-    """Handle 'update' subcommand."""
+    """Handle 'update' subcommand.
+
+    ``--status done`` is refused as a whole, before any field is applied: the
+    closing ``finalize-step`` is the only call that closes a task.
+    """
     task_dir = get_tasks_dir(args.plan_id)
 
     filepath = find_task_file(task_dir, args.task_number)
@@ -762,6 +799,9 @@ def cmd_update(args) -> dict:
 
     content = filepath.read_text(encoding='utf-8')
     task = parse_task_file(content)
+
+    if args.status == 'done':
+        return _refuse_close_through_update(args.plan_id, args.task_number, task)
 
     if args.title:
         task['title'] = args.title
@@ -774,10 +814,8 @@ def cmd_update(args) -> dict:
                 depends_on.extend(parse_depends_on(dep))
         task['depends_on'] = depends_on
     if args.status is not None:
-        if args.status not in ('pending', 'in_progress', 'done', 'blocked', 'infeasible'):
-            return output_error(
-                f'Invalid status: {args.status}. Must be pending, in_progress, done, blocked, or infeasible'
-            )
+        if args.status not in _UPDATABLE_STATUSES:
+            return output_error(f'Invalid status: {args.status}. Must be one of {", ".join(_UPDATABLE_STATUSES)}')
         # The PRE-mutation status, read before the assignment below. The capture
         # predicate is about a TRANSITION into `in_progress`, and after the write
         # a transition and a repeat look identical.
