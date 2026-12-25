@@ -962,3 +962,13 @@ def test_a_round_that_could_not_be_recorded_is_reported(env: Env) -> None:
     assert payload['round_recorded'] is False
     assert payload['round_record_error'] == 'status_record_not_written'
     assert _recorded_round('code') is None
+
+
+def test_validating_an_unknown_plan_creates_no_plan_directory(env: Env) -> None:
+    """The status lock would create the directory it sits in; a mistyped id must leave no trace."""
+    env.repo()
+
+    payload = review_support.run_validate('no-such-plan', 'code', env.write('verdict.json', NO_FINDINGS), None)
+
+    assert payload['round_recorded'] is False
+    assert not review_support.base_path('plans', 'no-such-plan').exists()

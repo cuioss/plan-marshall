@@ -156,17 +156,33 @@ def test_no_recorded_round_is_refused_and_names_the_next_round_as_the_remedy(hea
 @pytest.mark.parametrize(('step', 'other'), [(FUNCTIONAL, CODE), (CODE, FUNCTIONAL)])
 def test_the_other_kinds_closing_round_does_not_stand_in(heads: Heads, step: str, other: str) -> None:
     _record(other, _round(other, heads.new))
+    before = heads.status_path.read_bytes()
 
     assert _mark(step, heads.new)['error'] == 'review_round_absent'
+    assert heads.status_path.read_bytes() == before
     assert _mark(other, heads.new)['status'] == 'success'
 
 
 def test_a_round_whose_head_was_unresolvable_never_matches(heads: Heads) -> None:
     _record(FUNCTIONAL, _round(FUNCTIONAL, 'unknown'))
+    before = heads.status_path.read_bytes()
 
     result = _mark(FUNCTIONAL, heads.new)
 
     _assert_refused(result, 'review_round_other_head', heads.new, 'unknown')
+    assert heads.status_path.read_bytes() == before
+
+
+@BOTH_STEPS
+def test_the_prefixed_step_name_rests_on_the_same_round(heads: Heads, step: str) -> None:
+    """The workflows name a built-in step ``default:{step}``; the prefix is no way around the round."""
+    before = heads.status_path.read_bytes()
+
+    assert _mark(f'default:{step}', heads.new)['error'] == 'review_round_absent'
+    assert heads.status_path.read_bytes() == before
+
+    _record(step, _round(step, heads.new))
+    assert _mark(f'default:{step}', heads.new)['status'] == 'success'
 
 
 # --- an unreadable record is unobserved, never a round -------------------------------------
@@ -282,7 +298,9 @@ def test_the_operator_close_records_done_without_a_closing_round(heads: Heads, s
 
 @BOTH_STEPS
 def test_no_command_line_reaches_the_close_exemption(heads: Heads, step: str) -> None:
-    """The close's facts typed beside every flag of the command are still refused."""
+    """From the state the operator close succeeds in, its facts typed beside every flag are refused."""
+    _record(step, _round(step, heads.new, may_close=False))
+    assert _mark(step, heads.new, '--loop-back-target', '6-finalize', outcome='loop_back')['status'] == 'success'
     before = heads.status_path.read_bytes()
 
     result = _mark(
@@ -301,17 +319,20 @@ def test_no_command_line_reaches_the_close_exemption(heads: Heads, step: str) ->
         'close',
     )
 
-    assert result['error'] == 'review_round_absent'
+    assert result['error'] == 'review_round_not_closing'
     assert heads.status_path.read_bytes() == before
 
 
 def test_an_in_process_call_without_the_override_facts_is_not_exempt(heads: Heads) -> None:
+    before = heads.status_path.read_bytes()
+
     result = cmd_mark_step_done(
         _args(PLAN_ID, PHASE, FUNCTIONAL, 'done', display_detail='review finished', head_at_completion=heads.new)
     )
 
     assert result is not None
     assert result['error'] == 'review_round_absent'
+    assert heads.status_path.read_bytes() == before
 
 
 # --- the validator's record is the one the completion reads --------------------------------

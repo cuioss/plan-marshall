@@ -22,10 +22,10 @@ instead of re-deriving it in prose:
   unrequested change whose path and content hash match the accepted-scope set is
   published as ``accepted_unrequested_changes`` and files no finding. Every
   answer is also recorded in the plan's status record as the round of that kind —
-  the head it graded, ``may_close`` and the graded file's digest — and
-  ``round_recorded`` says whether that record landed (``round_record_error``
-  names why when it did not). ``mark-step-done`` reads the record: a review step
-  is ``done`` only at a head its closing round graded.
+  the head checked out when the verb ran, ``may_close`` and the graded file's
+  digest — and ``round_recorded`` says whether that record landed
+  (``round_record_error`` names why when it did not). ``mark-step-done`` reads the
+  record: a review step is ``done`` only at the head its closing round recorded.
 * ``accept-scope`` — record operator-requested files as accepted scope in the
   plan status record, each entry naming the path plus a content hash of the file
   at acceptance. The declared-scope-amendment writer beside an operator close's
@@ -443,14 +443,15 @@ def _graded_head(plan_id: str) -> str | None:
 def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str | None) -> dict[str, Any]:
     """Answer for one review round and record that answer as the round of its kind.
 
-    The answer is :func:`_grade_round`'s. EVERY answer replaces the recorded round,
-    an error and an invalid verdict included: those record ``may_close: false``, so
-    a round that could not be graded never leaves an earlier closing record standing.
-    The head is read BEFORE grading, so a commit that lands while the round is
-    graded is not recorded as the head it graded.
+    The answer is :func:`_grade_round`'s. EVERY answer is written over the recorded
+    round, an error and an invalid verdict included: those record ``may_close: false``,
+    so a round that could not be graded does not leave an earlier closing one in place.
+    The head is the one checked out when this call starts, read BEFORE grading, so a
+    commit that lands while the round is graded is not recorded as the head it graded.
 
-    A record that could not be written does not change the answer. It is reported as
-    ``round_recorded: false`` with ``round_record_error``.
+    A record that could not be written leaves the earlier one as it was and does not
+    change the answer. It is reported as ``round_recorded: false`` with
+    ``round_record_error``.
     """
     head = _graded_head(plan_id)
     try:
@@ -460,7 +461,9 @@ def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str 
     payload = _grade_round(plan_id, kind, verdict_file, verifier_file)
     record = review_round_record(kind, head, payload.get('may_close') is True, digest)
     round_field: dict[str, Any] = {REVIEW_ROUND_KEYS[kind]: record}
-    recorded = record_integrity(plan_id, **round_field)
+    # The writer's lock creates the plan directory it sits in, so a plan with no
+    # status record is not handed to it: validating a mistyped id leaves no trace.
+    recorded = base_path('plans', plan_id, STATUS_FILE).is_file() and record_integrity(plan_id, **round_field)
     payload['round_recorded'] = recorded
     payload['round_head'] = record['head']
     if not recorded:
@@ -844,7 +847,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     validate = sub.add_parser(
         'validate',
-        help="Validate a review author's verdict file and derive grading, loop-back target and facts",
+        help=(
+            "Validate a review author's verdict file, derive grading, loop-back target and facts, "
+            'and record the round in the plan status'
+        ),
         allow_abbrev=False,
     )
     validate.add_argument('--plan-id', required=True, dest='plan_id', help='Plan identifier.')
