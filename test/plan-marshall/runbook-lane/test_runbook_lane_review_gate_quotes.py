@@ -66,6 +66,11 @@ def test_a_marker_only_in_a_quoted_learning_is_discharged(title: str) -> None:
     _assert_blocks(_verdict(_THANKS + _CONCERN + '\n\n' + _learnings('Read the guard.', title=title)))
 
 
+def test_a_section_whose_title_only_begins_like_the_learnings_is_the_reviewers_own() -> None:
+    _assert_blocks(_verdict(_THANKS + _learnings(_CONCERN, title='Learnings used in this analysis')))
+    _assert_discharged(_verdict(_THANKS + _learnings(_CONCERN, title='Learnings used')))
+
+
 def test_a_marker_only_in_a_block_quote_is_discharged() -> None:
     """The control drops the quote prefix and nothing else."""
     _assert_discharged(_verdict(f'{_THANKS}> {_CONCERN}\n\nThat reading was wrong.'))

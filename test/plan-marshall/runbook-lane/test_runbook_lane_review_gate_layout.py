@@ -73,8 +73,8 @@ def _body_entry(finding_id: str) -> str:
     )
 
 
-def _uncounted_architecture_entry(name: str) -> str:
-    return f'<details>\n<summary>{_badge(name)} · The guard coerces 2</summary>\n{_architecture_row()}</details>\n'
+def _uncounted_architecture_entry(name: str, claim: str = 'The guard coerces 2') -> str:
+    return f'<details>\n<summary>{_badge(name)} · {claim}</summary>\n{_architecture_row()}</details>\n'
 
 
 def _review_body(body: str) -> dict[str, Any]:
@@ -120,12 +120,14 @@ def _sections(verdict: dict[str, Any]) -> dict[str, int]:
     ],
 )
 def test_a_badge_named_group_yields_its_declared_count_under_its_name(name: str, section: str) -> None:
+    """The control changes the badge's name alone, to one no table knows."""
     body = _PREAMBLE + _group(name, '· 2', _body_entry(_ID_A), _body_entry(_ID_B)) + _REVIEW_INFO
 
     verdict = _verdict(body)
 
     assert verdict['review_body_findings_total'] == 2, verdict
     assert _sections(verdict) == {section: 2}
+    assert _sections(_verdict(body.replace(f'alt="{name}"', 'alt="Blocker"'))) == {'unclassified': 2}
     assert verdict['merge_allowed'] is False
     assert verdict['reason'] == 'body_findings_undisposed'
 
@@ -134,24 +136,25 @@ def test_a_badge_named_group_yields_its_declared_count_under_its_name(name: str,
 def test_every_count_spelling_after_a_badge_declares_the_count(count: str) -> None:
     """One entry is written out, so only the declared count can yield three."""
     verdict = _verdict(_PREAMBLE + _group('Major', count, _body_entry(_ID_A)))
+    lower = _verdict(_PREAMBLE + _group('Major', count.replace('3', '2'), _body_entry(_ID_A)))
 
     assert _sections(verdict) == {'major': 3}, verdict
+    assert _sections(lower) == {'major': 2}, lower
 
 
 def test_a_group_holding_more_entries_than_it_declares_yields_its_entries() -> None:
-    verdict = _verdict(_PREAMBLE + _group('Major', '· 1', _body_entry(_ID_A), _body_entry(_ID_B)))
+    more = _verdict(_PREAMBLE + _group('Major', '· 1', _body_entry(_ID_A), _body_entry(_ID_B)))
+    as_declared = _verdict(_PREAMBLE + _group('Major', '· 1', _body_entry(_ID_A)))
 
-    assert verdict['review_body_findings_total'] == 2, verdict
+    assert more['review_body_findings_total'] == 2, more
+    assert as_declared['review_body_findings_total'] == 1, as_declared
 
 
 def test_several_groups_are_counted_each_under_its_own_name() -> None:
-    body = (
-        _PREAMBLE
-        + _group('Major', '· 2', _body_entry(_ID_A), _body_entry(_ID_B))
-        + _group('Nitpick', '· 1', _body_entry(_ID_C))
-    )
+    major = _PREAMBLE + _group('Major', '· 2', _body_entry(_ID_A), _body_entry(_ID_B))
 
-    assert _sections(_verdict(body)) == {'major': 2, 'nitpick': 1}
+    assert _sections(_verdict(major + _group('Nitpick', '· 1', _body_entry(_ID_C)))) == {'major': 2, 'nitpick': 1}
+    assert _sections(_verdict(major)) == {'major': 2}
 
 
 def test_a_group_of_count_zero_adds_nothing_and_hides_nothing() -> None:
@@ -201,22 +204,28 @@ def test_a_marker_in_another_authors_thread_covers_no_entry() -> None:
 
 def test_uncounted_architecture_entries_yield_one_finding_each() -> None:
     """A claim that ends in a number is an entry, not a count."""
-    body = (
-        _PREAMBLE
-        + '#### Architecture Findings\n\n<dl><dd>\n'
-        + _uncounted_architecture_entry('Major')
-        + _uncounted_architecture_entry('Minor')
-        + '</dd></dl>\n'
-    )
+    major, minor = _uncounted_architecture_entry('Major'), _uncounted_architecture_entry('Minor')
+    heading = _PREAMBLE + '#### Architecture Findings\n\n<dl><dd>\n'
 
-    assert _sections(_verdict(body)) == {'major': 1, 'minor': 1}
+    assert _sections(_verdict(heading + major + minor + '</dd></dl>\n')) == {'major': 1, 'minor': 1}
+    assert _sections(_verdict(heading + major + '</dd></dl>\n')) == {'major': 1}
+
+
+def test_a_claim_that_opens_like_a_file_list_title_is_still_an_entry() -> None:
+    """The control states the same words as the block's own title, with no badge before them."""
+    entry = _uncounted_architecture_entry('Major', 'Commits are lost when the guard retries')
+    file_list = '<details>\n<summary>Commits: 2</summary>\n* `abc1234`\n</details>\n'
+
+    assert _sections(_verdict(_PREAMBLE + entry)) == {'major': 1}
+    assert _verdict(_PREAMBLE + file_list)['review_body_findings_total'] == 0
 
 
 def test_a_counted_architecture_group_yields_its_entries() -> None:
-    rows = [f'{_badge("Minor")} · The guard coerces\n{_architecture_row()}' for _ in range(2)]
-    body = _PREAMBLE + '#### Architecture Findings\n\n<dl><dd>\n' + _group('Minor', '· 2', *rows) + '</dd></dl>\n'
+    row = f'{_badge("Minor")} · The guard coerces\n{_architecture_row()}'
+    heading = _PREAMBLE + '#### Architecture Findings\n\n<dl><dd>\n'
 
-    assert _sections(_verdict(body)) == {'minor': 2}
+    assert _sections(_verdict(heading + _group('Minor', '· 2', row, row) + '</dd></dl>\n')) == {'minor': 2}
+    assert _sections(_verdict(heading + _group('Minor', '· 2', row, row, row) + '</dd></dl>\n')) == {'minor': 3}
 
 
 def test_a_captured_body_shape_reads_its_architecture_and_body_only_findings() -> None:
@@ -235,9 +244,11 @@ def test_a_captured_body_shape_reads_its_architecture_and_body_only_findings() -
         + _REVIEW_INFO
     )
 
-    verdict = _verdict(body, *(_thread(entry) for entry in major + minor))
+    threads = [_thread(entry) for entry in major + minor]
+    verdict, one_thread_less = _verdict(body, *threads), _verdict(body, *threads[1:])
 
     assert _sections(verdict) == {'minor': 3, 'outside-diff': 1}, verdict
+    assert _sections(one_thread_less) == {'minor': 3, 'major': 1, 'outside-diff': 1}, one_thread_less
 
 
 @pytest.mark.parametrize('title', ['🧹 Nitpick comments (2)', '🧹 Nitpick comments: 2', '🔎 Potential issues (2)'])
@@ -330,3 +341,7 @@ def test_layout_counts_are_capped_before_any_row_is_built(monkeypatch: pytest.Mo
     assert verdict['reason'] == 'undecidable_read', verdict
     assert 'this gate will enumerate' in verdict['detail']
     assert sum(built) == 0
+
+    at_the_cap = _verdict(_PREAMBLE + _group('Major', '· 600') + _group('Minor', '· 400'))
+
+    assert at_the_cap['review_body_findings_total'] == sum(built) == 1000
