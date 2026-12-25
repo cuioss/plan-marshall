@@ -19,22 +19,22 @@ An epic that orchestrates a project other than plan-marshall collects, at every 
 Six deliverables, grouped from the request's eight points.
 
 1. **Framework home and ownership predicate.** One resolvable setting naming the plan-marshall checkout that owns `lessons-routing` (a config key of the orchestrator tier, or a derivation from the installed plugin's source), validated on use: the path exists, `corpus epics` there lists `lessons-routing` in `active[]`, and its `status.json` phase is not `closed`. A closed or unreadable epic is never written to; the item is held and reported. One implementation of `framework-owned(component)`: true for `plan-marshall:*` and for every bundle of the installed marketplace, derived from the plugin inventory and not from a hard-coded list of `pm-*` names.
-   - Skills: none
+   - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-plugin-development:plugin-architecture
    - Persona: implementer
 2. **`analyze` inbox drain: the `forwarded` disposition.** A new closed disposition `forwarded`, counted inside `messages_archived` so the closure equation holds, for a `candidate-lesson` or `finding` whose subject is framework-owned: write it into the framework home's `lessons-routing` inbox (kind kept), then archive the source message. `Promote` is not offered for it. A message that is partly the project's is split by the orchestrator: the project part stays, the tooling part is forwarded. A tooling gap found while analysing a landing (an `undecidable` read, an `unknown` landing fact, a figure that disagrees with the retrospective) is forwarded as a `finding` in the same pass.
-   - Skills: none
+   - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-plugin-development:plugin-architecture
    - Persona: implementer
 3. **`lessons` verb: push framework-owned lessons.** The same predicate selects, in the local corpus, the framework-owned lessons; each is forwarded as one `candidate-lesson` message (body and recurrences included; header keys `component`, `category`, `title`, `source_lesson`, `source_repo`, `source_created`) and retired locally ONLY after the write returned success. A run that fails after the 40th write leaves the remaining lessons in place.
-   - Skills: none
+   - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-plugin-development:plugin-architecture
    - Persona: implementer
 4. **`manage-lessons remove`: a relocation verdict.** A verdict `relocated` (or `moved`) whose required evidence is the destination, `{repo}:{epic}/inbox/{message}`, recorded in the tombstone, so a moved lesson is told apart from one superseded by another lesson.
-   - Skills: none
+   - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-plugin-development:plugin-architecture
    - Persona: implementer
 5. **Idempotence and record.** A forwarded lesson is never written twice: the destination message carries `source_lesson` and `source_repo`, and the verb refuses (or returns the existing message) when the same pair is already present in the destination's `inbox/` or `inbox/archive/`. Every forward is one decision-log line and one row in a `lessons-moved.md` of the sending epic (lesson id, component, destination message); the sender id is the sending epic's slug and the sequence is the destination's allocation. The orchestrator never touches the framework repository's git state.
-   - Skills: none
+   - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-plugin-development:plugin-architecture
    - Persona: implementer
 6. **Tests and doc sync.** Tests for the acceptance cases below, and the verb docs (`analyze.md` Step 3 and Step 5b, `lessons-handling.md`, `SKILL.md`, `inbox-envelope.md`) updated so the closed disposition set is stated once.
-   - Skills: none
+   - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-plugin-development:plugin-architecture
    - Persona: module-tester
 
 Acceptance, from the request: a candidate lesson with component `pm-dev-java:junit-core` drained in a project epic ends in the framework home's inbox, archived at the source, with no `manage-lessons add` in the project store, while one with component `git-store` is promoted locally as before; with the framework epic closed nothing is written, the item is reported and the local copy stays; a second drain or sweep of the same lesson writes nothing; a sweep over a store holding 76 framework lessons forwards 76 messages and retires 76; the tombstone names the destination and `drained[]` accounts for `forwarded`.
@@ -48,10 +48,15 @@ Acceptance, from the request: a candidate lesson with component `pm-dev-java:jun
 ## Claim Labels
 
 - OBSERVED: `analyze.md` Step 5b lists exactly four dispositions (`promote`, `fold`, `stage`, `discard`) and none forwards — read at `plan-orchestrator/workflow/analyze.md` § Step 5b.
+  - verdict: corroborated | checked_at: eb82e5152 | by: lessons-routing/cleanup | rescoped: n/a | evidence: analyze.md Step 5b table lists promote, fold, stage, discard only; no forwarding disposition
 - HYPOTHESIS: `inbox write` resolves the destination through the CWD-keyed store seam, so a write to another repository's inbox needs a `cd` — confirm or refute at `plan-orchestrator/scripts/_orchestrator_inbox.py` § write and `tools-file-ops` § store seam (verify-at-outline).
+  - verdict: corroborated | checked_at: eb82e5152 | by: lessons-routing/cleanup | rescoped: n/a | evidence: inbox write --help offers no target-repository argument, and plan-orchestrator SKILL.md states the store resolves on the cwd-relative tier or the ledger worktree of the current repository; the resolver source was not read
 - HYPOTHESIS: `manage-lessons remove` has no relocation verdict — confirm or refute at `manage-lessons/scripts/` § remove verdict set (verify-at-outline).
+  - verdict: corroborated | checked_at: eb82e5152 | by: lessons-routing/cleanup | rescoped: n/a | evidence: manage-lessons remove --help accepts completely_covered, redundant, superseded, obsolete; no relocation verdict
 - HYPOTHESIS: the `lessons` verb's cross-repo pass is a pull only — confirm or refute at `plan-orchestrator/workflow/lessons-handling.md` § cross-repo pass (verify-at-outline).
+  - verdict: corroborated | checked_at: eb82e5152 | by: lessons-routing/cleanup | rescoped: n/a | evidence: lessons-handling.md Step 5 reads remote_lessons_dir, integrates locally and removes at the remote; Step 4 routes only to sibling epics of the same store
 - Verify-first clause: `PLAN-LR-02` and `PLAN-LR-03` are parked as superseded; settle at outline whether this plan absorbs their ownership predicate and upstream route or leaves them parked.
+  - verdict: unverifiable | checked_at: eb82e5152 | by: lessons-routing/cleanup | rescoped: n/a | evidence: PLAN-LR-02 and PLAN-LR-03 are still parked; whether this plan absorbs them is a scoping decision owed at outline, not a fact in the source
 
 ## Expected Surface
 

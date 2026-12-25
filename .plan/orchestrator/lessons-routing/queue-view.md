@@ -4,9 +4,9 @@
 
 ## START HERE
 
-**Resume anchor**: 2026-12-25 (macOS): inbox drained, 48 messages, queue empty. Filed lessons-routing-132..-135 to live-blockers (3 high, 1 low domain item) and amended -127, -128, -131; rest archived, record in lessons-archive/INDEX.md Sweep 2026-12-25. The operator then ordered the land; read land status for its state. Next: cleanup (epic.md above 80000 bytes).
+**Resume anchor**: 2026-12-25 (macOS): cleanup done at eb82e5152, inbox empty. PLAN-LR-08 and PLAN-LR-09 re-grounded; PLAN-LR-06 and PLAN-LR-07 archived; finished sweep records moved to history.md. Open operator decision: PLAN-LR-09 is partly shipped by #2098 and #2100, so keep the remainder or retire it. PLAN-LR-01..05 stay parked, do not emit. The operator ordered the land; read land status for its state. Next: drain when messages arrive.
 **Phase**: orchestrating
-**Archived**: 0 rows in queue/archive/, 0 files in plans/archive/ and 0 charters in workstreams/archive/
+**Archived**: 2 rows in queue/archive/, 2 files in plans/archive/ and 1 charters in workstreams/archive/
 **Parked**:
 - PLAN-LR-01 (WS-01)
 - PLAN-LR-02 (WS-01)
@@ -16,8 +16,6 @@
 **Queue** (staged, in order):
 1. PLAN-LR-08 (WS-01)
 2. PLAN-LR-09 (WS-01)
-- PLAN-LR-06 (WS-05) — status: retired
-- PLAN-LR-07 (WS-01) — plan=plan-lr-07-lessons-verb-routing — PR 1584 — landing=landings/PLAN-LR-07.md — status: shipped
 
 ## Ordered Queue
 
@@ -29,4 +27,4 @@
 | 4 | PLAN-LR-04 | WS-04 | parked | (prose) | plan-marshall |
 | 5 | PLAN-LR-05 | WS-01 | parked | marketplace/bundles/plan-marshall/skills/manage-lessons/SKILL.md; marketplace/bundles/plan-marshall/skills/manage-lessons/scripts/**; test/plan-marshall/manage-lessons/** | plan-marshall |
 | 6 | PLAN-LR-08 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/manage-lessons/**; marketplace/bundles/plan-marshall/skills/plan-orchestrator/SKILL.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/scripts/_orchestrator_inbox.py; marketplace/bundles/plan-marshall/skills/plan-orchestrator/scripts/orchestrator.py; marketplace/bundles/plan-marshall/skills/plan-orchestrator/standards/inbox-envelope.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/workflow/analyze.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/workflow/lessons-handling.md; test/plan-marshall/manage-lessons/**; test/plan-marshall/plan-orchestrator/** | plan-marshall |
-| 7 | PLAN-LR-09 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/manage-status/scripts/_orchestrator_ledger.py; marketplace/bundles/plan-marshall/skills/plan-orchestrator/SKILL.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/scripts/orchestrator.py; marketplace/bundles/plan-marshall/skills/plan-orchestrator/templates/plan-spec.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/workflow/analyze.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/workflow/handle-open.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/workflow/orchestrate.md; test/plan-marshall/plan-orchestrator/** | plan-marshall |
+| 7 | PLAN-LR-09 | WS-01 | staged | marketplace/bundles/plan-marshall/skills/manage-status/scripts/_orchestrator_ledger.py; marketplace/bundles/plan-marshall/skills/plan-orchestrator/SKILL.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/scripts/orchestrator.py; marketplace/bundles/plan-marshall/skills/plan-orchestrator/standards/plan-profiles/**; marketplace/bundles/plan-marshall/skills/plan-orchestrator/templates/plan-spec.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/workflow/analyze.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/workflow/handle-open.md; marketplace/bundles/plan-marshall/skills/plan-orchestrator/workflow/orchestrate.md; test/plan-marshall/plan-orchestrator/** | plan-marshall |
