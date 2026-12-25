@@ -149,7 +149,7 @@ def db_path(env: Mapping[str, str] | None = None) -> Path:
 
     Every value is ``expanduser``-ed, so a ``~``-relative override resolves.
     This function never raises: an unresolvable home directory falls back to
-    ``$HOME`` and then to ``/tmp``.
+    ``$HOME`` and then to ``/nonexistent``, where no database is found.
 
     Args:
         env: Explicit environment mapping for tests; defaults to ``os.environ``.
@@ -190,7 +190,7 @@ def _home_dir() -> Path:
     try:
         return Path.home()
     except (RuntimeError, OSError):
-        return Path(os.environ.get('HOME') or '/tmp')
+        return Path(os.environ.get('HOME') or '/nonexistent')
 
 
 def connect(path: Path | str | None) -> sqlite3.Connection | None:

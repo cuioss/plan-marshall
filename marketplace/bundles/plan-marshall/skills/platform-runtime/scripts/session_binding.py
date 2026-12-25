@@ -59,10 +59,11 @@ from typing import Any
 # the cache to a tmp dir by monkeypatching this module attribute. Path.home()
 # raises RuntimeError when HOME is unset/inaccessible (minimal containers,
 # restricted CI), so resolve it behind a fallback to keep import side-effect-free.
+# The last resort is a path nobody can plant files in, unlike a shared /tmp.
 try:
     _CACHE_HOME = Path.home()
 except (RuntimeError, OSError):
-    _CACHE_HOME = Path(os.environ.get('HOME') or '/tmp')
+    _CACHE_HOME = Path(os.environ.get('HOME') or '/nonexistent')
 _SESSION_CACHE_BASE = _CACHE_HOME / '.cache' / 'plan-marshall' / 'sessions'
 
 # Tracked plan-directory name (mirrors the executor / claude_runtime resolution).

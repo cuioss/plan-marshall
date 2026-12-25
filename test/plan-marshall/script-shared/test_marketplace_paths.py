@@ -921,15 +921,17 @@ class TestResolveHome:
 
         assert resolve_home() == fallback
 
-    def test_falls_back_to_tmp_when_path_home_raises_and_no_home_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # Path.home() raises AND $HOME is unset → last-resort /tmp.
+    def test_falls_back_to_unshared_path_when_path_home_raises_and_no_home_env(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Path.home() raises AND $HOME is unset → a path nobody can plant files in.
         def _raise() -> Path:
             raise RuntimeError('home directory undeterminable')
 
         monkeypatch.setattr(Path, 'home', _raise)
         monkeypatch.delenv('HOME', raising=False)
 
-        assert resolve_home() == Path('/tmp')
+        assert resolve_home() == Path('/nonexistent')
 
 
 class TestEnsureHomeRoot:
