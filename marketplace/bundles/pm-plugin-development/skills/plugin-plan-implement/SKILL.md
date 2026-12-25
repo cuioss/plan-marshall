@@ -126,6 +126,8 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 
 #### 4c. Finalize Step
 
+Finalize every step except the last open one, whose call closes the task in Step 6:
+
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize-step \
   --plan-id {plan_id} \
@@ -136,7 +138,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks finalize
 
 ### Step 6: Run Verification
 
-After all steps complete:
+After the work of every step is done:
 
 ```bash
 # Execute each verification command
@@ -150,6 +152,8 @@ Log result:
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   work --plan-id {plan_id} --level INFO --message "[VERIFY] (pm-plugin-development:plugin-plan-implement) Verification {passed|failed}: {criteria}"
 ```
+
+When it passed, close the task with the closing `finalize-step` on the last open step. The arguments of that call, including a verification owed to the orchestrator, are stated in [`execute-task/SKILL.md`](../../../plan-marshall/skills/execute-task/SKILL.md) § "Step: Mark Step Complete".
 
 ### Step 7: Return Result
 

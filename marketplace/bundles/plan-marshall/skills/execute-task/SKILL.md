@@ -126,7 +126,7 @@ python3 .plan/execute-script.py plan-marshall:manage-architecture:architecture \
 | `orchestrator` for a build | Handed back to the orchestrator; every `per_task` build still runs inline first and must be green | On the hand-back, with `--verification-owed` |
 | `orchestrator`, and the task is stamped `verification.owed_rung: deferred` | Not handed back; the chain-tail task owes the build | After the inline runs are green, without `--verification-owed` |
 
-Two closes stand on a red run, and the phase-5-execute triage step decides both, not this skill: the planned-failure exception of a breaking refactor, and a verification task whose findings triage settled without a fix task. Each uses the same closing `finalize-step` — see [`../phase-5-execute/SKILL.md`](../phase-5-execute/SKILL.md) § "Step 11: Triage Verification Failure".
+Two closes stand on a red run, and the phase-5-execute triage step decides both, not this skill: the planned-failure exception of a breaking refactor, and a verification task whose findings triage settled without a fix task. Each uses the same closing `finalize-step`, after every other open step is finalized — see [`../phase-5-execute/SKILL.md`](../phase-5-execute/SKILL.md) § "Step 11: Triage Verification Failure".
 
 ### Step: Mark Step Complete
 

@@ -28,6 +28,7 @@ _EXECUTE_TASK = _SKILLS / 'execute-task' / 'SKILL.md'
 _EXECUTE_TASK_SKILLS = _SKILLS / 'ref-workflow-architecture' / 'standards' / 'execute-task-skills.md'
 _PHASE_5 = _SKILLS / 'phase-5-execute' / 'SKILL.md'
 _PHASE_5_WORKFLOW = _SKILLS / 'phase-5-execute' / 'standards' / 'workflow.md'
+_PLUGIN_IMPLEMENT = MARKETPLACE_ROOT / 'pm-plugin-development' / 'skills' / 'plugin-plan-implement' / 'SKILL.md'
 
 _TIER_HEADING = '### Step: Resolve the Execution Tier'
 _CLOSE_HEADING = '### Step: Mark Step Complete'
@@ -138,6 +139,8 @@ def test_the_detector_stays_silent_on_everything_else(text):
         (_EXECUTE_TASK_SKILLS, '### Mark Step Complete', _LAST_STEP_KEPT),
         (_PHASE_5, '### Step 6: Execute Steps', _LAST_STEP_KEPT),
         (_PHASE_5_WORKFLOW, '### Progress Update', _LAST_STEP_KEPT),
+        (_PLUGIN_IMPLEMENT, '#### 4c. Finalize Step', _LAST_STEP_KEPT),
+        (_PLUGIN_IMPLEMENT, '### Step 6: Run Verification', _CLOSING_CALL),
         (_EXECUTE_TASK, _CLOSE_HEADING, _STALE_PASS_RULE),
     ],
     ids=[
@@ -147,6 +150,8 @@ def test_the_detector_stays_silent_on_everything_else(text):
         'execute-task-skills-last-step',
         'phase-5-last-step',
         'phase-5-workflow-last-step',
+        'plugin-implement-last-step',
+        'plugin-implement-green-run',
         'execute-task-pass-at-another-head',
     ],
 )
