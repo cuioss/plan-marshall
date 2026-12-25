@@ -88,6 +88,15 @@ def _status_row(status: str) -> str:
     return rows[0]
 
 
+def _procedure() -> str:
+    return _section(_EXECUTION_MD.read_text(encoding='utf-8'), _PROCEDURE_HEADING)
+
+
+def _owns_section(text: str, title: str) -> bool:
+    """Report whether ``text`` carries a second-level section with exactly this title."""
+    return f'## {title}\n' in text
+
+
 def _exception_section() -> str:
     return _section(_SPLIT_MD.read_text(encoding='utf-8'), f'## {_EXCEPTION_TITLE}')
 
@@ -118,12 +127,17 @@ def test_error_row_losing_one_element_is_reported(element):
 
 
 def test_the_procedure_states_every_step_the_close_depends_on():
-    """The shipped procedure is complete; the control is the row, which only points to it."""
-    procedure = _section(_EXECUTION_MD.read_text(encoding='utf-8'), _PROCEDURE_HEADING)
-
-    assert _missing(procedure, _PROCEDURE_ELEMENTS) == []
+    """The row points to the procedure, and the procedure is complete."""
     assert _PROCEDURE_HEADING.lstrip('# ') in _status_row('error')
-    assert _missing(_status_row('error'), _PROCEDURE_ELEMENTS) == list(_PROCEDURE_ELEMENTS)
+    assert _missing(_procedure(), _PROCEDURE_ELEMENTS) == []
+
+
+@pytest.mark.parametrize('element', _PROCEDURE_ELEMENTS)
+def test_the_procedure_losing_one_element_is_reported(element):
+    """Control: the shipped procedure with a single element removed is no longer complete."""
+    damaged = _procedure().replace(_PROCEDURE_ELEMENTS[element], '')
+
+    assert element in _missing(damaged, _PROCEDURE_ELEMENTS)
 
 
 def test_error_row_tests_the_exception_before_it_triages():
@@ -143,10 +157,13 @@ def test_a_build_that_did_not_finish_never_reaches_the_exception(status):
 
 
 def test_the_cited_document_resolves_and_owns_the_cited_section():
+    """The link lands on the owning section; the control is that document with the section renamed."""
     cited = (_EXECUTION_MD.parent / _EXCEPTION_LINK).resolve()
+    text = cited.read_text(encoding='utf-8')
 
     assert cited == _SPLIT_MD.resolve()
-    assert f'## {_EXCEPTION_TITLE}\n' in cited.read_text(encoding='utf-8')
+    assert _owns_section(text, _EXCEPTION_TITLE)
+    assert not _owns_section(text.replace(_EXCEPTION_TITLE, '(c) Renamed'), _EXCEPTION_TITLE)
 
 
 # --- the exception's own half ---------------------------------------------
@@ -172,7 +189,8 @@ def _finalize_owed(plan_id: str, *, complete: bool) -> dict:
     ns = _finalize_step_ns(plan_id=plan_id, task=1, step=1, outcome='done')
     ns.verification_owed = True
     ns.verification_complete = complete
-    return cmd_finalize_step(ns)
+    result: dict = cmd_finalize_step(ns)
+    return result
 
 
 def _plan_with_owed_implementation(plan_id: str, *, test_task_depends_on: str = 'TASK-1') -> None:
