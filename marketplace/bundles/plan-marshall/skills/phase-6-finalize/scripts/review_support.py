@@ -459,7 +459,8 @@ def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str 
         digest = None
     payload = _grade_round(plan_id, kind, verdict_file, verifier_file)
     record = review_round_record(kind, head, payload.get('may_close') is True, digest)
-    recorded = record_integrity(plan_id, **{REVIEW_ROUND_KEYS[kind]: record})
+    round_field: dict[str, Any] = {REVIEW_ROUND_KEYS[kind]: record}
+    recorded = record_integrity(plan_id, **round_field)
     payload['round_recorded'] = recorded
     payload['round_head'] = record['head']
     if not recorded:
