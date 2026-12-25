@@ -209,7 +209,9 @@ def test_a_record_with_an_unreadable_field_is_refused_as_unobserved(heads: Heads
     assert heads.status_path.read_bytes() == before
 
 
-@pytest.mark.parametrize('block', ['text', ['list'], {ROUND_KEYS[FUNCTIONAL][1]: 'text'}], ids=['str', 'list', 'record'])
+@pytest.mark.parametrize(
+    'block', ['text', ['list'], {ROUND_KEYS[FUNCTIONAL][1]: 'text'}], ids=['str', 'list', 'record']
+)
 def test_a_store_of_the_wrong_shape_is_refused_as_unobserved(heads: Heads, block: Any) -> None:
     status = json.loads(heads.status_path.read_text(encoding='utf-8'))
     status.setdefault('metadata', {})['criteria_integrity'] = block
