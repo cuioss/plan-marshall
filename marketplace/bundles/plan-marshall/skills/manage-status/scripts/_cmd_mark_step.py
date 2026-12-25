@@ -66,6 +66,12 @@ unresolved derivation — an unresolvable derivation must not manufacture an
 unsubstantiated refusal, but must not pass silently either. The obligation is
 declared in ``extension-api/standards/ext-point-finalize-step.md``.
 
+A ``done`` on a finalize review step (``functional-review``, ``code-review``)
+additionally rests on the review's own recorded round: it is refused, writing
+nothing, unless the recorded round of that kind may close and graded the very
+head the call claims. The check, its refusal codes and the one route exempt from
+it live in :mod:`_review_round_tie`. ``--force`` does not waive it.
+
 The ``--loop-back-target`` flag classifies loop-back outcomes
 into the two granularity tiers — ``5-execute`` for fix-task-required
 dispositions (full phase rollback) and ``6-finalize`` for inline-fixable
@@ -249,6 +255,7 @@ from _cmd_halt import (
 from _cmd_merge_authorization import normalize_option
 from _freshness_crosscheck import _SCOPE_FLAGS, _SCOPE_NEUTRAL_FLAGS, _row_payload_tokens, parse_row_scope
 from _ledger_core import KIND_BUILD, LedgerReadError, read_entries_strict
+from _review_round_tie import is_operator_close, review_round_refusal
 from _status_core import require_status, write_status
 from _step_completion_marker import format_completion_marker
 from _step_key_canonical import canonicalize_step_key
@@ -2056,6 +2063,13 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
             # symbolic anchor (HEAD, a branch, HEAD~1) would otherwise move
             # under the record and break every later delta the record scopes.
             head_at_completion = resolved_head
+        # A finalize review step is done only at a head its own closing round graded.
+        # Checked here, before anything is written, so a first completion, a re-stamp
+        # and a forced write all rest on the same recorded round.
+        if not is_operator_close(args, facts):
+            round_refusal = review_round_refusal(status, args.plan_id, phase, step, head_at_completion)
+            if round_refusal is not None:
+                return round_refusal
 
     # Build-verdict tie: a completion claim (``done`` or ``skipped``) on a
     # build-gated phase-6 step says the tree passed its build gate, so it is refused

@@ -361,7 +361,7 @@ Use this for any identity a plan can legitimately hold more than one of — the 
 
 Semantics: an absent field becomes `[value]`; an existing list gains `value` unless it is already present (so a repeated capture is idempotent); a field already holding a NON-list returns `error: metadata_field_not_a_list` and leaves the document **byte-identical** — the scalar is never silently coerced into a container. The read-modify-write runs inside the same `rmw_json` critical section every other `status.json` writer commits through, so a concurrent append cannot be lost.
 
-**Protected keys.** `--set` and `--set --append` refuse `criteria_integrity` and `functional_review_override_heads` with `error: protected_metadata_key`, writing nothing. Each is the outside-the-file binding of an owning verb: the criteria freeze and the verdict seal record `criteria_integrity`, and `loop-back close` records the override-closed heads. A generic metadata write would race or forge those records, so it is not a supported edit surface. `snapshot_frozen` is NOT protected: it is an inner key of the `criteria_integrity` block, no owning verb writes it at the top level, and a top-level write of that name is an inert sibling that cannot forge the recorded freeze.
+**Protected keys.** `--set` and `--set --append` refuse `criteria_integrity` and `functional_review_override_heads` with `error: protected_metadata_key`, writing nothing. Each is the outside-the-file binding of an owning verb: the criteria freeze, the verdict seal and the review round record `criteria_integrity`, and `loop-back close` records the override-closed heads. A generic metadata write would race or forge those records, so it is not a supported edit surface. `snapshot_frozen` is NOT protected: it is an inner key of the `criteria_integrity` block, no owning verb writes it at the top level, and a top-level write of that name is an inert sibling that cannot forge the recorded freeze.
 
 **Get metadata**:
 ```bash
@@ -527,6 +527,21 @@ The refusal exists because the recorded SHA carries two independent loads, and a
 **How head-dependence is derived**: through the finalize-step registry's OWN discovery path — `find_implementors()` for the population and `extension_discovery._read_frontmatter_fields` for the fact — so no second frontmatter parser exists to drift from the one the dispatcher and the derivation guard already read. Both the discovered step name and the supplied `--step` are canonicalized before comparison, because discovery names a built-in step `default:{bare}` while callers write the bare canonical key.
 
 **Derivation scope and the warning branch**: the check runs only on `--outcome done`, so no other outcome pays the discovery cost. A step that is simply ABSENT from the finalize-step population resolves to *not head-dependent* and raises nothing — this command records steps for every phase, and a phase-5 step legitimately matches no finalize-step implementor. When the derivation machinery cannot run AT ALL (discovery unavailable, or it discovers no implementors), the record IS written and carries a `warning` field naming the unresolved derivation: an unresolvable derivation must not manufacture an unsubstantiated refusal, but must not pass silently either. The `warning` key is omitted entirely when no warning applies, so the ordinary record keeps its historical shape.
+
+**Review-round tie (finalize review steps)**:
+
+`--outcome done` on the `6-finalize` steps `functional-review` and `code-review` claims that the review closed at `--head-at-completion`. The claim rests on the review's own recorded round: every `review_support validate` answer records its round (kind, the head checked out when it validated, `may_close`, digest of the graded file) under `metadata.criteria_integrity`, and a later round of the same kind replaces it. A record that could not be written is reported in that answer as `round_recorded: false`. The call is refused, and **writes nothing**, unless the recorded round of that kind may close and its head is exactly the claimed one. A first completion, a re-stamp of an existing `done` and a `--force` write are held to the same check. The outcomes `skipped`, `loop_back` and `failed`, and every other step, are not.
+
+| Code | Meaning |
+|------|---------|
+| `review_round_absent` | no round of that kind is recorded, so no review is known to have run (`recorded_head: none`) |
+| `review_round_unreadable` | a record exists but cannot be read — the store or the record is not an object, or its kind, head or `may_close` is missing or malformed — so no round was observed (`recorded_head: unknown`) |
+| `review_round_other_head` | the recorded round graded another head, or a head that could not be resolved when it was recorded (`recorded_head: unknown`) |
+| `review_round_not_closing` | the recorded round graded the claimed head and may not close the review |
+
+Every refusal carries `claimed_head` and `recorded_head` and names both in `message`. The remedy is the same for all four: run the review at the claimed head. Its round records itself, and a closing one admits the call.
+
+**One route is exempt.** [`loop-back close`](#loop-back-close) records a review step `done` as an operator override, which rests on no closing round. The exemption belongs to that route and not to what a call says: a `mark-step-done` command line that passes the same facts, with or without `--force`, is refused like any other. The check lives in `scripts/_review_round_tie.py`.
 
 **Fused completion emission**:
 
