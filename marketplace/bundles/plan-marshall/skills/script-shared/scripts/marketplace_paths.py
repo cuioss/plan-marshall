@@ -76,15 +76,17 @@ def resolve_home() -> Path:
     common triggers. Several module-level constants in this area (and in the
     provider scripts that import them) call the home resolver at *import* time,
     so an unguarded ``Path.home()`` failure crashes the whole import chain
-    before any script logic runs. Fall back to ``$HOME`` (when set) or ``/tmp``
-    so import always succeeds; every module-level home resolution in this area
-    routes through this single helper rather than calling ``Path.home()``
-    directly.
+    before any script logic runs. Fall back to ``$HOME`` (when set) or
+    ``/nonexistent`` so import always succeeds. A shared directory such as
+    ``/tmp`` is not an option: another user could plant the credentials and
+    caches that are read from below it. Every module-level home resolution in
+    this area routes through this single helper rather than calling
+    ``Path.home()`` directly.
     """
     try:
         return Path.home()
     except RuntimeError:
-        return Path(os.environ.get('HOME') or '/tmp')
+        return Path(os.environ.get('HOME') or '/nonexistent')
 
 
 # Central configuration: ``PLAN_DIR_NAME`` is imported from ``target_context``
