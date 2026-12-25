@@ -237,7 +237,10 @@ never triggers it, and the script never resolves tiers itself:
   --verification-complete`, which flips the task to `done`, clears the
   marker, and fires the deferred `[OUTCOME]` / `[ARTIFACT]` emission. On a
   red build the existing `verification-feedback` triage owns the task — it
-  stays `in_progress` and selectable, so the failure has a defined task.
+  stays `in_progress` and selectable, so the failure has a defined task —
+  unless the planned-failure exception holds, in which case the orchestrator
+  makes the same close (see `plan-marshall/workflow/execution.md` § "Closing
+  an owed task on a planned failure").
 - Reopening an owed task for new work is `add-step` (a new actionable step
   makes `next` select it again); a bare `update --status in_progress` on an
   all-terminal owed task changes nothing actionable.
