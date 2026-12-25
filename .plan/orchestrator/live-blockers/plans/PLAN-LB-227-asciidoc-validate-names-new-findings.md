@@ -32,7 +32,7 @@ for domain bundles).
    - Skills: plan-marshall:ref-code-quality, pm-documents:ref-documentation, pm-plugin-development:plugin-architecture
    - Persona: documenter
 
-Done when: `asciidoc validate --baseline-ref REF` reports exactly the findings absent at the ref together with the total and the new count, an old finding whose line moved is not reported as new, and a second copy of an old finding is; a file unreadable at the ref is named and makes the answer something other than clean; an unknown ref and a path outside a repository are errors; the output without the option is unchanged; each edge has a test, each new test fails without the change and has a matched control that differs in the one variable.
+Done when: `asciidoc validate --baseline-ref REF` reports exactly the findings absent at the ref together with the total and the new count, an old finding whose line moved is not reported as new, and a second copy of an old finding is; a file unreadable at the ref is named and makes the answer something other than clean; an unknown ref and a path outside a repository are errors; the output without the option is unchanged; each edge has a test, each test of a changed behaviour fails without the change, and each has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too).
 
 ## Standing Constraints
 

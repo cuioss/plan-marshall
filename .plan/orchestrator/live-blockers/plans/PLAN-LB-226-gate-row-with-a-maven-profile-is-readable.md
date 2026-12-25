@@ -36,7 +36,7 @@ build. Source: `lessons-routing-134`.
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:pytest-testing
    - Persona: module-tester
 
-Done when: A green whole-tree `verify -Ppre-commit` row that declares the quality gate satisfies the build-verdict tie on the current tree and is adequate for the push freshness check; the same row without the declaration, with `-Dtest=...`, or with a module selector does not count as a whole-tree gate; a red profile row refuses with its own verdict and is not cleared by a success of a different arm; every row the reader reads today is read the same way; each edge has a test, each new test fails without the change and has a matched control that differs in the one variable.
+Done when: A green whole-tree `verify -Ppre-commit` row that declares the quality gate satisfies the build-verdict tie on the current tree and is adequate for the push freshness check; the same row without the declaration, with `-Dtest=...`, or with a module selector does not count as a whole-tree gate; a red profile row refuses with its own verdict and is not cleared by a success of a different arm; every row the reader reads today is read the same way; each edge has a test, each test of a changed behaviour fails without the change, and each has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too).
 
 ## Standing Constraints
 

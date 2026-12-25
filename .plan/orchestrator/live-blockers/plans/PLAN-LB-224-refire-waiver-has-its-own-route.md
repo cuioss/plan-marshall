@@ -38,7 +38,7 @@ own. Source: `lessons-routing-130`, the open half of `lessons-routing-060`.
    - Skills: plan-marshall:ref-code-quality, pm-documents:ref-documentation, pm-plugin-development:plugin-architecture
    - Persona: documenter
 
-Done when: An operator can waive the re-fire of a step validated at an earlier head at the current head with one call, that call changes nothing in the step's record but the waiver, and the merge gate then admits the candidate at that head and refuses it once HEAD moves again; the command the gate's message names is the one that works, shown by a test that runs it; a close at a head the step was not validated at is still refused with `close_head_not_validated`; each edge has a test, each new test fails without the change and has a matched control that differs in the one variable.
+Done when: An operator can waive the re-fire of a step validated at an earlier head at the current head with one call, that call changes nothing in the step's record but the waiver, and the merge gate then admits the candidate at that head and refuses it once HEAD moves again; the command the gate's message names is the one that works, shown by a test that runs it; a close at a head the step was not validated at is still refused with `close_head_not_validated`; each edge has a test, each test of a changed behaviour fails without the change, and each has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too).
 
 ## Standing Constraints
 
@@ -52,7 +52,12 @@ Done when: An operator can waive the re-fire of a step validated at an earlier h
 - The refusal `close_head_not_validated` came deliberately with 3f2d3ab0a (#1925) and is not weakened.
 - A waiver is the operator's decision: the verb's documentation says that a run records it only on the operator's answer,
   and it holds for one head alone.
-- `_cmd_mark_step.py` is not changed; its waiver writer is used as it is. PLAN-LB-223 changes that file at the same time.
+- `_cmd_mark_step.py` is not changed; its waiver writer is used as it is.
+- `loop-back close` keeps its exemption from the review-round check. PLAN-LB-223 (#2182, on `main`) refuses a review
+  step's `done` without a closing round and recognises the operator's close by its route: the namespace
+  `cmd_loop_back_close` builds itself carries no `func` (`_review_round_tie.py` § `is_operator_close`). An edit in
+  `_cmd_loop_back.py` that forwards the parser's own namespace would end that exemption. The new verb records no `done`,
+  so it needs none.
 - Documentation follows the repository standards: current state only, no duplication, cross-reference instead of
   restating.
 
@@ -85,7 +90,7 @@ Done when: An operator can waive the re-fire of a step validated at an earlier h
 ## Dependencies and Sequencing
 
 - Depends on: none
-- Overlaps with: PLAN-LB-223 in `manage-status/SKILL.md` alone, in different sections; one shared file does not block.
+- Overlaps with: none in flight. PLAN-LB-223, which shared `manage-status/SKILL.md`, is merged.
 - Adjacent to: `marketplace/bundles/plan-marshall/skills/phase-6-finalize/SKILL.md` describes the waiver and is not
   changed; its text stays true, because the record and its readers do not change.
 

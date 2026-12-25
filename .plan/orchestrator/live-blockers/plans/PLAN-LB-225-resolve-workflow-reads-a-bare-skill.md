@@ -35,7 +35,7 @@ per-step table row is needed. Source: `lessons-routing-131` (rev 1).
    - Skills: plan-marshall:ref-code-quality, pm-documents:ref-documentation, pm-plugin-development:plugin-architecture
    - Persona: documenter
 
-Done when: `resolve-workflow` returns the path of a skill's SKILL.md for the bare notation from the worktree and from the installed copy, and answers `workflow_not_found` with the probes named for a bare notation whose skill does not exist; path-like and empty segments are refused as they are today and every explicit form resolves as it does today; every bundle-prefixed skill step of the finalize roster resolves as written, in a test that fails on an empty derivation; both documents name the bare form; each new test fails without the change and has a matched control that differs in the one variable.
+Done when: `resolve-workflow` returns the path of a skill's SKILL.md for the bare notation from the worktree and from the installed copy, and answers `workflow_not_found` with the probes named for a bare notation whose skill does not exist; path-like and empty segments are refused as they are today and every explicit form resolves as it does today; every bundle-prefixed skill step of the finalize roster resolves as written, in a test that fails on an empty derivation; both documents name the bare form; each test of a changed behaviour fails without the change, and each has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too).
 
 ## Standing Constraints
 
