@@ -522,15 +522,17 @@ def _waiver_remedy(plan_id: str, steps: list[str], head: str) -> str:
 
     Empty when ``steps`` is: only a completed step can be waived, and naming any
     other would refuse the whole call. ``{rationale}`` is the one value left open,
-    because the reason is the operator's to give.
+    because the reason is the operator's to give. It sits in single quotes: the
+    TOON this message travels in escapes a double quote, and the printed command
+    must run as printed.
     """
     if not steps:
         return ''
     named = ' '.join(f'--step {step}' for step in steps)
     return (
         " Or, only on the operator's own answer that a completed step need not run again, record the "
-        'waiver with `python3 .plan/execute-script.py plan-marshall:manage-status:manage-status '
-        f'loop-back waive-refire --plan-id {plan_id} {named} --head {head} --rationale "{{rationale}}"`, '
+        f'waiver with `python3 .plan/execute-script.py {_MANAGE_STATUS_NOTATION} loop-back waive-refire '
+        f"--plan-id {plan_id} {named} --head {head} --rationale '{{rationale}}'`, "
         'which holds at that head alone, then re-run this merge.'
     )
 

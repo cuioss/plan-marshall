@@ -105,10 +105,11 @@ def _merge(repo: Path) -> dict[str, Any]:
 
 
 def _named_argv(refusal: dict[str, Any]) -> list[str]:
-    """The arguments of the command the refusal names, with the reason filled in."""
-    found = _COMMAND_RE.search(refusal['message'])
-    assert found, f'the refusal names no runnable command: {refusal["message"]}'
-    return [_RATIONALE if token == '{rationale}' else token for token in shlex.split(found.group(1))]
+    """The arguments of the command as the gate's TOON output shows it, with the reason filled in."""
+    printed = gate.serialize_toon(refusal)
+    found = _COMMAND_RE.search(printed)
+    assert found, f'the refusal names no runnable command: {printed}'
+    return shlex.split(found.group(1).replace('{rationale}', _RATIONALE))
 
 
 def _run_named_command(refusal: dict[str, Any], repo: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
