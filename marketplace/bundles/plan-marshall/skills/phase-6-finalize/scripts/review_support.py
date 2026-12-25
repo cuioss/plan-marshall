@@ -20,7 +20,12 @@ instead of re-deriving it in prose:
   with the grading, the loop-back target, the closure decision and the recorded
   fact set derived from it (grading lives in ``_review_support_validate``). An
   unrequested change whose path and content hash match the accepted-scope set is
-  published as ``accepted_unrequested_changes`` and files no finding.
+  published as ``accepted_unrequested_changes`` and files no finding. Every
+  answer is also recorded in the plan's status record as the round of that kind —
+  the head checked out when the verb ran, ``may_close`` and the graded file's
+  digest — and ``round_recorded`` says whether that record landed
+  (``round_record_error`` is present when it did not). ``mark-step-done`` reads the
+  record: a review step is ``done`` only at the head its closing round recorded.
 * ``accept-scope`` — record operator-requested files as accepted scope in the
   plan status record, each entry naming the path plus a content hash of the file
   at acceptance. The declared-scope-amendment writer beside an operator close's
@@ -130,12 +135,15 @@ from _criteria_snapshot import (
     criterion_id_parts,
     file_content_hash,
     open_criteria,
+    path_digest,
     plan_uses_worktree,
     read_snapshot,
     record_accepted_unrequested_changes,
+    record_integrity,
     record_verdict_digest,
     snapshot_state,
 )
+from _review_round_tie import REVIEW_ROUND_KEYS, review_round_record
 from _review_support_attribution import (
     SOLUTION_FILE,
     compute_attribution,
@@ -143,7 +151,7 @@ from _review_support_attribution import (
     error_payload,
     load_outline_deliverables,
 )
-from _review_support_integrity import compute_test_integrity
+from _review_support_integrity import _git, _GitFailure, _rev_parse, compute_test_integrity
 from _review_support_integrity import main_checkout_root as _integrity_main_checkout_root
 from _review_support_validate import (
     FIX_KIND_CORRECTION,
@@ -413,7 +421,61 @@ def _removal_is_accepted(removed: dict[str, Any], accepted: list[dict[str, Any]]
     return False
 
 
+def _graded_head(plan_id: str) -> str | None:
+    """The full commit id of the tree a round grades, or ``None`` when it cannot be resolved.
+
+    The evidence root must be the TOP of its own checkout: asked from a plain
+    directory inside another checkout, git answers with that checkout's head, which
+    is not the head of the plan's tree.
+    """
+    root = _evidence_root(plan_id)
+    if root is None:
+        return None
+    try:
+        top = _git(root, ['rev-parse', '--show-toplevel'])
+        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != root.resolve():
+            return None
+        return _rev_parse(root, 'HEAD')
+    except (_GitFailure, OSError):
+        return None
+
+
 def run_validate(plan_id: str, kind: str, verdict_file: str, verifier_file: str | None) -> dict[str, Any]:
+    """Answer for one review round and record that answer as the round of its kind.
+
+    The answer is :func:`_grade_round`'s. EVERY call is written over the recorded
+    round. An error, an invalid verdict and a grading that raises all record
+    ``may_close: false``, so a round that could not be graded does not leave an
+    earlier closing one in place.
+    The head is the one checked out when this call starts, read BEFORE grading, so a
+    commit that lands while the round is graded is not recorded as the head it graded.
+
+    A record that could not be written leaves the earlier one as it was and does not
+    change the answer. It is reported as ``round_recorded: false`` with
+    ``round_record_error``.
+    """
+    head = _graded_head(plan_id)
+    try:
+        digest = path_digest(Path(verdict_file))
+    except OSError:
+        digest = None
+    payload: dict[str, Any] = {}
+    try:
+        payload = _grade_round(plan_id, kind, verdict_file, verifier_file)
+    finally:
+        record = review_round_record(kind, head, payload.get('may_close') is True, digest)
+        round_field: dict[str, Any] = {REVIEW_ROUND_KEYS[kind]: record}
+        # The writer's lock creates the plan directory it sits in, so a plan with no
+        # status record is not handed to it: validating a mistyped id leaves no trace.
+        recorded = base_path('plans', plan_id, STATUS_FILE).is_file() and record_integrity(plan_id, **round_field)
+    payload['round_recorded'] = recorded
+    payload['round_head'] = record['head']
+    if not recorded:
+        payload['round_record_error'] = 'status_record_not_written'
+    return payload
+
+
+def _grade_round(plan_id: str, kind: str, verdict_file: str, verifier_file: str | None) -> dict[str, Any]:
     """Validate one verdict file and derive grading, loop-back target, ``may_close`` and facts.
 
     ``may_close`` is true only for a valid verdict with no blocking finding AND
@@ -789,7 +851,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     validate = sub.add_parser(
         'validate',
-        help="Validate a review author's verdict file and derive grading, loop-back target and facts",
+        help=(
+            "Validate a review author's verdict file, derive grading, loop-back target and facts, "
+            'and record the round in the plan status'
+        ),
         allow_abbrev=False,
     )
     validate.add_argument('--plan-id', required=True, dest='plan_id', help='Plan identifier.')

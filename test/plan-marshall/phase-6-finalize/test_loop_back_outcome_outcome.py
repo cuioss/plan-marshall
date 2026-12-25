@@ -53,6 +53,10 @@ from conftest import get_skill_dir, load_script_module
 _lifecycle = load_script_module('plan-marshall', 'manage-status', '_cmd_lifecycle.py', '_loop_back_lifecycle')
 _mark_step = load_script_module('plan-marshall', 'manage-status', '_cmd_mark_step.py', '_loop_back_mark_step')
 _status_core = load_script_module('plan-marshall', 'manage-status', '_status_core.py', '_loop_back_status_core')
+_round_tie = load_script_module('plan-marshall', 'manage-status', '_review_round_tie.py', '_loop_back_round_tie')
+_snapshot = load_script_module(
+    'plan-marshall', 'manage-solution-outline', '_criteria_snapshot.py', '_loop_back_criteria_snapshot'
+)
 
 cmd_create = _lifecycle.cmd_create
 cmd_mark_step_done = _mark_step.cmd_mark_step_done
@@ -274,6 +278,10 @@ def test_loop_back_commit_re_fires_the_review(plan_context, step):
     _make_plan(plan_id)
 
     head_at_verdict = _live_head_sha()
+    # A review step is recorded done only on its own closing round at that head.
+    kind = step.removesuffix('-review')
+    closing_round = _round_tie.review_round_record(kind, head_at_verdict, True, None)
+    assert _snapshot.record_integrity(plan_id, **{_round_tie.REVIEW_ROUND_KEYS[kind]: closing_round})
 
     cmd_mark_step_done(
         _args(
