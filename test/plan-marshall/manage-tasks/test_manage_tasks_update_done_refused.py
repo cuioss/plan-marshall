@@ -87,12 +87,16 @@ def test_update_to_done_is_refused_with_the_stated_code(task_file, arrange):
 
 @TASK_STATES
 def test_the_refusal_names_the_closing_finalize_step(task_file, arrange):
-    """The message tells the caller which call closes a task."""
+    """The message gives the call that closes this task; an unknown status is answered without it."""
     arrange()
 
-    result = _update('--status', 'done')
+    refused = _update('--status', 'done')
+    unknown = _update('--status', 'finished')
 
-    assert 'finalize-step' in result['message']
+    assert f'finalize-step --plan-id {PLAN_ID} --task-number 1 ' in refused['message']
+    assert '--reversal-verdict-file' in refused['message']
+    assert unknown['status'] == 'error'
+    assert 'finalize-step' not in unknown['message']
 
 
 def test_the_refusal_of_an_owed_task_names_the_owed_close(task_file):

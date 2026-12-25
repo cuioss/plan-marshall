@@ -760,7 +760,7 @@ def cmd_batch_add(args) -> dict:
     }
 
 
-def _refuse_close_through_update(task_number: int, task: dict) -> dict:
+def _refuse_close_through_update(plan_id: str, task_number: int, task: dict) -> dict:
     """Build the refusal ``update --status done`` returns; the caller writes nothing.
 
     A task held open by ``verification_owed`` is pointed at the owed close: a
@@ -772,7 +772,10 @@ def _refuse_close_through_update(task_number: int, task: dict) -> dict:
         state = f'TASK-{task_number} is already done and its record is unchanged'
     else:
         state = f'TASK-{task_number} stays {current_status} and nothing was written'
-    close = f'finalize-step --task-number {task_number} --step N --outcome done'
+    close = (
+        f'finalize-step --plan-id {plan_id} --task-number {task_number} --step N --outcome done '
+        f'--reversal-verdict-file PATH'
+    )
     if task.get('verification_owed'):
         close = f'after the owed build is green, {close} --verification-complete'
     return output_error(
@@ -798,7 +801,7 @@ def cmd_update(args) -> dict:
     task = parse_task_file(content)
 
     if args.status == 'done':
-        return _refuse_close_through_update(args.task_number, task)
+        return _refuse_close_through_update(args.plan_id, args.task_number, task)
 
     if args.title:
         task['title'] = args.title
