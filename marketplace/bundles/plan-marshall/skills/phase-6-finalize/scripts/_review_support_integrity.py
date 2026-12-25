@@ -220,7 +220,10 @@ def changed_statuses(worktree: Path, base_ref: str, head_ref: str = 'HEAD') -> l
     travelled with the file. ``old_path`` is set only for a rename/copy source.
     Raises on git failure, exactly like :func:`changed_files`.
     """
-    proc = _git(worktree, ['diff', '--name-status', '--find-renames', '-z', f'{base_ref}...{head_ref}'])
+    proc = _git(
+        worktree,
+        ['diff', '--name-status', '--find-renames', '-z', '--end-of-options', f'{base_ref}...{head_ref}'],
+    )
     if proc.returncode != 0:
         raise subprocess.CalledProcessError(proc.returncode, proc.args, output=proc.stdout, stderr=proc.stderr)
     # NUL-delimited records: `status\0path\0` for one path, `status\0old\0new\0` for a
@@ -272,7 +275,7 @@ def merge_base(worktree: Path, base_ref: str, head_ref: str = 'HEAD') -> str | N
     assertion the base branch gained after the branch point then read as one the
     branch removed.
     """
-    proc = _git(worktree, ['merge-base', base_ref, head_ref])
+    proc = _git(worktree, ['merge-base', '--end-of-options', base_ref, head_ref])
     if proc.returncode != 0:
         return None
     resolved = proc.stdout.strip()

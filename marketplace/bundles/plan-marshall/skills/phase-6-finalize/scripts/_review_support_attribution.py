@@ -119,7 +119,7 @@ def branch_commits(worktree: Path, base_ref: str) -> set[str] | None:
     """Return the SHAs of ``git log {base_ref}..HEAD``, or ``None`` on a git failure."""
     try:
         proc = subprocess.run(
-            ['git', '-C', str(worktree), 'log', '--format=%H', f'{base_ref}..HEAD'],
+            ['git', '-C', str(worktree), 'log', '--format=%H', '--end-of-options', f'{base_ref}..HEAD'],
             capture_output=True,
             text=True,
             timeout=60,
