@@ -842,3 +842,123 @@ def test_the_acceptance_root_refuses_a_worktree_bound_plan_with_no_worktree(env:
     assert _attr._acceptance_root(PLAN_ID) is None
     monkeypatch.setattr(_attr, 'plan_uses_worktree', lambda _plan_id: False)
     assert _attr._acceptance_root(PLAN_ID) == Path.cwd()
+
+
+# --- the validator records the round it answered for -----------------------------------------
+
+NO_FINDINGS = {'findings': [], 'domains_reviewed': ['python'], 'files_read': ['src/parser.py']}
+CLEAN_VERDICTS = {'functional': _functional(), 'code': NO_FINDINGS}
+BOTH_KINDS = pytest.mark.parametrize('kind', ['functional', 'code'])
+
+
+def _recorded_round(kind: str) -> Any:
+    return _snap.integrity_record(PLAN_ID).get(f'review_round_{kind}')
+
+
+def _round_env(env: Env, **metadata: Any) -> str:
+    """A plan with an outline, a repository and a status record; returns the graded head."""
+    env.plan()
+    base = env.repo()
+    env.status(**metadata)
+    return base
+
+
+@BOTH_KINDS
+def test_a_closing_round_is_recorded_with_its_kind_head_decision_and_digest(env: Env, kind: str) -> None:
+    head = _round_env(env)
+
+    payload = _validate(env, CLEAN_VERDICTS[kind], kind=kind, verifier=ACCEPT)
+
+    assert payload['may_close'] is True
+    assert (payload['round_recorded'], payload['round_head']) == (True, head)
+    assert _recorded_round(kind) == {
+        'kind': kind,
+        'head': head,
+        'may_close': True,
+        'digest': _snap.path_digest(env.tmp_path / 'verdict.json'),
+    }
+
+
+@BOTH_KINDS
+def test_a_call_without_a_verifier_answer_replaces_a_closing_round_with_a_non_closing_one(env: Env, kind: str) -> None:
+    head = _round_env(env)
+    _validate(env, CLEAN_VERDICTS[kind], kind=kind, verifier=ACCEPT)
+    assert _recorded_round(kind)['may_close'] is True
+
+    payload = _validate(env, CLEAN_VERDICTS[kind], kind=kind)
+
+    assert payload['round_recorded'] is True
+    assert (_recorded_round(kind)['may_close'], _recorded_round(kind)['head']) == (False, head)
+
+
+def test_a_round_with_a_blocking_finding_is_recorded_as_not_closing(env: Env) -> None:
+    _round_env(env)
+    verdict = {**NO_FINDINGS, 'findings': [_code_finding()]}
+
+    payload = _validate(env, verdict, kind='code', verifier={**ACCEPT, 'may_close': False})
+
+    assert payload['verifier'] == 'accepted'
+    assert _recorded_round('code')['may_close'] is False
+
+
+def test_a_later_round_replaces_its_own_kind_and_leaves_the_rest_of_the_record(env: Env) -> None:
+    first = _round_env(env, criteria_integrity={'unrelated': 'kept'})
+    _validate(env, CLEAN_VERDICTS['functional'], verifier=ACCEPT)
+    _validate(env, CLEAN_VERDICTS['code'], kind='code', verifier=ACCEPT)
+    second = env.commit({'src/parser.py': 'x = 1\n'})
+
+    _validate(env, CLEAN_VERDICTS['code'], kind='code', verifier=ACCEPT)
+
+    assert _recorded_round('code')['head'] == second
+    assert _recorded_round('functional')['head'] == first
+    assert _snap.integrity_record(PLAN_ID)['unrelated'] == 'kept'
+
+
+def test_an_invalid_verdict_is_recorded_as_not_closing(env: Env) -> None:
+    _round_env(env)
+    _validate(env, CLEAN_VERDICTS['code'], kind='code', verifier=ACCEPT)
+    broken = {**NO_FINDINGS, 'findings': [_code_finding(location='')]}
+
+    payload = _validate(env, broken, kind='code', verifier=ACCEPT)
+
+    assert payload['valid'] is False
+    assert _recorded_round('code')['may_close'] is False
+
+
+def test_an_unreadable_verdict_file_leaves_no_closing_round_behind(env: Env) -> None:
+    """A round that could not be read is not the round the earlier record describes."""
+    _round_env(env)
+    _validate(env, CLEAN_VERDICTS['code'], kind='code', verifier=ACCEPT)
+
+    payload = review_support.run_validate(PLAN_ID, 'code', str(env.tmp_path / 'gone.json'), None)
+
+    assert (payload['status'], payload['error']) == ('error', 'verdict_file_unreadable')
+    assert payload['round_recorded'] is True
+    assert (_recorded_round('code')['may_close'], _recorded_round('code')['digest']) == (False, 'unknown')
+
+
+@pytest.mark.parametrize('tree', ['nested', 'gone'])
+def test_an_unresolvable_head_is_recorded_as_unknown_never_as_another_trees(env: Env, tree: str) -> None:
+    """A directory that is no checkout of its own must not lend the enclosing checkout's head."""
+    _round_env(env)
+    env.worktree = env.worktree / tree
+    if tree == 'nested':
+        env.worktree.mkdir()
+
+    payload = _validate(env, CLEAN_VERDICTS['code'], kind='code', verifier=ACCEPT)
+
+    assert (payload['round_recorded'], payload['round_head']) == (True, 'unknown')
+    assert _recorded_round('code')['head'] == 'unknown'
+
+
+def test_a_round_that_could_not_be_recorded_is_reported(env: Env) -> None:
+    """The answer itself stands; the missing record is named instead of passing in silence."""
+    env.plan()
+    env.repo()
+
+    payload = _validate(env, CLEAN_VERDICTS['code'], kind='code', verifier=ACCEPT)
+
+    assert (payload['status'], payload['may_close']) == ('success', True)
+    assert payload['round_recorded'] is False
+    assert payload['round_record_error'] == 'status_record_not_written'
+    assert _recorded_round('code') is None
