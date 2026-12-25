@@ -49,8 +49,8 @@ Done when: A green whole-tree `verify -Ppre-commit` row that declares the qualit
   `review-gate` reporting `merge_allowed: true`. A comment that a bot or a person posts anyway is handled as usual.
 - `-P` and `-D` do not become neutral flags. A flag that may narrow a run keeps the row unreadable, and unreadable is never
   whole-tree (ADR-019).
-- `_cmd_mark_step.py` is not changed: it reads the arm through `parse_row_scope`, and PLAN-LB-223 changes that file at the
-  same time. If the outline shows the fix cannot stay in the reader, stop and report it.
+- `_cmd_mark_step.py` is not changed: it reads the arm through `parse_row_scope`. If the outline shows the fix cannot
+  stay in the reader, stop and report it.
 - Documentation follows the repository standards: current state only, no duplication, cross-reference instead of
   restating.
 
@@ -59,20 +59,25 @@ Done when: A green whole-tree `verify -Ppre-commit` row that declares the qualit
 - OBSERVED: a flag outside the two flag tables makes the whole row unreadable — read at
   `marketplace/bundles/plan-marshall/skills/manage-tasks/scripts/_freshness_crosscheck.py` § `parse_row_scope` (the
   `arity is None` branch) and § `_SCOPE_FLAGS` / `_SCOPE_NEUTRAL_FLAGS`.
+  - verdict: corroborated | checked_at: 41260903e | by: live-blockers/cleanup | rescoped: n/a | evidence: parse_row_scope returns None in the arity is None branch; -P is in neither flag table; file unchanged since staging
 - OBSERVED: the tie's arm is `parse_row_scope(...).canonical`, and `build_verdict_no_gate_arm` is returned when no row has a
   gate arm — read at `marketplace/bundles/plan-marshall/skills/manage-status/scripts/_cmd_mark_step.py` § `_build_row_arm`
   (`:593-604`) and `:1015-1028`.
+  - verdict: corroborated | checked_at: 41260903e | by: live-blockers/cleanup | rescoped: n/a | evidence: _build_row_arm now at _cmd_mark_step.py:600-611 and the refusal at :1021-1026 after PLAN-LB-223 shifted the lines; the logic is unchanged
 - OBSERVED: a ledger build row keeps the executor's whole argument string (`args`) beside the single `--command-args` value,
   and has no field for the canonical — read at
   `marketplace/bundles/plan-marshall/skills/manage-change-ledger/scripts/_ledger_core.py` § `build_record`.
+  - verdict: corroborated | checked_at: 41260903e | by: live-blockers/cleanup | rescoped: n/a | evidence: build_record at _ledger_core.py:268-328 keeps args, command and command_args and has no canonical parameter
 - HYPOTHESIS: the gate's resolved Maven command carries `--canonical quality-gate`, so the declaration is in `args` —
   confirm/refute with `architecture resolve` on a Maven fixture and at
   `marketplace/bundles/plan-marshall/skills/manage-architecture/scripts/_cmd_client_query.py` (verify-at-outline). If it does
   not, use the other route the sender names: accept the row only when it equals the command the architecture resolves for the
   gate.
+  - verdict: corroborated | checked_at: 41260903e | by: live-blockers/cleanup | rescoped: n/a | evidence: _cmd_client_query.py:877-920 states that the builder appends --canonical NAME to every stored command string, so a caller running the resolved command has it in args; by reading, not run on a Maven fixture
 - HYPOTHESIS: the supersede comparison for a readable row does not look at the profile, so making the row readable could let a
   plain `verify` clear a red profile row — confirm/refute at `_cmd_mark_step.py` § the same-arm comparison
   (verify-at-outline).
+  - verdict: corroborated | checked_at: 41260903e | by: live-blockers/cleanup | rescoped: n/a | evidence: _build_row_identity at _cmd_mark_step.py:818-821 is canonical, scope and goals with no profile, so a readable row reported as plain verify could be cleared by a plain verify
 - Verify-first clause: reproduce the refusal over a green profile row with a failing test before changing code.
 
 ## Expected Surface
@@ -86,7 +91,7 @@ Done when: A green whole-tree `verify -Ppre-commit` row that declares the qualit
 
 - Depends on: none
 - Overlaps with: none
-- Adjacent to: PLAN-LB-223 (`_cmd_mark_step.py`, a different part of the script this plan's tests call) and PLAN-LB-221
+- Adjacent to: PLAN-LB-221
   (`manage-tasks/SKILL.md`); the reader's contract is documented in its own docstrings, which this plan updates.
 
 ## Hand-Off Command
