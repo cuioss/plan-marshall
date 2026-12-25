@@ -2,7 +2,7 @@
   "id": "PLAN-LB-226",
   "slug": "gate-row-with-a-maven-profile-is-readable",
   "workstream": "WS-02",
-  "status": "staged",
+  "status": "running",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",
