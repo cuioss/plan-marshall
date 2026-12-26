@@ -148,6 +148,31 @@ def test_a_job_whose_child_waits_for_a_slot_does_not_run_yet(server, slot, state
 
 
 @pytest.mark.parametrize(
+    ('waiting', 'starts'),
+    [(('t-x/w1', 't-b/w1'), (530, 500)), (('t-b/w1', 't-x/w1'), (500, 600))],
+    ids=['in-process-asked-first', 'control-job-asked-first'],
+)
+def test_the_builds_that_wait_for_a_slot_get_it_in_the_order_they_asked(server, waiting, starts):
+    async def scenario(server):
+        for repository, seconds in (('a', 500), ('b', 100), ('x', 30)):
+            server.learn(repository, seconds)
+        server.in_process('a/w1', **BUILD)
+        server.slot('active', 't-a/w1')
+        job = await server.submit('b/w1')
+        server.in_process('b/w1', job_id=job, **BUILD)
+        server.in_process('x/w1', **BUILD)
+        for ticket in waiting:
+            server.slot('waiting', ticket)
+
+        rows = [await row_of(server, job_id=job), await row_of(server, worktree='x/w1')]
+
+        assert [row['waiting_reason'] for row in rows] == ['slot', 'slot']
+        assert [row['expected_start_seconds'] for row in rows] == [near(start) for start in starts]
+
+    server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize(
     ('plan_id', 'start'), [('plan-of-c', 500), ('NO_PLAN', 50)], ids=['needs-a-slot', 'control-needs-none']
 )
 def test_a_waiting_in_process_build_of_a_plan_starts_when_a_slot_is_free(server, plan_id, start):
