@@ -289,16 +289,17 @@ class Scheduler:
                 return entry.job_id
         return ''
 
-    def directory_of(self, job_id: str) -> str:
-        """Return the recorded directory of ``job_id``, running or queued, or ``''``."""
+    def entry(self, job_id: str) -> JobEntry | None:
+        """Return the record of ``job_id``, running or queued, or ``None``."""
         running = self._running.get(job_id)
         if running is not None:
-            return running.directory
-        for queue in self._queues.values():
-            for entry in queue:
-                if entry.job_id == job_id:
-                    return entry.directory
-        return ''
+            return running
+        return next((entry for queue in self._queues.values() for entry in queue if entry.job_id == job_id), None)
+
+    def directory_of(self, job_id: str) -> str:
+        """Return the recorded directory of ``job_id``, running or queued, or ``''``."""
+        entry = self.entry(job_id)
+        return entry.directory if entry is not None else ''
 
     def queued_seconds(self, job_id: str) -> int:
         """Return how many whole seconds ``job_id`` WAITED, or ``0``.
@@ -309,12 +310,7 @@ class Scheduler:
         must not keep growing with it: ``elapsed`` is the field that measures
         running time, and conflating the two is what this distinct stamp prevents.
         """
-        entry = self._running.get(job_id)
-        if entry is None:
-            entry = next(
-                (candidate for queue in self._queues.values() for candidate in queue if candidate.job_id == job_id),
-                None,
-            )
+        entry = self.entry(job_id)
         if entry is None:
             return 0
         end = entry.admitted_at or time.monotonic()

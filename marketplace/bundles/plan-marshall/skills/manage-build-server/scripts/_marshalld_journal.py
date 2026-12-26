@@ -3,9 +3,8 @@
 """On-disk journal for the marshalld build server (S6 retention + restart replay).
 
 The journal is the daemon's durable memory: it persists every job's spec and
-terminal result, plus per-command ETA history, under the machine-global
-``~/.plan-marshall/marshalld/journal/`` directory. It gives the build server two
-properties the request demands:
+terminal result under the machine-global ``~/.plan-marshall/marshalld/journal/``
+directory. It gives the build server two properties the request demands:
 
 * **Bounded retention (S6)** — a terminal result is readable for a bounded
   window (default 3600 s) after completion, then garbage-collected; a ``wait``
@@ -15,9 +14,9 @@ properties the request demands:
   when the daemon died is marked ``killed`` — its child process died with the
   supervisor and must never be silently resumed or reported as still running.
 
-Each job is one JSON file (``{job_id}.json``); ETA history is a single
-``eta-history.json`` mapping a command key to a bounded list of recent
-durations. All state is stdlib-JSON — no database, no LLM in the loop.
+Each job is one JSON file (``{job_id}.json``). How long builds take is a separate
+store, :mod:`_marshalld_history`, so removing old records does not remove it.
+All state is stdlib-JSON — no database, no LLM in the loop.
 
 Usage:
     from _marshalld_journal import Journal
@@ -27,8 +26,6 @@ Usage:
     journal.record_status(job_id, 'running')
     journal.record_result(job_id, result_payload)   # terminal
     entry = journal.get(job_id)  # None once GC'd past retention
-    journal.record_duration('maven:verify', 42.0)
-    eta = journal.estimate_eta('maven:verify')
     killed = journal.replay_on_restart()   # job_ids forced to killed
     removed = journal.gc()                  # expired terminal job_ids removed
 """
@@ -52,38 +49,28 @@ _TERMINAL = frozenset({'success', 'failure', 'timeout', 'killed'})
 _STATUS_KILLED = 'killed'
 
 _JOURNAL_SUBDIR = 'journal'
-_ETA_FILENAME = 'eta-history.json'
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 
 DEFAULT_RETENTION_SECONDS = 3600
 """Default terminal-result retention window (S6)."""
 
-DEFAULT_ETA_SAMPLES = 20
-"""Number of recent durations retained per command key for ETA estimation."""
-
 
 class Journal:
-    """Durable job/result/ETA store under the machine-global marshalld home.
+    """Durable job/result store under the machine-global marshalld home.
 
     The instance resolves its directory once at construction from
     ``home_root()`` (honouring ``PLAN_MARSHALL_HOME``), so a test can isolate the
     whole journal by pointing that env var at a tmp dir before constructing.
     """
 
-    def __init__(
-        self,
-        retention_seconds: int = DEFAULT_RETENTION_SECONDS,
-        eta_samples: int = DEFAULT_ETA_SAMPLES,
-    ) -> None:
+    def __init__(self, retention_seconds: int = DEFAULT_RETENTION_SECONDS) -> None:
         """Initialise the journal.
 
         Args:
             retention_seconds: Terminal-result retention window in seconds.
-            eta_samples: Number of recent durations kept per command key.
         """
         self._retention_seconds = retention_seconds
-        self._eta_samples = eta_samples
         self._dir = home_root() / 'marshalld' / _JOURNAL_SUBDIR
 
     # -- directory / paths -------------------------------------------------
@@ -103,9 +90,6 @@ class Journal:
 
     def _job_path(self, job_id: str) -> Path:
         return self._dir / f'{job_id}.json'
-
-    def _eta_path(self) -> Path:
-        return self._dir / _ETA_FILENAME
 
     # -- job records -------------------------------------------------------
 
@@ -201,8 +185,6 @@ class Journal:
             return []
         entries: list[dict[str, Any]] = []
         for path in self._dir.glob('*.json'):
-            if path.name == _ETA_FILENAME:
-                continue
             data = read_json(path, default=None)
             if isinstance(data, dict) and 'job_id' in data:
                 entries.append(data)
@@ -256,51 +238,3 @@ class Journal:
                 self._job_path(entry['job_id']).unlink(missing_ok=True)
                 removed.append(entry['job_id'])
         return removed
-
-    # -- ETA history -------------------------------------------------------
-
-    def record_duration(self, command_key: str, seconds: float) -> None:
-        """Append a completed run's duration to a command key's ETA history.
-
-        The history is bounded to the most recent :data:`DEFAULT_ETA_SAMPLES`
-        durations per key, so the file stays small and the estimate tracks
-        recent behaviour rather than the all-time average.
-
-        Args:
-            command_key: The command identity (e.g. ``maven:verify``).
-            seconds: The observed wall-clock duration.
-        """
-        self.ensure_dir()
-        history = self._read_eta_history()
-        samples = history.get(command_key, [])
-        samples.append(float(seconds))
-        history[command_key] = samples[-self._eta_samples :]
-        path = self._eta_path()
-        atomic_write_file(path, json.dumps(history, indent=2))
-        if (path.stat().st_mode & 0o777) != _FILE_MODE:
-            os.chmod(path, _FILE_MODE)
-
-    def estimate_eta(self, command_key: str) -> float | None:
-        """Estimate a command's ETA as the mean of its recent durations.
-
-        Args:
-            command_key: The command identity.
-
-        Returns:
-            The mean recent duration in seconds, or ``None`` when the key has no
-            recorded history.
-        """
-        samples = self._read_eta_history().get(command_key, [])
-        if not samples:
-            return None
-        return sum(samples) / len(samples)
-
-    def _read_eta_history(self) -> dict[str, list[float]]:
-        data = read_json(self._eta_path(), default={})
-        if not isinstance(data, dict):
-            return {}
-        cleaned: dict[str, list[float]] = {}
-        for key, samples in data.items():
-            if isinstance(samples, list):
-                cleaned[key] = [float(s) for s in samples if isinstance(s, (int, float))]
-        return cleaned

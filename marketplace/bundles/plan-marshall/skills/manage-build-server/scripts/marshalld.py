@@ -13,8 +13,11 @@ project on the host. It ties together the four cores:
 * the SUPERVISOR (:mod:`_marshalld_supervisor`) — one clean-env subprocess per
   job with liveness tracking, a per-job log written INSIDE the submitting project's
   tree, and ``success|failure|timeout|killed`` classification;
-* the JOURNAL (:mod:`_marshalld_journal`) — durable specs/results/ETA with
-  bounded retention and restart replay.
+* the JOURNAL (:mod:`_marshalld_journal`) — durable specs/results with bounded
+  retention and restart replay.
+
+Beside them the HISTORY (:mod:`_marshalld_history`) keeps how long each build took,
+which is what the expected remaining time of a job is made from.
 
 The daemon answers three ops over length-prefixed JSON frames: ``ping`` (identity
 handshake, which also reports the slot cap the daemon is applying AND where that
@@ -51,23 +54,27 @@ from typing import Any
 from _build_directory_state import held_directories
 from _build_directory_state import pid_alive as _shared_pid_alive
 from _build_server_protocol import (
+    NOT_AVAILABLE,
     STATUS_KILLED,
     STATUS_NOT_FOUND,
     STATUS_QUEUED,
     STATUS_REFUSED,
     STATUS_RUNNING,
+    STATUS_SUCCESS,
     TERMINAL_STATUSES,
     TIMEOUT_SOURCE_DAEMON_DEFAULT,
     TIMEOUT_SOURCE_EXPLICIT,
     FrameError,
     JobSpec,
+    describe_command,
     read_frame,
     status_payload,
     write_frame,
 )
-from _build_server_registry import canonicalize_root, read_registry
+from _build_server_registry import canonicalize_root, find_project_for_root, read_registry
 from _machine_config import SOURCE_MACHINE_CONFIG, CapResolution, report_safe, resolve_max_slots
 from _marshalld_audit import InteractionAudit
+from _marshalld_history import BuildHistory, Estimate, samples_from_records
 from _marshalld_journal import Journal
 from _marshalld_scheduler import Scheduler
 from _marshalld_supervisor import (
@@ -422,6 +429,7 @@ class Daemon:
         *,
         scheduler: Scheduler,
         journal: Journal,
+        history: BuildHistory | None = None,
         interaction_audit: InteractionAudit | None = None,
         baseline_interpreter: str | None = None,
         common_dir_resolver: Any = None,
@@ -435,6 +443,8 @@ class Daemon:
         Args:
             scheduler: The admission scheduler.
             journal: The durable journal.
+            history: The duration history estimates are made from; defaults to a
+                fresh :class:`BuildHistory` resolving the machine-global home.
             interaction_audit: The central interaction-audit log (injectable for
                 tests, like ``journal``); defaults to a fresh
                 :class:`InteractionAudit` resolving the machine-global home.
@@ -475,6 +485,7 @@ class Daemon:
         """
         self._scheduler = scheduler
         self._journal = journal
+        self._history = history or BuildHistory()
         self._interaction_audit = interaction_audit or InteractionAudit()
         self._cap = cap_resolution if cap_resolution is not None else resolve_max_slots()
         self._baseline_interpreter = baseline_interpreter
@@ -487,6 +498,8 @@ class Daemon:
         # Reference to the off-bind-path retention task, so it is neither garbage
         # collected mid-run nor duplicated on a second serve() call.
         self._retention_task: asyncio.Task[None] | None = None
+        # The same for the task that fills the duration history.
+        self._history_task: asyncio.Task[None] | None = None
 
     # -- request dispatch --------------------------------------------------
 
@@ -733,15 +746,45 @@ class Daemon:
         progress = self._progress.get(job_id)
         elapsed = int(progress.elapsed()) if progress else 0
         idle = int(progress.idle_seconds()) if progress else 0
-        eta = self._journal.estimate_eta(_command_key(entry.get('spec', {})))
+        estimate = self._estimate(job_id)
+        remaining = estimate.seconds - elapsed if estimate is not None else 0
         return status_payload(
             STATUS_RUNNING,
             job_id=job_id,
             elapsed=elapsed,
             last_progress=idle,
-            eta=eta,
+            # The expected REMAINING time; a run past its estimate states none.
+            eta=int(remaining) if remaining >= 1 else NOT_AVAILABLE,
             queued_seconds=self._scheduler.queued_seconds(job_id),
         )
+
+    def _estimate(self, job_id: str) -> Estimate | None:
+        """Return the expected duration of a job, or ``None`` when there is none.
+
+        Estimating never fails a request: any fault reads as "no estimate".
+        """
+        try:
+            entry = self._scheduler.entry(job_id)
+            if entry is None:
+                return None
+            build = describe_command(entry.spec.get('command'))
+            return self._history.estimate(build.notation, entry.project_root, build.arguments)
+        except Exception:  # an estimate is a convenience, never a reason to fail
+            return None
+
+    def _record_duration(self, job_id: str, payload: dict[str, Any]) -> None:
+        """Add a successful run's duration to the history; any other run adds nothing."""
+        if payload.get('status') != STATUS_SUCCESS:
+            return
+        try:
+            entry = self._scheduler.entry(job_id)
+            if entry is not None:
+                build = describe_command(entry.spec.get('command'))
+                self._history.record(
+                    build.notation, entry.project_root, build.arguments, payload.get('duration_seconds')
+                )
+        except Exception:  # the build has its result; a lost sample must not change it
+            pass
 
     def _waiting_on(self, directory: str) -> str:
         """Name what a job queued for ``directory`` is waiting on.
@@ -1024,7 +1067,7 @@ class Daemon:
         payload.setdefault('queued_seconds', self._scheduler.queued_seconds(job_id))
         self._journal.record_result(job_id, payload)
         self._audit_job_fate(job_id, str(payload.get('status', '')), spec_dict)
-        self._journal.record_duration(_command_key(spec_dict), float(payload.get('duration_seconds', 0) or 0))
+        self._record_duration(job_id, payload)
         self._scheduler.complete(job_id)
         self._progress.pop(job_id, None)
         self._tasks.pop(job_id, None)
@@ -1116,6 +1159,7 @@ class Daemon:
         # large) interaction audit into a pruned copy in a worker thread, so the
         # bind never waits on it and a readiness ping is answered meanwhile.
         self._schedule_retention()
+        self._history_task = asyncio.create_task(self._fill_history(before=time.time()))
         async with server:
             if installed_signals:
                 await stop_event.wait()
@@ -1137,6 +1181,32 @@ class Daemon:
             self._run_retention_blocking()
             return
         self._retention_task = loop.create_task(self._run_retention())
+
+    async def _fill_history(self, before: float) -> None:
+        """Fill the history from the existing job records, once per history file.
+
+        The records are read in a worker thread, so requests are answered
+        meanwhile; the result is merged on the event loop, the only place that
+        changes the history. A failure leaves the history as it is and the next
+        start tries again.
+
+        Args:
+            before: Records finished from this time on, in epoch seconds, belong to
+                this daemon, which adds their durations itself.
+        """
+        try:
+            if self._history.records_merged:
+                return
+            registry = read_registry()
+
+            def canonical_root_of(project_path: str) -> str:
+                record = find_project_for_root(registry, project_path) if project_path else None
+                return str(record.get('canonical_root', '')) if record is not None else ''
+
+            found = await asyncio.to_thread(samples_from_records, self._journal.directory, canonical_root_of, before)
+            self._history.merge_records(found, before)
+        except Exception:  # the history is a convenience; never abort serving
+            pass
 
     async def _run_retention(self) -> None:
         """Run :meth:`InteractionAudit.gc` in a worker thread, swallowing failures."""
@@ -1163,14 +1233,6 @@ class Daemon:
             writer.close()
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
-
-
-def _command_key(spec_dict: dict[str, Any]) -> str:
-    """Derive an ETA-history key from a job spec (the executor notation)."""
-    command = spec_dict.get('command', [])
-    if isinstance(command, list) and len(command) >= 3:
-        return str(command[2])
-    return 'default'
 
 
 # =============================================================================

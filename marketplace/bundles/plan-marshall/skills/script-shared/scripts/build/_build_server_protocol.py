@@ -736,6 +736,73 @@ def make_job_spec(
 
 
 # =============================================================================
+# What a submitted command builds
+# =============================================================================
+
+NOT_AVAILABLE = 'n/a'
+"""What a reply states for a time that cannot be estimated."""
+
+COMMAND_ARGS_FLAG = '--command-args'
+"""The ``run`` flag whose value is the build tool's own command line."""
+
+NO_PARALLEL_FLAG = '--no-parallel'
+"""The ``run`` flag that asks for the build to run alone on the machine."""
+
+_NOT_THE_BUILD_FLAGS = frozenset({'--plan-id', '--project-dir', '--resolved-project-dir', '--timeout'})
+"""Flags with a value that say who builds, where and how long, not what is built."""
+
+
+@dataclass(frozen=True)
+class CommandDescription:
+    """What an executor-form command builds, read from its argument list.
+
+    Attributes:
+        notation: The executor notation of the build tool, or the empty string.
+        arguments: The command arguments: the value of :data:`COMMAND_ARGS_FLAG`,
+            or the remaining arguments of a command that carries no such flag.
+        no_parallel: Whether the command carries :data:`NO_PARALLEL_FLAG`.
+    """
+
+    notation: str
+    arguments: str
+    no_parallel: bool
+
+
+def describe_command(command: Any) -> CommandDescription:
+    """Read notation, command arguments and the run-alone flag from a command.
+
+    The plan id, the project directory, the timeout and the run-alone flag never
+    enter ``arguments``, so two submissions of one build describe the same build.
+    A value that merely looks like the flag, as the value of another flag, is not
+    the flag.
+
+    Args:
+        command: ``['python3', '{tree}/.plan/execute-script.py', notation, ...]``.
+
+    Returns:
+        The description; a value that is no such command describes nothing.
+    """
+    tokens = [str(token) for token in command] if isinstance(command, list) else []
+    notation = tokens[2] if len(tokens) >= 3 else ''
+    command_args: str | None = None
+    rest: list[str] = []
+    no_parallel = False
+    tail = iter(tokens[3:])
+    for token in tail:
+        name, separator, value = token.partition('=')
+        if name == COMMAND_ARGS_FLAG:
+            command_args = value if separator else next(tail, '')
+        elif name in _NOT_THE_BUILD_FLAGS:
+            if not separator:
+                next(tail, None)
+        elif token == NO_PARALLEL_FLAG:
+            no_parallel = True
+        else:
+            rest.append(token)
+    return CommandDescription(notation, command_args if command_args is not None else ' '.join(rest), no_parallel)
+
+
+# =============================================================================
 # Status schema — mapping to/from the shared _build_result shape
 # =============================================================================
 
