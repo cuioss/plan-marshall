@@ -1247,6 +1247,8 @@ Record the operator's re-fire waiver on completed `6-finalize` steps, and close 
 
 When the operator decides against the waiver, record no answer. Close the question with `halt record --outcome halted --replace-escalation` and the operator's decision as its `--reason`, because an open question blocks the step's later `done`.
 
+When `halt record` answers `escalation_open`, a question is already open on that halt; `halt read` shows its option. If it is the option above, skip the first call and ask the operator. If it names another head or other steps, an answer to it cannot admit this waiver: show the operator that question and the new one, and on their instruction repeat the call with `--replace-escalation`.
+
 **The answer holds for exactly what it names.** The verb builds the option from its own `--step` and `--head` values and compares it with the recorded selection. The order of the steps does not matter. A list with one step more or one step fewer, or another head, is a different question. An answer whose source is `unknown` is admitted with a `warning`, on the terms [`halt`](#halt) states for `answered_by`.
 
 **Parameters**:

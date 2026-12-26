@@ -184,6 +184,27 @@ def test_the_waiver_call_run_without_the_operators_answer_leaves_the_gate_closed
     assert _merge(repo)['error'] == gate.MERGE_HEAD_NOT_GATED
 
 
+def test_an_open_question_about_an_older_head_is_replaced_not_answered(plan_context, repo, monkeypatch):
+    """HEAD moved before the answer: the old question admits nothing, its replacement does."""
+    reviewed = _commit(repo, 'reviewed')
+    _commit(repo, 'candidate')
+    _make_plan(dict.fromkeys(_REVIEWS, 'done'), reviewed)
+    old_record, old_answer, _old_waive = _named_calls(_merge(repo))
+    assert _run(old_record, repo, monkeypatch)['status'] == 'success'
+    _commit(repo, 'one more commit')
+    record, answer, waive = _named_calls(_merge(repo))
+
+    refused = _run(record, repo, monkeypatch)
+    assert refused['error'] == 'escalation_open', refused
+    assert _run(old_answer, repo, monkeypatch)['status'] == 'success'
+    assert _run(waive, repo, monkeypatch)['error'] == 'waiver_answer_mismatch'
+
+    assert _run([*record, '--replace-escalation'], repo, monkeypatch)['status'] == 'success'
+    assert _run(answer, repo, monkeypatch)['status'] == 'success'
+    assert _run(waive, repo, monkeypatch)['status'] == 'success'
+    assert _merge(repo)['dispatched'] is True
+
+
 def test_the_named_calls_leave_out_a_step_that_can_only_be_re_run(plan_context, repo, monkeypatch):
     """A step with no completion cannot be waived, so naming it would refuse the whole call."""
     reviewed = _commit(repo, 'reviewed')
