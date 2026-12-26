@@ -322,8 +322,9 @@ def test_two_jobs_ahead_are_served_in_fifo_order(home, tmp_path, monkeypatch):
 def test_client_passes_the_queue_fields_through(home, monkeypatch):
     """The client-facing TOON carries ``queued`` / ``waiting_on`` / ``queued_seconds``.
 
-    The passthrough is a WHITELIST (``_PASSTHROUGH_STATUS_FIELDS``), so a new
-    daemon field that is not listed is silently dropped on the way to the caller.
+    The passthrough is a WHITELIST (``_PASSTHROUGH_STATUS_FIELDS`` and the protocol's
+    ``JOB_VIEW_FIELDS``), so a new daemon field that neither lists is silently dropped
+    on the way to the caller.
     """
     monkeypatch.setattr(client, '_handshake', lambda _p: ({'version': '1'}, None))
     monkeypatch.setattr(

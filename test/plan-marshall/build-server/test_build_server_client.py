@@ -400,6 +400,7 @@ def test_wait_bound_expiry_returns_live_running_status(monkeypatch):
             'elapsed': 120,
             'eta': 300,
             'last_progress': 4,
+            'no_parallel': False,
         },
     )
 
