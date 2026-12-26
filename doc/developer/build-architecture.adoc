@@ -61,7 +61,7 @@ The daemon's four cores are separable pure units wired behind the socket:
 * **Supervisor** (`_marshalld_supervisor`) — one `asyncio` subprocess per admitted job with a clean server-side baseline env, stream capture to a per-job log, liveness tracking, and terminal classification.
 * **Journal** (`_marshalld_journal`) — the durable on-disk record of specs and results, with a bounded retention window, GC, and restart replay.
 
-Two further modules answer *when* rather than *whether*. The history (`_marshalld_history`) keeps the durations of recent successful builds in its own file, apart from the job records, so removing old records never removes an estimate. The queue view (`_marshalld_queue_view`) computes the expected start and end of every build by running a COPY of the live scheduler forward over those estimates. It holds no admission rule of its own, so the listed order cannot drift from the order the scheduler then admits.
+Two further modules answer *when* rather than *whether*. The history (`_marshalld_history`) keeps the durations of recent successful builds in its own file, apart from the job records, so removing old records never removes an estimate. The queue view (`_marshalld_queue_view`) computes the expected start and end of every build by running a COPY of the live scheduler forward over those estimates. It holds no admission rule of its own: the copy decides which job is admitted next. The view adds only the waits that follow an admission, the turn at the project directory and the slots of the plans, which builds outside the daemon use too.
 
 == Flows
 

@@ -130,7 +130,7 @@ restarts nothing.
 
 | Reply field | Meaning |
 |-------------|---------|
-| `queue_view` | `listed`; or `unreachable` when no trusted daemon answers (`daemon: down` with the `reason` of the [Fallback semantics](#fallback-semantics)); or `unsupported` when the running daemon predates the view. The last two carry a `message` with the remedy and **no** `builds` field, so neither reads as an empty queue. |
+| `queue_view` | `listed`; or `unreachable` when no trusted daemon answers (`daemon: down` with the `reason` of the [Fallback semantics](#fallback-semantics)), or when a daemon that is up does not answer in time (`daemon: up`: ask again); or `unsupported` when the running daemon predates the view. The last two carry a `message` with the remedy and **no** `builds` field, so neither reads as an empty queue. |
 | `in_flight`, `queued`, `max_slots` | The daemon's own counts and its slot cap. |
 | `in_process` | `listed`, or `unknown` when the lock file could not be read: builds outside the daemon may then exist without a row. |
 | `no_parallel_state` | Where the first `--no-parallel` build stands: `running`, `next` (it starts before every other waiting build), `waiting` or `none`. |
@@ -142,7 +142,7 @@ restarts nothing.
 | Field | Meaning |
 |-------|---------|
 | `job_id`, `plan_id`, `pid` | The identity of the build. `job_id` is empty for a build that runs in process. |
-| `state` | `running` or `queued`. An in-process build that holds its directory and waits for a slot is `queued`, with `waiting_reason: slot`. |
+| `state` | `running` or `queued`. A build is `queued` until nothing holds it back any more. A job that the daemon has admitted is therefore still `queued` here while its child waits for the directory or for a slot of the plans, although `wait` reports it as `job_status: running`; the reply to `wait` then has a `waiting_reason`. |
 | `route` | `server` for a job of the daemon, `in_process` for a build outside it. A job is listed once, although its child holds the directory lock as well. |
 | `repository`, `worktree`, `command` | What is built, and where. |
 | `no_parallel` | `true` for a build that runs alone on the machine, `false` for any other, `unknown` when its record does not say. |
@@ -163,16 +163,19 @@ same command arguments, with the same build tool, in the same repository, over a
 its worktrees. Only the runs of the build server count: an in-process build gets an
 estimate from them and adds none. A failed run does not count, and `--no-parallel` makes
 no difference to the estimate. The expected start and end of a waiting build follow from
-the estimates of the builds ahead of it, under the daemon's own admission rule.
+the estimates of the builds ahead of it. The daemon's own admission rule decides which job
+it admits next; after that a build takes its turn at its directory and, when it belongs to
+a plan, at the slots that the builds of all plans share.
 
 - **`n/a` means that nothing is known, never zero.** A build that never succeeded before
   has no estimate. As soon as the end of such a build, or of an `overdue` one, could
   change which build starts next, every start and end from there on is `n/a` too. The
   order of those rows assumes that such a build ends at once.
 - **An `overdue` build has no expected end**, so its `eta` is `n/a`.
-- **The latest end is a limit and not an estimate.** It is stated also where the expected
-  end is `n/a`, and is itself `n/a` only where it depends on a timeout that is not known,
-  or on an in-process build that holds its directory and still waits for a slot.
+- **The latest end is never an estimate.** It is the end if every listed build uses its
+  whole timeout. It is stated also where the expected end is `n/a`, and is itself `n/a` only
+  where it depends on a timeout that is not known, or on a slot that a build without a row
+  has taken.
 
 The times describe the queue at the moment of the call. A build submitted later by
 another project takes its turn and can move them.
