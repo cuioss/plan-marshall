@@ -118,6 +118,22 @@ class Server:
         reply: dict[str, Any] = await self.daemon.handle_request({'op': 'queue'})
         return reply
 
+    def answer(self, request: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        """Answer one request as a caller on the other end of the socket gets it.
+
+        For a caller that is not a coroutine. It holds for a request the daemon answers
+        without waiting: a submit, a ping, a queue, a zero-bound wait, and the wait for a
+        job that has ended.
+        """
+        handling = self.daemon.handle_request(json.loads(json.dumps(request)))
+        try:
+            handling.send(None)
+        except StopIteration as answered:
+            reply: dict[str, Any] = json.loads(json.dumps(answered.value))
+            return reply
+        handling.close()
+        raise AssertionError(f'the daemon waits before it answers {request}')
+
     async def finish(self, name: str) -> None:
         """End the job that runs in ``name``; the next one there runs until its own finish."""
         await asyncio.sleep(0)
