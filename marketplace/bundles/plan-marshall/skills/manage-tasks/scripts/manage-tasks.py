@@ -198,6 +198,15 @@ def build_parser() -> argparse.ArgumentParser:
         '--status',
         help='New status (pending/in_progress/blocked/infeasible); done is refused, finalize-step closes a task',
     )
+    p_update.add_argument(
+        '--count-verification-round',
+        dest='count_verification_round',
+        action='store_true',
+        help=(
+            'With --status pending only: count this reset against plan.phase-5-execute.max_iterations. '
+            'Once that limit is spent, the task is set blocked instead of pending.'
+        ),
+    )
     add_domain_arg(p_update, required=False)
     p_update.add_argument('--profile', help='Task profile (arbitrary key from marshal.json)')
     p_update.add_argument('--skills', help='Skills list (comma-separated bundle:skill format)')
