@@ -97,7 +97,9 @@ class _Builds:
         the file then stays closed to every build until the guard counts as stale.
         """
         with held_guard(marshalld.home_root() / 'build-queue.json.lock'):
-            os.kill(self.lock_pid(name), signal.SIGKILL)
+            pid = self.lock_pid(name)
+            assert pid, 'the build has a lock record'
+            os.kill(pid, signal.SIGKILL)
 
     def lock_pid(self, name: str) -> int:
         """The process that holds the directory of a build or waits for its turn, or 0."""
