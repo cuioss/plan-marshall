@@ -375,7 +375,7 @@ def _ping(timeout: float = _PING_TIMEOUT_SECONDS) -> dict[str, Any] | None:
 def _queue_fields() -> dict[str, Any]:
     """Return the daemon's queue as ``status`` reports it beside its own counts."""
     view = queue_view(_ask('queue'))
-    fields = {
+    fields: dict[str, Any] = {
         name: view[name]
         for name in ('queue_view', 'in_process', 'no_parallel_state', 'no_parallel_build', 'builds')
         if name in view
