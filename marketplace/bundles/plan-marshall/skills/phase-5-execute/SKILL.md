@@ -1126,7 +1126,7 @@ The orchestrator-side handling — resolving the `verification-feedback` target 
 
 **11e** (orchestrator-owned): The orchestrator inspects the `verification-feedback` return per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md):
 
-- If `fix_tasks_created > 0` → increment `verify_iteration` in task metadata, reset the verification task with `manage-tasks update --status pending`, which reopens the last step of a task that has no open one (a verification-owed task), continue the execution loop (fix tasks will execute before the re-queued verification task via `depends_on`).
+- If `fix_tasks_created > 0` → increment `verify_iteration` in task metadata, reset the verification task with `manage-tasks update --status pending`, which reopens the last step of a task that has no open one (a verification-owed task), continue the execution loop (fix tasks execute before the re-queued verification task via the fix-task-first `next` ordering).
 - If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete: finalize every open step, the last one with the closing `finalize-step`; a verification-owed task has no open step, so repeat its last step with `--verification-complete` and `--reversal-verdict-file` naming the record of a fresh reversal check (see [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "The reversal check of an owed close") (all findings suppressed / accepted / `taken_into_account`).
 - If `overflow_deferred > 0` → leave the verification task `pending`; the orchestrator re-fires the triage dispatch on the next phase-5-execute entry (the iteration cap is unchanged).
 

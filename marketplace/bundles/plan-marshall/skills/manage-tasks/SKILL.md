@@ -1605,7 +1605,7 @@ Deterministically packs the plan's tasks (number order) into budget-bounded exec
 | `task_start_sha_not_found` | `--task-start-sha` names no commit in the repository |
 | `task_start_sha_not_ancestor` | `--task-start-sha` names a commit that is not an ancestor of `HEAD` |
 | `task_start_sha_after_branch_start` | `--task-start-sha` names a commit later than the start of the plan's branch, so the reversal check would miss what was committed in between |
-| `task_start_state_unreadable` | `--task-start-sha`, or `--status` on a task that has run before and carries no baseline: the start of the plan's branch cannot be read: `references.json` or its `base_branch`, the base branch itself, or the repository |
+| `task_start_state_unreadable` | `--task-start-sha`, or `--status` on a task that has run before and carries no baseline, and the start of the plan's branch cannot be read: `references.json` or its `base_branch`, the base branch itself, or the repository |
 | `plan_dir_not_found` | Plan directory doesn't exist |
 
 ---

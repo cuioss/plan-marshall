@@ -889,8 +889,8 @@ def cmd_update(args) -> dict:
                 _settle_baseline(args.plan_id, task, prior_task_status, ran_before)
             except BaselineRefused as refused:
                 return output_error(
-                    f'TASK-{args.task_number} has run before and carries no baseline to run it again from: '
-                    f'{refused}. Nothing was written.',
+                    f'TASK-{args.task_number} has run before and carries no baseline, and without one its next run '
+                    f'would hide what this one committed: {refused}. Nothing was written.',
                     refused.code,
                 )
 

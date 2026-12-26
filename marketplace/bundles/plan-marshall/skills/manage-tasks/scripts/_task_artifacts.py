@@ -21,12 +21,13 @@ emission reachable at all.
 **What the base is, and what it therefore bounds.** The base is the worktree HEAD
 observed the first time ``manage-tasks`` sees a task move to ``in_progress``; a
 task that has run before and carries none gets the start of the plan's branch
-(:func:`plan_branch_start`) instead. Commits fire at the per-deliverable chain tail, so HEAD does not move while a
-deliverable's tasks run: the SHA is stable and correct as a starting point. The
-consequence a reader must know is that two tasks of the SAME deliverable share
-one base, so the later task's artifact list is a SUPERSET — it re-reports the
-earlier task's files. That is a property of a SHA base under per-deliverable
-commits, not a defect in the diff, and it is stated rather than hidden.
+(:func:`plan_branch_start`) instead. Commits fire at the per-deliverable chain
+tail, so HEAD does not move while a deliverable's tasks run: the SHA is stable
+and correct as a starting point. The consequence a reader must know is that two
+tasks of the SAME deliverable share one base, so the later task's artifact list is
+a SUPERSET — it re-reports the earlier task's files. That is a property of a SHA
+base under per-deliverable commits, not a defect in the diff, and it is stated
+rather than hidden.
 
 **The baseline is a validated object id at both ends.** It is persisted only
 when it is well-formed and refused when it is not (:func:`is_object_id`), because

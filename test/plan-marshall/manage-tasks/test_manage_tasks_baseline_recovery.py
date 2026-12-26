@@ -245,13 +245,14 @@ def test_a_task_that_never_ran_still_opens_at_head(plan_repo):
     assert plan_repo.record()['task_start_sha'] == plan_repo.commits['head']
 
 
-def test_a_reset_that_cannot_read_the_branch_start_is_refused(plan_repo):
-    """Resetting without a baseline would let the next opening take HEAD, so nothing is written."""
+@pytest.mark.parametrize('target', ['pending', 'blocked'])
+def test_a_status_change_that_cannot_read_the_branch_start_is_refused(plan_repo, target):
+    """Going on without a baseline would let the next opening take HEAD, so nothing is written."""
     plan_repo.finish_steps()
     plan_repo.references('{}')
     before = plan_repo.task_file.read_bytes()
 
-    result = _update('--plan-id', _PLAN, '--task-number', '1', '--status', 'pending')
+    result = _update('--plan-id', _PLAN, '--task-number', '1', '--status', target)
 
     assert (result['status'], result['error']) == ('error', 'task_start_state_unreadable')
     assert plan_repo.task_file.read_bytes() == before
