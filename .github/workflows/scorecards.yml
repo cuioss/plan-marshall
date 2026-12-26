@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   analysis:
-    uses: cuioss/cuioss-organization/.github/workflows/reusable-scorecards.yml@d8e540b7beac4481843cd33a08156bea95b28aa8 # v0.51.0
+    uses: cuioss/cuioss-organization/.github/workflows/reusable-scorecards.yml@1f142095c016fd3b323e5c155f774f0add812017 # v0.52.0
     permissions:
       security-events: write
       id-token: write
