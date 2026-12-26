@@ -70,9 +70,10 @@ positions of the rows that together cover the change. It is built in two steps.
 and a whole-tree test run do not add up to whole-tree lint: each analysis needs
 its OWN row at an adequate scope, and two narrow rows never combine into a wide
 one. The rules that keep a row from contributing what it did not do are the same
-ones that refuse it alone — a row that measured zero tests contributes no test
-coverage, and a row whose ``args`` cannot be read or whose canonical is outside
-the vocabulary contributes nothing at all.
+ones that refuse it alone — a row that measured zero tests, or a Maven profile row
+whose test count is unmeasured, contributes no test coverage, and a row whose
+``args`` cannot be read or whose canonical is outside the vocabulary contributes
+nothing at all.
 
 ⛔ **Narrow units are never an input to the coverage dimension.** The change
 side is the change's module set and its whole-tree verdict, derived without the
@@ -249,10 +250,12 @@ compile — and three properties bound it:**
    ``.py`` file does not require the compile/lint dimensions, and an empty
    footprint requires nothing — see :func:`required_coverage`. The gate demands a
    whole-tree ``verify`` only of a change whose blast radius is whole-tree.
-3. **Only a POSITIVE refutation fails closed, and one inability fails closed with
-   it.** A canonical outside the known vocabulary, and a change whose required
-   coverage could not be derived, both yield :data:`UNDETERMINED` and pass with the
-   inability recorded — the same split fail-direction the attribution dimension
+3. **Only a POSITIVE refutation fails closed, and two inabilities fail closed with
+   it.** A Maven profile row whose test count is unmeasured gets no test credit
+   (:func:`_tests_refusal`), and the other is an unreadable scope. A canonical
+   outside the known vocabulary, and a change whose required coverage could not be
+   derived, both yield :data:`UNDETERMINED` and pass with the inability recorded —
+   the same split fail-direction the attribution dimension
    takes, for the same reason. A row whose SCOPE cannot be read is the exception,
    and only where the change needs whole-tree coverage: that change claims every
    required analysis ran over the whole tree, and a row nobody could place cannot
@@ -316,9 +319,9 @@ REASON_NOTATION_UNRELATED = 'notation_unrelated'
 #: rows that between them perform every required analysis at an adequate scope.
 #: The gate may cite the rows the verdict rests on.
 COVERED = 'covered'
-#: The readable candidate rows PROVABLY fall short of the change, alone and
-#: combined — at least one required analysis was performed by no row at an
-#: adequate scope. This is positive knowledge, so it fails closed.
+#: The readable candidate rows fall short of the change, alone and combined — at
+#: least one required analysis was shown by no row at an adequate scope. It fails
+#: closed: the rows were read, and what they record does not cover the change.
 NARROW = 'narrow'
 #: The coverage comparison could not be performed on either side. Nothing is
 #: known, so — like :data:`UNVERIFIED` on the attribution dimension — it passes

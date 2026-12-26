@@ -443,7 +443,7 @@ compared on **blast radius**:
 | Side | Source | What it yields |
 |---|---|---|
 | The row | `args`, at `--command-args` | The canonical it ran and its blast radius. Which positionals are scope depends on the row's own `notation`: a pyproject row takes the non-flag tokens that follow the canonical (its positionals are modules), an npm/Maven/Gradle row takes only a KNOWN scope-bearing flag's value (maven `-pl` / `--projects`, npm `--workspace`) because its positionals are goals, tasks or scripts. A known non-narrowing companion (`-am` / `--also-make`) is ignored. No scope tokens AND no unread flag means whole-tree. The Gradle submodule shape is the one positional exception: a `:module:`-prefixed task list — one task or several — reads as the narrow scoped row it was, its scope being the subproject path derived from the task tokens; a payload whose derivation is empty (`: :`) is unreadable, never whole-tree. npm keeps the drop, so a `:`-prefixed script name still yields its `--workspace` scope. Two positionals under any other notation, and any OTHER flag (a declared gate's Maven profile excepted, see below), make the row unreadable, never whole-tree |
-| The row | `outcome.tests_run` + `outcome.tests_population` | Whether it MEASURED that it executed zero tests |
+| The row | `outcome.tests_run` + `outcome.tests_population` | Whether it MEASURED that it executed zero tests and, for a Maven profile row, whether it measured its tests at all |
 | The change | the live plan footprint via `_test_scope_divergence.resolve_test_scope`, with the registered targets and the bundle modules from the shared helpers `_test_scope_targets.resolve_registered_targets` and `resolve_bundle_modules` | The module set a scoped run must cover, and whether only a whole-tree run will do |
 
 The registered targets have one derivation, the shared helper named above; the
@@ -487,10 +487,11 @@ the form a Maven project's gate resolves to: the row reads as its own canonical
 in `scripts/_freshness_crosscheck.py` states the exact terms.
 
 An unreadable row contributes no coverage and is never labelled whole-tree; the
-inability is recorded, and no requirement is credited to it. It also does not certify a **whole-tree** change: there the
-gate refuses (`build_scope_unreadable_for_whole_tree_change`) rather than pass on a
-row nobody could place, while the same row still passes a change whose blast
-radius it could plausibly cover.
+inability is recorded, and no requirement is credited to it. It also does not
+certify a **whole-tree** change: there the gate refuses
+(`build_scope_unreadable_for_whole_tree_change`) rather than pass on a row nobody
+could place, while the same row still passes a change whose blast radius it could
+plausibly cover.
 
 **What the change requires is DERIVED, not fixed.** A non-empty footprint
 requires the `test` analysis unconditionally (markdown under the bundle tree is a
@@ -505,12 +506,13 @@ demands no type-check at all of a change that altered no source.
 | `scope_cross_check` | Meaning | Gate effect |
 |---|---|---|
 | `covered` | Every required analysis was performed by a candidate row at a scope adequate for the change — by one row alone, or by several rows between them (§ "Joint selection" states the rule) | `fresh` |
-| `narrow` | The readable rows provably fall short of the change, alone and combined: at least one required analysis was performed by no row at an adequate scope | `stale` (`build_scope_narrow`) |
+| `narrow` | The readable rows fall short of the change, alone and combined: at least one required analysis was shown by no row at an adequate scope | `stale` (`build_scope_narrow`) |
 | `undetermined` | The comparison could not be performed on one side or the other | `fresh`, with the inability stated in the record — EXCEPT a whole-tree change whose candidate rows carry unreadable scope, which is `stale` (`build_scope_unreadable_for_whole_tree_change`) |
 
 The split fail-direction is the same one the attribution dimension takes, for the
-same reason: only a positive refutation fails closed, plus the single whole-tree
-exception named in the table above. `row_scopes` publishes what
+same reason: only a positive refutation fails closed, with two exceptions — the
+whole-tree one named in the table above, and a Maven profile row whose test count
+is unmeasured, which gets no test credit. `row_scopes` publishes what
 each candidate actually recorded (`'{canonical} {scope}: {covered|refusal}'`), so
 a refusal names *which* row falls short alone and *how*. Each line judges its row
 by itself, so a row that contributes to a covering set still carries its own

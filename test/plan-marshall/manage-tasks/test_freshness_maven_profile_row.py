@@ -249,14 +249,12 @@ def test_the_freshness_answer_over_a_profile_row(
         assert [(r['canonical'], r['scope']) for r in result['contributing_rows']] == [('verify', 'whole-tree')]
 
 
-def test_a_profile_row_with_unmeasured_tests_still_lends_its_other_analyses(plan_context, monkeypatch, tmp_path) -> None:
-    """A separate test run supplies the one analysis the profile row cannot show."""
-    _stub_expected(monkeypatch, {_MAVEN})
-    _stub_required(monkeypatch, _required())
-    gate = _row(_GATE_PAYLOAD, outcome=_outcome_for(None, population='unmeasured'))
-    tests = _row('module-tests', declared='module-tests', outcome=_outcome_for(120))
+def test_a_profile_row_with_unmeasured_tests_lends_everything_but_the_tests() -> None:
+    vocabulary, reason = crosscheck.load_analysis_vocabulary()
+    assert vocabulary is not None, reason
+    required = _required()
+    unmeasured = _row(_GATE_PAYLOAD, outcome=_outcome_for(None, population='unmeasured'))
+    measured = _row(_GATE_PAYLOAD, outcome=_outcome_for(120))
 
-    result = _run(plan_context, monkeypatch, tmp_path, [gate, tests], 'maven-profile-union')
-
-    assert result['status'] == 'fresh', result
-    assert [row['canonical'] for row in result['contributing_rows']] == ['verify', 'module-tests']
+    assert crosscheck.row_contribution(measured, required, vocabulary) == required.analyses
+    assert crosscheck.row_contribution(unmeasured, required, vocabulary) == required.analyses - {vocabulary.test}
