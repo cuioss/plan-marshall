@@ -34,7 +34,9 @@ def _command(tree: str, args: str = 'verify') -> list[str]:
     return ['python3', f'{tree}/.plan/execute-script.py', NOTATION, 'run', '--command-args', args]
 
 
-def _record(journal: Journal, job_id: str, tree: str, seconds, *, status: str = 'success', args: str = 'verify') -> None:
+def _record(
+    journal: Journal, job_id: str, tree: str, seconds, *, status: str = 'success', args: str = 'verify'
+) -> None:
     """Write one finished job's record, as the daemon does."""
     journal.record_spec(job_id, {'command': _command(tree, args), 'project_path': tree, 'plan_id': 'p'})
     journal.record_result(job_id, {'status': status, 'duration_seconds': seconds})
