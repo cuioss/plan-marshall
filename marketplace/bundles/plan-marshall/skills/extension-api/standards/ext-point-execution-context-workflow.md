@@ -6,7 +6,7 @@
 
 The `ext-point-execution-context-workflow` extension point declares that a marketplace doc is dispatchable as a workflow by `plan-marshall:execution-context-{level}`. It is the consumer-side companion to `ext-point-dynamic-level-executor` (which governs the dispatcher agent itself).
 
-When a workflow doc declares this extension point, it asserts conformance to the prompt-body input contract, the return-TOON output contract, and the addressing convention defined below. The execution-context dispatcher reads the `workflow` field in its prompt body as a `{bundle}:{skill}/workflow/{file}.md`, `{bundle}:{skill}/standards/{file}.md` or `{bundle}:{skill}/SKILL.md` notation, resolves it to a filesystem path through the `resolve-workflow` verb, and `Read`s the returned absolute path — implementors of this ext-point are the legal targets of that `Read`.
+When a workflow doc declares this extension point, it asserts conformance to the prompt-body input contract, the return-TOON output contract, and the addressing convention defined below. The execution-context dispatcher reads the `workflow` field in its prompt body as one of the notations listed under [Addressing](#addressing), resolves it to a filesystem path through the `resolve-workflow` verb, and `Read`s the returned absolute path — implementors of this ext-point are the legal targets of that `Read`.
 
 ## Implementor Requirements
 
@@ -25,6 +25,7 @@ The implementor MUST live at one of these source-tree paths:
 | Notation | Source-tree location |
 |----------|----------------------|
 | `{bundle}:{skill}/SKILL.md` | `marketplace/bundles/{bundle}/skills/{skill}/SKILL.md` |
+| `{bundle}:{skill}` | The same `SKILL.md`; the bare form reaches no other document |
 | `{bundle}:{skill}/workflow/{file}.md` | `marketplace/bundles/{bundle}/skills/{skill}/workflow/{file}.md` |
 | `{bundle}:{skill}/standards/{file}.md` | `marketplace/bundles/{bundle}/skills/{skill}/standards/{file}.md` |
 

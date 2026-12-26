@@ -14,8 +14,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import extension_api
+import pytest
 
 from conftest import get_script_path, run_script
+
+#: The two notations of a skill's own document. The explicit form is the matched
+#: control of the bare one: the two cases differ in the notation alone.
+SKILL_FORMS = pytest.mark.parametrize('notation', ['b:s', 'b:s/SKILL.md'], ids=['bare', 'explicit'])
 
 
 def _write(path: Path, text: str = 'body\n') -> Path:
@@ -83,15 +88,76 @@ def test_flat_layout_root_resolves(tmp_path: Path) -> None:
     assert result['path'] == str(flat_file.resolve())
 
 
-def test_skill_md_form_resolves(tmp_path: Path) -> None:
+@SKILL_FORMS
+def test_skill_forms_resolve_from_the_worktree(tmp_path: Path, notation: str) -> None:
+    """Both forms answer the worktree copy although an installed copy exists."""
     worktree = tmp_path / 'checkout'
     skill_md = _write(worktree / 'marketplace' / 'bundles' / 'b' / 'skills' / 's' / 'SKILL.md')
+    installed = tmp_path / 'cache'
+    _write(installed / 'b' / '0.1.1' / 'skills' / 's' / 'SKILL.md')
 
-    result = extension_api.resolve_workflow('b:s/SKILL.md', str(worktree))
+    result = extension_api.resolve_workflow(notation, str(worktree), cache_roots=(str(installed),))
 
-    assert result['status'] == 'success'
-    assert result['source'] == 'worktree'
-    assert result['path'] == str(skill_md.resolve())
+    assert result == {
+        'status': 'success',
+        'notation': notation,
+        'path': str(skill_md.resolve()),
+        'source': 'worktree',
+        'worktree_probe': str(worktree.resolve() / 'marketplace' / 'bundles' / 'b' / 'skills' / 's' / 'SKILL.md'),
+        'installed_probes': [],
+    }
+
+
+@SKILL_FORMS
+def test_skill_forms_resolve_from_the_installed_copy(tmp_path: Path, notation: str) -> None:
+    worktree = tmp_path / 'consumer'
+    worktree.mkdir()
+    installed = tmp_path / 'cache'
+    skill_md = _write(installed / 'b' / '0.1.7' / 'skills' / 's' / 'SKILL.md')
+
+    result = extension_api.resolve_workflow(notation, str(worktree), cache_roots=(str(installed),))
+
+    assert result == {
+        'status': 'success',
+        'notation': notation,
+        'path': str(skill_md.resolve()),
+        'source': 'installed',
+        'worktree_probe': str(worktree.resolve() / 'marketplace' / 'bundles' / 'b' / 'skills' / 's' / 'SKILL.md'),
+        'installed_probes': [str(skill_md)],
+    }
+
+
+@SKILL_FORMS
+def test_skill_forms_of_a_missing_skill_name_the_probes(tmp_path: Path, notation: str) -> None:
+    """The bundle exists on both legs and carries another skill, so only the skill is missing."""
+    worktree = tmp_path / 'checkout'
+    _write(worktree / 'marketplace' / 'bundles' / 'b' / 'skills' / 'other' / 'SKILL.md')
+    installed = tmp_path / 'cache'
+    _write(installed / 'b' / '0.1.1' / 'skills' / 'other' / 'SKILL.md')
+
+    result = extension_api.resolve_workflow(notation, str(worktree), cache_roots=(str(installed),))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'workflow_not_found'
+    assert result['notation'] == notation
+    assert result['worktree_probe'].endswith('marketplace/bundles/b/skills/s/SKILL.md')
+    assert len(result['installed_probes']) == 1
+    assert result['installed_probes'][0].endswith('skills/s/SKILL.md')
+    assert result['probed'] == [result['worktree_probe'], *result['installed_probes']]
+    assert 'detail' not in result, 'a well-formed notation must not be reported as malformed'
+
+
+@SKILL_FORMS
+def test_skill_forms_reach_no_other_document(tmp_path: Path, notation: str) -> None:
+    """A skill without a SKILL.md is not found, whatever other documents it carries."""
+    skill_dir = tmp_path / 'marketplace' / 'bundles' / 'b' / 'skills' / 's'
+    _write(skill_dir / 'workflow' / 's.md')
+    _write(skill_dir / 'references' / 's.md')
+
+    result = extension_api.resolve_workflow(notation, str(tmp_path), cache_roots=())
+
+    assert result['error'] == 'workflow_not_found'
+    assert result['probed'] == [str(tmp_path.resolve() / 'marketplace/bundles/b/skills/s/SKILL.md')]
 
 
 def test_not_found_names_both_probes(tmp_path: Path) -> None:
@@ -110,9 +176,17 @@ def test_not_found_names_both_probes(tmp_path: Path) -> None:
     assert result['probed'][1] == result['installed_probes'][0]
 
 
-def test_malformed_notation_is_not_found(tmp_path: Path) -> None:
-    for notation in (
-        'b:s',
+@pytest.mark.parametrize(
+    'notation',
+    [
+        'b',
+        'b:',
+        'b:.',
+        'b:..',
+        'b:s/',
+        ':s',
+        '..:s',
+        '/abs:s',
         'b:s/no-suffix',
         'b:s/../x.md',
         '/abs:s/x.md',
@@ -120,10 +194,26 @@ def test_malformed_notation_is_not_found(tmp_path: Path) -> None:
         'b:/x.md',
         'b:../skills/standards/x.md',
         'b:s/references/n.md',
-    ):
-        result = extension_api.resolve_workflow(notation, str(tmp_path))
-        assert result['status'] == 'error', notation
-        assert result['error'] == 'workflow_not_found', notation
+    ],
+)
+def test_malformed_notation_is_refused_before_any_probe(tmp_path: Path, notation: str) -> None:
+    """A malformed notation reaches no probe.
+
+    A bare ``b:s`` is absent from the list because it is well-formed: it names the
+    skill's own SKILL.md, and a skill that does not exist is a probed miss.
+    """
+    result = extension_api.resolve_workflow(notation, str(tmp_path))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'workflow_not_found'
+    assert result['probed'] == []
+
+
+def test_malformed_detail_names_both_accepted_forms(tmp_path: Path) -> None:
+    detail = extension_api.resolve_workflow('b:', str(tmp_path))['detail']
+
+    assert '{bundle}:{skill}/{relative path}.md' in detail
+    assert 'the bare {bundle}:{skill}' in detail
 
 
 def test_flat_layout_runtime_skill_root_resolves(tmp_path: Path) -> None:
