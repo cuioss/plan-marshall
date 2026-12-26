@@ -204,7 +204,7 @@ def server_jobs(state: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def slot_of(state: dict[str, Any], ticket: str) -> tuple[bool, float | None]:
-    """Return whether a build waits for its slot, and since when it has one.
+    """Return whether a build waits for its slot, and since when it waits for it or has it.
 
     A build of a plan takes its directory first and its slot second, the child of a server
     job included, so its lock record alone does not say whether it runs. The slot entry
@@ -221,10 +221,13 @@ def slot_of(state: dict[str, Any], ticket: str) -> tuple[bool, float | None]:
         found = entries if isinstance(entries, list) else []
         return next((entry for entry in found if isinstance(entry, dict) and entry.get('token') == ticket), None)
 
-    since = (entry_in('active') or {}).get('active_since')
-    if not ticket or isinstance(since, bool) or not isinstance(since, (int, float)):
+    if not ticket:
+        return False, None
+    waiting = entry_in('waiting')
+    since = (entry_in('active') or {}).get('active_since') if waiting is None else waiting.get('ts')
+    if isinstance(since, bool) or not isinstance(since, (int, float)):
         since = None
-    return bool(ticket) and entry_in('waiting') is not None, None if since is None else float(since)
+    return waiting is not None, None if since is None else float(since)
 
 
 def slots_of_unlisted_builds(state: dict[str, Any]) -> int:

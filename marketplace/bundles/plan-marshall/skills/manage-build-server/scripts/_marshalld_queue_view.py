@@ -78,8 +78,8 @@ class ViewedBuild:
             that was admitted, or holds its directory, and still waits has one although
             ``build`` counts as running: the admission rules see it as one that runs.
         needs_slot: Whether it runs in one of the slots of the plans.
-        asked: When the child of an admitted job asked for its directory, in epoch
-            seconds; infinite while it has not.
+        asked: When it asked for what it waits for after its admission, the directory or
+            the slot, in epoch seconds; infinite while it has not.
     """
 
     build: MachineBuild
@@ -137,7 +137,7 @@ class Play:
         directory: The canonical directory it writes.
         seconds: What it still needs from now or from its start; infinite when unknown.
         needs_slot: Whether it runs in one of the slots of the plans.
-        asked: When the child of an admitted job asked for the directory, else infinite.
+        asked: When it asked for the directory or the slot it waits for, else infinite.
     """
 
     stage: str
@@ -222,7 +222,7 @@ def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mappin
             jobs.complete(build_id)
         return next_step(jobs, open_ended)
 
-    for build_id, play in plays.items():
+    for build_id, play in sorted(plays.items(), key=lambda item: item[1].asked):
         if play.stage != _QUEUED:
             reach(build_id, play.stage, 0.0)
     now = 0.0

@@ -863,6 +863,7 @@ class Daemon:
             waits_for_slot, slot_since = slot_of(state, str(child.get('ticket') or ''))
             waiting_reason = WAITS_FOR_SLOT if waits_for_slot else ''
             needs_slot = waits_for_slot or slot_since is not None
+            asked = slot_since if waits_for_slot and slot_since is not None else asked
             since = seconds_of(child.get('acquired_at')) if slot_since is None else slot_since
             elapsed = elapsed if since is None else min(elapsed, max(0.0, now - since))
         elif child is not None:
@@ -902,14 +903,17 @@ class Daemon:
             record = build.record
             since = seconds_of(record.get('acquired_at' if build.running else 'ts'))
             waiting_on = waiting_reason = ''
-            needs_slot = names_real_plan(str(record.get('plan_id') or ''))
+            needs_slot, asked = names_real_plan(str(record.get('plan_id') or '')), math.inf
             if not build.running:
                 waiting_on, waiting_reason = outside_wait_cause(build, everything, self._name_of)
             else:
                 waits_for_slot, slot_since = slot_of(state, str(record.get('ticket') or ''))
                 waiting_reason = WAITS_FOR_SLOT if waits_for_slot else ''
                 needs_slot = waits_for_slot or slot_since is not None
-                since = since if slot_since is None else slot_since
+                if waits_for_slot:
+                    asked = asked if slot_since is None else slot_since
+                elif slot_since is not None:
+                    since = slot_since
             age = 0.0 if since is None else max(0.0, now - since)
             runs = build.running and not waiting_reason
             repository = self._repository_of(build.directory, registry)
@@ -928,6 +932,7 @@ class Daemon:
                     waiting_on=waiting_on,
                     waiting_reason=waiting_reason,
                     needs_slot=needs_slot,
+                    asked=asked,
                 )
             )
         return viewed
