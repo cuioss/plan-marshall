@@ -132,6 +132,7 @@ Validate AsciiDoc files for format compliance.
 
 - `target` (required): File path or directory path
 - `apply_fixes` (optional, default: false): Apply automatic fixes
+- `baseline_ref` (optional): Git ref to compare with, so that only the findings a change introduced are reported
 
 ### Steps
 
@@ -158,6 +159,8 @@ python3 .plan/execute-script.py plan-marshall:manage-files:manage-files discover
 ```bash
 python3 .plan/execute-script.py pm-documents:ref-asciidoc:asciidoc validate --path {target}
 ```
+
+If `baseline_ref` is given, append `--baseline-ref {baseline_ref}`. Its fields, statuses and matching rule are stated under [Canonical invocations → validate](#validate).
 
 **Step 4: Parse Output**
 
@@ -538,8 +541,29 @@ python3 .plan/execute-script.py pm-documents:ref-asciidoc:asciidoc stats \
 
 ```bash
 python3 .plan/execute-script.py pm-documents:ref-asciidoc:asciidoc validate \
-  [--path PATH] [--format {console,json}] [--ignore IGNORE_PATTERNS]
+  [--path PATH] [--format {console,json}] [--ignore IGNORE_PATTERNS] [--baseline-ref REF]
 ```
+
+Without `--baseline-ref` the verb reports every finding of the files it reads: `status` is `success` when there is none and `non_compliant` otherwise.
+
+`--baseline-ref REF` compares each file with its state at a git commit and reports only the findings that are absent there. `REF` names one commit: a branch, a tag, a commit id or an expression such as `HEAD~1`. The old content is read from git's object store, so the working tree and the index stay untouched.
+
+| Field | Content with `--baseline-ref` |
+|-------|-------------------------------|
+| `status` | `non_compliant` when a new finding exists; otherwise `undecided` when a file could not be read at the ref; otherwise `success` |
+| `baseline_ref`, `baseline_commit` | The ref as given and the commit it names |
+| `summary.total_findings` | Every finding of the files as they stand. Old findings stay visible here and in the other `summary` totals, which keep their meaning |
+| `summary.new_findings` | The findings absent at the ref |
+| `summary.undecided_findings` | The findings of files that could not be read at the ref |
+| `files` | Only files with a new finding, each with `file`, `errors`, `warnings` and its new `issues` |
+| `undecided_files` | Files whose findings could not be compared, in the same shape |
+| `unreadable_at_ref` | Every file that could not be read at the ref, with its `reason`, whether or not it has findings now |
+
+**Matching rule.** A finding is matched by its file, its type and its content, never by its line number, so an old finding that moved is not new. The content is the attribute of a `missing_header`, the list type with the full list line and the full line before it of a `list_formatting`, and the `reference` of a `deprecated_xref`: the text from the first `<<` to the last `>>` of its line, reported once per line. Equal findings are matched by count: a second copy of an old finding is new, and the last copy in the file is the one reported.
+
+- A file the ref does not hold has only new findings. The path is compared as it is, so this includes a renamed file.
+- A file is unreadable at the ref when git fails while reading it, when it is not UTF-8 text or not a regular file, or when its path lies inside a submodule or below a symbolic link there.
+- An error reports no finding: `not_a_git_repository` for a path outside a git working tree, `unknown_baseline_ref` for a `REF` that names no commit, `baseline_unreadable` for a commit whose tree git cannot list, and `git_failed` when git cannot be run or times out before the files are compared.
 
 ### format
 

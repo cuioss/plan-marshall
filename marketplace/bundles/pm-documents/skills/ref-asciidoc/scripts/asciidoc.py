@@ -57,6 +57,11 @@ def main():
         '-f', '--format', dest='format', default='console', choices=['console', 'json'], help='Output format'
     )
     validate_parser.add_argument('-i', '--ignore', action='append', dest='ignore_patterns', help='Ignore pattern')
+    validate_parser.add_argument(
+        '--baseline-ref',
+        metavar='REF',
+        help='Report only the findings absent at this git commit, beside the total and the new count',
+    )
     validate_parser.set_defaults(func=cmd_validate)
 
     # format subcommand
