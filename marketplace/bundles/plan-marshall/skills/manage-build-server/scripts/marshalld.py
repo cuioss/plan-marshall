@@ -92,7 +92,7 @@ from _build_server_protocol import (
 from _build_server_registry import canonicalize_root, find_project_for_root, read_registry
 from _machine_config import SOURCE_MACHINE_CONFIG, CapResolution, report_safe, resolve_max_slots
 from _marshalld_audit import InteractionAudit
-from _marshalld_history import BuildHistory, Estimate, samples_from_records
+from _marshalld_history import BuildHistory, Estimate, samples_from_records, seconds_built
 from _marshalld_journal import Journal
 from _marshalld_queue_view import (
     ROUTE_IN_PROCESS,
@@ -869,8 +869,10 @@ class Daemon:
         elif child is not None:
             waiting_on, waiting_reason = self._child_wait_cause(build, outside)
             asked = seconds_of(child.get('ts')) or 0.0
+            elapsed = 0.0  # also when nothing holds the child back any more: it has not asked again yet
         if waiting_reason:
             elapsed = 0.0
+        waited_since_admission = admitted_for - elapsed
         return ViewedBuild(
             build=build,
             route=ROUTE_SERVER,
@@ -878,9 +880,9 @@ class Daemon:
             command=describe_command(entry.spec.get('command')).arguments,
             no_parallel=entry.no_parallel,
             elapsed=elapsed,
-            waited=self._scheduler.queued_seconds(entry.job_id) + admitted_for - elapsed,
+            waited=self._scheduler.queued_seconds(entry.job_id) + waited_since_admission,
             estimate=self._estimate(entry.job_id),
-            bound=self._resolve_job_timeout(entry.spec.get('timeout'))[0],
+            bound=self._resolve_job_timeout(entry.spec.get('timeout'))[0] - waited_since_admission,
             waiting_on=waiting_on,
             waiting_reason=waiting_reason,
             needs_slot=needs_slot,
@@ -979,9 +981,7 @@ class Daemon:
             entry = self._scheduler.entry(job_id)
             if entry is not None:
                 build = describe_command(entry.spec.get('command'))
-                self._history.record(
-                    build.notation, entry.project_root, build.arguments, payload.get('duration_seconds')
-                )
+                self._history.record(build.notation, entry.project_root, build.arguments, seconds_built(payload))
         except Exception:  # the build has its result; a lost sample must not change it
             pass
 

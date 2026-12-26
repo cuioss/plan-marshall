@@ -17,7 +17,7 @@ Three concerns live here:
   multi-line error messages, so nested/multi-line payloads round-trip
   losslessly. Both an :mod:`asyncio` ``StreamReader``/``StreamWriter`` pair (the
   daemon's server side) and a blocking :class:`socket.socket` (the client's
-  synchronous submit/wait/ping calls over a short-lived connection) are
+  synchronous calls, each over a short-lived connection) are
   supported by parallel read/write helpers over the SAME on-wire bytes.
 * **Job spec** — :class:`JobSpec`, the submit struct (command, exec_path,
   project_path, plan_id, fingerprint). :func:`compute_fingerprint` derives the
@@ -1257,6 +1257,13 @@ class LogVerdict:
     qgate_persist_failure: dict[str, Any] | None = None
     """The child's descriptor for that unpersisted mismatch, when it stated one."""
 
+    duration_seconds: int | None = None
+    """How long the build itself took, measured by the wrapper that ran it.
+
+    The wrapper starts to measure when it has its directory and its slot, so the time it
+    waited for them is not in it. ``None`` when the log carried no parseable one.
+    """
+
 
 # The wrapper's emitted ``errors[N]{cols}:`` table header, matched at column 0 so
 # an indented table row can never be mistaken for the start of a table. ``N`` is
@@ -1301,6 +1308,7 @@ def _toon_scalar(line: str) -> str:
 #: become part of the verdict; a key outside it is ignored wherever it appears.
 _BLOCK_SCALAR_KEYS = (
     'exit_code:',
+    'duration_seconds:',
     'tests_run:',
     'timeout_used_seconds:',
     'timeout_source:',
@@ -1380,7 +1388,7 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
 
     Pure with respect to any daemon/client state — it only reads the log the
     supervisor already streamed. The top-level (column-0) keys parsed are
-    ``status:``, ``exit_code:``, ``tests_run:``, the applied-bound triple
+    ``status:``, ``exit_code:``, ``duration_seconds:``, ``tests_run:``, the applied-bound triple
     ``timeout_used_seconds:`` / ``timeout_source:`` / ``command_key:``, the
     launch-fault quadruple ``error:`` / ``reason:`` / ``wrapper:`` /
     ``project_dir:``, ``message:``, and the ``errors[N]{...}:`` table header, whose
@@ -1556,6 +1564,10 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
             # run executed no tests", a different fact from "the log stated no
             # count".
             tests_run = parsed_count if parsed_count >= 0 else None
+    try:
+        parsed_duration = int(verdict_block.get('duration_seconds', ''))
+    except ValueError:
+        parsed_duration = -1
     raw_bound = verdict_block.get('timeout_used_seconds')
     if raw_bound is not None:
         try:
@@ -1601,6 +1613,7 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
         findings_bound=findings_bound,
         qgate_persist_failed=_toon_flag(verdict_block.get('qgate_persist_failed')),
         qgate_persist_failure=raw_qgate_failure if isinstance(raw_qgate_failure, dict) else None,
+        duration_seconds=parsed_duration if parsed_duration >= 0 else None,
     )
 
 
@@ -1695,6 +1708,8 @@ def _json_log_verdict(log_file: str) -> LogVerdict | None:
     exit_code = exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None
     tests_run = result.get('tests_run')
     tests_run = tests_run if isinstance(tests_run, int) and not isinstance(tests_run, bool) and tests_run >= 0 else None
+    duration = result.get('duration_seconds')
+    duration = duration if isinstance(duration, int) and not isinstance(duration, bool) and duration >= 0 else None
     bound = result.get('timeout_used_seconds')
     timeout_used_seconds = bound if isinstance(bound, int) and not isinstance(bound, bool) and bound > 0 else None
     timeout_source = result.get('timeout_source')
@@ -1735,4 +1750,5 @@ def _json_log_verdict(log_file: str) -> LogVerdict | None:
         findings_bound=raw_findings_bound if isinstance(raw_findings_bound, dict) else None,
         qgate_persist_failed=bool(result.get('qgate_persist_failed')),
         qgate_persist_failure=raw_qgate_failure if isinstance(raw_qgate_failure, dict) else None,
+        duration_seconds=duration,
     )

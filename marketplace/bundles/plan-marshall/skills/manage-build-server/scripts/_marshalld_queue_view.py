@@ -72,7 +72,8 @@ class ViewedBuild:
         elapsed: Seconds it has run; ``0`` while it waits.
         waited: Seconds it waited before it started, or so far; ``None`` when not recorded.
         estimate: Its expected duration, or ``None`` without a history.
-        bound: Its timeout bound in seconds, counted from its start, or ``None``.
+        bound: Its timeout bound in seconds, counted from its start, or ``None``. The bound
+            of a job runs from its admission, so what it waited since then is taken off.
         waiting_on: What it waits for; empty when it runs or nothing holds it back.
         waiting_reason: Why it waits, one of the ``WAITS_*`` values, or empty. A build
             that was admitted, or holds its directory, and still waits has one although
@@ -157,7 +158,7 @@ class Span:
 
 
 def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mapping[str, Play]) -> dict[str, Span]:
-    """Play the queue forward and return the span of every build whose start is certain.
+    """Play the queue forward and return the span of every build whose start follows from ``plays``.
 
     A server job is admitted, takes its directory and, for a plan, a slot; a build outside
     the server has the last two steps. A build with an infinite duration ends at an
@@ -319,6 +320,9 @@ def queue_rows(
             span, limit = Span(position=0, start=-viewed.elapsed, end=end), viewed.latest_remaining
         else:
             span, limit = expected.get(build_id, never), latest.get(build_id, never).end
+            if viewed.route == ROUTE_SERVER and viewed.build.running:
+                # The daemon ends an admitted job at its bound, whether or not its child got to build.
+                limit = min(limit, viewed.latest_remaining)
         rows.append(_row(viewed, span, limit, now))
     return rows
 

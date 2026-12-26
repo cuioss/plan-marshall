@@ -589,6 +589,10 @@ async def run_job(
     and source as the log stated them, and neither field when the log stated no
     bound.
 
+    ``duration_seconds`` is what the job took, what its child waited included. A
+    ``success`` payload names what the build itself took as ``build_seconds``, when the
+    log states it.
+
     Args:
         command: The executor-form argv to run (already verified).
         cwd: The working directory (the submitted tree).
@@ -741,6 +745,7 @@ async def run_job(
     # name a number that never applied.
     applied_bound: int | None = timeout
     bound_source = timeout_source
+    build_seconds: int | None = None
     if status == 'success':
         verdict = read_log_verdict(log_file)
         if verdict is not None and verdict.status != RESULT_STATUS_SUCCESS:
@@ -748,7 +753,9 @@ async def run_job(
             returncode = verdict.exit_code
             applied_bound = verdict.timeout_used_seconds
             bound_source = verdict.timeout_source
-    return _terminal_payload(
+        elif verdict is not None:
+            build_seconds = verdict.duration_seconds
+    payload = _terminal_payload(
         status,
         returncode=returncode,
         duration=duration,
@@ -757,3 +764,6 @@ async def run_job(
         applied_bound=applied_bound,
         bound_source=bound_source,
     )
+    if build_seconds is not None:
+        payload['build_seconds'] = build_seconds
+    return payload

@@ -77,6 +77,17 @@ def _number(value: Any) -> float | None:
     return number if 0 < number < float('inf') else None
 
 
+def seconds_built(result: dict[str, Any]) -> Any:
+    """Return what the build of a successful job took, from the job's result.
+
+    The job lasts longer than its build when its child waits for the directory or a slot,
+    so what the build itself took counts where the result states it. A build that took
+    less than a second counts as one second.
+    """
+    measured = result.get('build_seconds')
+    return max(measured, 1) if isinstance(measured, int) else result.get('duration_seconds')
+
+
 def _key(notation: str, canonical_root: str, arguments: str) -> str:
     """Return the history key; a JSON list, so no part can run into the next one."""
     return json.dumps([notation, canonical_root, arguments], ensure_ascii=False)
@@ -234,7 +245,7 @@ def samples_from_records(
         spec, result = entry.get('spec'), entry.get('result')
         if not isinstance(spec, dict) or not isinstance(result, dict):
             continue
-        finished, seconds = _number(entry.get('updated_epoch')), _number(result.get('duration_seconds'))
+        finished, seconds = _number(entry.get('updated_epoch')), _number(seconds_built(result))
         if finished is None or seconds is None or finished >= before:
             continue
         project_path = str(spec.get('project_path', ''))
