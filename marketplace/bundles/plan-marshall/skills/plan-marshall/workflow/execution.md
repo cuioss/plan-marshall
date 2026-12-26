@@ -313,7 +313,8 @@ The peek is the same `loop-exit-guard` verb that the **Boundary-call fence** bel
 **Boundary-call fence** — the existing `5-execute → 6-finalize` fused
 `phase-boundary` call MUST only fire on a clean exit, defined as
 `termination-cause == clean_exit_queue_empty` AND `manage-tasks loop-exit-guard`
-returning `status: success` with `pending_count: 0` — and, within
+returning `status: success` with `pending_count: 0`, outside the exception the
+pre-dispatch queue peek above names — and, within
 **Execute Phase Completion**, only after `manage-status transition --completed 5-execute`
 returned `status: success`. For every other
 classified cause, the orchestrator MUST re-dispatch the execution-context
@@ -411,7 +412,7 @@ The rounds end when a counted reset returns `limit_spent: true`, or when the own
 
 1. Tell the operator, for each such task, its number and title, its status, the `count` and `limit` when a reset returned them, and every open finding it owns or reported. Name the fix tasks that are still `pending` as well: a triage that ran before the reset has resolved its findings `fixed`, so they no longer show as open.
 2. Log the same at ERROR in the work log.
-3. Stop. Do not dispatch phase-5-execute, and do not transition to `6-finalize`. `loop-exit-guard` does not count a `blocked` task, so its `status: success` is no clean exit while a finding that such a task owns is pending. This binds the pre-dispatch queue peek of a later entry as well, because the peek reaches the transition without another build; read the pending findings and their owners as the short-circuit guard above does.
+3. Stop. Do not dispatch phase-5-execute, and do not transition to `6-finalize`. `loop-exit-guard` does not count a `blocked`, `failed` or `infeasible` task, so its `status: success` is no clean exit while a finding that such a task owns is pending. This binds the pre-dispatch queue peek of a later entry as well, because the peek reaches the transition without another build; read the pending findings and their owners as the short-circuit guard above does.
 
 How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had. A task that is not to run again no longer holds the phase once its findings are resolved as the operator decided.
 

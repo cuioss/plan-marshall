@@ -90,7 +90,7 @@ _END_ELEMENTS = {
     'names the fixes left over': 'fix tasks that are still `pending`',
     'does not dispatch': 'Do not dispatch phase-5-execute',
     'does not advance the phase': 'do not transition to `6-finalize`',
-    'denies a clean exit': 'does not count a `blocked` task',
+    'denies a clean exit': 'does not count a `blocked`, `failed` or `infeasible` task',
     'names the way back': 'without `--count-verification-round`',
     'names the way on without the task': 'once its findings are resolved',
 }
@@ -104,9 +104,9 @@ _PEEK_ELEMENTS = {
 #: What the rule's one home must say.
 _RULE_ELEMENTS = {
     'names the option': _OPTION,
-    'names the counter': 'verification_rounds',
+    'names the counter': '`verification_rounds`',
     'names the limit': 'plan.phase-5-execute.max_iterations',
-    'names the result': 'verification_round',
+    'names the result': '`verification_round`',
     'names the branch field': 'limit_spent',
     'refuses a bad counter': 'verification_rounds_unreadable',
     'refuses an unreadable limit': 'verification_round_limit_unreadable',

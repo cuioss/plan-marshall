@@ -104,7 +104,7 @@ not in skill prose.
 | `in_progress` | Yes — task started but not finalized (mid-flight) |
 | `done` | No — terminal success |
 | `failed` | No — terminal failure |
-| `blocked` | No — explicit triage outcome |
+| `blocked` | No — explicit triage outcome, or spent verification rounds. The orchestrator stops all the same while such a task owns a pending finding: [`execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task" |
 | `infeasible` | No — terminal explicit-triage outcome (deliverable cannot be built as scoped) |
 
 Both `pending` and `in_progress` are unfinished terminal states by the
@@ -245,8 +245,8 @@ never triggers it, and the script never resolves tiers itself:
   makes `next` select it again). Repeating its verification after a fix is
   `update --status pending`, which reopens its last step (see
   [`standards/task-contract.md`](standards/task-contract.md) § "Task State
-  Machine"); a reset that starts a verification round, as defined there, adds
-  `--count-verification-round`. A bare `update --status in_progress` on an all-terminal owed task
+  Machine"); a reset that starts a verification round (§ "Verification Rounds"
+  there) adds `--count-verification-round`. A bare `update --status in_progress` on an all-terminal owed task
   changes nothing actionable.
 - **A task stamped `verification.owed_rung: deferred` closes WITHOUT
   `--verification-owed`.** Compose stamps that field whenever a deliverable's
