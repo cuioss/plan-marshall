@@ -67,7 +67,8 @@ def validate(path: Path, ref: str | None = 'HEAD') -> dict:
     args = parse_ns(
         'pm-documents', 'ref-asciidoc', 'asciidoc.py', 'validate', '--path', str(path), *option, register=False
     )
-    return args.func(args)
+    result: dict = args.func(args)
+    return result
 
 
 def reported(result: dict) -> list[str]:
