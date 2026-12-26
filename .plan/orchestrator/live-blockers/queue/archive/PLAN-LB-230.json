@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-230",
+  "slug": "red-fix-task-runs-again-within-a-limit",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-230-red-fix-task-runs-again-within-a-limit",
+  "pr": "2206",
+  "landing": "landings/PLAN-LB-230.md",
+  "seq": 230
+}
