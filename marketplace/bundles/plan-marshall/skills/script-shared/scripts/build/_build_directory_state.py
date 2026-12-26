@@ -41,16 +41,18 @@ DIRECTORY_LOCKS_FIELD = 'directory_locks'
 """Top-level ``build-queue.json`` field: ``{canonical_directory: holder record}``.
 
 A holder record is ``{plan_id, command, pid, acquired_at, ticket, job_id,
-no_parallel}``. ``job_id`` is the server job whose child holds the directory, and
-the empty string for a build that runs in process; a record WITHOUT the key was
-written by an install that does not state it.
+no_parallel, notation, build_timeout_seconds}``. ``job_id`` is the server job whose
+child holds the directory, and the empty string for a build that runs in process; a
+record WITHOUT the key was written by an install that does not state it. ``notation``
+and ``build_timeout_seconds`` name the build tool and the build's own timeout; no rule
+reads them, only the view of the queue does.
 """
 
 DIRECTORY_WAITERS_FIELD = 'directory_waiters'
 """Top-level ``build-queue.json`` field: the FIFO list of builds waiting to start.
 
 A waiter record is ``{directory, ticket, plan_id, command, pid, ts, job_id,
-no_parallel}``.
+no_parallel, notation, build_timeout_seconds}``.
 """
 
 SERVER_JOBS_FIELD = 'server_jobs'

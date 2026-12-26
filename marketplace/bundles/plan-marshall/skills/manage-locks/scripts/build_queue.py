@@ -1374,8 +1374,10 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
     Args:
         args: Namespace with ``directory``, ``plan_id``, ``command``, ``pid``,
             ``ticket`` (the caller's per-invocation identity, stable across its
-            re-polls), ``no_parallel`` (whether the build runs alone) and ``job_id``
-            (the server job this process is the child of, or empty).
+            re-polls), ``no_parallel`` (whether the build runs alone), ``job_id``
+            (the server job this process is the child of, or empty), and ``notation``
+            and ``build_timeout_seconds`` (the build tool and the build's own timeout,
+            recorded for the view of the queue).
 
     Returns:
         ``{status, admission, waiting_on, waiting_reason, queue_path}`` where
@@ -1394,6 +1396,8 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
         'ticket': ticket,
         'job_id': job_id,
         'no_parallel': getattr(args, 'no_parallel', False) is True,
+        'notation': str(getattr(args, 'notation', '') or ''),
+        'build_timeout_seconds': getattr(args, 'build_timeout_seconds', None),
     }
     now = time.time()
     queue_path = _resolve_queue_path()

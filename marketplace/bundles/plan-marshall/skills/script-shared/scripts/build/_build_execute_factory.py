@@ -54,6 +54,7 @@ from _build_execute import (  # noqa: E402
     CaptureStrategy,
     ScopeFn,
     execute_direct_base,
+    resolve_build_timeout,
 )
 from _build_execute import detect_wrapper as _detect_wrapper  # noqa: E402
 from _build_queue_slot import (  # noqa: E402
@@ -1771,6 +1772,22 @@ def compute_command_key(config: ExecuteConfig, command_args: str) -> str:
     return f'{config.tool_name}:{key_suffix}'
 
 
+def _recorded_timeout(
+    config: ExecuteConfig, command_key: str, project_dir: str, explicit_timeout: int | None
+) -> int | None:
+    """Return the bound an in-process build will run under, for its lock record.
+
+    The record only informs the view of the queue, so a bound that cannot be resolved
+    is left out and the build itself reports the fault.
+    """
+    try:
+        return resolve_build_timeout(
+            command_key, config.default_timeout, project_dir, explicit_timeout, config.min_timeout
+        )[0]
+    except Exception:  # the view is a convenience, never a reason to stop a build
+        return None
+
+
 def create_execute_handlers(
     config: ExecuteConfig,
     parse_log_fn: Callable,
@@ -2048,6 +2065,8 @@ def create_execute_handlers(
                 command=command_args,
                 no_parallel=getattr(args, 'no_parallel', False) is True,
                 job_id=os.environ.get(MARSHALLD_JOB_ENV, ''),
+                notation=notation,
+                build_timeout_seconds=_recorded_timeout(config, command_key, project_dir, explicit_timeout),
             ) as held_lease:
                 lease = held_lease
                 with build_queue_slot(plan_id):

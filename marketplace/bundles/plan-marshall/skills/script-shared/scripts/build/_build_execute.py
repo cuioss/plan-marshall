@@ -296,6 +296,19 @@ def _run_bounded(
             signal.signal(forwarded, handler)
 
 
+def resolve_build_timeout(
+    command_key: str, default_timeout: int, project_dir: str, explicit_timeout: int | None, min_timeout: int
+) -> tuple[int, str]:
+    """Return the bound a build runs under and where it came from.
+
+    The rule is stated at :func:`execute_direct_base`, which takes the same arguments.
+    """
+    seconds, source = timeout_resolve(command_key, default_timeout, project_dir, explicit_timeout)
+    if seconds < min_timeout:
+        return min_timeout, TIMEOUT_SOURCE_FLOOR
+    return seconds, source
+
+
 def execute_direct_base(
     args: str,
     command_key: str,
@@ -411,9 +424,9 @@ def execute_direct_base(
     # value; the caller's floor binds on either path (see the docstring).
     # The source travels with the bound so a timeout or killed result can name
     # which of the paths produced the number it was measured against.
-    timeout_seconds, timeout_source = timeout_resolve(command_key, default_timeout, project_dir, explicit_timeout)
-    if timeout_seconds < min_timeout:
-        timeout_seconds, timeout_source = min_timeout, TIMEOUT_SOURCE_FLOOR
+    timeout_seconds, timeout_source = resolve_build_timeout(
+        command_key, default_timeout, project_dir, explicit_timeout, min_timeout
+    )
 
     # Step 3: Build command using tool-specific function
     # log_file is passed so Maven can embed it via -l flag

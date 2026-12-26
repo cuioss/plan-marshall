@@ -566,8 +566,8 @@ class DirectoryLease:
 def _directory_acquire(directory: str, plan_id: str, command: str, ticket: str, **build: Any) -> dict[str, Any]:
     """Call ``build_queue.run_directory_acquire`` in-process (separated for tests).
 
-    ``build`` carries what else the record states about the build: ``no_parallel``
-    and ``job_id``.
+    ``build`` carries what else the record states about the build: ``no_parallel``,
+    ``job_id``, ``notation`` and ``build_timeout_seconds``.
     """
     try:
         bq = _load_build_queue()
@@ -617,6 +617,8 @@ def directory_lock(
     timeout_seconds: float | None = None,
     no_parallel: bool = False,
     job_id: str = '',
+    notation: str = '',
+    build_timeout_seconds: int | None = None,
 ) -> Iterator[DirectoryLease]:
     """Hold the per-directory build lock for the whole wrapped build.
 
@@ -654,6 +656,10 @@ def directory_lock(
         timeout_seconds: The wait bound; the module default when omitted.
         no_parallel: Whether the build runs alone on the machine.
         job_id: The build server job this process is the child of, or empty.
+        notation: The executor notation of the build tool, recorded so that the view of
+            the queue can estimate the build.
+        build_timeout_seconds: The build's own timeout, recorded for the same view. It
+            is not ``timeout_seconds``, which bounds the wait before the build.
 
     Raises:
         DirectoryBusy: when the bound runs out and the build still may not start; it
@@ -676,7 +682,16 @@ def directory_lock(
     # age-based reclaim in `build_queue` is the backstop.
     try:
         while True:
-            result = _directory_acquire(key, identity, command, ticket, no_parallel=no_parallel, job_id=job_id)
+            result = _directory_acquire(
+                key,
+                identity,
+                command,
+                ticket,
+                no_parallel=no_parallel,
+                job_id=job_id,
+                notation=notation,
+                build_timeout_seconds=build_timeout_seconds,
+            )
             if result.get('status') != 'success':
                 raise DirectoryLockUnavailable(key, str(result.get('error')))
             if result.get('admission') == 'admitted':

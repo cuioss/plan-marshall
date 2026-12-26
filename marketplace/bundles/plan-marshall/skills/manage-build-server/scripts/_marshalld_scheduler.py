@@ -61,7 +61,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from _build_directory_state import MachineBuild, lone_block
@@ -310,6 +310,19 @@ class Scheduler:
                 if entry.directory not in busy and lone_block(entry.as_build(), builds) is None:
                     return idx, entry
         return None
+
+    def copy(self) -> Scheduler:
+        """Return an independent scheduler in the same state, for a caller that looks ahead.
+
+        What is admitted or completed in the copy changes nothing here.
+        """
+        twin = Scheduler(self._max_slots)
+        twin._queues = {project: deque(map(replace, queue)) for project, queue in self._queues.items()}
+        twin._order = list(self._order)
+        twin._rotation = self._rotation
+        twin._running = {job_id: replace(entry) for job_id, entry in self._running.items()}
+        twin._by_fingerprint = dict(self._by_fingerprint)
+        return twin
 
     def entries(self) -> list[JobEntry]:
         """Return the running jobs in admission order, then the queued ones by project."""

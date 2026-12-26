@@ -17,14 +17,16 @@ project on the host. It ties together the four cores:
   retention and restart replay.
 
 Beside them the HISTORY (:mod:`_marshalld_history`) keeps how long each build took,
-which is what the expected remaining time of a job is made from.
+and the VIEW (:mod:`_marshalld_queue_view`) makes the expected starts and ends of the
+builds from it.
 
-The daemon answers three ops over length-prefixed JSON frames: ``ping`` (identity
+The daemon answers these ops over length-prefixed JSON frames: ``ping`` (identity
 handshake, which also reports the slot cap the daemon is applying AND where that
 value came from), ``submit`` (verify → schedule → journal, re-resolving the cap so
-an operator's ``config set`` takes effect without a restart), and ``wait``
+an operator's ``config set`` takes effect without a restart), ``wait``
 (server-side bounded long-poll returning a terminal result OR a live
-running-status TOON on bound expiry). The socket is ``0600`` inside a ``0700``
+running-status TOON on bound expiry), and ``queue`` (every build of the machine in
+expected start order, read-only). The socket is ``0600`` inside a ``0700``
 directory; a stale socket is taken over only after liveness-probing the previous
 pidfile.
 
@@ -84,6 +86,16 @@ from _machine_config import SOURCE_MACHINE_CONFIG, CapResolution, report_safe, r
 from _marshalld_audit import InteractionAudit
 from _marshalld_history import BuildHistory, Estimate, samples_from_records
 from _marshalld_journal import Journal
+from _marshalld_queue_view import (
+    JOB_TIME_FIELDS,
+    ROUTE_IN_PROCESS,
+    ROUTE_SERVER,
+    ViewedBuild,
+    lone_build_state,
+    outside_wait_cause,
+    queue_rows,
+    seconds_of,
+)
 from _marshalld_scheduler import JobEntry, Scheduler
 from _marshalld_supervisor import (
     JobLogUnavailable,
@@ -533,6 +545,8 @@ class Daemon:
             response = await self._submit(request)
         elif op == 'wait':
             response = await self._wait(request)
+        elif op == 'queue':
+            response = self._queue()
         else:
             response = {'status': 'error', 'error': 'unknown_op', 'op': op}
         self._audit_interaction(op, request, response)
@@ -709,6 +723,7 @@ class Daemon:
             # here what it is waiting for, instead of inferring it from a
             # `queued` wait a poll later.
             'queued_behind': queued_behind,
+            **self._job_view(result.job_id),
         }
 
     async def _wait(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -730,7 +745,8 @@ class Daemon:
             status = entry.get('status', '')
             if status in TERMINAL_STATUSES:
                 result = entry.get('result')
-                return result if isinstance(result, dict) else status_payload(status, job_id=job_id)
+                reply = result if isinstance(result, dict) else status_payload(status, job_id=job_id)
+                return {**reply, 'no_parallel': describe_command((entry.get('spec') or {}).get('command')).no_parallel}
             await asyncio.sleep(self._poll_interval)
 
         # Bound expired without a terminal result — return a LIVE status TOON
@@ -749,41 +765,157 @@ class Daemon:
         entry = self._journal.get(job_id)
         if entry is None:
             return status_payload(STATUS_NOT_FOUND, job_id=job_id)
+        queued_seconds = self._scheduler.queued_seconds(job_id)
+        view = self._job_view(job_id)
         if str(entry.get('status', '')) == STATUS_QUEUED:
-            waiting_on, waiting_reason = self._wait_cause(job_id)
-            return status_payload(
-                STATUS_QUEUED,
-                job_id=job_id,
-                waiting_on=waiting_on,
-                waiting_reason=waiting_reason,
-                queued_seconds=self._scheduler.queued_seconds(job_id),
-            )
+            return status_payload(STATUS_QUEUED, job_id=job_id, queued_seconds=queued_seconds, **view)
         progress = self._progress.get(job_id)
-        elapsed = int(progress.elapsed()) if progress else 0
-        idle = int(progress.idle_seconds()) if progress else 0
-        estimate = self._estimate(job_id)
-        remaining = estimate.seconds - elapsed if estimate is not None else 0
         return status_payload(
             STATUS_RUNNING,
             job_id=job_id,
-            elapsed=elapsed,
-            last_progress=idle,
-            # The expected REMAINING time; a run past its estimate states none.
-            eta=int(remaining) if remaining >= 1 else NOT_AVAILABLE,
-            queued_seconds=self._scheduler.queued_seconds(job_id),
+            elapsed=int(progress.elapsed()) if progress else 0,
+            last_progress=int(progress.idle_seconds()) if progress else 0,
+            queued_seconds=queued_seconds,
+            **view,
         )
+
+    # -- the view of the queue ---------------------------------------------
+
+    def _queue(self) -> dict[str, Any]:
+        """List every build of the machine in expected start order. Admits nothing."""
+        state, readable = self._read_queue_state()
+        rows = self._rows(state)
+        lone_state, lone = lone_build_state(rows)
+        return {
+            'status': 'ok',
+            'in_flight': self._scheduler.running_count,
+            'queued': self._scheduler.queued_count,
+            'max_slots': self._scheduler.max_slots,
+            # The builds outside this daemon come from the queue file alone, so one that
+            # cannot be read leaves that part of the list unknown and not empty.
+            'in_process': 'listed' if readable else 'unknown',
+            'no_parallel_state': lone_state,
+            'no_parallel_build': '' if lone is None else lone['job_id'] or self._identity(lone),
+            'builds': rows,
+        }
+
+    def _job_view(self, job_id: str) -> dict[str, Any]:
+        """Return what the row of one job says about its times, its flag and its wait.
+
+        A fault costs the values and not the request.
+        """
+        try:
+            row = next(row for row in self._rows(self._queue_state()) if row['job_id'] == job_id)
+        except Exception:  # the times are a convenience, never a reason to fail a request
+            entry = self._scheduler.entry(job_id)
+            return {
+                **dict.fromkeys(JOB_TIME_FIELDS, NOT_AVAILABLE),
+                'no_parallel': 'unknown' if entry is None else entry.no_parallel,
+                'overdue': False,
+                'waiting_on': '',
+                'waiting_reason': '',
+            }
+        return {name: row[name] for name in (*JOB_TIME_FIELDS, 'no_parallel', 'overdue', 'waiting_on', 'waiting_reason')}
+
+    def _rows(self, state: dict[str, Any]) -> list[dict[str, Any]]:
+        """Return the rows of the ``queue`` reply for one reading of the queue file."""
+        now = time.time()
+        outside = self._outside(machine_builds(state, now))
+        builds = [
+            *(self._viewed_job(entry, state, outside) for entry in self._scheduler.entries()),
+            *self._viewed_outside(outside, now),
+        ]
+        return queue_rows(self._scheduler, outside, builds, now)
+
+    def _viewed_job(self, entry: JobEntry, state: dict[str, Any], outside: list[MachineBuild]) -> ViewedBuild:
+        """Describe one job of this daemon for the view."""
+        build = entry.as_build()
+        progress = self._progress.get(entry.job_id)
+        waiting_on, waiting_reason = (
+            ('', '') if build.running else self._wait_cause(entry.job_id, outside, held_directories(state))
+        )
+        return ViewedBuild(
+            build=build,
+            route=ROUTE_SERVER,
+            repository=entry.project_root,
+            command=describe_command(entry.spec.get('command')).arguments,
+            no_parallel=entry.no_parallel,
+            elapsed=progress.elapsed() if build.running and progress else 0.0,
+            waited=self._scheduler.queued_seconds(entry.job_id),
+            estimate=self._estimate(entry.job_id),
+            bound=self._resolve_job_timeout(entry.spec.get('timeout'))[0],
+            waiting_on=waiting_on,
+            waiting_reason=waiting_reason,
+        )
+
+    def _viewed_outside(self, outside: list[MachineBuild], now: float) -> list[ViewedBuild]:
+        """Describe the builds outside this daemon for the view, from their lock records.
+
+        A record of an install that states less leaves the values it does not state
+        unknown.
+        """
+        if not outside:
+            return []
+        everything = [*outside, *(entry.as_build() for entry in self._scheduler.entries())]
+        registry = read_registry()
+        viewed = []
+        for build in outside:
+            record = build.record
+            since = seconds_of(record.get('acquired_at' if build.running else 'ts'))
+            age = 0.0 if since is None else max(0.0, now - since)
+            waiting_on, waiting_reason = (
+                ('', '') if build.running else outside_wait_cause(build, everything, self._name_of)
+            )
+            repository = self._repository_of(build.directory, registry)
+            command = str(record.get('command') or '')
+            viewed.append(
+                ViewedBuild(
+                    build=build,
+                    route=ROUTE_IN_PROCESS,
+                    repository=repository,
+                    command=command,
+                    no_parallel=build.no_parallel if 'no_parallel' in record else 'unknown',
+                    elapsed=age if build.running else 0.0,
+                    waited=None if build.running else age,
+                    estimate=self._estimate_of(str(record.get('notation') or ''), repository, command),
+                    bound=seconds_of(record.get('build_timeout_seconds')),
+                    waiting_on=waiting_on,
+                    waiting_reason=waiting_reason,
+                )
+            )
+        return viewed
+
+    @staticmethod
+    def _repository_of(directory: str, registry: dict[str, Any]) -> str:
+        """Return the registered repository of a directory, else the directory itself."""
+        try:
+            record = find_project_for_root(registry, directory)
+        except Exception:  # a path that does not resolve has no known repository
+            record = None
+        return str((record or {}).get('canonical_root') or directory)
+
+    def _name_of(self, build: MachineBuild) -> str:
+        """Name a build in a reply: a job of this daemon by its id, any other by plan and pid."""
+        own = self._scheduler.entry(build.build_id) is not None
+        return build.build_id if own else self._identity(build.record)
 
     def _estimate(self, job_id: str) -> Estimate | None:
         """Return the expected duration of a job, or ``None`` when there is none.
 
         Estimating never fails a request: any fault reads as "no estimate".
         """
+        entry = self._scheduler.entry(job_id)
+        if entry is None:
+            return None
+        build = describe_command(entry.spec.get('command'))
+        return self._estimate_of(build.notation, entry.project_root, build.arguments)
+
+    def _estimate_of(self, notation: str, repository: str, arguments: str) -> Estimate | None:
+        """Return the expected duration of a build, or ``None`` when there is none."""
+        if not notation:
+            return None
         try:
-            entry = self._scheduler.entry(job_id)
-            if entry is None:
-                return None
-            build = describe_command(entry.spec.get('command'))
-            return self._history.estimate(build.notation, entry.project_root, build.arguments)
+            return self._history.estimate(notation, repository, arguments)
         except Exception:  # an estimate is a convenience, never a reason to fail
             return None
 
@@ -801,17 +933,18 @@ class Daemon:
         except Exception:  # the build has its result; a lost sample must not change it
             pass
 
-    def _waiting_on(self, directory: str) -> str:
+    def _waiting_on(self, directory: str, held: dict[str, dict[str, Any]] | None = None) -> str:
         """Name what a job queued for ``directory`` is waiting on.
 
         The running job's id when this daemon holds the directory, otherwise the
         identity of an in-process holder (``{plan_id} (pid {pid})``), otherwise
-        the empty string when nothing is holding it any more.
+        the empty string when nothing is holding it any more. ``held`` are the
+        in-process holders; left out, they are read from the queue file.
         """
         running = self._scheduler.running_in_directory(directory)
         if running:
             return running
-        holder = self._held_directories().get(directory)
+        holder = (self._held_directories() if held is None else held).get(directory)
         return self._identity(holder) if isinstance(holder, dict) else ''
 
     @staticmethod
@@ -826,18 +959,19 @@ class Daemon:
         """
         return str(report_safe(f'{record.get("plan_id") or "NO_PLAN"} (pid {record.get("pid")})'))
 
-    def _wait_cause(self, job_id: str) -> tuple[str, str]:
+    def _wait_cause(
+        self, job_id: str, outside: list[MachineBuild], held: dict[str, dict[str, Any]]
+    ) -> tuple[str, str]:
         """Return what a queued job waits for and why, as ``(waiting_on, waiting_reason)``.
 
         The run-alone rule is named before the directory and the directory before the
         slots, because a job held back by the first starts no sooner when the others
         are free. Both are empty for a job that nothing holds back.
         """
-        blocker = self._scheduler.lone_blocker(job_id, self._outside_builds())
+        blocker = self._scheduler.lone_blocker(job_id, outside)
         if blocker is not None:
-            own = self._scheduler.entry(blocker.build_id) is not None
-            return (blocker.build_id if own else self._identity(blocker.record)), lone_reason(blocker)
-        directory = self._waiting_on(self._scheduler.directory_of(job_id))
+            return self._name_of(blocker), lone_reason(blocker)
+        directory = self._waiting_on(self._scheduler.directory_of(job_id), held)
         if directory:
             return directory, WAITS_FOR_DIRECTORY
         return '', WAITS_FOR_SLOT if self._scheduler.available_slots() == 0 else ''
@@ -857,14 +991,23 @@ class Daemon:
         """
         return held_directories(self._queue_state())
 
-    @staticmethod
-    def _queue_state() -> dict[str, Any]:
+    def _queue_state(self) -> dict[str, Any]:
         """Return the content of the machine-global queue file, or ``{}`` when unreadable."""
+        return self._read_queue_state()[0]
+
+    @staticmethod
+    def _read_queue_state() -> tuple[dict[str, Any], bool]:
+        """Return the content of the queue file and whether it is known.
+
+        A file that does not exist is known: no build of this machine has used it.
+        """
         try:
             payload = json.loads((home_root() / 'build-queue.json').read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return {}, True
         except (OSError, ValueError):
-            return {}
-        return payload if isinstance(payload, dict) else {}
+            return {}, False
+        return (payload, True) if isinstance(payload, dict) else ({}, False)
 
     # -- admission / execution --------------------------------------------
 
