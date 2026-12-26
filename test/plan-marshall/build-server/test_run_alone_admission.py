@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""How the build server admits jobs around one called with ``--no-parallel``.
-
-The jobs go through ``handle_request`` and their child is a stand-in that runs until
-the test lets it finish. In-process builds take the real per-directory lock on the
-same machine-global file, so both routes decide on one state.
-"""
+"""How the build server admits jobs around one called with ``--no-parallel``."""
 
 from __future__ import annotations
 
@@ -13,108 +8,17 @@ import asyncio
 import json
 import os
 from argparse import Namespace
-from types import SimpleNamespace
 
 import _build_queue_slot
 import marshalld
 import pytest
-from _build_server_protocol import make_job_spec
-from _marshalld_journal import Journal
+from _build_daemon_fixtures import NOTATION, Server
 from _marshalld_scheduler import Scheduler
-
-NOTATION = 'plan-marshall:build-pyproject:pyproject_build'
 
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
-    monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path / 'home'))
-    (tmp_path / 'home').mkdir()
-    return _Server(tmp_path, monkeypatch)
-
-
-class _Server:
-    """One daemon whose jobs run until :meth:`finish`, and the builds beside it."""
-
-    def __init__(self, tmp_path, monkeypatch) -> None:
-        self._tmp_path = tmp_path
-        self._monkeypatch = monkeypatch
-        self._gates: dict[str, asyncio.Event] = {}
-        self.queue_file = tmp_path / 'home' / 'build-queue.json'
-        self.job_env: list[str] = []
-
-        async def run_job(_command, project_path, *, job_id, **_kwargs):
-            self.job_env.append(job_id)
-            await self._gates.setdefault(project_path, asyncio.Event()).wait()
-            return {'status': 'success', 'exit_code': 0, 'duration_seconds': 1, 'log_file': ''}
-
-        def verify(spec, *_args, **_kwargs):
-            # The first path component names the repository: `a/w1` belongs to `a`.
-            return SimpleNamespace(accepted=True, record={'canonical_root': os.path.dirname(spec.project_path)})
-
-        monkeypatch.setattr(marshalld, 'run_job', run_job)
-        monkeypatch.setattr(marshalld, 'read_registry', lambda: {})
-        monkeypatch.setattr(marshalld, 'verify_submit', verify)
-
-    def run(self, scenario, *, slots: int = 3) -> None:
-        """Run ``scenario(self)`` against a fresh daemon and end every job it left."""
-        config = self._tmp_path / 'home' / 'marshalld' / 'machine-config.json'
-        config.parent.mkdir(exist_ok=True)
-        config.write_text(json.dumps({'version': 1, 'build': {'queue': {'max_slots': slots}}}), encoding='utf-8')
-
-        async def _drive():
-            self.daemon = marshalld.Daemon(
-                scheduler=Scheduler(max_slots=slots),
-                journal=Journal(),
-                log_dir=self._tmp_path / 'job-logs',
-                poll_interval=0.01,
-            )
-            try:
-                await scenario(self)
-            finally:
-                tasks = [*self.daemon._tasks.values(), *filter(None, [self.daemon._admission_task])]
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-
-        asyncio.run(_drive())
-
-    def tree(self, name: str) -> str:
-        return str(self._tmp_path / name)
-
-    async def submit(self, name: str, *extra: str) -> str:
-        tree = self.tree(name)
-        command = ['python3', f'{tree}/.plan/execute-script.py', NOTATION, 'run', '--command-args', 'verify', *extra]
-        spec = make_job_spec(command, tree, tree, f'plan-{os.path.basename(name)}')
-        reply = await self.daemon.handle_request({'op': 'submit', 'job': spec.to_dict()})
-        return str(reply['job_id'])
-
-    async def status(self, job_id: str) -> dict:
-        reply: dict = await self.daemon.handle_request({'op': 'wait', 'job_id': job_id, 'bound': 0})
-        return reply
-
-    async def finish(self, name: str) -> None:
-        self._gates.setdefault(self.tree(name), asyncio.Event()).set()
-        await asyncio.sleep(0.05)
-
-    def in_process(self, name: str, *, alone: bool = False, job_id: str = '') -> bool:
-        """Let an in-process build ask for its directory; tell whether it may start."""
-        reply = _build_queue_slot._load_build_queue().run_directory_acquire(
-            Namespace(
-                directory=self.tree(name),
-                plan_id=f'inproc-{os.path.basename(name)}',
-                command='verify',
-                pid=os.getpid(),
-                ticket=f't-{name}',
-                no_parallel=alone,
-                job_id=job_id,
-            )
-        )
-        return bool(reply['admission'] == 'admitted')
-
-    def in_process_done(self, name: str) -> None:
-        _build_queue_slot._load_build_queue().run_directory_release(
-            Namespace(directory=self.tree(name), ticket=f't-{name}')
-        )
+    return Server(tmp_path, monkeypatch)
 
 
 ALONE_OR_NOT = pytest.mark.parametrize(
