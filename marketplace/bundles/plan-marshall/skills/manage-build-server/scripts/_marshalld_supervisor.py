@@ -578,6 +578,7 @@ async def run_job(
     timeout_source: str | None = None,
     env: dict[str, str] | None = None,
     progress: JobProgress | None = None,
+    job_id: str = '1',
 ) -> dict[str, Any]:
     """Run one build child and return its terminal status payload.
 
@@ -605,6 +606,8 @@ async def run_job(
             non-finish payloads then carry the bound without a source.
         env: The child environment; defaults to :func:`build_baseline_env`.
         progress: Optional liveness tracker updated on each output chunk.
+        job_id: The job the child belongs to, handed to it as the value of the
+            re-entrancy marker (:data:`MARSHALLD_JOB_ENV`). Never empty.
 
     Returns:
         The terminal status payload (``success | failure | timeout | killed``)
@@ -615,7 +618,7 @@ async def run_job(
     # a build already running inside a marshalld job always runs in-process. The
     # child env is copied first so a caller-supplied env dict is not mutated.
     child_env = dict(env if env is not None else build_baseline_env())
-    child_env[MARSHALLD_JOB_ENV] = '1'
+    child_env[MARSHALLD_JOB_ENV] = job_id
     command_str = ' '.join(command)
     if progress is None:
         progress = JobProgress()

@@ -1,47 +1,88 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Shared reader for the machine-global per-directory build lock.
+"""Shared reader for the builds of this machine, and the run-alone rule over them.
 
-The per-directory build lock is a record inside the machine-global
-``build-queue.json`` (see ``manage-locks/build_queue``): which build is writing
-which project directory right now. TWO very different processes must answer
-"is this directory held, and by something alive?" from it:
+The machine-global ``build-queue.json`` (see ``manage-locks/build_queue``) records
+which build is writing which project directory right now, which builds wait, and
+which jobs the build server runs and holds queued. TWO very different processes
+decide from it whether a build may start:
 
-* the build wrapper, which takes and releases the lock
+* the build wrapper, which takes and releases the per-directory lock
   (``_build_queue_slot.directory_lock`` → ``build_queue.run_directory_acquire``),
   and
 * the ``marshalld`` daemon, which consults it at admission so it never spends a
   machine slot on a child that would then wait for the directory.
 
-Two copies of the field names and the liveness rule is one copy too many: a
-change to either would silently desynchronise admission from the lock — the
-daemon admitting a job for a directory the wrapper considers held, or the
-wrapper waiting on a directory the daemon considers free. This module is the ONE
-implementation both import.
+Two copies of the field names, the liveness rule or the run-alone rule is one copy
+too many: a change to either would silently desynchronise admission from the lock —
+the daemon admitting a job beside a build that must run alone, or the wrapper
+waiting on a directory the daemon considers free. This module is the ONE
+implementation both import:
 
-It is a pure reader plus a liveness predicate: no writes, no I/O beyond reading
-a state file the caller hands in. Liveness is by PID — a plan-less lane build
-(``NO_PLAN``) has no plan directory, so a plan-anchored check would declare a
-running build dead.
+* :func:`machine_builds` lists every build that runs or waits on the machine, on
+  either route, each exactly once;
+* :func:`lone_block` is the rule of a build that asked to run alone
+  (``--no-parallel``).
+
+It is a pure reader plus predicates: no writes, no I/O beyond reading a state the
+caller hands in. Liveness is by PID — a plan-less lane build (``NO_PLAN``) has no
+plan directory, so a plan-anchored check would declare a running build dead.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 DIRECTORY_LOCKS_FIELD = 'directory_locks'
 """Top-level ``build-queue.json`` field: ``{canonical_directory: holder record}``.
 
-A holder record is ``{plan_id, command, pid, acquired_at, ticket}``.
+A holder record is ``{plan_id, command, pid, acquired_at, ticket, job_id,
+no_parallel}``. ``job_id`` is the server job whose child holds the directory, and
+the empty string for a build that runs in process; a record WITHOUT the key was
+written by an install that does not state it.
 """
 
 DIRECTORY_WAITERS_FIELD = 'directory_waiters'
-"""Top-level ``build-queue.json`` field: the FIFO list of builds waiting for a directory.
+"""Top-level ``build-queue.json`` field: the FIFO list of builds waiting to start.
 
-A waiter record is ``{directory, ticket, plan_id, command, pid, ts}``.
+A waiter record is ``{directory, ticket, plan_id, command, pid, ts, job_id,
+no_parallel}``.
 """
+
+SERVER_JOBS_FIELD = 'server_jobs'
+"""Top-level ``build-queue.json`` field: the jobs the build server runs or holds queued.
+
+A job record is ``{job_id, state, directory, plan_id, command, pid, ts,
+acquired_at, no_parallel}``. ``pid`` is the DAEMON's: a daemon that is
+gone neither runs nor will start a job, so its records count for nothing. A child
+that outlived it still holds its directory under its own pid and is counted there.
+"""
+
+SERVER_JOB_RUNNING = 'running'
+"""``state`` of a server job that was admitted; any other value is a queued job."""
+
+WAITER_CEILING_SECONDS = 7200
+"""Age past which a queued WAITER counts as abandoned.
+
+A waiter's own wait bound is 30 minutes (``_DIRECTORY_WAIT_SECONDS``), so nothing
+legitimately queues for two hours, and a stuck waiter blocks everyone behind it.
+"""
+
+WAITS_FOR_SLOT = 'slot'
+"""``waiting_reason``: every slot of the build server is taken."""
+
+WAITS_FOR_DIRECTORY = 'directory'
+"""``waiting_reason``: another build holds, or is ahead for, the build's directory."""
+
+WAITS_FOR_NO_PARALLEL = 'no_parallel'
+"""``waiting_reason``: a build that runs alone on the machine runs, or is ahead."""
+
+WAITS_TO_RUN_ALONE = 'run_alone'
+"""``waiting_reason``: this build runs alone, and an ordinary build runs or is ahead."""
 
 
 def is_zombie(pid: Any) -> bool:
@@ -127,3 +168,148 @@ def held_directories(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     directory. A record whose pid is gone (or is an unreaped zombie) is not held.
     """
     return {directory: holder for directory, holder in directory_locks(state).items() if pid_alive(holder.get('pid'))}
+
+
+def waiter_is_live(waiter: dict[str, Any], now: float) -> bool:
+    """Return whether a queued waiter may still hold its place.
+
+    Two ways to lose it: the owning process is gone (dead, or an unreaped zombie),
+    or the record has outlived :data:`WAITER_CEILING_SECONDS`. The second is the
+    backstop for a record whose pid was RECYCLED by an unrelated process: without it
+    a single leaked waiter would hold back every caller behind it.
+    """
+    if not pid_alive(waiter.get('pid')):
+        return False
+    queued_at = waiter.get('ts')
+    if not isinstance(queued_at, (int, float)):
+        return True
+    return (now - float(queued_at)) <= WAITER_CEILING_SECONDS
+
+
+def server_jobs(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the job records of a LIVE daemon, dropping records with no job id."""
+    raw = state.get(SERVER_JOBS_FIELD)
+    if not isinstance(raw, list):
+        return []
+    return [
+        entry
+        for entry in raw
+        if isinstance(entry, dict)
+        and isinstance(entry.get('job_id'), str)
+        and entry['job_id']
+        and pid_alive(entry.get('pid'))
+    ]
+
+
+# ---------------------------------------------------------------------------
+# The builds of the machine, and the run-alone rule
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MachineBuild:
+    """One build that runs or waits on this machine, on either route.
+
+    Attributes:
+        build_id: The server job id, or the lock ticket of an in-process build.
+        directory: The canonical directory the build writes.
+        running: Whether it runs; otherwise it waits to start.
+        no_parallel: Whether it runs alone on the machine.
+        arrival: When it asked to run, in epoch seconds: one order for both routes.
+        in_process: Whether it runs outside the build server.
+        record: The stored record, for the identity a report names.
+    """
+
+    build_id: str
+    directory: str
+    running: bool
+    no_parallel: bool = False
+    arrival: float = 0.0
+    in_process: bool = False
+    record: dict[str, Any] = field(default_factory=dict)
+
+
+def build_of_record(record: dict[str, Any], directory: str, *, running: bool, in_process: bool) -> MachineBuild:
+    """Return the :class:`MachineBuild` a stored holder, waiter or job record describes.
+
+    A lock record is identified by its ticket even when it names a job: a daemon that
+    does not tell its children apart marks them all with one value.
+    """
+    arrival = record.get('ts')
+    return MachineBuild(
+        build_id=str(record.get('ticket') or record.get('job_id') or directory),
+        directory=directory,
+        running=running,
+        no_parallel=record.get('no_parallel') is True,
+        arrival=float(arrival) if isinstance(arrival, (int, float)) else 0.0,
+        in_process=in_process,
+        record=record,
+    )
+
+
+def machine_builds(state: dict[str, Any], now: float) -> list[MachineBuild]:
+    """Return every live build of the machine, each exactly once.
+
+    The child of a server job takes the per-directory lock itself, so one build can
+    have two records. It is counted as the server job: by its ``job_id``, and for a
+    record that states none by the directory a running job writes.
+    """
+    held = held_directories(state)
+    child_ids = {holder.get('job_id') for holder in held.values()}
+    builds = [
+        build_of_record(
+            job,
+            str(job.get('directory', '')),
+            # A child that holds its directory runs, whatever the record says.
+            running=job.get('state') == SERVER_JOB_RUNNING or job['job_id'] in child_ids,
+            in_process=False,
+        )
+        for job in server_jobs(state)
+    ]
+    job_ids = {build.build_id for build in builds}
+    job_directories = {build.directory for build in builds if build.running}
+
+    def is_child(record: dict[str, Any], directory: str) -> bool:
+        if 'job_id' not in record:
+            return directory in job_directories
+        return record['job_id'] in job_ids
+
+    waiting = [(waiter['directory'], waiter) for waiter in directory_waiters(state) if waiter_is_live(waiter, now)]
+    for records, running in ((list(held.items()), True), (waiting, False)):
+        builds.extend(
+            build_of_record(record, directory, running=running, in_process=not record.get('job_id'))
+            for directory, record in records
+            if not is_child(record, directory)
+        )
+    return builds
+
+
+def lone_block(build: MachineBuild, builds: Iterable[MachineBuild]) -> MachineBuild | None:
+    """Return the build that keeps ``build`` from starting under the run-alone rule.
+
+    A build that runs alone starts only when no other build runs, and no other build
+    starts while it runs. Waiting builds go in arrival order around it: an earlier one
+    goes first and a later one stays behind, so ordinary builds that keep arriving can
+    never hold it back. Two ordinary builds never block each other here.
+
+    Args:
+        build: The waiting build that is asked about.
+        builds: The builds of the machine; an entry for ``build`` itself is ignored.
+
+    Returns:
+        A running build that blocks it, else the earliest waiting one, else ``None``.
+    """
+    ahead: MachineBuild | None = None
+    for other in builds:
+        if other.build_id == build.build_id or not (other.no_parallel or build.no_parallel):
+            continue
+        if other.running:
+            return other
+        if other.arrival < build.arrival and (ahead is None or other.arrival < ahead.arrival):
+            ahead = other
+    return ahead
+
+
+def lone_reason(blocker: MachineBuild) -> str:
+    """Return the ``waiting_reason`` for a build that :func:`lone_block` holds back."""
+    return WAITS_FOR_NO_PARALLEL if blocker.no_parallel else WAITS_TO_RUN_ALONE

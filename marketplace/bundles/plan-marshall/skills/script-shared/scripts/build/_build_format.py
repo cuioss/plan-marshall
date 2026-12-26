@@ -63,6 +63,7 @@ EXTRA_FIELDS = [
     'queued_behind',
     'waiting_on',
     'holder_plan_id',
+    'holder_job_id',
     'holder_command',
     'holder_pid',
     'holder_held_seconds',
@@ -147,9 +148,10 @@ whitelisted here because the result shape is the one place a consumer looks and 
 cost of listing an unused key is a no-op, whereas the cost of omitting a used one
 is a silently dropped field.
 
-``holder_plan_id`` / ``holder_command`` / ``holder_pid`` / ``holder_held_seconds``
-are the four facts of a ``directory_busy`` refusal: the build did not run, and
-these name the build that was holding the directory. That refusal is printed by the
+``holder_plan_id`` / ``holder_job_id`` / ``holder_command`` / ``holder_pid`` /
+``holder_held_seconds`` are the facts of a ``directory_busy`` or
+``run_alone_wait_expired`` refusal: the build did not run, and these name the build
+that was in the way. That refusal is printed by the
 routing seam's generic serializer, so they do not flow through this formatter
 today; they are whitelisted beside the rest of the wait vocabulary so a future
 result that carries them is not silently stripped.

@@ -47,6 +47,7 @@ from typing import Any  # noqa: E402
 # not spelled again here: a one-sided rename would make the routed child reject the
 # flag it was handed, and the two spellings would agree only by luck.
 from _build_cli import RESOLVED_PROJECT_DIR_FLAG as _RESOLVED_PROJECT_DIR_FLAG  # noqa: E402
+from _build_directory_state import WAITS_FOR_DIRECTORY  # noqa: E402
 from _build_execute import (  # noqa: E402
     MIN_TIMEOUT,
     BuildCommandFn,
@@ -69,6 +70,7 @@ from _build_result import (  # noqa: E402
     ERROR_BUILD_QUEUE_UNAVAILABLE,
     ERROR_DIRECTORY_LOCK_UNAVAILABLE,
     ERROR_QUEUE_SATURATED,
+    ERROR_RUN_ALONE_WAIT_EXPIRED,
     DirectCommandResult,
     error_result,
     indeterminate_result,
@@ -1547,21 +1549,24 @@ def _emit_queue_timeout(tool_name: str, command_args: str, output_format: str, e
 
 
 def _emit_directory_busy(tool_name: str, command_args: str, output_format: str, exc: DirectoryBusy) -> int:
-    """Render a structured ``directory_busy`` error naming the blocking holder.
+    """Render the error of a build whose wait bound ended, naming the build in the way.
 
-    The build did not run: another build of the same directory held it past this
-    build's wait bound. The holder's four facts (plan id, command, pid, seconds
-    held) are what make the refusal actionable — without them the operator sees
-    only "busy" and has no way to find the build that is in the way.
+    The build did not run. Either another build of the same directory held it
+    (``directory_busy``), or the run-alone rule of a ``--no-parallel`` build held it
+    back (:data:`_build_result.ERROR_RUN_ALONE_WAIT_EXPIRED`). The facts of the other
+    build (plan id, job, command, pid, seconds) are what make the refusal actionable —
+    without them the operator sees only "busy" and has no way to find it.
     """
     output = {
         'status': 'error',
-        'error': ERROR_DIRECTORY_BUSY,
+        'error': ERROR_DIRECTORY_BUSY if exc.reason == WAITS_FOR_DIRECTORY else ERROR_RUN_ALONE_WAIT_EXPIRED,
+        'reason': exc.reason,
         'message': str(exc),
         'tool': tool_name,
         'command': command_args,
         'project_dir': exc.directory,
         'holder_plan_id': exc.holder_plan_id,
+        'holder_job_id': exc.holder_job_id,
         'holder_command': exc.holder_command,
         'holder_pid': exc.holder_pid,
         'holder_held_seconds': exc.holder_seconds,
@@ -2023,7 +2028,8 @@ def create_execute_handlers(
         #      the plan-less ones (a `--project-dir` lane build is `NO_PLAN`).
         #      The hazard is the shared `target/`, not the slot budget, so this
         #      lock is not conditional on a real plan id. The daemon child re-runs
-        #      this same leg and therefore holds it too.
+        #      this same leg and therefore holds it too. The same acquire makes a
+        #      `--no-parallel` build wait for the others and the others for it.
         #   2. the machine-global build-queue slot, taken only when `plan_id`
         #      names a REAL plan (`NO_PLAN` is a passthrough).
         #
@@ -2040,6 +2046,8 @@ def create_execute_handlers(
                 project_dir,
                 plan_id=plan_id,
                 command=command_args,
+                no_parallel=getattr(args, 'no_parallel', False) is True,
+                job_id=os.environ.get(MARSHALLD_JOB_ENV, ''),
             ) as held_lease:
                 lease = held_lease
                 with build_queue_slot(plan_id):

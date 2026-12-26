@@ -89,6 +89,23 @@ actions — plus two OPERATOR-RECOVERY actions for the per-directory lock:
     recovery path for a build killed past its own release, which nothing in the
     admission path may steal.
 
+**A build that runs alone (``--no-parallel``).** The same file holds the state of the
+run-alone flag for both build routes, and this module is its only writer:
+
+* an in-process build states the flag on its directory record, as holder and as
+  waiter (:func:`run_directory_acquire`);
+* the build server publishes the jobs it runs and holds queued, with their flag, as
+  ``server_jobs`` (:func:`exchange_server_jobs`), and decides an admission INSIDE
+  that same serialized mutation.
+
+Every waiting build of either route states when it asked to run, so "came earlier"
+means the same thing for both. Whether a build may start beside the others is
+:func:`_build_directory_state.lone_block`, the one rule both routes apply to the one
+list of builds. The decision and its record land in one commit, so two routes
+can never both decide to start on the same pre-state. A waiting build holds neither a
+slot nor a directory, a record whose process is gone counts for nothing, and without a
+run-alone build in the file neither route admits in a different order.
+
 **Machine-global resolution — the host-wide home-root tier:** the queue file
 resolves under the machine-global home root (:func:`marketplace_paths.home_root`,
 ``~/.plan-marshall/build-queue.json`` by default, overridable via
@@ -254,16 +271,26 @@ import json
 import time
 import uuid
 from argparse import Namespace
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from _build_directory_state import (
     DIRECTORY_LOCKS_FIELD,
     DIRECTORY_WAITERS_FIELD,
+    SERVER_JOBS_FIELD,
+    WAITER_CEILING_SECONDS,
+    WAITS_FOR_DIRECTORY,
+    MachineBuild,
+    build_of_record,
     directory_locks,
     directory_waiters,
     is_zombie,
+    lone_block,
+    lone_reason,
+    machine_builds,
     pid_alive,
+    waiter_is_live,
 )
 from _locks_core import holder_is_dead, log_lock_event, read_json_guarded, rmw_json
 from _machine_config import (
@@ -361,15 +388,13 @@ The code — not the message text — is what consumers deduplicate on, mirrorin
 :data:`_machine_config.WARNING_PER_REPO_MAX_SLOTS_NOT_IN_EFFECT`.
 """
 
-DIRECTORY_LOCK_CEILING_SECONDS = 7200
-"""Age past which a queued WAITER counts as abandoned.
+DIRECTORY_LOCK_CEILING_SECONDS = WAITER_CEILING_SECONDS
+"""Age past which a directory record is suspect.
 
 Two different rules apply to the two record kinds, and the asymmetry is deliberate:
 
-* a WAITER older than this loses its FIFO place. A waiter's own wait bound is 30
-  minutes (``_DIRECTORY_WAIT_SECONDS``), so nothing legitimately queues for two
-  hours — and a stuck waiter blocks everyone behind it, because the FIFO rule
-  admits nobody ahead of a queued waiter.
+* a WAITER older than this loses its FIFO place
+  (:func:`_build_directory_state.waiter_is_live`).
 * a HOLDER is NOT reclaimed for age by the admission path: a build can legitimately
   run for hours, and stealing its directory would corrupt the very output tree the
   lock protects. Age does not make a holder safe to clear; ``directory clear``
@@ -764,24 +789,6 @@ def _entry_identity(entry: dict[str, Any]) -> str:
     return str(entry.get('plan_id', ''))
 
 
-def _waiter_is_live(waiter: dict[str, Any], now: float) -> bool:
-    """Return whether a queued directory waiter may still hold its FIFO place.
-
-    Two ways to lose it: the owning process is gone (dead, or an unreaped zombie),
-    or the record has outlived :data:`DIRECTORY_LOCK_CEILING_SECONDS`. The second is
-    the backstop for a record whose pid was RECYCLED by an unrelated process — no
-    build legitimately waits two hours for one directory (its own wait bound is 30
-    minutes), and without this a single leaked waiter would pin its directory for
-    every caller, since the FIFO rule admits nobody ahead of a queued waiter.
-    """
-    if not pid_alive(waiter.get('pid')):
-        return False
-    queued_at = waiter.get('ts')
-    if not isinstance(queued_at, (int, float)):
-        return True
-    return (now - float(queued_at)) <= DIRECTORY_LOCK_CEILING_SECONDS
-
-
 def _holder_view(holder: dict[str, Any] | None, now: float) -> dict[str, Any]:
     """Render a holder (or a waiter that is being waited on) for a result payload.
 
@@ -807,6 +814,8 @@ def _holder_view(holder: dict[str, Any] | None, now: float) -> dict[str, Any]:
         # value the absent case already uses.
         'pid': holder.get('pid') if isinstance(holder.get('pid'), int) else '',
         'held_seconds': held,
+        'job_id': report_safe(str(holder.get('job_id') or '')),
+        'no_parallel': holder.get('no_parallel') is True,
     }
 
 
@@ -1304,8 +1313,36 @@ def run_release(args: Namespace) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Per-directory lock (D3) — the shared ``target/`` serialisation
+# Per-directory lock — the shared ``target/`` serialisation — and the run-alone rule
 # ---------------------------------------------------------------------------
+
+
+def exchange_server_jobs(pid: int, update: Callable[[list[MachineBuild]], list[dict[str, Any]]]) -> None:
+    """Replace the build server's job records with what ``update`` returns.
+
+    The server decides an admission INSIDE ``update``, on the builds the file holds at
+    that moment, and returns the records of all its jobs with the admission applied.
+    Decision and record are therefore one commit: an in-process build that asks a
+    moment later sees the admitted job, and one that got in first is seen here.
+
+    There is one server per machine, so the returned list replaces every job record,
+    those of an earlier daemon included.
+
+    Args:
+        pid: The daemon's process id, stamped on every record.
+        update: Given the builds of the machine, returns the job records (the shape is
+            :data:`_build_directory_state.SERVER_JOBS_FIELD`). It does no file I/O.
+
+    Raises:
+        OSError: when the file cannot be written.
+        TimeoutError: when the file's guard cannot be taken.
+    """
+
+    def _mutate(state: dict[str, Any]) -> dict[str, Any]:
+        state[SERVER_JOBS_FIELD] = [{**record, 'pid': pid} for record in update(machine_builds(state, time.time()))]
+        return state
+
+    rmw_json(_resolve_queue_path(), _mutate)
 
 
 def run_directory_acquire(args: Namespace) -> dict[str, Any]:
@@ -1327,25 +1364,40 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
     based: a plan-less holder has no plan directory, so the plan-anchored
     predicate would declare a running lane build dead and steal its directory.
 
+    The run-alone rule is decided in the same mutation: a build that runs alone waits
+    until no other build runs, and no build is admitted while one that runs alone runs
+    or is ahead. The CHILD of a server job is not asked again — the server applied the
+    rule when it admitted the job, and the job counts as running from then on. A waiter
+    that the run-alone rule holds back keeps nobody from the directory: a child that
+    found one ahead would wait for it while it waits for the child's own job.
+
     Args:
-        args: Namespace with ``directory``, ``plan_id``, ``command``, ``pid`` and
+        args: Namespace with ``directory``, ``plan_id``, ``command``, ``pid``,
             ``ticket`` (the caller's per-invocation identity, stable across its
-            re-polls).
+            re-polls), ``no_parallel`` (whether the build runs alone) and ``job_id``
+            (the server job this process is the child of, or empty).
 
     Returns:
-        ``{status, admission, waiting_on, queue_path}`` where ``admission`` is
-        ``admitted`` or ``blocked`` and ``waiting_on`` describes the holder (or
-        the earlier waiter) blocking this one. The CALLER measures its own wait —
-        this function has no notion of when the caller started waiting.
+        ``{status, admission, waiting_on, waiting_reason, queue_path}`` where
+        ``admission`` is ``admitted`` or ``blocked``, ``waiting_on`` describes the
+        build that blocks this one and ``waiting_reason`` why (``directory``,
+        ``no_parallel`` or ``run_alone``; empty when admitted). The CALLER measures
+        its own wait — this function has no notion of when the caller started waiting.
     """
     directory = str(args.directory)
-    plan_id = str(getattr(args, 'plan_id', '') or '')
-    command = str(getattr(args, 'command', '') or '')
-    pid = int(getattr(args, 'pid', 0) or 0)
     ticket = str(args.ticket)
+    job_id = str(getattr(args, 'job_id', '') or '')
+    identity = {
+        'plan_id': str(getattr(args, 'plan_id', '') or ''),
+        'command': str(getattr(args, 'command', '') or ''),
+        'pid': int(getattr(args, 'pid', 0) or 0),
+        'ticket': ticket,
+        'job_id': job_id,
+        'no_parallel': getattr(args, 'no_parallel', False) is True,
+    }
     now = time.time()
     queue_path = _resolve_queue_path()
-    outcome: dict[str, Any] = {'admission': 'blocked', 'waiting_on': {}}
+    outcome: dict[str, Any] = {'admission': 'blocked', 'waiting_on': {}, 'waiting_reason': ''}
 
     def _mutate(state: dict[str, Any]) -> dict[str, Any]:
         locks = _directory_locks(state)
@@ -1353,15 +1405,11 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
         # a crashed build must never block a directory forever.
         for held_directory in [key for key, holder in locks.items() if not _pid_alive(holder.get('pid'))]:
             del locks[held_directory]
-        waiters = [waiter for waiter in _directory_waiters(state) if _waiter_is_live(waiter, now)]
+        waiters = [waiter for waiter in _directory_waiters(state) if waiter_is_live(waiter, now)]
+        builds = machine_builds(state, now)
+        own_job = next((build for build in builds if job_id and build.build_id == job_id), None)
 
         holder = locks.get(directory)
-        # FIFO is LIST POSITION among this directory's waiters, never "any other
-        # waiter exists": a later waiter must not block an earlier one, or two
-        # builds waiting on one directory would block each other forever and both
-        # would run into their bound (queue-never-reject violated under exactly
-        # the contention this lock exists for).
-        places = [index for index, waiter in enumerate(waiters) if waiter['directory'] == directory]
         our_place = next(
             (
                 index
@@ -1370,45 +1418,42 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
             ),
             None,
         )
-        is_first = our_place is not None and our_place == places[0]
-        # A caller with NO waiter entry (``our_place is None``) is admitted only
-        # when NOBODY is queued for this directory: otherwise a brand-new build
-        # arriving in the moment between a release and the waiters' next re-poll
-        # would leapfrog every queued build, which is the FIFO guarantee inverted.
-        if holder is None and (our_place is None and not places or is_first):
-            locks[directory] = {
-                'plan_id': plan_id,
-                'command': command,
-                'pid': pid,
-                'acquired_at': now,
-                'ticket': ticket,
-            }
-            waiters = [waiter for waiter in waiters if waiter['ticket'] != ticket]
+        # FIFO is LIST POSITION among this directory's waiters, never "any other
+        # waiter exists": a later waiter must not block an earlier one, or two
+        # builds waiting on one directory would block each other forever and both
+        # would run into their bound (queue-never-reject violated under exactly
+        # the contention this lock exists for). A caller with NO waiter entry
+        # (``our_place is None``) has every queued waiter ahead of it: otherwise a
+        # brand-new build arriving in the moment between a release and the waiters'
+        # next re-poll would leapfrog every queued build.
+        ahead = next(
+            (
+                waiter
+                for index, waiter in enumerate(waiters)
+                if waiter['directory'] == directory
+                and (our_place is None or index < our_place)
+                and lone_block(build_of_record(waiter, directory, running=False, in_process=True), builds) is None
+            ),
+            None,
+        )
+        waiter = waiters[our_place] if our_place is not None else {'directory': directory, **identity, 'ts': now}
+        # A child whose admission did not reach the file asks in the place of its
+        # job, which must not count as another build for it.
+        asking = own_job or build_of_record(waiter, directory, running=False, in_process=not job_id)
+        blocker = None if asking.running else lone_block(asking, builds)
+        if holder is None and ahead is None and blocker is None:
+            locks[directory] = {**identity, 'acquired_at': now}
+            waiters = [entry for entry in waiters if entry['ticket'] != ticket]
             outcome['admission'] = 'admitted'
-            outcome['waiting_on'] = {}
         else:
             if our_place is None:
-                waiters.append(
-                    {
-                        'directory': directory,
-                        'ticket': ticket,
-                        'plan_id': plan_id,
-                        'command': command,
-                        'pid': pid,
-                        'ts': now,
-                    }
-                )
-            ahead = next(
-                (
-                    waiter
-                    for index, waiter in enumerate(waiters)
-                    if waiter['directory'] == directory
-                    and waiter['ticket'] != ticket
-                    and (our_place is None or index < our_place)
-                ),
-                None,
-            )
-            outcome['waiting_on'] = _holder_view(holder or ahead, now)
+                waiters.append(waiter)
+            if blocker is not None:
+                outcome['waiting_reason'] = lone_reason(blocker)
+                outcome['waiting_on'] = _holder_view(blocker.record, now)
+            else:
+                outcome['waiting_reason'] = WAITS_FOR_DIRECTORY
+                outcome['waiting_on'] = _holder_view(holder or ahead, now)
         state[DIRECTORY_LOCKS_FIELD] = locks
         state[DIRECTORY_WAITERS_FIELD] = waiters
         return state
@@ -1419,6 +1464,7 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
         'status': 'success',
         'admission': outcome['admission'],
         'waiting_on': outcome['waiting_on'] or {},
+        'waiting_reason': outcome['waiting_reason'],
         'queue_path': str(queue_path),
     }
 
@@ -1474,7 +1520,7 @@ def run_directory_status(args: Namespace) -> dict[str, Any]:
     Returns:
         ``{status, holders[], waiters[], reclaimable_count, queue_path}``. Each
         holder carries ``directory``, ``plan_id``, ``command``, ``pid``,
-        ``held_seconds``, ``aged`` and ``reclaimable``. ``reclaimable`` means its
+        ``held_seconds``, ``no_parallel``, ``aged`` and ``reclaimable``. ``reclaimable`` means its
         pid is gone (or is an unreaped zombie) — the only state ``directory clear``
         will act on WITHOUT ``--force``. ``aged`` is informational: the record has
         outlived :data:`DIRECTORY_LOCK_CEILING_SECONDS`, which is evidence that
@@ -1496,6 +1542,7 @@ def run_directory_status(args: Namespace) -> dict[str, Any]:
                 **{key: report_safe(holder.get(key, '')) for key in ('plan_id', 'command', 'pid')},
                 'directory': report_safe(directory),
                 'held_seconds': int(held),
+                'no_parallel': holder.get('no_parallel') is True,
                 'aged': held > DIRECTORY_LOCK_CEILING_SECONDS,
                 'reclaimable': not _pid_alive(holder.get('pid')),
             }
@@ -1505,6 +1552,7 @@ def run_directory_status(args: Namespace) -> dict[str, Any]:
             'directory': report_safe(waiter.get('directory', '')),
             'plan_id': report_safe(waiter.get('plan_id', '')),
             'pid': waiter.get('pid') if isinstance(waiter.get('pid'), int) else '',
+            'no_parallel': waiter.get('no_parallel') is True,
         }
         for waiter in _directory_waiters(state)
         if not wanted or str(Path(wanted).resolve()) == waiter.get('directory')

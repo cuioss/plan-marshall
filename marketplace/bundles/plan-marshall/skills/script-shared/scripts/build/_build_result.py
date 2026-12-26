@@ -347,8 +347,19 @@ will not answer makes the build unrunnable before any tool is chosen. Same class
 build that ran and failed.
 """
 
+ERROR_RUN_ALONE_WAIT_EXPIRED = 'run_alone_wait_expired'
+"""The run-alone rule held the build back until its wait bound ended, so it did not run.
+
+Emitted by ``_build_execute_factory._emit_directory_busy`` for a build called with
+``--no-parallel`` that other builds kept waiting, and for a build that waited for such
+a one. It has its own name because no directory is busy: the message, the ``reason``
+(``run_alone`` or ``no_parallel``) and the ``holder_*`` fields name the build it waited
+for, which may work in another repository.
+"""
+
 PRE_TOOL_FAULT_ERRORS = frozenset(
     {
+        ERROR_RUN_ALONE_WAIT_EXPIRED,
         ERROR_WORKTREE_RESOLUTION_FAILED,
         ERROR_MUTUALLY_EXCLUSIVE_ARGS,
         ERROR_INVALID_INVOCATION,

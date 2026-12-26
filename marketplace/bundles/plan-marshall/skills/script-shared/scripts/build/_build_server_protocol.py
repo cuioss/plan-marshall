@@ -85,8 +85,9 @@ a guard that second ``cmd_run`` would preflight-``ready`` and route back to the
 daemon, recursing without bound. The supervisor stamps this variable on the
 child's clean baseline env (:mod:`_marshalld_supervisor`), and the routing seam
 skips routing whenever it is present — so a build already running inside a
-marshalld job always runs in-process. The value is unspecified beyond
-truthiness; ``'1'`` is used.
+marshalld job always runs in-process. The value is the job id: the child states it on
+its directory record, which is how one build with two records is counted once and how
+the run-alone rule tells the admitted job's own child from another build.
 """
 
 LENGTH_PREFIX_BYTES = 4

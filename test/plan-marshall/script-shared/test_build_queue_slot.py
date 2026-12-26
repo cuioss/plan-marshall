@@ -912,6 +912,32 @@ def test_an_exhausted_bound_raises_directory_busy_naming_the_holder(tmp_path, is
 
 
 @pytest.mark.real_directory_lock
+@pytest.mark.parametrize(
+    ('holder_alone', 'build_alone', 'reason'), [(True, False, 'no_parallel'), (False, True, 'run_alone')]
+)
+def test_an_exhausted_run_alone_wait_names_the_build_it_waited_for(
+    tmp_path, isolated_home, capsys, holder_alone, build_alone, reason
+):
+    """The other build works in another directory, and is named once while waiting."""
+    _stage_directory_holder(isolated_home, tmp_path / 'elsewhere', no_parallel=holder_alone, job_id='')
+
+    with pytest.raises(bqs.DirectoryBusy) as excinfo:
+        with bqs.directory_lock(
+            str(tmp_path / 'W1'), plan_id='mine', command='x', timeout_seconds=0.05, no_parallel=build_alone
+        ):
+            raise AssertionError('the build must not run')  # pragma: no cover
+
+    assert excinfo.value.reason == reason
+    assert excinfo.value.holder_plan_id == 'other-plan'
+    notes = [line for line in capsys.readouterr().err.splitlines() if line.startswith('[BUILD-QUEUE]')]
+    assert len(notes) == 1
+    assert 'other-plan' in notes[0]
+    assert 'module-tests' not in notes[0], 'a command appears in no log'
+    state = json.loads((isolated_home / 'build-queue.json').read_text(encoding='utf-8'))
+    assert state['directory_waiters'] == []
+
+
+@pytest.mark.real_directory_lock
 def test_an_interrupt_during_the_wait_drops_the_waiter(tmp_path, isolated_home, monkeypatch):
     """A reap mid-wait must not leave a waiter pinning the directory.
 

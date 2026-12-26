@@ -446,9 +446,8 @@ def test_handle_request_keeps_a_second_job_for_one_directory_queued(tmp_path, mo
 def test_handle_request_keeps_a_job_queued_while_an_in_process_holder_is_live(tmp_path, monkeypatch):
     """A live in-process holder on W1 keeps a W1 job queued; its release admits it.
 
-    The release arrives through the daemon's next ``wait`` — the daemon has no
-    timer, and a queued client is always waiting, so admission is re-evaluated
-    there rather than on a poll loop the daemon does not run.
+    The release is seen at once by the daemon's next ``wait``, which re-evaluates
+    admission itself instead of leaving it to the daemon's own poll.
     """
     monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
     _install_stub_verifier(monkeypatch)
