@@ -38,15 +38,15 @@ Verbs:
   truthfully rather than resuming them.
 * ``status`` — ping the daemon over its ``0600`` socket and report the running
   version, the daemon's in-flight / queued job counts (``unknown`` when the
-  daemon did not send them — never ``0``, which would read as idle), the
-  build-slot cap the RUNNING daemon is applying with its ``max_slots_source``
-  (``unknown`` for a daemon predating the cap fields; an ``invalid`` or
-  ``unreadable`` source also gets a ``max_slots_warning`` line), and the
-  binary the RUNNING process is executing (``running_binary_path``, read from
-  the live process)
-  alongside the resolve-now path (``resolved_binary_path``); ``binary_diverges``
-  flags a stale daemon and an undeterminable running provenance is ``unknown``,
-  never the resolved path (S5, D4). Reports ``down`` with a named reason when the
+  daemon did not send them — never ``0``, which would read as idle), the builds
+  of the machine with their expected starts and ends, the build-slot cap the
+  RUNNING daemon is applying with its ``max_slots_source`` (``unknown`` for a
+  daemon predating the cap fields; an ``invalid`` or ``unreadable`` source also
+  gets a ``max_slots_warning`` line), and the binary the RUNNING process is
+  executing (``running_binary_path``, read from the live process) alongside the
+  resolve-now path (``resolved_binary_path``); ``binary_diverges`` flags
+  a stale daemon and an undeterminable running provenance is ``unknown``, never
+  the resolved path (S5, D4). Reports ``down`` with a named reason when the
   daemon is unreachable.
 * ``install`` — idempotent version-pinned start (a no-op when already running).
 * ``upgrade`` — drain the running daemon then start the verified version (S7).
@@ -100,7 +100,7 @@ from typing import Any
 
 import marshalld
 from _build_execute_factory import routable_notations
-from _build_server_protocol import FrameError, recv_frame, send_frame
+from _build_server_protocol import FrameError, queue_view, recv_frame, send_frame
 from _build_server_registry import (
     canonicalize_root,
     find_project_for_root,
@@ -321,13 +321,34 @@ def _signal(pid: int, sig: int) -> None:
         pass
 
 
+def _ask(op: str, *, timeout: float = _PING_TIMEOUT_SECONDS) -> dict[str, Any] | None:
+    """Send the daemon one request without arguments, returning the reply or ``None``.
+
+    Opens a short-lived blocking connection to the ``0600`` socket. Any failure —
+    the socket is absent, the connection is refused, the peer closes early, or a
+    frame decode fails — returns ``None``.
+
+    Args:
+        op: The daemon operation (``ping``, ``queue``).
+        timeout: Socket connect / I/O timeout in seconds.
+    """
+    sock_path = marshalld.socket_path()
+    if not sock_path.exists():
+        return None
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(str(sock_path))
+        send_frame(sock, {'op': op})
+        return recv_frame(sock)
+    except (OSError, FrameError):
+        return None
+    finally:
+        sock.close()
+
+
 def _ping(timeout: float = _PING_TIMEOUT_SECONDS) -> dict[str, Any] | None:
     """Ping the daemon over its socket, returning the response or ``None``.
-
-    Opens a short-lived blocking connection to the ``0600`` socket, sends a
-    ``ping`` request, and returns the decoded response payload. Any failure —
-    the socket is absent, the connection is refused, the peer closes early, or a
-    frame decode fails — returns ``None`` so the caller renders ``down``.
 
     Args:
         timeout: Socket connect / I/O timeout in seconds.
@@ -348,19 +369,20 @@ def _ping(timeout: float = _PING_TIMEOUT_SECONDS) -> dict[str, Any] | None:
         plausible value — an absent count is not zero, and an absent cap is not
         whatever a local resolve would return now.
     """
-    sock_path = marshalld.socket_path()
-    if not sock_path.exists():
-        return None
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.settimeout(timeout)
-    try:
-        sock.connect(str(sock_path))
-        send_frame(sock, {'op': 'ping'})
-        return recv_frame(sock)
-    except (OSError, FrameError):
-        return None
-    finally:
-        sock.close()
+    return _ask('ping', timeout=timeout)
+
+
+def _queue_fields() -> dict[str, Any]:
+    """Return the daemon's queue as ``status`` reports it beside its own counts."""
+    view = queue_view(_ask('queue'))
+    fields = {
+        name: view[name]
+        for name in ('queue_view', 'in_process', 'no_parallel_state', 'no_parallel_build', 'builds')
+        if name in view
+    }
+    if 'message' in view:
+        fields['queue_view_message'] = view['message']
+    return fields
 
 
 def _reported_int(response: dict[str, Any], key: str) -> int | str:
@@ -1199,6 +1221,10 @@ def run_status(_args: Namespace) -> dict[str, Any]:
     ``unknown`` — NEVER the resolved-now path, which is the exact substitution that
     once rendered nineteen versions of drift as a clean status line.
 
+    Beside the counts it lists the builds of the machine with their expected starts and
+    ends (``builds``), and says whether a build that runs alone runs or is next. A daemon
+    that predates the list is named in ``queue_view`` and gets no ``builds``.
+
     When the daemon is unreachable reports ``running: false`` with a named reason
     (:func:`_down_reason`: ``no_pidfile`` when nothing claims to run, ``dead`` when
     the pidfile's pid is not alive, ``stale_pid`` when it is a live non-marshalld
@@ -1259,7 +1285,7 @@ def run_status(_args: Namespace) -> dict[str, Any]:
                 'running daemon provenance is unknown (could not read the live process argv); '
                 'the resolved-now path is NOT substituted for it'
             )
-        return result
+        return {**result, **_queue_fields()}
 
     return {
         'status': 'success',

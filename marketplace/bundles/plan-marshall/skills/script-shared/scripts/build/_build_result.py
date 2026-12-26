@@ -164,6 +164,7 @@ class DirectCommandResult(TypedDict, total=False):
     job_id: str  # Daemon-routed running hand-back: the daemon job to re-attach to
     job_status: str  # Daemon-routed running hand-back: the daemon's own live status ('running' or 'queued')
     queued_seconds: int  # How long the build waited for its directory/slot (routed or in-process)
+    no_parallel: bool | str  # Whether the build ran alone; 'unknown' from a daemon that does not report it
     # Written BACK by the renderer (cmd_run_common) once it has measured the
     # executed-test count, so the routing seam's ledger row can name the
     # population on the in-process route too. Absent means unmeasured, never zero.

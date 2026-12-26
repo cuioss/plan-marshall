@@ -743,6 +743,72 @@ def make_job_spec(
 NOT_AVAILABLE = 'n/a'
 """What a reply states for a time that cannot be estimated."""
 
+NOT_REPORTED = 'unknown'
+"""What a reply states for a fact that the daemon or a lock record does not report."""
+
+JOB_TIME_FIELDS = (
+    'eta',
+    'expected_start_seconds',
+    'expected_start_at',
+    'expected_end_seconds',
+    'expected_end_at',
+    'latest_end_seconds',
+    'latest_end_at',
+)
+"""The fields of a reply about one job that state a time."""
+
+JOB_VIEW_FIELDS = (*JOB_TIME_FIELDS, 'overdue', 'no_parallel', 'waiting_on', 'waiting_reason')
+"""What every reply about one live job says about its place in the queue.
+
+The daemon takes them from the job's row in the ``queue`` reply. The client, the build
+wrapper and its output format pass on this one list, so no layer drops a field."""
+
+
+def job_view(reply: dict[str, Any]) -> dict[str, Any]:
+    """Return the :data:`JOB_VIEW_FIELDS` a reply states.
+
+    A field the daemon did not send stays absent, except ``no_parallel``: it reads
+    :data:`NOT_REPORTED`, because its absence means that the flag had no effect there.
+    The ``eta`` of such a daemon is the whole expected duration and not the time left, so
+    it reads :data:`NOT_AVAILABLE`.
+    """
+    view = {name: reply[name] for name in JOB_VIEW_FIELDS if name in reply}
+    if 'no_parallel' not in view:
+        view['no_parallel'] = NOT_REPORTED
+        if 'eta' in view:
+            view['eta'] = NOT_AVAILABLE
+    return view
+
+
+_CONTROL_NOTATION = 'plan-marshall:manage-build-server:manage_build_server'
+
+
+def queue_view(reply: dict[str, Any] | None, remedy: str = 'start') -> dict[str, Any]:
+    """Return the ``queue`` reply as a caller reports it, or why there is no list.
+
+    ``queue_view`` is ``listed`` with the fields of the reply, ``unreachable`` without a
+    reply, or ``unsupported`` for a daemon that predates the operation. The last two carry
+    a ``message`` with the remedy and no ``builds``, so neither reads as an empty queue.
+
+    Args:
+        reply: The decoded reply, or ``None`` when no trusted daemon answered.
+        remedy: The control verb that helps when no daemon answered.
+    """
+    if reply is None:
+        return {
+            'queue_view': 'unreachable',
+            'message': 'the build server does not answer, so its queue is not known; '
+            f'run `python3 .plan/execute-script.py {_CONTROL_NOTATION} {remedy}`',
+        }
+    if 'builds' not in reply:
+        return {
+            'queue_view': 'unsupported',
+            'message': 'the running build server predates the queue view; '
+            f'run `python3 .plan/execute-script.py {_CONTROL_NOTATION} upgrade`',
+        }
+    return {'queue_view': 'listed', **{name: value for name, value in reply.items() if name != 'status'}}
+
+
 COMMAND_ARGS_FLAG = '--command-args'
 """The ``run`` flag whose value is the build tool's own command line."""
 

@@ -64,7 +64,10 @@ from _build_directory_state import (
 from _build_directory_state import pid_alive as _shared_pid_alive
 from _build_queue_slot import exchange_server_jobs
 from _build_server_protocol import (
+    JOB_TIME_FIELDS,
+    JOB_VIEW_FIELDS,
     NOT_AVAILABLE,
+    NOT_REPORTED,
     STATUS_KILLED,
     STATUS_NOT_FOUND,
     STATUS_QUEUED,
@@ -87,7 +90,6 @@ from _marshalld_audit import InteractionAudit
 from _marshalld_history import BuildHistory, Estimate, samples_from_records
 from _marshalld_journal import Journal
 from _marshalld_queue_view import (
-    JOB_TIME_FIELDS,
     ROUTE_IN_PROCESS,
     ROUTE_SERVER,
     ViewedBuild,
@@ -660,8 +662,8 @@ class Daemon:
     def _audit_attribution(op: Any, request: dict[str, Any]) -> tuple[str, str]:
         """Return the ``(project_root, plan_id)`` attribution for a request.
 
-        Only a ``submit`` carries a job spec; ``ping`` / ``wait`` carry no spec,
-        so both fields are empty for them. ``project_root`` is canonicalised so
+        Only a ``submit`` carries a job spec; ``ping`` / ``wait`` / ``queue`` carry
+        none, so both fields are empty for them. ``project_root`` is canonicalised so
         it matches the caller-canonical root the operator ``logs`` verb filters on.
         """
         if op == 'submit':
@@ -810,12 +812,12 @@ class Daemon:
             entry = self._scheduler.entry(job_id)
             return {
                 **dict.fromkeys(JOB_TIME_FIELDS, NOT_AVAILABLE),
-                'no_parallel': 'unknown' if entry is None else entry.no_parallel,
+                'no_parallel': NOT_REPORTED if entry is None else entry.no_parallel,
                 'overdue': False,
                 'waiting_on': '',
                 'waiting_reason': '',
             }
-        return {name: row[name] for name in (*JOB_TIME_FIELDS, 'no_parallel', 'overdue', 'waiting_on', 'waiting_reason')}
+        return {name: row[name] for name in JOB_VIEW_FIELDS}
 
     def _rows(self, state: dict[str, Any]) -> list[dict[str, Any]]:
         """Return the rows of the ``queue`` reply for one reading of the queue file."""
@@ -874,7 +876,7 @@ class Daemon:
                     route=ROUTE_IN_PROCESS,
                     repository=repository,
                     command=command,
-                    no_parallel=build.no_parallel if 'no_parallel' in record else 'unknown',
+                    no_parallel=build.no_parallel if 'no_parallel' in record else NOT_REPORTED,
                     elapsed=age if build.running else 0.0,
                     waited=None if build.running else age,
                     estimate=self._estimate_of(str(record.get('notation') or ''), repository, command),

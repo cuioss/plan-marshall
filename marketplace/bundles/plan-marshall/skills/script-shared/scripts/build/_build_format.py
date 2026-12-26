@@ -27,6 +27,7 @@ import json
 from collections import OrderedDict
 from typing import Any
 
+from _build_server_protocol import JOB_VIEW_FIELDS
 from toon_parser import serialize_toon
 
 # =============================================================================
@@ -61,7 +62,7 @@ EXTRA_FIELDS = [
     'job_status',
     'queued_seconds',
     'queued_behind',
-    'waiting_on',
+    *JOB_VIEW_FIELDS,
     'holder_plan_id',
     'holder_job_id',
     'holder_command',
@@ -138,15 +139,14 @@ is not one the canonical vocabulary describes. It is the OTHER half of the
 reconciliation population: a finding type is cleared only when the run performed
 an analysis that can reach it, and this field publishes which those were.
 
-``queued_seconds`` / ``queued_behind`` / ``waiting_on`` make a WAIT visible: a
-build serialised behind another build of the same directory reports how long it
-waited and what it waited on, on the hand-back and on the terminal result. Without
-them a queued build is indistinguishable from a slow one. Only ``queued_seconds``
-reaches this formatter today — it rides the build result — while ``queued_behind``
-belongs to the submit response and ``waiting_on`` to a wait payload; they are
-whitelisted here because the result shape is the one place a consumer looks and the
-cost of listing an unused key is a no-op, whereas the cost of omitting a used one
-is a silently dropped field.
+``queued_seconds`` and ``_build_server_protocol.JOB_VIEW_FIELDS`` make a WAIT visible:
+how long the build waited, what it waits for and why, when it is expected to start and
+end, and whether it runs alone. Without them a queued build is indistinguishable from a
+slow one. A running hand-back carries them all; a terminal result carries
+``queued_seconds`` and ``no_parallel``. The view fields are spliced from the list the
+daemon and the client use, so a field added there is printed here. ``queued_behind``
+belongs to the submit response and does not reach this formatter today; listing an
+unused key is a no-op, whereas omitting a used one drops a field silently.
 
 ``holder_plan_id`` / ``holder_job_id`` / ``holder_command`` / ``holder_pid`` /
 ``holder_held_seconds`` are the facts of a ``directory_busy`` or

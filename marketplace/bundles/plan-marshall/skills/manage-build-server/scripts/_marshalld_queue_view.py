@@ -42,17 +42,6 @@ ROUTE_SERVER = 'server'
 ROUTE_IN_PROCESS = 'in_process'
 """``route`` of a build that runs outside this daemon, known from its lock record."""
 
-JOB_TIME_FIELDS = (
-    'eta',
-    'expected_start_seconds',
-    'expected_start_at',
-    'expected_end_seconds',
-    'expected_end_at',
-    'latest_end_seconds',
-    'latest_end_at',
-)
-"""The fields of a row that state a time, for a reply about one job."""
-
 _SAME_TIME_SECONDS = 0.5
 
 

@@ -164,6 +164,15 @@ def test_a_daemon_that_does_not_state_the_flag_reads_unknown(server, monkeypatch
     assert 'expected_end_seconds' not in replies[1], 'a time nobody stated is left out'
 
 
+@pytest.mark.parametrize(('stated', 'eta'), [({}, 'n/a'), ({'no_parallel': False}, 86)], ids=['older', 'control'])
+def test_the_eta_of_an_older_daemon_is_not_passed_on(server, monkeypatch, stated, eta):
+    """That daemon states the whole expected duration under this name, not the time left."""
+    running = {'status': 'running', 'job_id': 'J', 'elapsed': 60, 'eta': 86, 'last_progress': 0, **stated}
+    monkeypatch.setattr(client, '_call_daemon', lambda _request, **_kwargs: running)
+
+    assert _wait('J')['eta'] == eta
+
+
 @pytest.mark.parametrize(
     ('first', 'slots', 'reason'),
     [(('a/w1', '--no-parallel'), 2, 'no_parallel'), (('b/w1',), 2, 'directory'), (('a/w1',), 1, 'slot')],

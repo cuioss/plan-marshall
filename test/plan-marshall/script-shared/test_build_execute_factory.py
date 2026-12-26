@@ -1458,7 +1458,7 @@ class TestRunningHandBackFields:
 
     def test_hand_back_carries_job_id_and_running_status(self, tmp_path):
         started = factory.time.monotonic()
-        result = factory._running_hand_back('J1', 'pw verify', started)
+        result = factory._running_hand_back('J1', 'pw verify', started, {})
 
         assert result['status'] == 'running'
         assert result['job_id'] == 'J1'
@@ -1477,7 +1477,7 @@ class TestRunningHandBackFields:
     def test_hand_back_without_a_wait_has_an_empty_log_file(self):
         started = factory.time.monotonic()
 
-        result = factory._running_hand_back('J1', 'pw verify', started)
+        result = factory._running_hand_back('J1', 'pw verify', started, {})
 
         assert result['log_file'] == ''
 
@@ -1508,7 +1508,7 @@ class TestRunningHandBackProjections:
     """
 
     def test_json_path_carries_job_id_and_job_status(self):
-        result = factory._running_hand_back('J1', 'pw verify', factory.time.monotonic())
+        result = factory._running_hand_back('J1', 'pw verify', factory.time.monotonic(), {})
 
         payload = json.loads(_build_format_mod.format_json(result))
 
@@ -1517,7 +1517,7 @@ class TestRunningHandBackProjections:
         assert payload['job_status'] == 'running'
 
     def test_toon_path_carries_job_id_and_job_status(self):
-        result = factory._running_hand_back('J1', 'pw verify', factory.time.monotonic())
+        result = factory._running_hand_back('J1', 'pw verify', factory.time.monotonic(), {})
 
         toon = _build_format_mod.format_toon(result)
 
