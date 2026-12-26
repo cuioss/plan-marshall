@@ -11,6 +11,7 @@ and not the shape of the history file.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import marshalld
@@ -21,6 +22,7 @@ from _marshalld_scheduler import Scheduler
 
 NOTATION = 'plan-marshall:build-pyproject:pyproject_build'
 OTHER_NOTATION = 'plan-marshall:build-maven:maven'
+_RUN_JOB = marshalld.run_job
 
 
 @pytest.fixture
@@ -49,14 +51,15 @@ class _Bench:
         self._monkeypatch = monkeypatch
         self.root = '/repo-a'
 
-    def _patch(self, payload, gate=None) -> None:
+    def _patch(self, payload=None, gate=None) -> None:
         async def fake_run_job(_command, _project_path, **_kwargs):
             if gate is not None:
                 await gate.wait()
             return dict(payload)
 
+        run_job = _RUN_JOB if payload is None else fake_run_job
         outcome = SimpleNamespace(accepted=True, record={'canonical_root': self.root})
-        self._monkeypatch.setattr(marshalld, 'run_job', fake_run_job)
+        self._monkeypatch.setattr(marshalld, 'run_job', run_job)
         self._monkeypatch.setattr(marshalld, 'read_registry', lambda: {})
         self._monkeypatch.setattr(marshalld, 'verify_submit', lambda *_a, **_k: outcome)
 
@@ -72,7 +75,17 @@ class _Bench:
             payload['duration_seconds'] = seconds
         self.root = root
         self._patch(payload)
+        self._run_to_its_end(spec)
 
+    def finish_child(self, spec, output: str) -> None:
+        """Run ``spec`` as a real child whose build prints ``output`` as its result."""
+        executor = Path(spec.command[1])
+        executor.parent.mkdir(parents=True)
+        executor.write_text(f'print({output!r})', encoding='utf-8')
+        self._patch()
+        self._run_to_its_end(spec)
+
+    def _run_to_its_end(self, spec) -> None:
         async def _drive():
             daemon = self.daemon()
             await daemon.handle_request({'op': 'submit', 'job': spec.to_dict()})
@@ -156,6 +169,23 @@ def test_two_worktrees_plans_and_timeouts_of_one_repository_share_the_history(be
         tmp_path / 'worktree', 'verify', '--project-dir', str(tmp_path / 'worktree'), '--no-parallel', plan_id='two'
     )
     assert bench.eta(other) == pytest.approx(100, abs=2)
+
+
+@pytest.mark.parametrize(
+    ('output', 'stated'),
+    [
+        pytest.param('status: success\nexit_code: 0\nduration_seconds: 40', True, id='toon'),
+        pytest.param('{"status": "success", "exit_code": 0, "duration_seconds": 40}', True, id='json'),
+        pytest.param('status: success\nexit_code: 0', False, id='control-not-stated'),
+        pytest.param('status: success\nexit_code: 0\nduration_seconds: -40', False, id='control-no-duration'),
+    ],
+)
+def test_the_estimate_rests_on_what_the_build_took_and_not_on_what_its_job_took(bench, tmp_path, output, stated):
+    """A job lasts longer than its build when the child waits. This job lasts a moment."""
+    spec = build_spec(tmp_path / 'main', 'verify')
+    bench.finish_child(spec, output)
+
+    assert (bench.eta(spec) == pytest.approx(40, abs=2)) is stated
 
 
 def test_an_unreadable_history_costs_the_estimate_and_not_the_request(bench, tmp_path, home):

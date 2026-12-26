@@ -173,6 +173,23 @@ def test_the_records_of_successful_runs_become_samples(home):
     assert history_mod.BuildHistory().records_merged is True
 
 
+@pytest.mark.parametrize(
+    ('measured', 'seconds'),
+    [({'build_seconds': 40}, 40), ({'build_seconds': 0}, 1), ({}, 100)],
+    ids=['build', 'build-below-a-second', 'control-job-only'],
+)
+def test_a_record_that_states_what_the_build_took_gives_that(home, measured, seconds):
+    journal = Journal()
+    _record(journal, 'a', '/repo-a', 100)
+    journal.record_result('a', {'status': 'success', 'duration_seconds': 100, **measured})
+    now = time.time() + 1
+
+    history = history_mod.BuildHistory()
+    history.merge_records(history_mod.samples_from_records(journal.directory, _root_of, now), now)
+
+    assert history.estimate(*BUILD) == history_mod.Estimate(seconds=seconds, samples=1)
+
+
 def test_a_run_that_has_a_sample_and_a_record_counts_once(home):
     journal = Journal()
     history = history_mod.BuildHistory()

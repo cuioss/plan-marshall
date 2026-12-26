@@ -101,6 +101,70 @@ def test_a_job_whose_child_waits_for_its_directory_does_not_run_yet(server, behi
     server.run(scenario)
 
 
+@pytest.mark.parametrize('asked_again', [False, True], ids=['has-not-asked-again', 'control-has-its-directory'])
+def test_a_job_is_not_overdue_before_its_child_builds(server, asked_again):
+    """The build ahead is gone. The child asks for its directory at intervals, so it does not hold it at once."""
+
+    async def scenario(server):
+        server.learn('x', 100)
+        server.in_process('x/w1', **BUILD)
+        server.in_process('x/w1', ticket='second', **BUILD)
+        job = await server.submit('x/w1')
+        server.in_process_done('x/w1')
+        await asyncio.sleep(0.05)
+        assert not server.in_process('x/w1', job_id=job, ticket='child', **BUILD)
+        assert server.in_process('x/w1', ticket='second', **BUILD)
+        server.age(job, 500)
+        server.in_process_done('x/w1', ticket='second')
+        if asked_again:
+            assert server.in_process('x/w1', job_id=job, ticket='child', **BUILD)
+
+        row = await row_of(server, job_id=job)
+
+        assert (row['overdue'], row['elapsed'], row['expected_end_seconds']) == (False, near(0), near(100))
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('waited', [100, 0], ids=['waited-before', 'control-built-at-once'])
+def test_the_latest_end_of_a_job_counts_what_its_child_waited(server, waited):
+    """The server ends a job when its bound has passed since the admission, whatever it did until then."""
+
+    async def scenario(server):
+        job = await server.submit('x/w1')
+        await asyncio.sleep(0)
+        server.age(job, waited)
+        assert server.in_process('x/w1', job_id=job, ticket='child', **BUILD)
+
+        row = await row_of(server, job_id=job)
+
+        assert (row['state'], row['elapsed']) == ('running', near(0))
+        assert row['latest_end_seconds'] == near(server.job_timeouts[job] - waited)
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('behind', [True, False], ids=['child-waits', 'control-child-builds'])
+def test_the_latest_end_of_a_job_does_not_move_with_the_builds_its_child_waits_for(server, behind):
+    async def scenario(server):
+        server.in_process('x/w1', **BUILD)
+        if behind:
+            server.in_process('x/w1', ticket='second', **BUILD)
+        job = await server.submit('x/w1')
+        server.in_process_done('x/w1')
+        await asyncio.sleep(0.05)
+        assert server.in_process('x/w1', job_id=job, ticket='child', **BUILD) is not behind
+        if behind:
+            assert server.in_process('x/w1', ticket='second', **BUILD)
+
+        row = await row_of(server, job_id=job)
+
+        assert row['state'] == ('queued' if behind else 'running')
+        assert row['latest_end_seconds'] == near(server.job_timeouts[job])
+
+    server.run(scenario)
+
+
 @pytest.mark.parametrize('alone', [True, False], ids=['runs-alone', 'control-ordinary'])
 def test_a_job_whose_child_waits_for_a_build_that_runs_alone_does_not_run_yet(server, alone):
     """The admission did not see that build: the queue file could not be read or written."""

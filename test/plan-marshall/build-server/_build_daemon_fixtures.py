@@ -175,7 +175,7 @@ class Server:
         )
         self.queue_file.write_text(json.dumps(content), encoding='utf-8')
 
-    def in_process_done(self, name: str) -> None:
+    def in_process_done(self, name: str, *, ticket: str = '') -> None:
         _build_queue_slot._load_build_queue().run_directory_release(
-            Namespace(directory=self.tree(name), ticket=f't-{name}')
+            Namespace(directory=self.tree(name), ticket=ticket or f't-{name}')
         )
