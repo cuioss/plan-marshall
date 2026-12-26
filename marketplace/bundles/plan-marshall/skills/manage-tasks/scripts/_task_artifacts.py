@@ -19,8 +19,9 @@ same change as the emission, and :func:`capture_task_start_sha` is what makes th
 emission reachable at all.
 
 **What the base is, and what it therefore bounds.** The base is the worktree HEAD
-observed the first time ``manage-tasks`` sees a task move to ``in_progress``.
-Commits fire at the per-deliverable chain tail, so HEAD does not move while a
+observed the first time ``manage-tasks`` sees a task move to ``in_progress``; a
+task that has run before and carries none gets the start of the plan's branch
+(:func:`plan_branch_start`) instead. Commits fire at the per-deliverable chain tail, so HEAD does not move while a
 deliverable's tasks run: the SHA is stable and correct as a starting point. The
 consequence a reader must know is that two tasks of the SAME deliverable share
 one base, so the later task's artifact list is a SUPERSET — it re-reports the
@@ -56,11 +57,13 @@ from plan_logging import log_entry
 from worktree_digest import _DIFF_FLAGS, is_object_id, worktree_state_digest
 
 #: The task-record field holding the baseline SHA. Written by
-#: :func:`capture_task_start_sha` and by ``update --task-start-sha``, read by
-#: :func:`emit_artifact_lines` and the reversal gate.
+#: :func:`capture_task_start_sha` and by ``update`` (``--status`` on a task that
+#: has run before, and ``--task-start-sha``), read by :func:`emit_artifact_lines`
+#: and the reversal gate.
 TASK_START_SHA_FIELD = 'task_start_sha'
 
-#: Error codes of the ``update --task-start-sha`` refusals (:func:`recovery_baseline`).
+#: Error codes of the baseline refusals. All belong to ``update --task-start-sha``
+#: (:func:`recovery_baseline`); ``update --status`` can answer the last one too.
 TASK_START_SHA_NOT_FOUND = 'task_start_sha_not_found'
 TASK_START_SHA_NOT_ANCESTOR = 'task_start_sha_not_ancestor'
 TASK_START_SHA_AFTER_BRANCH_START = 'task_start_sha_after_branch_start'
@@ -172,7 +175,7 @@ def capture_task_start_sha(task: dict) -> str | None:
 
 
 class BaselineRefused(Exception):
-    """A supplied baseline that must not be recorded, with the error code of the refusal."""
+    """A baseline that must not be recorded or cannot be read, with the error code of the refusal."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)

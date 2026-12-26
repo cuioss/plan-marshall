@@ -824,14 +824,15 @@ def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_bef
     HEAD is already too late, so the start of the plan's branch is recorded.
 
     A repeated ``update --status in_progress`` is no transition and records
-    nothing.
+    nothing. Blocking a running task settles its baseline too, because a
+    ``blocked`` record no longer says that the task has run.
 
     Raises:
         BaselineRefused: when a task that has run before carries no baseline and
             the start of the plan's branch cannot be read.
     """
     status = task['status']
-    if status not in ('pending', 'in_progress') or (status == 'in_progress' and prior_status == 'in_progress'):
+    if status not in ('pending', 'in_progress', 'blocked') or status == prior_status == 'in_progress':
         return
     if not ran_before:
         if status == 'in_progress':

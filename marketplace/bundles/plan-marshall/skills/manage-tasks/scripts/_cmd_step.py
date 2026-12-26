@@ -488,13 +488,14 @@ def cmd_finalize_step(args) -> dict:
         return output_error(f'Step {args.step} not found in TASK-{args.task_number}')
 
     # Capture the task-start baseline only when THIS call actually opens the
-    # task, decided before anything below writes to the record. An unconditional capture stamped a baseline on a task that was
-    # ALREADY `in_progress` and carried none — at the current HEAD, i.e. AFTER
-    # that task's earlier edits had landed — so the artifact diff silently
-    # omitted them. That defeats `emit_artifact_lines`' own honesty guard, which
-    # returns [] for a baseline-less task precisely because a guessed base is
-    # worse than none. The capture remains idempotent, so a task that already
-    # carries a SHA keeps it whichever entry path opened it.
+    # task, decided before anything below writes to the record. An unconditional
+    # capture stamped a baseline on a task that was ALREADY `in_progress` and
+    # carried none — at the current HEAD, i.e. AFTER that task's earlier edits
+    # had landed — so the artifact diff silently omitted them. That defeats
+    # `emit_artifact_lines`' own honesty guard, which returns [] for a
+    # baseline-less task precisely because a guessed base is worse than none. The
+    # capture remains idempotent, so a task that already carries a SHA keeps it
+    # whichever entry path opened it.
     #
     # The gate reads EVERY sign that the task has run, not `in_progress` alone —
     # see `has_been_opened`. On a `done` or `failed` record, or a `pending` one

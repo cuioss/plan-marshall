@@ -215,8 +215,9 @@ def test_opening_a_task_captures_head_unless_the_call_names_a_baseline(plan_repo
         ('pending', True, 'pending'),
         ('in_progress', False, 'pending'),
         ('done', True, 'in_progress'),
+        ('in_progress', False, 'blocked'),
     ],
-    ids=['owed', 'stuck', 'open-step', 'reopened'],
+    ids=['owed', 'stuck', 'open-step', 'reopened', 'blocked-midway'],
 )
 def test_running_an_opened_task_again_records_the_branch_start(plan_repo, tmp_path, capsys, status, finished, target):
     """The repeated run opens the task again; without the record it would take HEAD and read clean."""

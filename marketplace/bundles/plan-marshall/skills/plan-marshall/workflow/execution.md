@@ -457,7 +457,7 @@ This handler is the consuming half of the leaf's live `execution_tier` resolutio
 
 #### The reversal check of an owed close
 
-Both owed closes run this check: the `success` row's and the planned-failure close below. The orchestrator runs it once per owed task, after the files the build rewrote are committed and after every decision-log line the close depends on is written, because each of those moves the state the verdict is bound to. Which decisions bind, and what follows from each outcome, belongs to [`execute-task/SKILL.md`](../../execute-task/SKILL.md) § "Approved-Decision Binding Contract"; the check's inputs and output belong to [`phase-5-execute/standards/workflow.md`](../../phase-5-execute/standards/workflow.md) § "Reversal Check". Every file the recipe writes goes under `.plan/temp/`.
+Both owed closes run this check: the planned-failure close below, and the `success` row's unless that row reuses a stored verdict that is still current. The orchestrator runs it once per owed task, after the files the build rewrote are committed and after every decision-log line the close depends on is written, because each of those moves the state the verdict is bound to. Which decisions bind, and what follows from each outcome, belongs to [`execute-task/SKILL.md`](../../execute-task/SKILL.md) § "Approved-Decision Binding Contract"; the check's inputs and output belong to [`phase-5-execute/standards/workflow.md`](../../phase-5-execute/standards/workflow.md) § "Reversal Check". Every file the recipe writes goes under `.plan/temp/`.
 
 1. **Assemble the decisions document.** Read the recorded decisions:
 
