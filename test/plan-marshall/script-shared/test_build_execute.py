@@ -1502,6 +1502,10 @@ def test_launch_helper_restores_the_signal_handlers_it_replaced():
 
 def test_wrapper_grace_is_strictly_below_the_supervisor_grace():
     """The wrapper must finish stopping its build group before the supervisor SIGKILLs it."""
-    supervisor = load_script_module('plan-marshall', 'manage-build-server', '_marshalld_supervisor.py', register=False)
+    # Registered, because its dataclasses look their own module up; under a name of its
+    # own, so it displaces no copy another test imported.
+    supervisor = load_script_module(
+        'plan-marshall', 'manage-build-server', '_marshalld_supervisor.py', module_name='_supervisor_for_grace_check'
+    )
 
     assert _build_execute._GROUP_KILL_GRACE_SECONDS < supervisor._JOB_KILL_GRACE_SECONDS

@@ -1141,11 +1141,12 @@ def test_the_executor_run_flag_registry_names_the_flags_after_the_payload() -> N
             for option in action.option_strings:
                 if option in {'--command-args', '-h', '--help'}:
                     continue
-                # ``nargs is None`` is argparse's "exactly one value"; anything else
-                # (``?``, ``*``, ``+``, an explicit count) is an arity this reader
-                # does not model, so the test refuses rather than guessing.
-                assert action.nargs is None or action.nargs == 1, (option, action.nargs)
-                mapping[option] = 1
+                # ``nargs is None`` is argparse's "exactly one value" and 0 is a
+                # switch; anything else (``?``, ``*``, ``+``, a larger count) is an
+                # arity this reader does not model, so the test refuses rather than
+                # guessing.
+                assert action.nargs in (None, 0, 1), (option, action.nargs)
+                mapping[option] = 1 if action.nargs is None else action.nargs
         return mapping
 
     derived = declared(None)
@@ -1708,6 +1709,19 @@ def test_a_legacy_row_whose_executor_flag_explains_the_unreadability_keeps_the_h
     row = _build_entry(args='run --command-args verify --timeout 900')
 
     assert crosscheck.row_scope_remedy_hint(row) == crosscheck.LEGACY_ROW_SCOPE_REMEDY
+
+
+@pytest.mark.parametrize(
+    ('tokens', 'payload'),
+    [
+        pytest.param(['verify', '--no-parallel'], ['verify'], id='switch-at-the-end'),
+        pytest.param(['verify', '--no-parallel', 'mod-a'], ['verify', 'mod-a'], id='switch-before-a-scope'),
+        pytest.param(['verify', '--timeout', 'mod-a'], ['verify'], id='control-flag-with-a-value'),
+    ],
+)
+def test_a_switch_is_stripped_without_the_token_after_it(tokens, payload) -> None:
+    """``--no-parallel`` takes no value, so what follows it still belongs to the payload."""
+    assert crosscheck._payload_without_executor_run_flags(tokens) == payload
 
 
 @pytest.mark.parametrize(

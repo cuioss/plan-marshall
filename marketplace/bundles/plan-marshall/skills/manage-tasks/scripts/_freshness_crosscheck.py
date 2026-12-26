@@ -492,9 +492,9 @@ _GOAL_POSITIONAL_NOTATIONS: frozenset[str] = frozenset(
 
 #: The ``run`` subparser's OWN flags — the ones that sit in a legacy row's joined
 #: ``args`` beside the payload, in the same unquoted token stream, so the reader
-#: cannot tell whether they belonged to the payload or to the executor. Each
-#: consumes ONE recorded token, except the flags whose value is itself a
-#: space-separated list (:data:`_MULTI_TOKEN_VALUE_FLAGS`). Copied from the shared
+#: cannot tell whether they belonged to the payload or to the executor. The number
+#: is how many recorded tokens the flag's value takes; a flag whose value is itself a
+#: space-separated list takes more (:data:`_MULTI_TOKEN_VALUE_FLAGS`). Copied from the shared
 #: subparser declaration (``_build_cli.add_run_subparser``: ``--timeout``,
 #: ``--mode``, ``--format``, ``--execution-mode``, ``--canonical``, the
 #: ``--no-parallel`` switch, the ``--project-dir`` / ``--plan-id`` pair and the routed
@@ -1029,8 +1029,8 @@ def parse_row_scope(entry: dict[str, Any]) -> RowScope | None:
 def _payload_without_executor_run_flags(tokens: list[str]) -> list[str] | None:
     """Return ``tokens`` with every declared executor ``run`` flag removed.
 
-    A declared flag is dropped together with its one value token, and the
-    ``--flag=value`` spelling drops the whole token. A flag whose value is a
+    A declared flag is dropped together with its value token (a switch has none), and
+    the ``--flag=value`` spelling drops the whole token. A flag whose value is a
     space-separated list (:data:`_MULTI_TOKEN_VALUE_FLAGS`) additionally consumes
     the ``KEY=VALUE`` tokens the unquoted join made of the rest of that value.
     ``None`` means a declared flag had no value to drop, so no reconstruction of
