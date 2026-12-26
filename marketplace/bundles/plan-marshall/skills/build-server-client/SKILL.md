@@ -146,7 +146,7 @@ restarts nothing.
 | `route` | `server` for a job of the daemon, `in_process` for a build outside it. A job is listed once, although its child holds the directory lock as well. |
 | `repository`, `worktree`, `command` | What is built, and where. |
 | `no_parallel` | `true` for a build that runs alone on the machine, `false` for any other, `unknown` when its record does not say. |
-| `elapsed`, `queued_seconds` | Seconds the build has run, and seconds it waited before that or has waited so far. |
+| `elapsed`, `queued_seconds` | Seconds the build has run, and seconds it waited before that or has waited so far. While the child of a job holds no lock record, which is the case shortly after the admission and shortly before the job ends, `elapsed` counts from the admission. `overdue` can then be `true` for that moment. |
 | `waiting_reason` | Why a waiting build waits: `no_parallel` (a build that runs alone runs or goes first), `run_alone` (this build runs alone and another one runs or goes first), `directory` (its directory is taken) or `slot` (every slot is taken). |
 | `waiting_on` | The build it waits for: a job id, or the plan and pid of an in-process build. Empty for `slot`. |
 | `estimate_seconds`, `samples` | The expected duration and the number of runs it rests on. |
@@ -160,7 +160,8 @@ restarts nothing.
 
 The estimate of a build is the median duration of its most recent successful runs: the
 same command arguments, with the same build tool, in the same repository, over all of
-its worktrees. It covers the build itself and not the time it waited. Only the runs of the build server count: an in-process build gets an
+its worktrees. A run counts with what the build itself took; where its result does not
+state that, the whole job counts, the waits after its admission included. Only the runs of the build server count: an in-process build gets an
 estimate from them and adds none. A failed run does not count, and `--no-parallel` makes
 no difference to the estimate. The expected start and end of a waiting build follow from
 the estimates of the builds ahead of it. The daemon's own admission rule decides which job
@@ -173,7 +174,9 @@ a plan, at the slots that the builds of all plans share.
   order of those rows assumes that such a build ends at once.
 - **An `overdue` build has no expected end**, so its `eta` is `n/a`.
 - **The latest end is never an estimate.** It is the end if every listed build uses its
-  whole timeout. It is stated also where the expected end is `n/a`, and is itself `n/a` only
+  whole timeout, or for a job that the daemon has admitted the end of the daemon's own
+  bound when that comes first. An expected end after the latest end means that the build
+  is expected to run into its timeout. The latest end is stated also where the expected end is `n/a`, and is itself `n/a` only
   where it depends on a timeout that is not known, or on a slot that a build without a row
   has taken.
 

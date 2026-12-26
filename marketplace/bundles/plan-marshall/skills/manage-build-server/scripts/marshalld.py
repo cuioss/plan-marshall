@@ -974,7 +974,7 @@ class Daemon:
             return None
 
     def _record_duration(self, job_id: str, payload: dict[str, Any]) -> None:
-        """Add a successful run's duration to the history; any other run adds nothing."""
+        """Add what a successful run's build took to the history; any other run adds nothing."""
         if payload.get('status') != STATUS_SUCCESS:
             return
         try:

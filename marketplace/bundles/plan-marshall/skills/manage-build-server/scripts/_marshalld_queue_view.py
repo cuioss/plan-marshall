@@ -15,7 +15,8 @@ too. Nothing here admits, reorders or ends a job.
 A build without an estimate, or past it, has no expected end. The queue is played forward
 until such an end could change which build starts next; what starts from there on depends
 on it and gets no time. The latest end comes from the same play over the timeout bounds:
-it is the end if every listed build uses its whole timeout, and never an estimate.
+it is the end if every listed build uses its whole timeout, and never an estimate. An
+admitted job ends at the daemon's own bound when that comes first.
 
 Usage:
     from _marshalld_queue_view import ViewedBuild, queue_rows
