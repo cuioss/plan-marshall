@@ -104,7 +104,7 @@ not in skill prose.
 | `in_progress` | Yes — task started but not finalized (mid-flight) |
 | `done` | No — terminal success |
 | `failed` | No — terminal failure |
-| `blocked` | No — explicit triage outcome, or spent verification rounds. The orchestrator stops all the same while such a task owns a pending finding: [`execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task" |
+| `blocked` | No — explicit triage outcome, or spent verification rounds. The orchestrator can still have to stop: [`execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task" |
 | `infeasible` | No — terminal explicit-triage outcome (deliverable cannot be built as scoped) |
 
 Both `pending` and `in_progress` are unfinished terminal states by the

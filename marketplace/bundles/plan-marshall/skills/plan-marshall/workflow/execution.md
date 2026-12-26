@@ -296,7 +296,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks loop-exi
 
 Inspect the returned TOON:
 
-- **`status: success` with `pending_count: 0` AND `in_progress_count: 0`** — the queue is empty by the broadened predicate (see `manage-tasks/SKILL.md` § "Loop-Exit Guard"). Exception: while a pending finding is owned by a task that cannot run, this is no clean exit and § "Ending the rounds of a task" applies instead. Otherwise the orchestrator MUST NOT re-dispatch the execution-context. Instead, synthesize the boundary record with the canonical clean-exit cause (the peek itself is the clean signal — there is no agent return to parse, so token / tool-use / duration counters are recorded as `0`):
+- **`status: success` with `pending_count: 0` AND `in_progress_count: 0`** — the queue is empty by the broadened predicate (see `manage-tasks/SKILL.md` § "Loop-Exit Guard"). Exception: while a condition in step 3 of § "Ending the rounds of a task" holds, this is no clean exit and that section applies instead. Otherwise the orchestrator MUST NOT re-dispatch the execution-context. Instead, synthesize the boundary record with the canonical clean-exit cause (the peek itself is the clean signal — there is no agent return to parse, so token / tool-use / duration counters are recorded as `0`):
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-metrics:manage-metrics record-dispatch-boundary \
@@ -411,10 +411,21 @@ This dispatch lives in the main-context orchestrator so every cross-envelope dis
 The rounds end when a counted reset returns `limit_spent: true`, or when the owner of a pending finding is `blocked`, `failed` or `infeasible`. The task cannot run, so another dispatch would report the same failure again:
 
 1. Tell the operator, for each such task, its number and title, its status, the `count` and `limit` when a reset returned them, and every open finding it owns or reported. Name the fix tasks that are still `pending` as well: a triage that ran before the reset has resolved its findings `fixed`, so they no longer show as open.
-2. Log the same at ERROR in the work log.
-3. Stop. Do not dispatch phase-5-execute, and do not transition to `6-finalize`. `loop-exit-guard` does not count a `blocked`, `failed` or `infeasible` task, so its `status: success` is no clean exit while a finding that such a task owns is pending. This binds the pre-dispatch queue peek of a later entry as well, because the peek reaches the transition without another build; read the pending findings and their owners as the short-circuit guard above does.
+2. Log it at ERROR in the work log, one line for each such task:
 
-How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had. A task that is not to run again no longer holds the phase once its findings are resolved as the operator decided.
+   ```bash
+   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
+     work --plan-id {plan_id} --level ERROR \
+     --message "[BLOCKED] (plan-marshall:plan-marshall) Verification rounds ended for TASK-{N}: status={status}, open findings: {hash_ids}"
+   ```
+
+3. Stop. Do not dispatch phase-5-execute, and do not transition to `6-finalize`. `loop-exit-guard` does not count a `blocked`, `failed` or `infeasible` task, so its `status: success` is no clean exit while one of these holds:
+   - A pending finding is owned by such a task. Read the pending findings and their owners as the short-circuit guard above does.
+   - A task that a `Verification rounds ended` line in the work log names is still `blocked`, and no later decision-log line records that the operator goes on without it. Its findings can already be resolved `fixed`, so the first condition does not find it.
+
+   This binds the pre-dispatch queue peek of a later entry as well, because the peek reaches the transition without another build.
+
+How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had. To go on without the task, resolve the findings it owns as the operator decided, and log that decision in the decision log with the number of the task.
 
 ### Post-return `escalate_ask` batched deviation dispatch (conditional)
 
