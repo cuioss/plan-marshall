@@ -95,14 +95,29 @@ _END_ELEMENTS = {
     'names the way on without the task': 'To go on without the task',
     'leaves a line to find the task by': 'Verification rounds ended for TASK-{N}',
     'holds for an owner of a pending finding': 'A pending finding is owned by such a task',
-    'holds for a task whose findings are resolved': 'line in the work log names is still `blocked`',
+    'holds for a task whose findings are resolved': (
+        'A task that a `Verification rounds ended` line in the work log names is still `blocked`'
+    ),
     'ends with the decision of the operator': 'no later decision-log line records',
+    'makes the conditions deny it': 'is no clean exit while one of these holds',
+    'frees the dependants': 'out of the `depends_on` of every task that names it',
 }
 
 #: What the queue peek before a dispatch must say about an empty queue.
 _PEEK_ELEMENTS = {
     'knows the exception': 'while a condition in step 3',
+    'denies a clean exit': 'this is no clean exit',
     'names the end of the rounds': _END_TITLE,
+}
+
+#: What the fence before the phase boundary must say.
+_FENCE_ELEMENTS = {'knows the exception': 'outside the exception the pre-dispatch queue peek above names'}
+
+#: What the transition guard of the dispatched phase must say.
+_GUARD_ELEMENTS = {
+    'knows the exception': 'While a condition in step 3',
+    'names the end of the rounds': _END_TITLE,
+    'does not advance the phase': 'do NOT call `manage-status transition`, whatever the two gates say',
 }
 
 #: What the rule's one home must say.
@@ -286,6 +301,10 @@ def _passage(name: str) -> str:
         'steps-11a-11b': lambda: _between(phase_5, '**11a**:', '**11c**:'),
         'step-11e': lambda: _between(phase_5, '- If `fix_tasks_created > 0` →', '- If `fix_tasks_created == 0`'),
         'peek': lambda: _between(execution, 'Inspect the returned TOON:', '- **`status: continue`**'),
+        'fence': lambda: _between(
+            execution, '**Boundary-call fence** — the existing', '### Verification-feedback triage'
+        ),
+        'transition-guard': lambda: _between(phase_5, '**Combine the two verdicts.**', '**If EITHER gate refused**'),
         'end': lambda: _section(execution, _END_HEADING),
         'rule': lambda: _section(_TASK_CONTRACT.read_text(encoding='utf-8'), _RULE_HEADING),
     }
@@ -303,6 +322,8 @@ _CONTRACT = {
     'steps-11a-11b': _LEAF_ELEMENTS,
     'step-11e': _NEW_FIX_TASK_ELEMENTS,
     'peek': _PEEK_ELEMENTS,
+    'fence': _FENCE_ELEMENTS,
+    'transition-guard': _GUARD_ELEMENTS,
     'end': _END_ELEMENTS,
     'rule': _RULE_ELEMENTS,
 }

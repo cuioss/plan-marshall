@@ -104,7 +104,7 @@ not in skill prose.
 | `in_progress` | Yes — task started but not finalized (mid-flight) |
 | `done` | No — terminal success |
 | `failed` | No — terminal failure |
-| `blocked` | No — explicit triage outcome, or spent verification rounds. The orchestrator can still have to stop: [`execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task" |
+| `blocked` | No — explicit triage outcome, or spent verification rounds |
 | `infeasible` | No — terminal explicit-triage outcome (deliverable cannot be built as scoped) |
 
 Both `pending` and `in_progress` are unfinished terminal states by the
@@ -134,8 +134,10 @@ message: "..."
   `clean_exit_queue_empty`. The `message` field names which axis was
   non-empty so the orchestrator's log surfaces the reason.
 - `status: success` with `pending_count: 0` AND `in_progress_count: 0` —
-  queue empty by the broadened predicate, clean exit permitted. The
-  boundary-call fence in `plan-marshall/workflow/execution.md` may now
+  queue empty by the broadened predicate, clean exit permitted unless a
+  `blocked`, `failed` or `infeasible` task still holds the phase
+  ([`execution.md`](../plan-marshall/workflow/execution.md) § "Ending the
+  rounds of a task"). The boundary-call fence there may then
   record `termination-cause == clean_exit_queue_empty`.
 - `owed_count` / `owed_ids` — the subset of the `in_progress` bucket held
   open by `verification_owed: true` (waiting on an orchestrator-tier build).

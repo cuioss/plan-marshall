@@ -411,7 +411,7 @@ This dispatch lives in the main-context orchestrator so every cross-envelope dis
 The rounds end when a counted reset returns `limit_spent: true`, or when the owner of a pending finding is `blocked`, `failed` or `infeasible`. The task cannot run, so another dispatch would report the same failure again:
 
 1. Tell the operator, for each such task, its number and title, its status, the `count` and `limit` when a reset returned them, and every open finding it owns or reported. Name the fix tasks that are still `pending` as well: a triage that ran before the reset has resolved its findings `fixed`, so they no longer show as open.
-2. Log it at ERROR in the work log, one line for each such task:
+2. Log it at ERROR in the work log, one line for each such task, with `none` for `{hash_ids}` when no finding is open:
 
    ```bash
    python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
@@ -425,7 +425,7 @@ The rounds end when a counted reset returns `limit_spent: true`, or when the own
 
    This binds the pre-dispatch queue peek of a later entry as well, because the peek reaches the transition without another build.
 
-How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had. To go on without the task, resolve the findings it owns as the operator decided, and log that decision in the decision log with the number of the task.
+How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had. To go on without the task, resolve the findings it owns as the operator decided, and log that decision in the decision log with the number of the task. Then take the task out of the `depends_on` of every task that names it, as [`phase-5-execute/SKILL.md`](../../phase-5-execute/SKILL.md) § "Acting on (b)" describes for a dropped task; a dependant that keeps the reference never runs.
 
 ### Post-return `escalate_ask` batched deviation dispatch (conditional)
 
