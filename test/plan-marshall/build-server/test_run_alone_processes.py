@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import marshalld
 import pytest
 from _build_server_protocol import make_job_spec
+from _locks_core import held_guard
 from _marshalld_journal import Journal
 from _marshalld_scheduler import Scheduler
 
@@ -89,6 +90,15 @@ class _Builds:
         path = marshalld.home_root() / 'build-queue.json'
         return json.dumps(json.loads(path.read_text(encoding='utf-8'))) if path.exists() else ''
 
+    def kill(self, name: str) -> None:
+        """Kill the process of a build, at a moment when it does not write the queue file.
+
+        A process killed in the middle of a write leaves the guard of the file behind, and
+        the file then stays closed to every build until the guard counts as stale.
+        """
+        with held_guard(marshalld.home_root() / 'build-queue.json.lock'):
+            os.kill(self.lock_pid(name), signal.SIGKILL)
+
     def lock_pid(self, name: str) -> int:
         """The process that holds the directory of a build or waits for its turn, or 0."""
         state = json.loads(self._queue_text() or '{}')
@@ -120,7 +130,11 @@ class _Builds:
             if child.returncode is None:
                 child.kill()
             await child.wait()
-        tasks = [*self.daemon._tasks.values(), *filter(None, [self.daemon._admission_task])]
+        jobs = [*self.daemon._tasks.values()]
+        if jobs:
+            # A build records its end before its process has exited.
+            await asyncio.wait(jobs, timeout=5)
+        tasks = [*jobs, *filter(None, [self.daemon._admission_task])]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -214,7 +228,7 @@ def test_a_killed_flagged_build_holds_nobody_back(run, route, state):
         assert rows['lone']['state'] == state
         assert (rows['other']['state'], rows['other']['waiting_reason']) == ('queued', 'no_parallel')
 
-        os.kill(builds.lock_pid('lone'), signal.SIGKILL)
+        builds.kill('lone')
 
         await builds.all_ran('other')
 
