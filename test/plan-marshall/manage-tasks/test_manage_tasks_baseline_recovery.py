@@ -67,8 +67,11 @@ class _PlanRepo:
         record: dict = json.loads(self.task_file.read_text(encoding='utf-8'))
         return record
 
-    def store(self, **fields: str) -> None:
+    def store(self, **fields: object) -> None:
         self.task_file.write_text(json.dumps({**self.record(), **fields}, indent=2), encoding='utf-8')
+
+    def finish_steps(self) -> None:
+        self.store(steps=[{**step, 'status': 'done'} for step in self.record()['steps']])
 
     def references(self, text: str) -> None:
         (self.plan_dir / 'references.json').write_text(text, encoding='utf-8')
@@ -200,6 +203,66 @@ def test_opening_a_task_captures_head_unless_the_call_names_a_baseline(plan_repo
     assert opened['status'] == 'success', opened
     assert (named['status'], named['task_start_sha']) == ('in_progress', plan_repo.commits['start'])
     assert plan_repo.record()['task_start_sha'] == plan_repo.commits['head']
+
+
+# --- running an opened task again -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('status', 'finished', 'target'),
+    [
+        ('in_progress', True, 'pending'),
+        ('pending', True, 'pending'),
+        ('in_progress', False, 'pending'),
+        ('done', True, 'in_progress'),
+    ],
+    ids=['owed', 'stuck', 'open-step', 'reopened'],
+)
+def test_running_an_opened_task_again_records_the_branch_start(plan_repo, tmp_path, capsys, status, finished, target):
+    """The repeated run opens the task again; without the record it would take HEAD and read clean."""
+    plan_repo.store(status=status)
+    if finished:
+        plan_repo.finish_steps()
+
+    reset = _update('--plan-id', _PLAN, '--task-number', '1', '--status', target)
+    _update('--plan-id', _PLAN, '--task-number', '1', '--status', 'in_progress')
+
+    baseline = plan_repo.record()['task_start_sha']
+    assert reset['task']['task_start_sha'] == baseline == plan_repo.commits['start']
+    assert _check_verdict(plan_repo, baseline, tmp_path, capsys) == 'reversal'
+
+
+def test_a_task_that_never_ran_still_opens_at_head(plan_repo):
+    """Control: the same reset of a task blocked before its first step records nothing."""
+    plan_repo.store(status='blocked')
+
+    _update('--plan-id', _PLAN, '--task-number', '1', '--status', 'pending')
+    waiting = plan_repo.record()
+    _update('--plan-id', _PLAN, '--task-number', '1', '--status', 'in_progress')
+
+    assert 'task_start_sha' not in waiting
+    assert plan_repo.record()['task_start_sha'] == plan_repo.commits['head']
+
+
+def test_a_reset_that_cannot_read_the_branch_start_is_refused(plan_repo):
+    """Resetting without a baseline would let the next opening take HEAD, so nothing is written."""
+    plan_repo.finish_steps()
+    plan_repo.references('{}')
+    before = plan_repo.task_file.read_bytes()
+
+    result = _update('--plan-id', _PLAN, '--task-number', '1', '--status', 'pending')
+
+    assert (result['status'], result['error']) == ('error', 'task_start_state_unreadable')
+    assert plan_repo.task_file.read_bytes() == before
+
+
+def test_a_finished_step_shows_that_a_pending_task_has_run(plan_repo):
+    """Closing such a task takes no baseline at HEAD: the close is refused with the recovery."""
+    plan_repo.store(status='pending')
+    plan_repo.finish_steps()
+
+    assert _named_update(_close_refusal())[-1] == plan_repo.commits['start']
+    assert 'task_start_sha' not in plan_repo.record()
 
 
 # --- the refusals ----------------------------------------------------------

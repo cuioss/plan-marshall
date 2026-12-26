@@ -368,9 +368,14 @@ _OPEN_STEP_STATUSES = ('pending', 'in_progress')
 MANAGE_TASKS_COMMAND = 'python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks'
 
 
+def is_finished_step(step: dict) -> bool:
+    """Report whether ``step`` has nothing left to do."""
+    return step.get('status') not in _OPEN_STEP_STATUSES
+
+
 def has_open_step(task: dict) -> bool:
     """Report whether ``task`` has a step left to run."""
-    return any(step.get('status') in _OPEN_STEP_STATUSES for step in task.get('steps', []))
+    return any(not is_finished_step(step) for step in task.get('steps', []))
 
 
 # =============================================================================

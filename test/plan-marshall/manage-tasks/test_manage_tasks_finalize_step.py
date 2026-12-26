@@ -687,17 +687,24 @@ def test_a_finalize_retry_on_an_already_run_task_stamps_no_late_baseline(
     assert _artifacts.TASK_START_SHA_FIELD not in _persisted_task(plan_context, 'outcome-default')
 
 
+def _advance(repo, content: str) -> None:
+    (repo / 'seed.txt').write_text(f'{content}\n', encoding='utf-8')
+    subprocess.run(['git', '-C', str(repo), 'commit', '-q', '-am', content], check=True, capture_output=True)
+
+
 def test_a_retry_cannot_pin_a_reopening_to_the_late_baseline(plan_context, _artifact_repo):
     """The consequence the assertion above prevents, observed end to end.
 
-    Without the gate the retry writes a SHA, and `capture_task_start_sha` is
-    idempotent — so the `update --status in_progress` that genuinely reopens the
-    task would keep the retry's late base forever.
+    Without the gate the retry writes a SHA, and a recorded baseline is never
+    replaced — so the `update --status in_progress` that reopens the task would
+    keep the retry's late base instead of recording the start of the plan's branch.
 
-    ⛔ HEAD is ADVANCED between the retry and the reopening. Without that the two
-    candidate baselines are the same commit and the assertion passes against the
-    ungated predecessor too — the control would be vacuous.
+    ⛔ The branch start, the retry and the reopening each sit on a commit of their
+    own. Were two of them the same, the assertion could not tell which was recorded.
     """
+    branch_start = _head(_artifact_repo)
+    subprocess.run(['git', '-C', str(_artifact_repo), 'branch', 'plan-base'], check=True, capture_output=True)
+    _advance(_artifact_repo, 'the first run')
     add_basic_task(
         plan_id='outcome-default',
         title='Reopened After A Retry',
@@ -709,21 +716,17 @@ def test_a_retry_cannot_pin_a_reopening_to_the_late_baseline(plan_context, _arti
     record['steps'][0]['status'] = 'done'
     record.pop(_artifacts.TASK_START_SHA_FIELD, None)
     _write_persisted_task(plan_context, 'outcome-default', record)
+    references = plan_context.plan_dir_for('outcome-default') / 'references.json'
+    references.write_text('{"base_branch": "plan-base"}', encoding='utf-8')
     retry_head = _head(_artifact_repo)
     cmd_finalize_step(_finalize_step_ns(plan_id='outcome-default', task=1, step=1, outcome='done'))
+    _advance(_artifact_repo, 'after the retry')
 
-    (_artifact_repo / 'seed.txt').write_text('advanced\n', encoding='utf-8')
-    subprocess.run(
-        ['git', '-C', str(_artifact_repo), 'commit', '-q', '-am', 'advance'],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
     cmd_update(_update_ns(plan_id='outcome-default', number=1, status='in_progress'))
 
     task = _persisted_task(plan_context, 'outcome-default')
-    assert _head(_artifact_repo) != retry_head
-    assert task[_artifacts.TASK_START_SHA_FIELD] == _head(_artifact_repo)
+    assert len({branch_start, retry_head, _head(_artifact_repo)}) == 3
+    assert task[_artifacts.TASK_START_SHA_FIELD] == branch_start
 
 
 def test_a_repeated_update_to_in_progress_does_not_move_the_baseline(plan_context, _artifact_repo):

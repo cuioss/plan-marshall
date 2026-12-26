@@ -951,8 +951,11 @@ not have.
 is captured on the FIRST transition of a task into `in_progress` — the implicit
 flip inside `finalize-step`, and the explicit `update --status in_progress` —
 and the capture is idempotent, so a re-entry cannot move the base forward and
-shrink the artifact list. The one other writer is `update --task-start-sha`, on
-an opened task that carries none (see the `update` row above). A task carrying
+shrink the artifact list. On a task that has run before and carries none, the
+baseline is the start of the plan's branch: `update` records it when it resets or
+reopens the task, and `update --task-start-sha` records it by hand (see
+[`standards/task-contract.md`](standards/task-contract.md) § "Artifact-Baseline
+Field"). A task carrying
 no baseline emits nothing rather than deriving a list from a guessed base.
 
 ⚠ **Two boundaries a reader must know.** Commits fire at the per-deliverable

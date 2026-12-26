@@ -29,12 +29,13 @@ import re
 import sys
 from pathlib import Path
 
-from _cmd_step import REVERSAL_VERDICT_FIELD
+from _cmd_step import REVERSAL_VERDICT_FIELD, has_been_opened
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
     BaselineRefused,
     capture_task_start_sha,
     is_object_id,
+    plan_branch_start,
     recovery_baseline,
 )
 from _tasks_core import (
@@ -797,10 +798,9 @@ def _reopen_last_step(task: dict) -> dict | None:
     """Reopen the last step of a task whose steps are all finished, or return ``None``.
 
     The owed marker and the stored reversal verdict describe the run that is
-    being repeated, so both go with it. The baseline and the earlier steps stay:
-    the reversal check still has to see everything the task changed. A task with
-    an open step is runnable as it is, and a task without steps has none to
-    reopen; both are left alone.
+    being repeated, so both go with it. The earlier steps stay, and so does the
+    baseline (see :func:`_settle_baseline`). A task with an open step is runnable
+    as it is, and a task without steps has none to reopen; both are left alone.
     """
     steps = task.get('steps', [])
     if not steps or has_open_step(task):
@@ -811,6 +811,35 @@ def _reopen_last_step(task: dict) -> dict | None:
     task.pop('verification_owed', None)
     task.pop(REVERSAL_VERDICT_FIELD, None)
     return {'number': last['number'], 'target': last['target']}
+
+
+def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_before: bool) -> None:
+    """Give a task whose status was just set the baseline its next run is judged against.
+
+    A task that runs for the first time takes the current HEAD when it opens, the
+    explicit half of the capture whose implicit sibling is the ``in_progress``
+    flip inside ``finalize-step``. A task that has run before keeps the baseline
+    it carries: diffing against its first run's base re-reports that run's files,
+    while a later base would drop files the task did write. When it carries none,
+    HEAD is already too late, so the start of the plan's branch is recorded.
+
+    A repeated ``update --status in_progress`` is no transition and records
+    nothing.
+
+    Raises:
+        BaselineRefused: when a task that has run before carries no baseline and
+            the start of the plan's branch cannot be read.
+    """
+    status = task['status']
+    if status not in ('pending', 'in_progress') or (status == 'in_progress' and prior_status == 'in_progress'):
+        return
+    if not ran_before:
+        if status == 'in_progress':
+            capture_task_start_sha(task)
+        return
+    existing = task.get(TASK_START_SHA_FIELD)
+    if not (isinstance(existing, str) and existing.strip()):
+        task[TASK_START_SHA_FIELD] = plan_branch_start(plan_id)
 
 
 def cmd_update(args) -> dict:
@@ -848,40 +877,21 @@ def cmd_update(args) -> dict:
     if args.status is not None:
         if args.status not in _UPDATABLE_STATUSES:
             return output_error(f'Invalid status: {args.status}. Must be one of {", ".join(_UPDATABLE_STATUSES)}')
-        # The PRE-mutation status, read before the assignment below. The capture
-        # predicate is about a TRANSITION into `in_progress`, and after the write
-        # a transition and a repeat look identical.
-        prior_task_status = task.get('status')
+        # Both read before the writes below, after which a first run, a repeated
+        # one and a repeated call look identical.
+        prior_task_status, ran_before = task.get('status'), has_been_opened(task)
         task['status'] = args.status
         if args.status == 'pending':
             reopened_step = _reopen_last_step(task)
-        # The explicit half of the task-start baseline capture — its implicit
-        # sibling is the `in_progress` flip inside `finalize-step`. The two
-        # halves gate on DIFFERENT already-opened populations, and must: that
-        # one refuses `done`/`failed` too (`_ALREADY_OPENED_TASK_STATUSES`),
-        # because a closing call on an already-run task is a RETRY, whereas
-        # `done`/`failed` -> `in_progress` through THIS verb is a genuine
-        # reopening and is therefore allowed to REACH the capture. A caller that
-        # opens a task through this verb must land a baseline, or the artifact
-        # channel fires for one entry path and is silently inert for the other.
-        # Gating on the real transition is what stops a REPEATED `update --status
-        # in_progress` on a baseline-less task from stamping one at the current
-        # HEAD — after that task's earlier edits have landed, which the later diff
-        # would then omit.
-        #
-        # ⛔ Reaching the capture is not the same as writing. Only a task carrying
-        # NO baseline gets one here at the current HEAD; the capture is idempotent,
-        # so a reopened task that already has a SHA KEEPS it and goes on diffing
-        # against its first run's base. That yields a superset (the reopened run
-        # re-reports its earlier run's files) and that is the deliberate direction —
-        # re-basing would shrink the list to the post-reopening edits and drop
-        # files the task really did write.
-        if (
-            args.status == 'in_progress'
-            and prior_task_status != 'in_progress'
-            and not getattr(args, 'task_start_sha', None)
-        ):
-            capture_task_start_sha(task)
+        if not getattr(args, 'task_start_sha', None):
+            try:
+                _settle_baseline(args.plan_id, task, prior_task_status, ran_before)
+            except BaselineRefused as refused:
+                return output_error(
+                    f'TASK-{args.task_number} has run before and carries no baseline to run it again from: '
+                    f'{refused}. Nothing was written.',
+                    refused.code,
+                )
 
     # Handle new fields
     if getattr(args, 'domain', None):

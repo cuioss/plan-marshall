@@ -579,7 +579,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks next \
   --include-context
 ```
 
-Returns next task with status `pending` or `in_progress`, including embedded goal context (title, body) for immediate use without additional script calls.
+Returns next task with status `pending` or `in_progress`, including embedded goal context (title, body) for immediate use without additional script calls. A `null` answer that lists `tasks_without_open_step`, or that leaves tasks pending, is handled under § "Pending-task drift (fatal)".
 
 ### Step 6: Execute Steps
 
@@ -1127,7 +1127,7 @@ The orchestrator-side handling — resolving the `verification-feedback` target 
 **11e** (orchestrator-owned): The orchestrator inspects the `verification-feedback` return per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md):
 
 - If `fix_tasks_created > 0` → increment `verify_iteration` in task metadata, reset the verification task with `manage-tasks update --status pending`, which reopens the last step of a task that has no open one (a verification-owed task), continue the execution loop (fix tasks will execute before the re-queued verification task via `depends_on`).
-- If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete: finalize every open step, the last one with the closing `finalize-step`; a verification-owed task has no open step, so repeat its last step with `--verification-complete` and `--reversal-verdict-file` naming the record of a fresh reversal check (see [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Closing an owed task on a planned failure") (all findings suppressed / accepted / `taken_into_account`).
+- If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete: finalize every open step, the last one with the closing `finalize-step`; a verification-owed task has no open step, so repeat its last step with `--verification-complete` and `--reversal-verdict-file` naming the record of a fresh reversal check (see [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "The reversal check of an owed close") (all findings suppressed / accepted / `taken_into_account`).
 - If `overflow_deferred > 0` → leave the verification task `pending`; the orchestrator re-fires the triage dispatch on the next phase-5-execute entry (the iteration cap is unchanged).
 
 ### Step 11b: Final Quality Sweep (After All Tasks)
@@ -1540,9 +1540,11 @@ After the emit:
 
 ### Pending-task drift (fatal)
 
-**ON `manage-tasks next` returning a `null` next while pending tasks remain**: this is a fatal control-flow drift, not a routine "no work to do" signal. The two known triggers are (a) a malformed `depends_on` graph that leaves every pending task waiting on a non-existent predecessor and (b) a misclassified `in_progress` task that the loop cannot advance. Either way, transitioning to finalize would silently abandon the pending tasks.
+**ON a `null` next that carries `tasks_without_open_step`**: this is no drift yet. Run the `way_out` call of each listed task, then call `manage-tasks next` again and continue with the task it returns. An `add-step` call leaves its target and intent open; when the task's own record does not name them, go on to the fatal route below. So does a `way_out` call that is refused, and a second `null` answer.
 
-When the loop receives `next: null` from `manage-tasks next`, immediately query `manage-tasks list --status pending`. If the pending count is non-zero, treat it as a fatal error:
+**ON `manage-tasks next` returning any other `null` next while pending tasks remain**: this is a fatal control-flow drift, not a routine "no work to do" signal. The two known triggers are (a) a malformed `depends_on` graph that leaves every pending task waiting on a non-existent predecessor and (b) a misclassified `in_progress` task that the loop cannot advance. Either way, transitioning to finalize would silently abandon the pending tasks.
+
+When the loop receives such a `next: null` from `manage-tasks next`, immediately query `manage-tasks list --status pending`. If the pending count is non-zero, treat it as a fatal error:
 
 1. Emit the canonical `[ERROR]` line to work-log:
 

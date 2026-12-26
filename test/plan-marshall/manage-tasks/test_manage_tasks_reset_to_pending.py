@@ -23,7 +23,7 @@ from _manage_tasks_fixtures import (
     cmd_update,
 )
 
-from conftest import parse_ns
+from conftest import get_skill_dir, parse_ns
 
 _FILES = ['src/main/java/A.java', 'src/main/java/B.java']
 _COMPLETED = 'All tasks completed'
@@ -126,6 +126,21 @@ def test_the_reset_reopens_only_the_last_step_and_drops_what_the_old_run_proved(
     assert 'verification_owed' not in after
     assert 'reversal_verdict' not in after
     assert after['task_start_sha'] == before['task_start_sha']
+
+
+def test_a_done_task_is_reset_the_same_way(plan_context):
+    """A run whose verification did not hold is repeated although the task had closed."""
+    plan_id = 'reset-done'
+    add_basic_task(plan_id=plan_id, title='Closed Task', deliverable=1, steps=_FILES)
+    for number in (1, 2):
+        cmd_finalize_step(_finalize_step_ns(plan_id=plan_id, task=1, step=number, outcome='done'))
+    assert _record(plan_id)['status'] == 'done'
+
+    result = _update(plan_id, '--status', 'pending')
+
+    assert result['reopened_step']['number'] == 2
+    assert 'reversal_verdict' not in _record(plan_id)
+    assert _selected(plan_id) == (1, 2)
 
 
 @pytest.mark.parametrize('status', ['blocked', 'in_progress'])
@@ -285,3 +300,12 @@ def test_a_drifted_in_progress_task_is_still_selected_but_not_reported_as_comple
     assert 'TASK-1' in behind['context']['message']
     assert alone['next'] is None
     assert alone['context']['message'] == _COMPLETED
+
+
+def test_the_execute_document_follows_the_way_out_before_it_calls_a_null_answer_fatal():
+    """The drift section must not send a run that ``next`` told how to continue into an abort."""
+    text = (get_skill_dir('plan-marshall', 'phase-5-execute') / 'SKILL.md').read_text(encoding='utf-8')
+    section = text.split('### Pending-task drift (fatal)', 1)[1].split('\n### ', 1)[0]
+
+    assert 'way_out' in section
+    assert section.index('way_out') < section.index('treat it as a fatal error')
