@@ -388,7 +388,7 @@ guard in `manage-tasks finalize-step`.
 
 3. **Consume the triage return** to drive the branch:
 
-   - If `fix_tasks_created > 0` → increment `verify_iteration` in the verification task's metadata, reset the verification task to `pending`, and re-dispatch the execution-context (fix tasks execute before the re-queued verification task via `depends_on`, and before the remaining pending deliverable tasks via the fix-task-first `next` ordering).
+   - If `fix_tasks_created > 0` → increment `verify_iteration` in the verification task's metadata, reset the verification task with `manage-tasks update --status pending` — its last step is reopened when it has no open one, so an owed task runs again (see [`task-contract.md`](../../manage-tasks/standards/task-contract.md) § "Task State Machine") — and re-dispatch the execution-context (fix tasks execute before the re-queued verification task via `depends_on`, and before the remaining pending deliverable tasks via the fix-task-first `next` ordering).
    - If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete (all findings suppressed / accepted / `taken_into_account`); resume the normal post-return classification.
    - If `overflow_deferred > 0` → leave the verification task `pending`; re-fire this triage dispatch on the next phase-5-execute entry (the iteration cap is unchanged).
 

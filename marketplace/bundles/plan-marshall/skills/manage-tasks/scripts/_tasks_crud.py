@@ -29,6 +29,7 @@ import re
 import sys
 from pathlib import Path
 
+from _cmd_step import REVERSAL_VERDICT_FIELD
 from _task_artifacts import TASK_START_SHA_FIELD, capture_task_start_sha, is_object_id
 from _tasks_core import (
     DELIVERABLE_ZERO_ORIGINS,
@@ -38,6 +39,7 @@ from _tasks_core import (
     get_next_number,
     get_plan_dir,
     get_tasks_dir,
+    has_open_step,
     normalize_step_path,
     output_error,
     parse_depends_on,
@@ -785,11 +787,34 @@ def _refuse_close_through_update(plan_id: str, task_number: int, task: dict) -> 
     )
 
 
+def _reopen_last_step(task: dict) -> dict | None:
+    """Reopen the last step of a task whose steps are all finished, or return ``None``.
+
+    The owed marker and the stored reversal verdict describe the run that is
+    being repeated, so both go with it. The baseline and the earlier steps stay:
+    the reversal check still has to see everything the task changed. A task with
+    an open step is runnable as it is, and a task without steps has none to
+    reopen; both are left alone.
+    """
+    steps = task.get('steps', [])
+    if not steps or has_open_step(task):
+        return None
+    last = steps[-1]
+    last['status'] = 'pending'
+    task['current_step'] = last['number']
+    task.pop('verification_owed', None)
+    task.pop(REVERSAL_VERDICT_FIELD, None)
+    return {'number': last['number'], 'target': last['target']}
+
+
 def cmd_update(args) -> dict:
     """Handle 'update' subcommand.
 
     ``--status done`` is refused as a whole, before any field is applied: the
     closing ``finalize-step`` is the only call that closes a task.
+    ``--status pending`` makes a task with no open step runnable again (see
+    :func:`_reopen_last_step`), and the result names the step in
+    ``reopened_step``.
     """
     task_dir = get_tasks_dir(args.plan_id)
 
@@ -813,6 +838,7 @@ def cmd_update(args) -> dict:
             if dep.lower() != 'none':
                 depends_on.extend(parse_depends_on(dep))
         task['depends_on'] = depends_on
+    reopened_step = None
     if args.status is not None:
         if args.status not in _UPDATABLE_STATUSES:
             return output_error(f'Invalid status: {args.status}. Must be one of {", ".join(_UPDATABLE_STATUSES)}')
@@ -821,6 +847,8 @@ def cmd_update(args) -> dict:
         # a transition and a repeat look identical.
         prior_task_status = task.get('status')
         task['status'] = args.status
+        if args.status == 'pending':
+            reopened_step = _reopen_last_step(task)
         # The explicit half of the task-start baseline capture — its implicit
         # sibling is the `in_progress` flip inside `finalize-step`. The two
         # halves gate on DIFFERENT already-opened populations, and must: that
@@ -906,7 +934,7 @@ def cmd_update(args) -> dict:
     new_content = format_task_file(task)
     atomic_write_file(filepath, new_content)
 
-    return {
+    result: dict = {
         'status': 'success',
         'plan_id': args.plan_id,
         'file': filepath.name,
@@ -923,6 +951,9 @@ def cmd_update(args) -> dict:
             'envelope_id': task.get('envelope_id'),
         },
     }
+    if reopened_step is not None:
+        result['reopened_step'] = reopened_step
+    return result
 
 
 def cmd_remove(args) -> dict:

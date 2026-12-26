@@ -361,6 +361,18 @@ def calculate_progress(task: dict) -> tuple[int, int]:
     return completed, len(steps)
 
 
+#: Step statuses in which a step still has work to do; every other status is finished.
+_OPEN_STEP_STATUSES = ('pending', 'in_progress')
+
+#: The call prefix every message uses that tells its reader which command to run.
+MANAGE_TASKS_COMMAND = 'python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks'
+
+
+def has_open_step(task: dict) -> bool:
+    """Report whether ``task`` has a step left to run."""
+    return any(step.get('status') in _OPEN_STEP_STATUSES for step in task.get('steps', []))
+
+
 # =============================================================================
 # Per-task changed_files persistence
 # =============================================================================

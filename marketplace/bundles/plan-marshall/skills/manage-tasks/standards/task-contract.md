@@ -222,10 +222,18 @@ terminal: there is no edge back to `pending`/`in_progress`.
 | Current Status | Valid Transitions |
 |---------------|-------------------|
 | `pending` | `in_progress`, `blocked`, `infeasible` |
-| `in_progress` | `done`, `blocked`, `infeasible` |
+| `in_progress` | `done`, `pending` (reset), `blocked`, `infeasible` |
 | `blocked` | `pending`, `in_progress` |
 | `done` | (terminal) |
 | `infeasible` | (terminal) |
+
+**Reset.** `update --status pending` makes a task runnable again. When the task
+has steps and none of them is `pending` or `in_progress`, the same write reopens
+the LAST step, points `current_step` at it, and drops the `verification_owed`
+marker and the stored `reversal_verdict`; the result names the step in
+`reopened_step`. Every other step and `task_start_sha` stay, so the reversal
+check of the repeated run still covers everything the task changed. A task with
+an open step is runnable as it is: nothing is reopened and nothing is dropped.
 
 ### Step State Machine
 
@@ -234,6 +242,12 @@ pending ──► in_progress ──► done
    │
    └──────► skipped
 ```
+
+| Current Status | Valid Transitions |
+|---------------|-------------------|
+| `pending` | `in_progress`, `done`, `skipped`, `failed` |
+| `in_progress` | `done`, `skipped`, `failed` |
+| `done`, `skipped`, `failed` | `pending` — only for the task's last step, and only through the task reset above |
 
 ## Numbering Rules
 

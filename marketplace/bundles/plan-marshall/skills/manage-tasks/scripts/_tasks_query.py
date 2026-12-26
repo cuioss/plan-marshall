@@ -8,12 +8,14 @@ loop-exit-guard subcommands.
 """
 
 from _tasks_core import (
+    MANAGE_TASKS_COMMAND,
     calculate_progress,
     find_task_file,
     get_all_tasks,
     get_deliverable_context,
     get_plan_dir,
     get_tasks_dir,
+    has_open_step,
     output_error,
     parse_task_file,
 )
@@ -185,8 +187,25 @@ def cmd_exists(args) -> dict:
     }
 
 
+def _stuck_task(plan_id: str, task: dict) -> dict:
+    """Name a pending task that has no open step, with the call that makes it runnable."""
+    number = task['number']
+    target = f'--plan-id {plan_id} --task-number {number}'
+    if task.get('steps'):
+        way_out = f'{MANAGE_TASKS_COMMAND} update {target} --status pending'
+    else:
+        way_out = f'{MANAGE_TASKS_COMMAND} add-step {target} --target TARGET --intent INTENT'
+    return {'number': number, 'title': task['title'], 'way_out': way_out}
+
+
 def cmd_next(args) -> dict:
-    """Handle 'next' subcommand."""
+    """Handle 'next' subcommand.
+
+    A pending task with no open step cannot run, so it is passed over and never
+    hides a later runnable task. When nothing else can run it is named in
+    ``tasks_without_open_step`` with its way out. "All tasks completed" is
+    answered only while no task is pending.
+    """
     task_dir = get_tasks_dir(args.plan_id)
     all_tasks = get_all_tasks(task_dir)
 
@@ -209,6 +228,7 @@ def cmd_next(args) -> dict:
     # Find first in_progress or pending task with satisfied dependencies
     next_task = None
     blocked_tasks = []
+    stuck_tasks = []
 
     # First, look for in_progress tasks. A verification-owed task (see
     # _cmd_step.py, module-testing close rule) has every step terminal and no
@@ -220,9 +240,7 @@ def cmd_next(args) -> dict:
     # pending-task drift signal for genuinely misclassified records.
     for _path, task in filtered_tasks:
         if task.get('status') == 'in_progress':
-            if task.get('verification_owed') is True and not any(
-                s.get('status') in ('pending', 'in_progress') for s in task.get('steps', [])
-            ):
+            if task.get('verification_owed') is True and not has_open_step(task):
                 continue
             next_task = task
             break
@@ -236,7 +254,9 @@ def cmd_next(args) -> dict:
         runnable = []
         for _path, task in filtered_tasks:
             if task.get('status') == 'pending':
-                if deps_satisfied(task):
+                if not has_open_step(task):
+                    stuck_tasks.append(_stuck_task(args.plan_id, task))
+                elif deps_satisfied(task):
                     runnable.append(task)
                 else:
                     waiting_for = [dep for dep in task.get('depends_on', []) if dep not in done_tasks]
@@ -248,6 +268,27 @@ def cmd_next(args) -> dict:
             next_task = runnable[0]
 
     if not next_task:
+        if stuck_tasks:
+            names = ', '.join(f'TASK-{task["number"]}' for task in stuck_tasks)
+            stuck_result: dict = {
+                'status': 'success',
+                'plan_id': args.plan_id,
+                'next': None,
+                'tasks_without_open_step': stuck_tasks,
+                'context': {
+                    'total_tasks': total_tasks,
+                    'completed_tasks': completed_tasks,
+                    'in_progress': in_progress_count,
+                    'blocked_by_deps': len(blocked_tasks),
+                    'message': (
+                        f'Pending without an open step: {names}. Run the way_out call of each in '
+                        'tasks_without_open_step, then call next again'
+                    ),
+                },
+            }
+            if blocked_tasks:
+                stuck_result['blocked_tasks'] = blocked_tasks
+            return stuck_result
         if blocked_tasks:
             return {
                 'status': 'success',
@@ -290,6 +331,15 @@ def cmd_next(args) -> dict:
     remaining_steps = len(steps) - completed_steps
 
     if not next_step:
+        # Only an in_progress task without the owed marker gets here: the null
+        # answer is the drift signal for a record whose steps are all finished.
+        pending_count = sum(1 for _, t in filtered_tasks if t.get('status') == 'pending')
+        message = 'All tasks completed'
+        if pending_count:
+            message = (
+                f'TASK-{next_task["number"]} is in_progress with every step finished and no owed verification, '
+                f'so {pending_count} pending task(s) wait behind it'
+            )
         return {
             'status': 'success',
             'plan_id': args.plan_id,
@@ -297,7 +347,7 @@ def cmd_next(args) -> dict:
             'context': {
                 'total_tasks': total_tasks,
                 'completed_tasks': completed_tasks,
-                'message': 'All tasks completed',
+                'message': message,
             },
         }
 
