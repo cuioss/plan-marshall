@@ -243,6 +243,7 @@ from typing import Any
 from _cmd_halt import (
     ANSWERED_BY_LEAF,
     RESOLUTION_OUTCOMES,
+    UNKNOWN_SOURCE_WARNING,
     halt_answer_context,
     read_halt_record,
     record_halt,
@@ -1938,11 +1939,7 @@ def cmd_mark_step_done(args: argparse.Namespace) -> dict | None:
                     ),
                 }
             if answer_context['state'] == 'unknown':
-                answer_context_warning = (
-                    'the recorded halt answer has answered_by=unknown: the platform-runtime seam '
-                    'cannot distinguish a leaf from the main context, so this gate cannot enforce '
-                    'that the answer came from the operator'
-                )
+                answer_context_warning = UNKNOWN_SOURCE_WARNING
 
     # Loop-back target validation: required for loop_back outcomes, forbidden otherwise.
     # This is a breaking-change validation per Deliverable 3 of the finalize-loopback

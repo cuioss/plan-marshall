@@ -13,21 +13,27 @@ from pathlib import Path
 from _criteria_snapshot import SNAPSHOT_FILE, authorized_decision_records
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
+    BaselineRefused,
     capture_task_start_sha,
     current_diff_bytes,
     current_diff_digest,
     current_worktree_state_digest,
     emit_artifact_lines,
     is_object_id,
+    plan_branch_start,
 )
 from _tasks_core import (
+    MANAGE_TASKS_COMMAND,
     calculate_progress,
     find_task_file,
     format_task_file,
     get_tasks_dir,
+    is_finished_step,
+    is_infeasible,
     normalize_step_path,
     output_error,
     parse_task_file,
+    refuse_infeasible,
     validate_step_intent,
 )
 from constants import FILE_SOLUTION_OUTLINE
@@ -48,12 +54,24 @@ from plan_logging import get_log_path, log_entry
 #: carrying no baseline — one closed before this field existed, or hand-edited —
 #: reached the capture on a RETRY of its closing call and got the current HEAD
 #: stamped on it, i.e. a base taken AFTER every edit that task made. The write
-#: persists, and because the capture is idempotent a later `update --status
-#: in_progress` reopening KEEPS that wrong base rather than recording the real
-#: opening one. A guessed base is worse than none: `emit_artifact_lines` returns
-#: [] for a baseline-less task precisely so a wrong list cannot be published as a
-#: confident one.
+#: persists, and because a recorded baseline is never replaced a later `update
+#: --status in_progress` reopening KEEPS that wrong base rather than recording
+#: the start of the plan's branch. A guessed base is worse than none:
+#: `emit_artifact_lines` returns [] for a baseline-less task precisely so a wrong
+#: list cannot be published as a confident one.
 _ALREADY_OPENED_TASK_STATUSES = ('in_progress', 'done', 'failed')
+
+
+def has_been_opened(task: dict) -> bool:
+    """Report whether ``task`` has run before, so the current HEAD is too late for its baseline.
+
+    A reset task is ``pending`` again, so its status alone does not say so; a
+    finished step does.
+    """
+    if task.get('status') in _ALREADY_OPENED_TASK_STATUSES:
+        return True
+    return any(is_finished_step(step) for step in task.get('steps', []))
+
 
 #: Explicit flag that holds a task open for orchestrator-tier verification. A
 #: task whose last step finalizes MUST NOT read `done` when the caller passes
@@ -170,12 +188,16 @@ def _missing_baseline_message(plan_id: str, task: dict, task_number: int | None 
     raw_number = task.get('number', task_number)
     label = f'TASK-{raw_number:03d}' if isinstance(raw_number, int) else 'the task'
     number_arg = raw_number if isinstance(raw_number, int) else task_number
+    try:
+        start, source = plan_branch_start(plan_id), "the merge base of HEAD and the plan's base branch"
+    except BaselineRefused as refused:
+        start = '<start-commit-sha>'
+        source = f"`git merge-base HEAD origin/<base-branch>` prints it once the plan's base branch is known; {refused}"
     return (
         f'{label} carries no readable {TASK_START_SHA_FIELD} baseline, '
-        'so the worktree state cannot be observed against the task start; record the baseline '
-        f'with `manage-tasks update --plan-id {plan_id} --task-number {number_arg} '
-        '--task-start-sha <start-commit-sha>` (the commit the task started from), then re-run '
-        'the reversal check and close'
+        "so the worktree state cannot be observed against the task start; record the start of the plan's branch "
+        f'with `{MANAGE_TASKS_COMMAND} update --plan-id {plan_id} --task-number {number_arg} '
+        f'--task-start-sha {start}` ({source}), then re-run the reversal check and close'
     )
 
 
@@ -467,28 +489,23 @@ def cmd_finalize_step(args) -> dict:
     if not step_found:
         return output_error(f'Step {args.step} not found in TASK-{args.task_number}')
 
-    # ⛔ The PRE-mutation task status, read before anything below writes to the
-    # record. Two predicates in this handler are about a TRANSITION — "did this
-    # call open the task?" and "did this call close it?" — and both were computed
-    # from the POST-mutation state, where a transition and a repeat are
-    # indistinguishable. Neither question can be answered without this value, so
-    # it is captured first and used by both.
-    prior_task_status = task.get('status')
+    if is_infeasible(task):
+        return refuse_infeasible(args.plan_id, args.task_number)
 
     # Capture the task-start baseline only when THIS call actually opens the
-    # task. An unconditional capture stamped a baseline on a task that was
-    # ALREADY `in_progress` and carried none — at the current HEAD, i.e. AFTER
-    # that task's earlier edits had landed — so the artifact diff silently
-    # omitted them. That defeats `emit_artifact_lines`' own honesty guard, which
-    # returns [] for a baseline-less task precisely because a guessed base is
-    # worse than none. The capture remains idempotent, so a task that already
-    # carries a SHA keeps it whichever entry path opened it.
+    # task, decided before anything below writes to the record. An unconditional
+    # capture stamped a baseline on a task that was ALREADY `in_progress` and
+    # carried none — at the current HEAD, i.e. AFTER that task's earlier edits
+    # had landed — so the artifact diff silently omitted them. That defeats
+    # `emit_artifact_lines`' own honesty guard, which returns [] for a
+    # baseline-less task precisely because a guessed base is worse than none. The
+    # capture remains idempotent, so a task that already carries a SHA keeps it
+    # whichever entry path opened it.
     #
-    # The gate reads EVERY already-opened status, not `in_progress` alone — see
-    # `_ALREADY_OPENED_TASK_STATUSES`. A `done` or `failed` record is a task that
-    # has already run, so this call is a retry rather than an opening, and the
-    # late baseline it stamped was the same defect one status over.
-    if prior_task_status not in _ALREADY_OPENED_TASK_STATUSES:
+    # The gate reads EVERY sign that the task has run, not `in_progress` alone —
+    # see `has_been_opened`. On a `done` or `failed` record, or a `pending` one
+    # with a finished step, this call is a retry rather than an opening.
+    if not has_been_opened(task):
         capture_task_start_sha(task)
 
     supplied_verdict, verdict_error = _load_reversal_verdict(args)

@@ -1216,27 +1216,50 @@ A failure after step 1 is not a refusal, because the step is by then recorded `d
 
 Record the operator's re-fire waiver on completed `6-finalize` steps, and close nothing.
 
-**When to use it instead of a close.** `close` ends a step on residual findings at the head the step was validated at, and refuses any other head with `close_head_not_validated`. Use `waive-refire` when the steps are already `done`, HEAD has moved since, and the operator decides they need not run again at the new head. That is the state [`pre_merge_gate merge`](../phase-6-finalize/scripts/pre_merge_gate.py) refuses with `merge_candidate_not_gated`, and its message prints this call.
+**When to use it instead of a close.** `close` ends a step on residual findings at the head the step was validated at, and refuses any other head with `close_head_not_validated`. Use `waive-refire` when the steps are already `done`, HEAD has moved since, and the operator decides they need not run again at the new head. That is the state [`pre_merge_gate merge`](../phase-6-finalize/scripts/pre_merge_gate.py) refuses with `merge_candidate_not_gated`, and its message prints the calls below with every value but the rationale filled in.
 
-⛔ A waiver is the operator's decision. Record it only on the operator's own answer, never on the run's judgement that a change looks harmless.
+⛔ A waiver is the operator's decision. The verb reads it from the [`halt`](#halt) record of the `branch-cleanup` step, never from the run's judgement that a change looks harmless. Three calls record it, in this order:
 
-```bash
-python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back waive-refire \
-  --plan-id {plan_id} \
-  --step {step} [--step {step}]... \
-  --head {full_sha} \
-  --rationale {rationale}
-```
+1. Record the question. Its one option names the steps and the full head: `Waive the re-run of {step}, {step} at {full_sha}`, with the steps sorted.
+
+   ```bash
+   python3 .plan/execute-script.py plan-marshall:manage-status:manage-status halt record \
+     --plan-id {plan_id} --phase 6-finalize --step branch-cleanup --outcome halted \
+     --reason 'merge_candidate_not_gated' --escalate-ask --option '{label}'
+   ```
+
+2. Ask the operator, offering that option. When the operator selects it, record the answer:
+
+   ```bash
+   python3 .plan/execute-script.py plan-marshall:manage-status:manage-status halt answer \
+     --plan-id {plan_id} --phase 6-finalize --step branch-cleanup --selected '{label}'
+   ```
+
+3. Record the waiver:
+
+   ```bash
+   python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back waive-refire \
+     --plan-id {plan_id} \
+     --step {step} [--step {step}]... \
+     --head {full_sha} \
+     --rationale '{rationale}'
+   ```
+
+When the operator decides against the waiver, record no answer. Close the question with `halt record --outcome halted --replace-escalation` and the operator's decision as its `--reason`, because an open question blocks the step's later `done`.
+
+When `halt record` answers `escalation_open`, a question is already open on that halt; `halt read` shows its option. If it is the option above, skip the first call and ask the operator. If it names another head or other steps, an answer to it cannot admit this waiver: show the operator that question and the new one, and on their instruction repeat the call with `--replace-escalation`.
+
+**The answer holds for exactly what it names.** The verb builds the option from its own `--step` and `--head` values and compares it with the recorded selection. The order of the steps does not matter. A list with one step more or one step fewer, or another head, is a different question. An answer whose source is `unknown` is admitted with a `warning`, on the terms [`halt`](#halt) states for `answered_by`.
 
 **Parameters**:
 - `--plan-id` (required): Plan identifier
 - `--step` (required, repeatable): A `6-finalize` step whose re-fire is waived. Each must hold a `done` record.
 - `--head` (required): The current HEAD of the plan's worktree as a **full** commit SHA. For a plan with no worktree it is the HEAD of the checkout the call runs in.
-- `--rationale` (required): The operator's reason. It is persisted in the waiver's `basis`.
+- `--rationale` (required): The operator's reason. It is persisted in the waiver's `basis`. A blank value and a placeholder left as printed (`{rationale}`) are refused.
 
 Each named step's `done` record gains the waiver described under "Re-fire waiver (`refire_waiver`)" in [mark-step-done](#mark-step-done), and nothing else changes: no finding is resolved, no outcome changes, and no `head_at_completion` moves. The next commit voids the waiver, and a new head needs a new answer.
 
-**The list is waived whole or not at all.** Every input is validated before the write, and the steps are checked again under the status guard. A refusal carries `steps`, an empty `waived_steps` and one of these codes; [Error Responses](#error-responses) states each cause: `invalid_argument`, `blank_rationale`, `invalid_head`, `step_not_waivable`, `worktree_head_unreadable`, `head_not_current`, `waiver_not_recorded`.
+**The list is waived whole or not at all.** Every input is validated before the write, and the steps are checked again under the status guard. A refusal carries `steps`, an empty `waived_steps` and one of these codes; [Error Responses](#error-responses) states each cause: `invalid_argument`, `blank_rationale`, `placeholder_rationale`, `invalid_head`, `step_not_waivable`, `worktree_head_unreadable`, `head_not_current`, `halt_unreadable`, `waiver_answer_required`, `halt_answer_leaf_sourced`, `halt_answer_context_unreadable`, `waiver_answer_mismatch`, `waiver_not_recorded`.
 
 **Return fields**:
 
@@ -1247,6 +1270,7 @@ Each named step's `done` record gains the waiver described under "Re-fire waiver
 | `changed` | `false` when every named step already carried this exact waiver; nothing is written or logged then |
 | `decision_logged` | Present when `changed` is `true`: whether the decision-log line naming the steps, the head and the rationale was written |
 | `decision_log_error` | Present when that line was not written; the waiver stays in place |
+| `warning` | Present when the recorded answer's source is `unknown`: the gate cannot enforce that the operator gave it |
 
 **Output** (TOON):
 ```toon
@@ -1258,6 +1282,7 @@ waived_steps[2]:
 head: 76c7200b6f1d2c3a4b5e6f708192a3b4c5d6e7f8
 basis: "operator waiver: the last commit only rewords a comment"
 changed: true
+warning: "the recorded halt answer has answered_by=unknown: the platform-runtime seam cannot distinguish a leaf from the main context, so this gate cannot enforce that the answer came from the operator"
 decision_logged: true
 ```
 
@@ -2295,7 +2320,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-b
   --plan-id PLAN_ID --step STEP_ID [--step STEP_ID]... --head FULL_SHA --rationale TEXT
 ```
 
-Stamps the operator's `refire_waiver = {head, basis}` on each named step's `done` record and changes nothing else. Returns `waived_steps[]`, `head`, `basis`, `changed`, `decision_logged` and `decision_log_error`. See § [loop-back waive-refire](#loop-back-waive-refire) under Operations.
+Stamps the operator's `refire_waiver = {head, basis}` on each named step's `done` record and changes nothing else. Requires the operator's recorded answer for exactly these steps at exactly this head. Returns `waived_steps[]`, `head`, `basis`, `changed`, `warning`, `decision_logged` and `decision_log_error`. See § [loop-back waive-refire](#loop-back-waive-refire) under Operations.
 
 ### change-type-heuristic
 
@@ -2421,10 +2446,10 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status self-t
 | `build_gate_set_unreadable` | 0 | `mark-step-done`: the phase-6 build-evidence step set could not be derived, so no step can be shown to be outside the build gate. Refused rather than written with a warning, because here the absence would disable the check. Nothing is written. |
 | `invalid_build_verdict_override` | 0 | `mark-step-done`: `--build-verdict-override` supplied with a blank reason. An override records the operator's stated decision, and a blank reason records none. Nothing is written. |
 | `build_verdict_override_provenance_required` | 0 | `mark-step-done`: `--build-verdict-override` supplied with no recorded operator answer on this step's answered escalation. The label alone is public text, so printing it mints nothing: record the escalation with `halt record --escalate-ask` and its selected option with `halt answer`. Nothing is written. |
-| `halt_unreadable` | 0 | `mark-step-done`: this step's halt store cannot be read, so no recorded operator answer can be verified. Repair `status.metadata.halts`, re-record the escalation and its answer, then retry. Nothing is written. |
+| `halt_unreadable` | 0 | `mark-step-done`: this step's halt store cannot be read, so no recorded operator answer can be verified. Repair `status.metadata.halts`, re-record the escalation and its answer, then retry. `loop-back waive-refire`: the same for the `branch-cleanup` halt. Nothing is written. |
 | `escalation_unanswered` | 0 | `mark-step-done`: a `done`/`skipped` resolution over an escalated halt with no recorded answer. Ask the operator, record the selected option with `halt answer`, then retry. Nothing is written. |
-| `halt_answer_leaf_sourced` | 0 | `mark-step-done`: the recorded halt answer's `answered_by` is `leaf`, so it is not an operator selection; ask the operator and record their answer. Nothing is written. |
-| `halt_answer_context_unreadable` | 0 | `mark-step-done`: the recorded halt answer's `answered_by` is not one of `main` / `leaf` / `unknown`; repair the answer record and retry. Nothing is written. |
+| `halt_answer_leaf_sourced` | 0 | `mark-step-done` / `loop-back waive-refire`: the recorded halt answer's `answered_by` is `leaf`, so it is not an operator selection; ask the operator and record their answer. Nothing is written. |
+| `halt_answer_context_unreadable` | 0 | `mark-step-done` / `loop-back waive-refire`: the recorded halt answer's `answered_by` is not one of `main` / `leaf` / `unknown`; repair the answer record and retry. Nothing is written. |
 | `operator_answer_incomplete` | 0 | `mark-step-done`: only one of `--operator-answer` / `--override-label` was supplied beside `--build-verdict-override`; an answer with no option to compare it against proves nothing. Nothing is written. |
 | `operator_answer_not_the_override_option` | 0 | `mark-step-done`: the recorded answer, or a supplied corroborating pair, is not the override option the gate offers. Nothing is written. |
 | `build_verdict_override_answer_consumed` | 0 | `mark-step-done`: the recorded operator answer was already spent on a different refusal — a different code, a different tree, or an unresolved tree on either side (`None` is never the same tree) — so it does not carry over. One operator decision never authorises a second, later build; an identical replay of the admission is admitted. Re-record the escalation and answer it again. Nothing is written. |
@@ -2439,6 +2464,9 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status self-t
 | `step_not_waivable` | 0 | `loop-back close`: a `--waive-refire` step is the step being closed, or holds no `done` record. `loop-back waive-refire`: a `--step` holds no `done` record. The offending steps are listed as `not_waivable`. Nothing is written. Exit code is 0. |
 | `head_not_current` | 0 | `loop-back waive-refire`: `--head` is a full SHA but not the HEAD of the plan's working tree, which the payload carries as `current_head`. A waiver at another head would never be honoured. Nothing is written. Exit code is 0. |
 | `worktree_head_unreadable` | 0 | `loop-back waive-refire`: the HEAD of the plan's working tree could not be read, so `--head` is not shown to be current. Nothing is written. Exit code is 0. |
+| `placeholder_rationale` | 0 | `loop-back waive-refire`: `--rationale` is nothing but a placeholder (`{…}` or `<…>`) of a printed call. Pass the operator's reason in its place. Nothing is written. Exit code is 0. |
+| `waiver_answer_required` | 0 | `loop-back waive-refire`: the `branch-cleanup` halt holds no operator answer — no halt, a halt that asked nothing, or an open question. The payload carries the `expected_option`. Nothing is written. Exit code is 0. |
+| `waiver_answer_mismatch` | 0 | `loop-back waive-refire`: the `recorded_answer` is not the `expected_option` built from the call's own steps and head, so the operator answered another question. Nothing is written. Exit code is 0. |
 | `waiver_not_recorded` | 0 | `loop-back waive-refire`: the status document could not be updated — the status guard timed out, or a step lost its `done` record after validation. `waiver_refusals` names each cause. Nothing is written. Exit code is 0. |
 | `accepted_scope_head_mismatch` | 0 | `loop-back close`: the evidence-root checkout HEAD is not the closing reviewed head; the accepted scope would bind content the review did not grade. The payload carries `checkout_head` and `closing_head`. Nothing is written. Exit code is 0. |
 | `accepted_scope_head_unreadable` | 0 | `loop-back close`: the evidence-root checkout HEAD could not be read, so the accepted scope is not bound to reviewed content. Nothing is written. Exit code is 0. |

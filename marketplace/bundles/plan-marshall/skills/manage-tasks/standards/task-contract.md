@@ -133,42 +133,49 @@ A command literal that invokes a BUILD in a `verification`-profile task's `steps
 | `cost_size` | string | No | Predicted T-shirt cost size (`XS`/`S`/`M`/`L`/`XL`/`XXL`), stamped by phase-4-plan from the cost-sizing rubric (see Cost-Sizing Fields below) |
 | `predicted_cost_tokens` | integer | No | Predicted token cost for the task, stamped alongside `cost_size` (see Cost-Sizing Fields below) |
 | `envelope_id` | integer | No | Bin-packer envelope-group identifier assigned by `manage-tasks pack-envelopes` (see Cost-Sizing Fields below) |
-| `task_start_sha` | string | No | Worktree HEAD recorded as the task's artifact-diff baseline (see Artifact-Baseline Field below) |
+| `task_start_sha` | string | No | Commit recorded as the task's artifact-diff and reversal-check baseline (see Artifact-Baseline Field below) |
 
 ## Artifact-Baseline Field
 
-`task_start_sha` is written by `manage-tasks` itself, not by a caller, and it is
-the base the `[ARTIFACT]` channel diffs against.
+`task_start_sha` is the base the `[ARTIFACT]` channel and the reversal check diff
+against. `manage-tasks` records it: the current HEAD when a task runs for the
+first time, and the start of the plan's branch when a task that has run before
+and carries none is reset, reopened or blocked. There a malformed value counts as
+none, because no diff can be read against it, and it shows that the task has run
+before. A caller supplies it in one case
+only: the recovery of an already-opened task that carries none, through
+`update --task-start-sha`, which refuses a commit later than that start — see
+[`phase-5-execute/standards/workflow.md`](../../phase-5-execute/standards/workflow.md)
+§ "Reversal Check" → "Baseline-less rollout".
 
 | Property | Value |
 |----------|-------|
 | Type | string — a git object id, validated by `is_object_id` |
-| Producer | `_task_artifacts.capture_task_start_sha` |
-| Write path | An OPENING transition into `in_progress`, from either entry point — but the two entry points do not gate the same population. `update --status in_progress` REACHES the capture on any transition into `in_progress`, a `done`/`failed` reopening included. The implicit flip inside `finalize-step` reaches it only from a status that was never opened: a call on an `in_progress`, `done` or `failed` record (`_ALREADY_OPENED_TASK_STATUSES`) is a retry of a task that already ran, and stamping the current HEAD there records a base taken after that task's own edits. ⛔ Reaching the capture is not the same as writing. The SHA lands only when the task carries none, so a REOPENED task keeps the base its first run recorded and does NOT take the current HEAD — see Idempotent below for what that means for the artifact list |
+| Producer | `_task_artifacts.capture_task_start_sha` for the first run; `_task_artifacts.plan_branch_start` for a later run of a task that carries none; for the recovery, `_task_artifacts.recovery_baseline` |
+| Write path | The current HEAD is captured on the transition into `in_progress` of a task that has not run before, from either entry point: `update --status in_progress` or the implicit flip inside `finalize-step`. A task has run before when its status is `in_progress`, `done` or `failed`, or when one of its steps is finished (`_cmd_step.has_been_opened`); HEAD would be a base taken after that task's own edits. `update --status pending` or `blocked`, and `update --status in_progress` on a task that is not `in_progress`, record the start of the plan's branch on such a task when it carries no baseline, and are refused with `task_start_state_unreadable` when that start cannot be read. `finalize-step` on such a task records nothing. ⛔ Every write lands only when the task carries none, so a REOPENED task keeps the base its first run recorded — see Idempotent below for what that means for the artifact list |
 | Serialisation | `_tasks_core.format_task_file` (`json.dumps` over the whole record), so the key reaches `TASK-NNN.json` on disk |
 
 Two properties a reader must not assume away:
 
-- **Idempotent.** A task already carrying the field keeps it — a well-formed
-  value is returned unchanged, and a malformed one is neither returned nor
-  overwritten (it is refused at the read instead). A REOPENING is the case this
-  governs: `done`/`failed` -> `in_progress` reaches the capture, the capture
-  returns the SHA already on the record, and the reopened run therefore diffs
-  against the base its FIRST run recorded. The consequence is a SUPERSET — the
-  reopened run re-reports the files its earlier run wrote — and that direction is
-  deliberate. Re-basing would move the base forward and silently shrink the list
-  to the edits made after the reopening, dropping files the task really did
-  write; over-reporting a task's own earlier files is the recoverable error, and
-  it is the same superset property two tasks of one deliverable already have. A
-  REPEATED `update --status in_progress` never reaches the capture at all — the
-  transition gate (`prior_task_status != 'in_progress'`) stops it one level
-  earlier — and a second `finalize-step` does not reach it either, because
-  `_ALREADY_OPENED_TASK_STATUSES` gates the capture and nothing else: the repeat
-  call is not refused, it just leaves the recorded base alone.
-- **Absent, never fabricated.** When HEAD cannot be resolved the field is not
-  written at all. A task carrying no baseline is an honestly-unknown state, and
-  the emission gate gives it an empty artifact list rather than deriving one from
-  a guessed base.
+- **Idempotent.** A task already carrying a well-formed value keeps it. The HEAD
+  capture never overwrites a malformed one either: it is refused at the read, and
+  only the start of the plan's branch replaces it, through the calls named above.
+  A REOPENING is the case this governs: `done`/`failed` -> `in_progress` leaves
+  the SHA already on the record, and the reopened run therefore diffs against the
+  base its FIRST run recorded.
+  The consequence is a SUPERSET — the reopened run re-reports the files its
+  earlier run wrote — and that direction is deliberate. Re-basing would move the
+  base forward and silently shrink the list to the edits made after the
+  reopening, dropping files the task really did write; over-reporting a task's own
+  earlier files is the recoverable error, and it is the same superset property two
+  tasks of one deliverable already have. A REPEATED `update --status in_progress`
+  is no transition and records nothing, and neither does a second
+  `finalize-step`: the repeat call is not refused, it just leaves the recorded
+  base alone.
+- **Absent, never fabricated.** When HEAD cannot be resolved on the first opening
+  the field is not written at all. A task carrying no baseline is an
+  honestly-unknown state, and the emission gate gives it an empty artifact list
+  rather than deriving one from a guessed base.
 
 ## Task ID Format
 
@@ -206,6 +213,8 @@ Tasks use sequential numbering with zero-padded format:
 ### Task State Machine
 
 ```text
+   ┌────────── reset ──────────┐
+   ▼             │             │
 pending ──► in_progress ──► done
    │             │
    ├──────► blocked
@@ -217,23 +226,44 @@ pending ──► in_progress ──► done
 deliverable is recognised as unbuildable before any step runs) and `in_progress`
 (mid-execute discovery — the deliverable turns out to be unbuildable during
 execution), mirroring the `blocked` edges. Unlike `blocked`, `infeasible` is
-terminal: there is no edge back to `pending`/`in_progress`.
+terminal: there is no edge back to `pending`/`in_progress`. `update --status` with
+any other status and `finalize-step` refuse such a task with
+`task_infeasible_is_terminal` and write nothing.
 
 | Current Status | Valid Transitions |
 |---------------|-------------------|
 | `pending` | `in_progress`, `blocked`, `infeasible` |
-| `in_progress` | `done`, `blocked`, `infeasible` |
+| `in_progress` | `done`, `pending` (reset), `blocked`, `infeasible` |
 | `blocked` | `pending`, `in_progress` |
-| `done` | (terminal) |
+| `done` | `pending` (reset); otherwise terminal |
 | `infeasible` | (terminal) |
+
+**Reset.** `update --status pending` makes a task runnable again: a task whose
+build was red, or one that closed on a verification that did not hold. When the
+task has steps and none of them is `pending` or `in_progress`, the same write
+reopens the LAST step, points `current_step` at it, and drops the
+`verification_owed` marker and the stored `reversal_verdict`; the result names the
+step in `reopened_step`. Every other step and a well-formed `task_start_sha` stay,
+and a task that carries no baseline gets the
+start of the plan's branch (see Artifact-Baseline Field above), so the reversal
+check of the repeated run still covers everything the task changed. A task with an
+open step is runnable as it is: no step is reopened, and marker and verdict stay.
 
 ### Step State Machine
 
 ```text
-pending ──► in_progress ──► done
-   │
-   └──────► skipped
+   ┌───── task reset, last step ─┐
+   ▼                             │
+pending ──► in_progress ──► done ┤
+   │                             │
+   └──────► skipped ─────────────┘
 ```
+
+| Current Status | Valid Transitions |
+|---------------|-------------------|
+| `pending` | `in_progress`, `done`, `skipped`, `failed` |
+| `in_progress` | `done`, `skipped`, `failed` |
+| `done`, `skipped`, `failed` | `pending` — only for the task's last step, and only through the task reset above |
 
 ## Numbering Rules
 

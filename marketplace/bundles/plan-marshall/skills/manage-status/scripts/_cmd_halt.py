@@ -112,6 +112,14 @@ ANSWERED_BY_LEAF = 'leaf'
 ANSWERED_BY_UNKNOWN = 'unknown'
 ANSWERED_BY_VALUES: tuple[str, ...] = (ANSWERED_BY_MAIN, ANSWERED_BY_LEAF, ANSWERED_BY_UNKNOWN)
 
+#: What every gate that rests on a recorded answer reports when it admits an
+#: ``unknown`` source.
+UNKNOWN_SOURCE_WARNING = (
+    'the recorded halt answer has answered_by=unknown: the platform-runtime seam '
+    'cannot distinguish a leaf from the main context, so this gate cannot enforce '
+    'that the answer came from the operator'
+)
+
 
 def dispatch_context_from_seam() -> str:
     """Return the dispatch context the platform-runtime seam declares.
