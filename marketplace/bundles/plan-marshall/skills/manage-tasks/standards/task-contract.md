@@ -141,7 +141,8 @@ A command literal that invokes a BUILD in a `verification`-profile task's `steps
 against. `manage-tasks` records it: the current HEAD when a task runs for the
 first time, and the start of the plan's branch when a task that has run before
 and carries none is reset, reopened or blocked. There a malformed value counts as
-none, because no diff can be read against it. A caller supplies it in one case
+none, because no diff can be read against it, and it shows that the task has run
+before. A caller supplies it in one case
 only: the recovery of an already-opened task that carries none, through
 `update --task-start-sha`, which refuses a commit later than that start — see
 [`phase-5-execute/standards/workflow.md`](../../phase-5-execute/standards/workflow.md)

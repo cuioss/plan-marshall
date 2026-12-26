@@ -237,11 +237,15 @@ def test_running_an_opened_task_again_records_the_branch_start(plan_repo, tmp_pa
 
 
 @pytest.mark.parametrize('commit', [None, 'first'], ids=['malformed', 'well-formed'])
-def test_a_reset_replaces_a_baseline_only_when_it_is_malformed(plan_repo, commit):
+@pytest.mark.parametrize(
+    ('status', 'target'), [('in_progress', 'pending'), ('blocked', 'pending'), ('blocked', 'in_progress')]
+)
+def test_a_status_change_replaces_a_baseline_only_when_it_is_malformed(plan_repo, status, target, commit):
     """No diff can be read against a malformed value; a well-formed one is kept."""
-    plan_repo.store(**(_MALFORMED if commit is None else {'task_start_sha': plan_repo.commits[commit]}))
+    baseline = _MALFORMED if commit is None else {'task_start_sha': plan_repo.commits[commit]}
+    plan_repo.store(status=status, **baseline)
 
-    _update('--plan-id', _PLAN, '--task-number', '1', '--status', 'pending')
+    _update('--plan-id', _PLAN, '--task-number', '1', '--status', target)
 
     assert plan_repo.record()['task_start_sha'] == plan_repo.commits[commit or 'start']
 

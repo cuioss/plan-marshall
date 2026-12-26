@@ -824,7 +824,9 @@ def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_bef
     flip inside ``finalize-step``. A task that has run before keeps the baseline
     it carries: diffing against its first run's base re-reports that run's files,
     while a later base would drop files the task did write. When it carries none,
-    HEAD is already too late, so the start of the plan's branch is recorded.
+    HEAD is already too late, so the start of the plan's branch is recorded. A
+    malformed baseline is replaced the same way whatever the rest of the record
+    says: a value in the field shows that the task was opened.
 
     A repeated ``update --status in_progress`` is no transition and records
     nothing. Blocking a running task settles its baseline too, because a
@@ -837,7 +839,7 @@ def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_bef
     status = task['status']
     if status not in ('pending', 'in_progress', 'blocked') or status == prior_status == 'in_progress':
         return
-    if not ran_before:
+    if not ran_before and not task.get(TASK_START_SHA_FIELD):
         if status == 'in_progress':
             capture_task_start_sha(task)
         return
