@@ -149,7 +149,7 @@ def test_a_merge_candidate_newer_than_the_functional_review_head_refuses():
     for item in result['steps']:
         assert item['recorded_head'] == HEAD_GATED
         assert item['head'] == HEAD_MERGED
-    assert 'loop-back close --waive-refire' in result['message'], (
+    assert 'loop-back waive-refire' in result['message'], (
         'the refusal must name the verb that records the waiver, not only the rule'
     )
 

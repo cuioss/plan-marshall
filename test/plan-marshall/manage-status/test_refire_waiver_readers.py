@@ -20,7 +20,7 @@ from conftest import MARKETPLACE_ROOT
 #: classified script must not slip through as classified.
 _SCRIPT_ROLES: dict[str, str] = {
     'plan-marshall/skills/manage-status/scripts/_cmd_mark_step.py': 'defines the key; writes it via write_refire_waiver',
-    'plan-marshall/skills/manage-status/scripts/_cmd_loop_back.py': 'writes it (loop-back close --waive-refire)',
+    'plan-marshall/skills/manage-status/scripts/_cmd_loop_back.py': 'writes it (loop-back close --waive-refire, loop-back waive-refire)',
     'plan-marshall/skills/phase-6-finalize/scripts/pre_merge_gate.py': 'reads it (the merge head binding)',
     'plan-marshall/skills/manage-status/scripts/manage-status.py': 'names it in the verb help text only',
 }

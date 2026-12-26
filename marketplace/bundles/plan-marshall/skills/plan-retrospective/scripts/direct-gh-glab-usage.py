@@ -150,7 +150,7 @@ def _git_diff_added_lines(base: str, project_root: Path) -> list[tuple[str, int,
     """
     try:
         proc = subprocess.run(
-            ['git', '-C', str(project_root), 'diff', '--unified=0', f'{base}...HEAD'],
+            ['git', '-C', str(project_root), 'diff', '--unified=0', '--end-of-options', f'{base}...HEAD'],
             capture_output=True,
             text=True,
             timeout=30,
