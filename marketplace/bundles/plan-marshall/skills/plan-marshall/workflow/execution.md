@@ -347,7 +347,18 @@ guard in `manage-tasks finalize-step`.
 
 2. For each pending finding in the UNION of both reads (Q-Gate pending plus plan-scoped build pending), read its own structured task reference `fix_task_number` (never parsed out of the free-text `resolution_detail`) and read the owning task (`manage-tasks get --plan-id {plan_id} --task-number {N}`): the pending finding is owned when the referenced task exists and is still not done. A pending finding with no `fix_task_number`, or whose referenced task is already done, is new — not owned. Ownership is decided from the pending record itself because under the kept/reopen dedup there is no separate identical `fixed` record left to match: the reopened recurrence IS the pending record, carrying its `fix_task_number` forward. A plan-scoped build finding is owned on the same terms: the auto-store path itself never writes a `fix_task_number`, but it files with dedup, so a re-detected failure whose record a fix task already owns comes back as that same pending record — reopened from `fixed`, carrying its `fix_task_number` forward — while a first-seen failure is the freshly stored record, which carries none and is new. A recurrence the store folds onto a record resolved under another disposition (`kept`) is not pending at all, so it contributes no owner and, alone, does not make the union non-empty.
 3. Branch on the verdict:
-   - **All owned (`all-owned-by-TASK-N`)** (requires a non-empty UNION pending set, and every member owned by a still-open fix task) — every pending finding is owned by a still-open fix task. SKIP the `verification-feedback` dispatch entirely: no second fix task is allocated for a failure a pending fix task already owns. Re-dispatch phase-5-execute instead, so the owning fix task is scheduled and runs. Log the decision naming the owning task and the spent iteration. An empty UNION pending set never takes this branch: vacuous truth is not ownership, so a zero pending count across BOTH stores resumes the normal post-return classification without re-dispatching phase-5-execute, and every skip on a non-empty owned set increments `verify_iteration` on the blocked verification task so the Step 11 iteration cap bounds skipped rounds exactly as dispatched rounds.
+   - **All owned (`all-owned-by-TASK-N`)** (requires a non-empty UNION pending set, and every member owned by a still-open fix task) — every pending finding is owned by a still-open fix task. SKIP the `verification-feedback` dispatch entirely: no second fix task is allocated for a failure an open fix task already owns. An empty UNION pending set never takes this branch: vacuous truth is not ownership, so a zero pending count across BOTH stores resumes the normal post-return classification without re-dispatching phase-5-execute. Make the owners runnable instead, in this order:
+     1. An owner that is `blocked`, `failed` or `infeasible` ends the rounds: go to § "Ending the rounds of a task" and reset nothing.
+     2. Reset every owner whose verification is owed and that has no open step: its number is in the `owed_ids` of `manage-tasks loop-exit-guard --plan-id {plan_id}`, and the read of step 2 shows none of its steps `pending` or `in_progress`. `next` passes over such a task, so a dispatch without the reset would run nothing. The call counts the round, by the rule in [`task-contract.md`](../../manage-tasks/standards/task-contract.md) § "Verification Rounds":
+
+        ```bash
+        python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks update \
+          --plan-id {plan_id} --task-number {N} --status pending --count-verification-round
+        ```
+
+        An owner that is `pending` or has an open step can run as it is and is not reset.
+     3. Reset with the same call the task whose verification just failed, when it owns none of the findings and still has an open step: `next` selects an `in_progress` task before every pending one, so it would run again ahead of the owner.
+     4. When a reset returned `limit_spent: true`, go to § "Ending the rounds of a task". Otherwise log the decision naming each owning task and the `verification_round` its reset returned, and re-dispatch phase-5-execute.
    - **Empty pending set (`no-pending`)** (a zero pending count across BOTH the Q-Gate slice AND the plan-scoped build slice owns nothing: vacuous truth is not ownership, so resume the normal post-return classification without re-dispatching phase-5-execute).
    - **New findings (`new-findings`)** — at least one pending finding in either store is new (no owned match — including a first-seen plan-scoped build finding, which the auto-store writes without a `fix_task_number`). Proceed to the handling procedure below and dispatch triage normally.
 
@@ -388,11 +399,21 @@ guard in `manage-tasks finalize-step`.
 
 3. **Consume the triage return** to drive the branch:
 
-   - If `fix_tasks_created > 0` → increment `verify_iteration` in the verification task's metadata, reset the verification task with `manage-tasks update --status pending` — its last step is reopened when it has no open one, so an owed task runs again (see [`task-contract.md`](../../manage-tasks/standards/task-contract.md) § "Task State Machine") — and re-dispatch the execution-context (fix tasks execute before the re-queued verification task and the remaining pending deliverable tasks via the fix-task-first `next` ordering).
+   - If `fix_tasks_created > 0` → reset the verification task with `manage-tasks update --status pending --count-verification-round` — its last step is reopened when it has no open one, so an owed task runs again, and the call counts the round (see [`task-contract.md`](../../manage-tasks/standards/task-contract.md) § "Verification Rounds"). On `limit_spent: true`, go to § "Ending the rounds of a task"; otherwise re-dispatch the execution-context (fix tasks execute before the re-queued verification task and the remaining pending deliverable tasks via the fix-task-first `next` ordering).
    - If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete (all findings suppressed / accepted / `taken_into_account`), an owed one with a fresh verdict per § "The reversal check of an owed close"; resume the normal post-return classification.
-   - If `overflow_deferred > 0` → leave the verification task `pending`; re-fire this triage dispatch on the next phase-5-execute entry (the iteration cap is unchanged).
+   - If `overflow_deferred > 0` → leave the verification task `pending`; re-fire this triage dispatch on the next phase-5-execute entry (no round is counted).
 
-This dispatch lives in the main-context orchestrator so every cross-envelope dispatch originates there, while the leaf retains all deterministic, store-mutating work (failure detection, scope cross-reference, planned-failure exception for a build the leaf ran itself, iteration-cap check, and `manage-findings qgate add` finding persistence). The exception for a handed-back build is the orchestrator's (§ "Closing an owed task on a planned failure").
+This dispatch lives in the main-context orchestrator so every cross-envelope dispatch originates there, while the leaf retains all deterministic, store-mutating work (failure detection, scope cross-reference, planned-failure exception for a build the leaf ran itself, and `manage-findings qgate add` finding persistence). The exception for a handed-back build is the orchestrator's (§ "Closing an owed task on a planned failure"), and so is every reset that counts a round.
+
+#### Ending the rounds of a task
+
+The rounds end when a counted reset returns `limit_spent: true`, or when the owner of a pending finding is `blocked`, `failed` or `infeasible`. The task cannot run, so another dispatch would report the same failure again:
+
+1. Tell the operator, for each such task, its number and title, its status, the `count` and `limit` when a reset returned them, and every open finding it owns or reported.
+2. Log the same at ERROR in the work log.
+3. Stop. Do not dispatch phase-5-execute, and do not transition to `6-finalize`. `loop-exit-guard` does not count a `blocked` task, so its `status: success` is no clean exit while that task has an open finding; this binds the pre-dispatch queue peek of a later entry as well.
+
+How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had.
 
 ### Post-return `escalate_ask` batched deviation dispatch (conditional)
 

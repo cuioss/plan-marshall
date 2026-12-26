@@ -1064,9 +1064,9 @@ The infeasible task itself stays `infeasible`. It is terminal and is never reset
 
 **For verification task failures** (original behavior):
 
-**11a**: Read `verify_iteration` counter from task metadata (default: 0).
+**11a**: Leave the task's status as it is. This per-task body neither counts nor checks a verification round: the orchestrator's reset that starts the next one (11e) does both, with `manage-tasks update --status pending --count-verification-round`.
 
-**11b**: If `verify_iteration >= max_iterations` (from phase-5-execute config, default 5) → mark task `blocked`, log, continue to Step 12.
+**11b**: Go on to 11c however many rounds the task has had. When they are spent, that reset sets the task `blocked` instead of `pending` (see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds").
 
 **11c**: Persist each failing finding to the Q-Gate findings store (producer-side; the triage dispatch reads from the store by reference):
 
@@ -1126,9 +1126,9 @@ The orchestrator-side handling — resolving the `verification-feedback` target 
 
 **11e** (orchestrator-owned): The orchestrator inspects the `verification-feedback` return per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md):
 
-- If `fix_tasks_created > 0` → increment `verify_iteration` in task metadata, reset the verification task with `manage-tasks update --status pending`, which reopens the last step of a task that has no open one (a verification-owed task), continue the execution loop (fix tasks execute before the re-queued verification task via the fix-task-first `next` ordering).
+- If `fix_tasks_created > 0` → reset the verification task with `manage-tasks update --status pending --count-verification-round`, which counts the round and reopens the last step of a task that has no open one (a verification-owed task) — see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds". On `limit_spent: true` the task is `blocked` and the run stops per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task"; otherwise continue the execution loop (fix tasks execute before the re-queued verification task via the fix-task-first `next` ordering).
 - If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete: finalize every open step, the last one with the closing `finalize-step`; a verification-owed task has no open step, so repeat its last step with `--verification-complete` and `--reversal-verdict-file` naming the record of a fresh reversal check (see [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "The reversal check of an owed close") (all findings suppressed / accepted / `taken_into_account`).
-- If `overflow_deferred > 0` → leave the verification task `pending`; the orchestrator re-fires the triage dispatch on the next phase-5-execute entry (the iteration cap is unchanged).
+- If `overflow_deferred > 0` → leave the verification task `pending`; the orchestrator re-fires the triage dispatch on the next phase-5-execute entry (no round is counted).
 
 ### Step 11b: Final Quality Sweep (After All Tasks)
 
@@ -1313,7 +1313,7 @@ Both gates are **evaluated before either is acted on**. Evaluation order is fixe
 
    **If EITHER gate refused**, abort — the refusing gate has already logged its `[BLOCKED]` line, and both gates' verdicts are on the record either way. Do NOT emit a basis line when the transition is not going ahead: `basis=ledger-verified` / `basis=exempt-unscanned` is a record OF a transition, and emitting one for a transition that was refused would assert a phase advance that never happened. Do NOT call `manage-status transition` and do NOT auto-continue to finalize. The only route past a refusal is step 6.
 
-6. **`--force` escape** (mirrors the verification-cap escape in `Step 11b`): when the orchestrator is invoked with `--force`, log the override decision, then proceed to Phase Transition. The escape covers both gates — pending tasks left intact AND a refusing freshness status (`stale` or `undecidable`) — and it can do so honestly precisely because steps 1-4 evaluated BOTH gates before either was acted on: every placeholder below carries a real value read off a verdict that was actually reached, never a placeholder for a gate that was skipped. Emit one decision line per gate that **actually refused**; a gate that permitted is not being overridden and gets no line. A `fresh` or `exempt` freshness verdict therefore produces no freshness override line, because it permitted on its own and needed no override.
+6. **`--force` escape**: when the orchestrator is invoked with `--force`, log the override decision, then proceed to Phase Transition. The escape covers both gates — pending tasks left intact AND a refusing freshness status (`stale` or `undecidable`) — and it can do so honestly precisely because steps 1-4 evaluated BOTH gates before either was acted on: every placeholder below carries a real value read off a verdict that was actually reached, never a placeholder for a gate that was skipped. Emit one decision line per gate that **actually refused**; a gate that permitted is not being overridden and gets no line. A `fresh` or `exempt` freshness verdict therefore produces no freshness override line, because it permitted on its own and needed no override.
 
    ```bash
    python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \

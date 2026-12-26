@@ -134,6 +134,7 @@ A command literal that invokes a BUILD in a `verification`-profile task's `steps
 | `predicted_cost_tokens` | integer | No | Predicted token cost for the task, stamped alongside `cost_size` (see Cost-Sizing Fields below) |
 | `envelope_id` | integer | No | Bin-packer envelope-group identifier assigned by `manage-tasks pack-envelopes` (see Cost-Sizing Fields below) |
 | `task_start_sha` | string | No | Commit recorded as the task's artifact-diff and reversal-check baseline (see Artifact-Baseline Field below) |
+| `verification_rounds` | integer | No | Number of counted verification rounds; absent means none (see Verification Rounds below) |
 
 ## Artifact-Baseline Field
 
@@ -248,6 +249,36 @@ and a task that carries no baseline gets the
 start of the plan's branch (see Artifact-Baseline Field above), so the reversal
 check of the repeated run still covers everything the task changed. A task with an
 open step is runnable as it is: no step is reopened, and marker and verdict stay.
+
+### Verification Rounds
+
+A verification round is one more run of a task after a red build. A workflow that
+resets a task for such a round adds `--count-verification-round` to
+`update --status pending`. The call counts the round in the task's
+`verification_rounds` field and holds the task to the limit
+`plan.phase-5-execute.max_iterations`; no caller keeps the counter. It belongs to
+the task, and no reset clears it.
+
+| Rounds counted before the call | What the call does | `limit_spent` |
+|--------------------------------|--------------------|---------------|
+| fewer than the limit | Resets the task as described under Reset above and raises the counter in the same write | `false` |
+| the limit or more | Sets the task `blocked` instead of `pending`; reopens no step and leaves the counter as it is | `true` |
+
+The result carries `verification_round` with `count`, `limit` and `limit_spent`,
+and the caller branches on `limit_spent`. A task that is already `blocked` is
+treated by the same table: with a round left it is reset, without one it stays
+`blocked`.
+
+`update --status pending` without the option reads neither the counter nor the
+limit, counts nothing and has no limit, so an operator can always run a task again.
+
+The call is refused, and nothing is written, the call's other fields included:
+
+| Error code | Cause |
+|------------|-------|
+| `verification_round_requires_reset` | The option without `--status pending` |
+| `verification_rounds_unreadable` | The stored counter is not a non-negative integer |
+| `verification_round_limit_unreadable` | `marshal.json` cannot be read, or its value for the limit is not a non-negative integer. A readable file without the key means the shipped default |
 
 ### Step State Machine
 

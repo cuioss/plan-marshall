@@ -23,7 +23,6 @@ from _build_parse import Issue
 from _build_shared import _store_build_findings
 from _findings_core import query_findings, resolve_finding
 from _manage_tasks_fixtures import (
-    _core,
     _finalize_step_ns,
     _next_ns,
     _read_ns,
