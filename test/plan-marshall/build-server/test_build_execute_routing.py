@@ -707,7 +707,7 @@ def _recording_slot_stub(entered: dict):
     """
 
     @contextmanager
-    def _recording_slot(plan_id, *, routed=False):
+    def _recording_slot(plan_id, *, routed=False, token=''):
         entered['slot'] = True
         yield
 
@@ -743,7 +743,7 @@ def test_cmd_run_falls_back_under_a_slot_when_not_routed(monkeypatch):
     entered = {'slot': False, 'plan_id': None}
 
     @contextmanager
-    def _recording_slot(plan_id, *, routed=False):
+    def _recording_slot(plan_id, *, routed=False, token=''):
         entered['slot'] = True
         entered['plan_id'] = plan_id
         yield
@@ -780,10 +780,10 @@ def test_cmd_run_takes_the_directory_lock_before_the_slot(monkeypatch):
     @contextmanager
     def _directory_lock(directory, **_kwargs):
         order.append('directory')
-        yield SimpleNamespace(waited_seconds=0.0)
+        yield SimpleNamespace(waited_seconds=0.0, ticket='T')
 
     @contextmanager
-    def _slot(plan_id, *, routed=False):
+    def _slot(plan_id, *, routed=False, token=''):
         order.append('slot')
         yield
 
@@ -845,7 +845,7 @@ def test_the_run_alone_flag_reaches_the_lock_from_every_build_tool(monkeypatch, 
     @contextmanager
     def _lock(directory, **kwargs):
         seen.update(kwargs)
-        yield SimpleNamespace(waited_seconds=0.0)
+        yield SimpleNamespace(waited_seconds=0.0, ticket='T')
 
     monkeypatch.setenv(MARSHALLD_JOB_ENV, 'JOB-7')
     monkeypatch.setattr(factory, 'directory_lock', _lock)
@@ -929,10 +929,10 @@ def test_cmd_run_reports_the_directory_wait_it_paid(monkeypatch, capsys):
 
     @contextmanager
     def _lease(directory, **_kwargs):
-        yield SimpleNamespace(waited_seconds=12.4)
+        yield SimpleNamespace(waited_seconds=12.4, ticket='T')
 
     @contextmanager
-    def _slot(plan_id, *, routed=False):
+    def _slot(plan_id, *, routed=False, token=''):
         yield
 
     monkeypatch.setattr(factory, 'directory_lock', _lease)
@@ -961,10 +961,10 @@ def test_cmd_run_omits_queued_seconds_when_there_was_no_wait(monkeypatch, capsys
 
     @contextmanager
     def _lease(directory, **_kwargs):
-        yield SimpleNamespace(waited_seconds=0.4)
+        yield SimpleNamespace(waited_seconds=0.4, ticket='T')
 
     @contextmanager
-    def _slot(plan_id, *, routed=False):
+    def _slot(plan_id, *, routed=False, token=''):
         yield
 
     monkeypatch.setattr(factory, 'directory_lock', _lease)
@@ -1019,7 +1019,7 @@ def _install_in_process_stubs(monkeypatch, entered):
     )
 
     @contextmanager
-    def _recording_slot(plan_id, *, routed=False):
+    def _recording_slot(plan_id, *, routed=False, token=''):
         entered['slot'] = True
         entered['plan_id'] = plan_id
         yield

@@ -709,6 +709,17 @@ def run_wait(args: Namespace) -> dict[str, Any]:
     return result
 
 
+_QUEUE_REMEDIES = {
+    REASON_VERSION_MISMATCH: 'upgrade',
+    REASON_IMPOSTOR_SOCKET: 'status',
+    REASON_HANDSHAKE_FAILED: 'status',
+}
+"""The control verb :func:`run_queue` names per reason; ``start`` for any other one.
+
+Something answers on the socket, or owns it, in the last two cases, so a start does not
+help before ``status`` has told what it is."""
+
+
 def run_queue(_args: Namespace) -> dict[str, Any]:
     """List every build of the machine in expected start order.
 
@@ -722,7 +733,7 @@ def run_queue(_args: Namespace) -> dict[str, Any]:
         except (OSError, FrameError):
             reason = REASON_UNREACHABLE
     if reply is None:
-        remedy = 'upgrade' if reason == REASON_VERSION_MISMATCH else 'start'
+        remedy = _QUEUE_REMEDIES.get(str(reason), 'start')
         return {'status': 'success', 'daemon': 'down', 'reason': reason, **queue_view(None, remedy)}
     return {'status': 'success', 'daemon': 'up', **queue_view(reply)}
 

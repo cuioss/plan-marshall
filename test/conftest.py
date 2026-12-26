@@ -2209,7 +2209,7 @@ def _noop_directory_lock(*_args, **_kwargs):
 
     @contextlib.contextmanager
     def _lease():
-        yield SimpleNamespace(waited_seconds=0.0)
+        yield SimpleNamespace(waited_seconds=0.0, ticket='')
 
     return _lease()
 

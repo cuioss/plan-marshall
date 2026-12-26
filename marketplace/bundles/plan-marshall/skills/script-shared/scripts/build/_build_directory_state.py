@@ -75,7 +75,7 @@ legitimately queues for two hours, and a stuck waiter blocks everyone behind it.
 """
 
 WAITS_FOR_SLOT = 'slot'
-"""``waiting_reason``: every slot of the build server is taken."""
+"""``waiting_reason``: every slot is taken that the build could run in."""
 
 WAITS_FOR_DIRECTORY = 'directory'
 """``waiting_reason``: another build holds, or is ahead for, the build's directory."""
@@ -203,6 +203,28 @@ def server_jobs(state: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def slot_of(state: dict[str, Any], ticket: str) -> tuple[bool, float | None]:
+    """Return whether a build waits for its slot, and since when it has one.
+
+    An in-process build of a plan takes its directory first and its slot second, so its
+    lock record alone does not say whether it runs. The slot entry carries the ticket of
+    the lock record as its ``token``. A build that needs no slot has no entry.
+
+    Args:
+        state: The content of ``build-queue.json``.
+        ticket: The ticket of the build's lock record.
+    """
+
+    def entry_in(name: str) -> dict[str, Any] | None:
+        entries = state.get(name)
+        found = entries if isinstance(entries, list) else []
+        return next((entry for entry in found if isinstance(entry, dict) and entry.get('token') == ticket), None)
+
+    since = (entry_in('active') or {}).get('active_since')
+    has_slot = isinstance(since, (int, float)) and not isinstance(since, bool)
+    return bool(ticket) and entry_in('waiting') is not None, float(since) if ticket and has_slot else None
+
+
 # ---------------------------------------------------------------------------
 # The builds of the machine, and the run-alone rule
 # ---------------------------------------------------------------------------
@@ -257,7 +279,7 @@ def machine_builds(state: dict[str, Any], now: float) -> list[MachineBuild]:
     record that states none by the directory a running job writes.
     """
     held = held_directories(state)
-    child_ids = {holder.get('job_id') for holder in held.values()}
+    child_ids = {str(holder.get('job_id')) for holder in held.values()}
     builds = [
         build_of_record(
             job,
@@ -274,7 +296,7 @@ def machine_builds(state: dict[str, Any], now: float) -> list[MachineBuild]:
     def is_child(record: dict[str, Any], directory: str) -> bool:
         if 'job_id' not in record:
             return directory in job_directories
-        return record['job_id'] in job_ids
+        return str(record['job_id']) in job_ids
 
     waiting = [(waiter['directory'], waiter) for waiter in directory_waiters(state) if waiter_is_live(waiter, now)]
     for records, running in ((list(held.items()), True), (waiting, False)):

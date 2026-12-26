@@ -372,9 +372,8 @@ def _ping(timeout: float = _PING_TIMEOUT_SECONDS) -> dict[str, Any] | None:
     return _ask('ping', timeout=timeout)
 
 
-def _queue_fields() -> dict[str, Any]:
-    """Return the daemon's queue as ``status`` reports it beside its own counts."""
-    view = queue_view(_ask('queue'))
+def _queue_fields(view: dict[str, Any]) -> dict[str, Any]:
+    """Return the fields of a ``queue_view`` that ``status`` reports beside its own."""
     fields: dict[str, Any] = {
         name: view[name]
         for name in ('queue_view', 'in_process', 'no_parallel_state', 'no_parallel_build', 'builds')
@@ -1223,7 +1222,8 @@ def run_status(_args: Namespace) -> dict[str, Any]:
 
     Beside the counts it lists the builds of the machine with their expected starts and
     ends (``builds``), and says whether a build that runs alone runs or is next. A daemon
-    that predates the list is named in ``queue_view`` and gets no ``builds``.
+    that predates the list, or does not answer, is named in ``queue_view`` with the remedy
+    in ``queue_view_message`` and gets no ``builds``.
 
     When the daemon is unreachable reports ``running: false`` with a named reason
     (:func:`_down_reason`: ``no_pidfile`` when nothing claims to run, ``dead`` when
@@ -1285,13 +1285,16 @@ def run_status(_args: Namespace) -> dict[str, Any]:
                 'running daemon provenance is unknown (could not read the live process argv); '
                 'the resolved-now path is NOT substituted for it'
             )
-        return {**result, **_queue_fields()}
+        return {**result, **_queue_fields(queue_view(_ask('queue'), remedy=''))}
 
+    reason = _down_reason()
     return {
         'status': 'success',
         'action': 'status',
         'running': False,
-        'reason': _down_reason(),
+        'reason': reason,
+        # A live daemon that does not answer has to be replaced; a start would find it.
+        **_queue_fields(queue_view(None, remedy='upgrade' if reason == 'unreachable' else 'start')),
         # No running process to read provenance from — report only the resolve-now
         # path, explicitly named so it is never misread as the running binary.
         'resolved_binary_path': resolved_binary_path,

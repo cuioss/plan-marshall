@@ -2070,7 +2070,7 @@ def create_execute_handlers(
                 build_timeout_seconds=_recorded_timeout(config, command_key, project_dir, explicit_timeout),
             ) as held_lease:
                 lease = held_lease
-                with build_queue_slot(plan_id):
+                with build_queue_slot(plan_id, token=held_lease.ticket):
                     result = in_process_execute(
                         args=command_args,
                         command_key=command_key,

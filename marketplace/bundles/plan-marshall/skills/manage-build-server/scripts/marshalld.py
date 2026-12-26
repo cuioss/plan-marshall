@@ -60,6 +60,7 @@ from _build_directory_state import (
     held_directories,
     lone_reason,
     machine_builds,
+    slot_of,
 )
 from _build_directory_state import pid_alive as _shared_pid_alive
 from _build_queue_slot import exchange_server_jobs
@@ -135,6 +136,13 @@ margin keeps the two ordered. Mirrors the client's ``_WAIT_TIMEOUT_MARGIN_SECOND
 
 _DEFAULT_WAIT_BOUND = 300
 _POLL_INTERVAL_SECONDS = 0.5
+
+_FAILED_EXCHANGE_PAUSE = 8
+"""How many times as long as a failed write of the queue file took the next one waits.
+
+The write runs on the thread that answers the requests, and one that fails has waited for
+the file. The pause keeps that to about a ninth of the thread's time."""
+
 _LOG_MAX_BYTES = 8 * 1024 * 1024
 _DIR_MODE = 0o700
 _SOCKET_MODE = 0o600
@@ -528,6 +536,8 @@ class Daemon:
         # last written, and whether that write is currently failing.
         self._jobs_changed = False
         self._publish_failed = False
+        # When the file may be tried again after a write that failed (monotonic).
+        self._exchange_not_before = 0.0
 
     # -- request dispatch --------------------------------------------------
 
@@ -735,11 +745,9 @@ class Daemon:
 
         # Re-evaluate admission on entry and on every poll — never only once: a
         # directory released by an IN-PROCESS holder mid-wait must not leave this
-        # job reported as `queued` for a directory that is free. The call before
-        # the loop keeps a zero-bound wait honest.
-        self._admit_ready()
-
-        while time.monotonic() < deadline:
+        # job reported as `queued` for a directory that is free. The bound is looked at
+        # last, so that a zero-bound wait still admits and returns a finished job's result.
+        while True:
             self._admit_ready()
             entry = self._journal.get(job_id)
             if entry is None:
@@ -749,6 +757,8 @@ class Daemon:
                 result = entry.get('result')
                 reply = result if isinstance(result, dict) else status_payload(status, job_id=job_id)
                 return {**reply, 'no_parallel': describe_command((entry.get('spec') or {}).get('command')).no_parallel}
+            if time.monotonic() >= deadline:
+                break
             await asyncio.sleep(self._poll_interval)
 
         # Bound expired without a terminal result — return a LIVE status TOON
@@ -825,7 +835,7 @@ class Daemon:
         outside = self._outside(machine_builds(state, now))
         builds = [
             *(self._viewed_job(entry, state, outside) for entry in self._scheduler.entries()),
-            *self._viewed_outside(outside, now),
+            *self._viewed_outside(outside, state, now),
         ]
         return queue_rows(self._scheduler, outside, builds, now)
 
@@ -850,11 +860,12 @@ class Daemon:
             waiting_reason=waiting_reason,
         )
 
-    def _viewed_outside(self, outside: list[MachineBuild], now: float) -> list[ViewedBuild]:
+    def _viewed_outside(self, outside: list[MachineBuild], state: dict[str, Any], now: float) -> list[ViewedBuild]:
         """Describe the builds outside this daemon for the view, from their lock records.
 
-        A record of an install that states less leaves the values it does not state
-        unknown.
+        A build that holds its directory and waits for a slot does not run yet, and one
+        that got its slot runs since then. A record of an install that states less leaves
+        the values it does not state unknown.
         """
         if not outside:
             return []
@@ -864,10 +875,15 @@ class Daemon:
         for build in outside:
             record = build.record
             since = seconds_of(record.get('acquired_at' if build.running else 'ts'))
+            waiting_on = waiting_reason = ''
+            if not build.running:
+                waiting_on, waiting_reason = outside_wait_cause(build, everything, self._name_of)
+            else:
+                waits_for_slot, slot_since = slot_of(state, str(record.get('ticket') or ''))
+                waiting_reason = WAITS_FOR_SLOT if waits_for_slot else ''
+                since = since if slot_since is None else slot_since
             age = 0.0 if since is None else max(0.0, now - since)
-            waiting_on, waiting_reason = (
-                ('', '') if build.running else outside_wait_cause(build, everything, self._name_of)
-            )
+            runs = build.running and not waiting_reason
             repository = self._repository_of(build.directory, registry)
             command = str(record.get('command') or '')
             viewed.append(
@@ -877,8 +893,8 @@ class Daemon:
                     repository=repository,
                     command=command,
                     no_parallel=build.no_parallel if 'no_parallel' in record else NOT_REPORTED,
-                    elapsed=age if build.running else 0.0,
-                    waited=None if build.running else age,
+                    elapsed=age if runs else 0.0,
+                    waited=None if runs else age,
                     estimate=self._estimate_of(str(record.get('notation') or ''), repository, command),
                     bound=seconds_of(record.get('build_timeout_seconds')),
                     waiting_on=waiting_on,
@@ -1065,9 +1081,12 @@ class Daemon:
         builds see them, and an admission is decided in the same serialized mutation
         (:meth:`_exchange`). The file is written only when a job was added, admitted
         or finished: a poll that changes nothing reads at most, and an idle daemon's
-        poll touches no disk at all.
+        poll touches no disk at all. After a write that failed the next one is put off,
+        and the timer of :meth:`_keep_admitting` makes it.
         """
-        while self._jobs_changed or (self._scheduler.available_slots() > 0 and self._scheduler.queued_count > 0):
+        while time.monotonic() >= self._exchange_not_before and (
+            self._jobs_changed or (self._scheduler.available_slots() > 0 and self._scheduler.queued_count > 0)
+        ):
             if not self._jobs_changed and not self._scheduler.has_admissible(
                 set(self._held_directories()), self._outside_builds()
             ):
@@ -1119,10 +1138,13 @@ class Daemon:
             admit(builds)
             return [self._job_record(entry) for entry in self._scheduler.entries()]
 
+        started = time.monotonic()
         try:
             exchange_server_jobs(update)
             self._jobs_changed = False
         except Exception as exc:  # a queue file that fails must not stop the builds
+            ended = time.monotonic()
+            self._exchange_not_before = ended + max(self._poll_interval, _FAILED_EXCHANGE_PAUSE * (ended - started))
             if not self._publish_failed:
                 write_daemon_log('queue_publish_failed', error=f'{type(exc).__name__}: {exc}')
             self._jobs_changed = self._publish_failed = True
@@ -1158,7 +1180,7 @@ class Daemon:
         return [
             build
             for build in builds
-            if build.record.get('job_id') not in own
+            if str(build.record.get('job_id')) not in own
             and ('ticket' in build.record or build.record.get('pid') != os.getpid())
         ]
 
@@ -1454,7 +1476,7 @@ class Daemon:
         clear_starting_marker()
         # Drop the job records of an earlier daemon: their process id may meanwhile
         # belong to another live process, which would make them count. The write may
-        # wait for the file's guard, so it runs off the bind path.
+        # wait for the file's guard, so the bind does not wait for it.
         self._jobs_changed = True
         self._keep_admitting()
         # Start the retention pass OFF the serving path: it streams the (possibly
@@ -1462,11 +1484,26 @@ class Daemon:
         # bind never waits on it and a readiness ping is answered meanwhile.
         self._schedule_retention()
         self._history_task = asyncio.create_task(self._fill_history(before=time.time()))
-        async with server:
-            if installed_signals:
-                await stop_event.wait()
-            else:
-                await server.serve_forever()
+        try:
+            async with server:
+                if installed_signals:
+                    await stop_event.wait()
+                else:
+                    await server.serve_forever()
+        finally:
+            self._withdraw_jobs()
+
+    def _withdraw_jobs(self) -> None:
+        """Take this daemon's jobs out of the queue file when it stops.
+
+        A child that is still running keeps its directory under its own process id. A
+        file that cannot be written keeps the records, and they count for nothing once
+        this process is gone.
+        """
+        if self._admission_task is not None:
+            self._admission_task.cancel()
+        with contextlib.suppress(Exception):
+            exchange_server_jobs(lambda _builds: [])
 
     def _schedule_retention(self) -> None:
         """Start the interaction-audit retention pass without blocking the bind.

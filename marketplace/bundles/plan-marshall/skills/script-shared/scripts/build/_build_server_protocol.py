@@ -792,8 +792,14 @@ def queue_view(reply: dict[str, Any] | None, remedy: str = 'start') -> dict[str,
 
     Args:
         reply: The decoded reply, or ``None`` when no trusted daemon answered.
-        remedy: The control verb that helps when no daemon answered.
+        remedy: The control verb that helps when no daemon answered; empty when the
+            daemon answers and only its list did not arrive.
     """
+    if reply is None and not remedy:
+        return {
+            'queue_view': 'unreachable',
+            'message': 'the build server runs, but its queue did not arrive in time; ask again',
+        }
     if reply is None:
         return {
             'queue_view': 'unreachable',

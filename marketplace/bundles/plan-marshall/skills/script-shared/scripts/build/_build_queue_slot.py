@@ -441,7 +441,7 @@ def _wait_for_admission(plan_id: str, max_retries: int, token: str) -> str:
 
 
 @contextmanager
-def build_queue_slot(plan_id: str | None, *, routed: bool = False) -> Iterator[None]:
+def build_queue_slot(plan_id: str | None, *, routed: bool = False, token: str = '') -> Iterator[None]:
     """Context manager wrapping a build in the machine-global build queue.
 
     When ``routed`` is true this is a pure no-op passthrough — the build was
@@ -462,6 +462,9 @@ def build_queue_slot(plan_id: str | None, *, routed: bool = False) -> Iterator[N
             rejects is a plan-less no-op.
         routed: When true, the build is served by the daemon — take no fallback
             slot (the explicit no-stacking guard).
+        token: What the slot entry of this build is matched by: the ticket of the
+            build's :class:`DirectoryLease`, so that a reader of the queue file knows
+            which build waits for the slot. One is made when it is omitted.
 
     Raises:
         BuildQueueTimeout: when no slot is admitted within ``max_retries``.
@@ -474,7 +477,7 @@ def build_queue_slot(plan_id: str | None, *, routed: bool = False) -> Iterator[N
     assert plan_id is not None  # names_real_plan() rejects None
 
     max_retries = _resolve_max_retries()
-    admission_id = _wait_for_admission(plan_id, max_retries, uuid.uuid4().hex)
+    admission_id = _wait_for_admission(plan_id, max_retries, token or uuid.uuid4().hex)
 
     try:
         yield
@@ -514,9 +517,10 @@ class DirectoryBusy(RuntimeError):
                 f'(pid {self.holder_pid}) for {self.holder_seconds}s running {self.holder_command!r}; {waited}'
             )
         else:
+            does = 'is running' if holder.get('running') else 'waits to run'
             message = (
                 f'the build of {directory} did not start: {describe_lone_wait(self.reason, holder)} '
-                f'and is running {self.holder_command!r}; {waited}'
+                f'and {does} {self.holder_command!r}; {waited}'
             )
         super().__init__(message)
 
@@ -558,9 +562,11 @@ class DirectoryLease:
         waited_seconds: How long this build waited for the directory before it
             was admitted — ``0`` when it was free. The build reports it so a
             serialised run is visible as serialised rather than merely slow.
+        ticket: What the lock record of this build is matched by.
     """
 
     waited_seconds: float
+    ticket: str = ''
 
 
 def _directory_acquire(directory: str, plan_id: str, command: str, ticket: str, **build: Any) -> dict[str, Any]:
@@ -579,13 +585,22 @@ def _directory_acquire(directory: str, plan_id: str, command: str, ticket: str, 
     return result if isinstance(result, dict) else {'status': 'error', 'error': 'non-dict directory result'}
 
 
+_SERVER_GUARD_SECONDS = 0.25
+"""How long the daemon waits for the guard of the queue file.
+
+It answers its requests on the same thread, and a client gives up after a few seconds."""
+
+
 def exchange_server_jobs(update: Callable[[list[MachineBuild]], list[dict[str, Any]]]) -> None:
     """Publish this daemon's jobs through ``build_queue.exchange_server_jobs``.
 
     The daemon reaches the queue file through the same loaded module the build wrapper
     uses, so the file keeps one writer.
+
+    Raises:
+        TimeoutError: when the guard is not free within :data:`_SERVER_GUARD_SECONDS`.
     """
-    _load_build_queue().exchange_server_jobs(os.getpid(), update)
+    _load_build_queue().exchange_server_jobs(os.getpid(), update, guard_timeout=_SERVER_GUARD_SECONDS)
 
 
 def _announce(line: str) -> None:
@@ -713,7 +728,7 @@ def directory_lock(
         _directory_release(key, ticket)
         raise
 
-    with_lease = DirectoryLease(waited_seconds=round(time.monotonic() - started, 3))
+    with_lease = DirectoryLease(waited_seconds=round(time.monotonic() - started, 3), ticket=ticket)
     try:
         yield with_lease
     finally:
