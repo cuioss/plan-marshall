@@ -114,7 +114,7 @@ _OWN_DEFINITION_MEMBER = f'script-shared/scripts/{_HOME_ROOT_ORIGIN}.py'
 #: own-definition arm's narrowing is exactly the kind of change that can shrink a
 #: population while reading as a tightening, and the set-equality checks below
 #: would follow the audit table down if both were edited together.
-_HOME_ROOT_POPULATION_SIZE = 9
+_HOME_ROOT_POPULATION_SIZE = 10
 
 #: Per-shape owner of the origin, in the skill-relative path space the candidates
 #: are normalised into — the value the own-definition arm gates on.
@@ -599,7 +599,7 @@ def test_the_classifier_admits_a_same_module_call_to_its_own_definition():
     and ``ensure_home_root`` invokes ``home_root()`` directly — a bare call with no
     import to resolve through. An origin guard accepting only imported bindings
     would drop the resolver itself out of shape B, shrinking the published
-    population from 9 to 8 while looking like a tightening.
+    population from 10 to 9 while looking like a tightening.
 
     The identity is passed as :data:`_OWN_DEFINITION_MEMBER` — the authoritative
     skill-relative path, itself derived from :data:`_HOME_ROOT_ORIGIN` — rather
@@ -705,7 +705,7 @@ def test_a_foreign_home_root_call_is_not_admitted_into_shape_b():
 
 
 def test_the_own_definition_member_survives_the_narrowing_at_its_pinned_size():
-    """The narrowing did not shrink shape B — 9 members, the resolver among them.
+    """The narrowing did not shrink shape B — 10 members, the resolver among them.
 
     The set-equality checks above compare the derived population against the
     audit's table, so editing both together would keep them agreeing at ANY size.

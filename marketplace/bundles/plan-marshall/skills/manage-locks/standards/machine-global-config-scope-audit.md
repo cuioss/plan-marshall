@@ -103,7 +103,7 @@ reportable only because the population it is drawn from is published with it.
 ### Shape B — stage 1, candidate set (text, superset by construction)
 
 `architecture search --content --literal --category script --pattern home_root`:
-`file_count` **12**, `match_count` sum **58**.
+`file_count` **13**, `match_count` sum **64**.
 
 The bare name is used deliberately, and one sweep suffices because
 `ensure_home_root` contains `home_root` as a substring, so a single pattern bounds
@@ -121,6 +121,7 @@ The same classifier, over the target names `home_root` and `ensure_home_root`.
 | `manage-build-server/scripts/marshalld.py` | 2 | `marshalld/` (socket, pidfile, daemon log) | **IN POPULATION — JUSTIFY (state, no key).** Resolves the daemon's own state directory in the tier where that state belongs. It applies no per-caller key against it; its cap comes from the machine-global resolver. Per-job build logs are NOT reached from here — they are written inside the submitting project's tree. This file is the single member of BOTH shapes. |
 | `manage-build-server/scripts/_marshalld_audit.py` | 2 | `marshalld/` audit record | **JUSTIFY (state, no key).** Resolves its path once at construction and appends the daemon's own audit record. No config key is applied against it. |
 | `manage-build-server/scripts/_marshalld_journal.py` | 2 | `marshalld/` journal dir | **JUSTIFY (state, no key).** Same shape as the audit record. |
+| `manage-build-server/scripts/_marshalld_history.py` | 2 | `marshalld/build-history.json` | **JUSTIFY (state, no key).** Resolves its path once at construction and stores how long past builds took. Its bounds are constants of the module, so no caller's value governs another caller's samples. |
 | `script-shared/scripts/build/_build_server_registry.py` | 2 | `marshalld/registry.json` | **JUSTIFY (state, no key).** The daemon registry. Registration is an enable signal, not a configured value, so there is no per-caller key to disagree over. |
 | `script-shared/scripts/build/_build_execute_factory.py` | 1 | `marshalld/` fallback-routing state | **JUSTIFY (state, no key).** Records which route a build took. No config key is applied against it. |
 | `manage-providers/scripts/_providers_core.py` | 3 | `credentials/` | **JUSTIFY (state, no key).** Host-wide credentials, correctly host-anchored, with an explicit directory override. Credentials are not a config key applied to another caller's entries. |
@@ -142,7 +143,7 @@ candidate set the map is **empty** — every import is a plain
 result, not a reason to drop the stage: the stage is what establishes that the
 figures are not short.
 
-**Shape B figures.** 12 candidate files; 16 call sites over **9 files**; 3
+**Shape B figures.** 13 candidate files; 18 call sites over **10 files**; 3
 mention-only files excluded.
 
 ### Counts
@@ -150,12 +151,12 @@ mention-only files excluded.
 | Set | Files |
 |-----|-------|
 | Shape A population | **1** |
-| Shape B population | **9** |
+| Shape B population | **10** |
 | In both (intersection) | **1** |
-| **Union — the machine-global config-scope population** | **9** |
+| **Union — the machine-global config-scope population** | **10** |
 
 The intersection is `manage-build-server/scripts/marshalld.py`, so the union is
-1 + 9 − 1 = **9 distinct script files**.
+1 + 10 − 1 = **10 distinct script files**.
 
 At the KEY level, where the shapes are defined:
 
