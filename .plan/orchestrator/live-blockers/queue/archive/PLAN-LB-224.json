@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-224",
+  "slug": "refire-waiver-has-its-own-route",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-224-refire-waiver-has-its-own-route",
+  "pr": "#2189",
+  "landing": "landings/PLAN-LB-224.md",
+  "seq": 224
+}

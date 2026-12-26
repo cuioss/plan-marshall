@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-225",
+  "slug": "resolve-workflow-reads-a-bare-skill",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-225-resolve-workflow-reads-a-bare-skill",
+  "pr": "#2188",
+  "landing": "landings/PLAN-LB-225.md",
+  "seq": 225
+}
