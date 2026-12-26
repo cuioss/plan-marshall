@@ -245,7 +245,7 @@ never triggers it, and the script never resolves tiers itself:
   makes `next` select it again). Repeating its verification after a fix is
   `update --status pending`, which reopens its last step (see
   [`standards/task-contract.md`](standards/task-contract.md) § "Task State
-  Machine"); a workflow that repeats it after a red build adds
+  Machine"); a reset that starts a verification round, as defined there, adds
   `--count-verification-round`. A bare `update --status in_progress` on an all-terminal owed task
   changes nothing actionable.
 - **A task stamped `verification.owed_rung: deferred` closes WITHOUT

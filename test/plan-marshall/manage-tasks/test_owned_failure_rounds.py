@@ -92,11 +92,12 @@ _END_ELEMENTS = {
     'does not advance the phase': 'do not transition to `6-finalize`',
     'denies a clean exit': 'does not count a `blocked` task',
     'names the way back': 'without `--count-verification-round`',
+    'names the way on without the task': 'once its findings are resolved',
 }
 
 #: What the queue peek before a dispatch must say about an empty queue.
 _PEEK_ELEMENTS = {
-    'knows the exception': 'a task whose rounds have ended is `blocked` and is not counted',
+    'knows the exception': 'while a pending finding is owned by a task that cannot run',
     'names the end of the rounds': _END_TITLE,
 }
 

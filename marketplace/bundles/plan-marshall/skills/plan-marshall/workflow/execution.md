@@ -296,7 +296,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks loop-exi
 
 Inspect the returned TOON:
 
-- **`status: success` with `pending_count: 0` AND `in_progress_count: 0`** — the queue is empty by the broadened predicate (see `manage-tasks/SKILL.md` § "Loop-Exit Guard"). Exception: a task whose rounds have ended is `blocked` and is not counted; while there is one, this is no clean exit and § "Ending the rounds of a task" applies instead. Otherwise the orchestrator MUST NOT re-dispatch the execution-context. Instead, synthesize the boundary record with the canonical clean-exit cause (the peek itself is the clean signal — there is no agent return to parse, so token / tool-use / duration counters are recorded as `0`):
+- **`status: success` with `pending_count: 0` AND `in_progress_count: 0`** — the queue is empty by the broadened predicate (see `manage-tasks/SKILL.md` § "Loop-Exit Guard"). Exception: while a pending finding is owned by a task that cannot run, this is no clean exit and § "Ending the rounds of a task" applies instead. Otherwise the orchestrator MUST NOT re-dispatch the execution-context. Instead, synthesize the boundary record with the canonical clean-exit cause (the peek itself is the clean signal — there is no agent return to parse, so token / tool-use / duration counters are recorded as `0`):
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-metrics:manage-metrics record-dispatch-boundary \
@@ -411,9 +411,9 @@ The rounds end when a counted reset returns `limit_spent: true`, or when the own
 
 1. Tell the operator, for each such task, its number and title, its status, the `count` and `limit` when a reset returned them, and every open finding it owns or reported. Name the fix tasks that are still `pending` as well: a triage that ran before the reset has resolved its findings `fixed`, so they no longer show as open.
 2. Log the same at ERROR in the work log.
-3. Stop. Do not dispatch phase-5-execute, and do not transition to `6-finalize`. `loop-exit-guard` does not count a `blocked` task, so its `status: success` is no clean exit while such a task is still `blocked`, `failed` or `infeasible`; this binds the pre-dispatch queue peek of a later entry as well.
+3. Stop. Do not dispatch phase-5-execute, and do not transition to `6-finalize`. `loop-exit-guard` does not count a `blocked` task, so its `status: success` is no clean exit while a finding that such a task owns is pending. This binds the pre-dispatch queue peek of a later entry as well, because the peek reaches the transition without another build; read the pending findings and their owners as the short-circuit guard above does.
 
-How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had.
+How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had. A task that is not to run again no longer holds the phase once its findings are resolved as the operator decided.
 
 ### Post-return `escalate_ask` batched deviation dispatch (conditional)
 
