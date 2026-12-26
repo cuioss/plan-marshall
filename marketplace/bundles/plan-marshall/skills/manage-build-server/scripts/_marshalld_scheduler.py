@@ -265,10 +265,10 @@ class Scheduler:
         across projects (round-robin), FIFO within a project, and — within one
         project — the first job whose DIRECTORY is free, so a job blocked on its
         directory never holds up a job for another directory queued behind it
-        (no head-of-line blocking). Two jobs of one directory always share the
-        same admissibility at any instant, so skipping to the next admissible
-        job cannot reorder them relative to each other: FIFO within a directory
-        is preserved.
+        (no head-of-line blocking). Two jobs of one directory share the same
+        admissibility, so skipping to the next admissible job keeps them in FIFO
+        order. The run-alone rule is the one exception: it can hold back the
+        first of the two and not the second.
 
         Args:
             busy_directories: Directories held by something OUTSIDE this

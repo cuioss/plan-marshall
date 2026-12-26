@@ -214,8 +214,8 @@ happened".
   view: `queue_view: listed` with the `builds` rows, `in_process`, and
   `no_parallel_state` and `no_parallel_build`, which say whether a build that runs alone
   runs or is next. A daemon that predates the view answers `queue_view: unsupported`, and
-  one that stops answering after the ping `queue_view: unreachable`; both carry the remedy
-  in `queue_view_message` and no `builds`. The rows and their fields are those of
+  one that is down or stops answering after the ping `queue_view: unreachable`; both carry
+  the remedy in `queue_view_message` and no `builds`. The rows and their fields are those of
   [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when).
 - **install** — idempotent version-pinned start (a no-op when already running).
 - **upgrade** — drain the running daemon, then start the verified version (S7).

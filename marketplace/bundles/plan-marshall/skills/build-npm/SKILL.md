@@ -106,7 +106,7 @@ The canonical argparse surface for `npm.py`. The plugin-doctor `missing-canonica
 python3 .plan/execute-script.py plan-marshall:build-npm:npm run \
   --command-args COMMAND_ARGS \
   [--timeout SECONDS] [--mode {actionable,structured,errors}] [--format {toon,json}] \
-  [--working-dir WORKING_DIR] [--env ENV] \
+  [--working-dir WORKING_DIR] [--env ENV] [--no-parallel] \
   (--project-dir PROJECT_DIR | --plan-id PLAN_ID)
 ```
 

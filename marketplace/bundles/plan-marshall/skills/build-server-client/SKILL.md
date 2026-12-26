@@ -142,7 +142,7 @@ restarts nothing.
 | Field | Meaning |
 |-------|---------|
 | `job_id`, `plan_id`, `pid` | The identity of the build. `job_id` is empty for a build that runs in process. |
-| `state` | `running` or `queued`. |
+| `state` | `running` or `queued`. An in-process build that holds its directory and waits for a slot is `queued`, with `waiting_reason: slot`. |
 | `route` | `server` for a job of the daemon, `in_process` for a build outside it. A job is listed once, although its child holds the directory lock as well. |
 | `repository`, `worktree`, `command` | What is built, and where. |
 | `no_parallel` | `true` for a build that runs alone on the machine, `false` for any other, `unknown` when its record does not say. |
@@ -153,23 +153,26 @@ restarts nothing.
 | `eta` | The expected **remaining** seconds of a running build. |
 | `overdue` | `true` when a running build has run for as long as expected, or longer. |
 | `expected_start_seconds`, `expected_end_seconds` | The expected start and end, in seconds from now. The start of a running build is negative. |
-| `latest_end_seconds` | The latest end: when the build's timeout ends it at the latest, if every build ahead of it uses its whole timeout too. |
+| `latest_end_seconds` | The latest end: when the build ends if it and every other build listed now use their whole timeouts. |
 | `expected_start_at`, `expected_end_at`, `latest_end_at` | The same three times as local clock time. |
 
 ### How the times are made, and what `n/a` means
 
 The estimate of a build is the median duration of its most recent successful runs: the
 same command arguments, with the same build tool, in the same repository, over all of
-its worktrees. A failed run does not count, and `--no-parallel` makes no difference to
-the estimate. The expected start and end of a waiting build follow from the estimates of
-the builds ahead of it, under the daemon's own admission rule.
+its worktrees. Only the runs of the build server count: an in-process build gets an
+estimate from them and adds none. A failed run does not count, and `--no-parallel` makes
+no difference to the estimate. The expected start and end of a waiting build follow from
+the estimates of the builds ahead of it, under the daemon's own admission rule.
 
 - **`n/a` means that nothing is known, never zero.** A build that never succeeded before
-  has no estimate. Every start and end that depends on such a build, or on an `overdue`
-  one, is `n/a` too.
+  has no estimate. As soon as the end of such a build, or of an `overdue` one, could
+  change which build starts next, every start and end from there on is `n/a` too. The
+  order of those rows assumes that such a build ends at once.
 - **An `overdue` build has no expected end**, so its `eta` is `n/a`.
 - **The latest end is a limit and not an estimate.** It is stated also where the expected
-  end is `n/a`, and is itself `n/a` only where a timeout is not known.
+  end is `n/a`, and is itself `n/a` only where it depends on a timeout that is not known,
+  or on an in-process build that holds its directory and still waits for a slot.
 
 The times describe the queue at the moment of the call. A build submitted later by
 another project takes its turn and can move them.

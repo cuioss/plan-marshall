@@ -804,7 +804,8 @@ publishes no test part supplies no `{build.module-tests}`:
   for a busy worktree WAITS: the submit's `queued_behind` names the job ahead, a wait on a job that is
   not yet admitted reports `queued` with `waiting_on` and `queued_seconds`, and a wait bound that runs
   out returns the named `directory_busy` error, which names the holder (plan id or `NO_PLAN`, command,
-  pid, seconds held). Nothing needs to be avoided by hand: the daemon admits at most one job per
+  pid, seconds held). A wait that a `--no-parallel` build caused returns `run_alone_wait_expired`
+  instead and names that build the same way. Nothing needs to be avoided by hand: the daemon admits at most one job per
   project directory, and every in-process build — the daemon child included — holds the same
   per-directory lock (directory first, then the slot), so running builds in parallel in one worktree
   gains nothing; they serialise anyway. The daemon child holds a machine-global slot only when it runs

@@ -69,7 +69,7 @@ The canonical argparse surface for `gradle.py`. The plugin-doctor `missing-canon
 ```bash
 python3 .plan/execute-script.py plan-marshall:build-gradle:gradle run \
   --command-args COMMAND_ARGS \
-  [--timeout SECONDS] [--mode {actionable,structured,errors}] [--format {toon,json}] \
+  [--timeout SECONDS] [--mode {actionable,structured,errors}] [--format {toon,json}] [--no-parallel] \
   (--project-dir PROJECT_DIR | --plan-id PLAN_ID)
 ```
 

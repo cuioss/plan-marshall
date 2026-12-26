@@ -6,7 +6,7 @@ The interaction audit is the daemon's per-request accountability trail: every
 request the daemon dispatches (``ping`` / ``submit`` / ``wait`` / ``queue``) appends exactly
 one attributed record to a single central JSON-lines log under the machine-global
 ``~/.plan-marshall/marshalld/interaction-audit.log``. It is a *sibling* of the
-job :mod:`_marshalld_journal` (which keeps raw specs/results/ETA keyed by
+job :mod:`_marshalld_journal` (which keeps raw specs and results keyed by
 ``job_id``), not a replacement — the two answer different questions:
 
 * the JOURNAL answers "what is the state / result of job X?" (keyed by ``job_id``);
