@@ -139,9 +139,7 @@ def test_waiting_in_process_builds_are_listed_in_their_order(server):
         pytest.param(None, 'running', 40, 'n/a', '', 60, id='control-needs-no-slot'),
     ],
 )
-def test_a_build_that_holds_its_directory_runs_from_its_slot_on(
-    server, slot, state, elapsed, queued, reason, end
-):
+def test_a_build_that_holds_its_directory_runs_from_its_slot_on(server, slot, state, elapsed, queued, reason, end):
     """It took its directory 40 seconds ago; the entry of its slot carries its lock ticket."""
 
     async def scenario(server):

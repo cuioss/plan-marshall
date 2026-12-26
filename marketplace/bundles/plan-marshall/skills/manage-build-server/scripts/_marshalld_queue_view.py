@@ -267,7 +267,11 @@ def outside_wait_cause(
 
 
 def queue_rows(
-    scheduler: Scheduler, outside: Sequence[MachineBuild], builds: Sequence[ViewedBuild], now: float, slots_elsewhere: int = 0
+    scheduler: Scheduler,
+    outside: Sequence[MachineBuild],
+    builds: Sequence[ViewedBuild],
+    now: float,
+    slots_elsewhere: int = 0,
 ) -> list[dict[str, Any]]:
     """Return one row per build: the running ones first, then the rest as they will start.
 

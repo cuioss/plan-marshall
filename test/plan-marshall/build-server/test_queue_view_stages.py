@@ -45,15 +45,16 @@ def test_an_in_process_build_that_waits_for_the_directory_goes_before_a_later_jo
         rows = (await server.queue())['builds']
 
         assert [row['job_id'] for row in rows] == ['', '', job]
-        assert (rows[-1]['expected_start_seconds'], rows[-1]['expected_end_seconds']) == (near(start), near(start + 100))
+        assert (rows[-1]['expected_start_seconds'], rows[-1]['expected_end_seconds']) == (
+            near(start),
+            near(start + 100),
+        )
         assert (await server.status(job))['expected_end_seconds'] == near(start + 100)
 
     server.run(scenario)
 
 
-@pytest.mark.parametrize(
-    ('slots', 'start'), [(1, 300), (2, 120)], ids=['keeps-the-only-slot', 'control-another-slot']
-)
+@pytest.mark.parametrize(('slots', 'start'), [(1, 300), (2, 120)], ids=['keeps-the-only-slot', 'control-another-slot'])
 def test_a_job_that_waits_for_its_directory_keeps_its_slot_from_the_others(server, slots, start):
     """The daemon admits the job of ``x/w1`` when the first build there ends, at 100.
 
