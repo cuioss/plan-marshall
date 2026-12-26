@@ -40,7 +40,7 @@ Two of the three are *machine-global* — one value per host, shared by every ch
 [#build-slot-cap]
 === The build-slot cap
 
-`max_slots` is the maximum number of builds that may run concurrently across every session on the host. A build that finds a free slot runs immediately; otherwise it is enqueued and promoted in FIFO order as slots free up.
+`max_slots` is the maximum number of builds that may run concurrently across every session on the host. A build that finds a free slot runs immediately; otherwise it is enqueued and promoted in FIFO order as slots free up. A build called with `--no-parallel` is the exception: it runs alone on the machine, whatever the cap is (see xref:../concepts/build-server.adoc[Concepts › Build Server] § Seeing the queue, and running alone).
 
 [#per-directory-lock]
 === One build per directory, beside the slot
@@ -239,7 +239,7 @@ When two plans appear to serialize against each other — one waiting while anot
 
 When new builds stop being admitted, work through these steps in order:
 
-0. *Check whether it is a directory wait, not a stuck queue.* A build for a directory another build is already using waits — by design. Its submit carries `queued_behind`, its wait reports `queued` with `waiting_on` and `queued_seconds`, and the wait ends when the holder finishes. Only a wait bound that runs out produces an error, and that error is the named `directory_busy` carrying the holder's plan id, command, pid and seconds held. A queued build whose `queued_seconds` is still under the bound needs no action.
+0. *Ask the queue view, and check whether it is an ordinary wait.* `build_server queue` lists every build of the machine, what each waiting one waits for, and when it is expected to start. A build that runs alone (`waiting_reason: no_parallel`) holds back every later build by design, free slots included. A build for a directory another build is already using waits — by design. Its submit carries `queued_behind`, its wait reports `queued` with `waiting_on` and `queued_seconds`, and the wait ends when the holder finishes. Only a wait bound that runs out produces an error: `directory_busy` for the directory, `run_alone_wait_expired` for a build that runs alone. Both name the build that was waited for. A queued build whose `queued_seconds` is still under the bound needs no action.
 
 1. *Inspect the `[LOCK]` events.* Open the main-anchored global lock log and find the active build ids and their `acquired` timestamps. A slot held far longer than a real build takes is the likely culprit; the `held` duration on a later `reaped-stale` event confirms it.
 

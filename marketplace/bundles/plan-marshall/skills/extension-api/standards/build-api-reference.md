@@ -58,6 +58,7 @@ python3 .plan/execute-script.py {notation} run \
     [--timeout <seconds>] \
     [--mode <mode>] \
     [--format <toon|json>] \
+    [--no-parallel] \
     [--plan-id <id>] \
     [--project-dir <path>]
 ```
@@ -73,6 +74,7 @@ python3 .plan/execute-script.py {notation} run \
 - `--timeout` — Timeout in seconds for this run, overriding the adaptive value (when omitted: adaptive via run-config, default 300)
 - `--mode` — Output mode: `actionable` (default), `structured`, `errors`
 - `--format` — Output format: `toon` (default), `json`
+- `--no-parallel` — Run this build **alone on the machine** (see [Running alone](#running-alone---no-parallel)). Pass it for a build that needs most of the memory, a native-image build above all.
 - `--plan-id` — Plan identifier. **Always resolved, never null**: when supplied it auto-resolves the worktree path via `manage-status get-worktree-path`; when omitted it resolves to the `NO_PLAN` sentinel, NOT to "no plan". Omitting the flag is therefore an attribution decision, not an absence — the build's log lands under the sentinel's build-results tree and its `kind=build` ledger row is stamped `NO_PLAN`. Pass the real plan id whenever the build belongs to one. Mutually exclusive with `--project-dir`.
 - `--project-dir` — Project root directory (default: `.`). Escape hatch / explicit override for callers outside a plan-bound context; mutually exclusive with `--plan-id`.
 - `--resolved-project-dir` — **INTERNAL, not part of the caller-facing contract.** The already-resolved working tree a ROUTED dispatch hands its daemon child, so the child never re-resolves `--plan-id` from a tree the plan directory may have left (the finalize move-back window). A routed dispatch appends it **unless the plan record under the tree the child will start in resolves back to that same tree** — in the window the record has moved back to main and the flag is required, a tree carrying no `.plan/local` of its own and a record naming a *different* tree both get it too, because a child resolving to another tree would build there while the caller attributes the result here. It is honoured only inside a marshalld job child and is refused with `carried_tree_outside_daemon_job` anywhere else. It replaces neither routing flag: `--plan-id` and `--project-dir` stay mutually exclusive, and a carry beside an explicit `--project-dir` is refused.
@@ -82,6 +84,22 @@ python3 .plan/execute-script.py {notation} run \
 - `--env` — Environment variables (e.g., `"NODE_ENV=test CI=true"`)
 
 A build carrying either flag is never daemon-routable: the daemon runs its child under a clean server-side baseline environment that cannot honour a client-supplied env or working-directory override. Such a build falls back in-process under `--execution-mode auto` and fails loud under `--execution-mode daemon`.
+
+#### Running alone (`--no-parallel`)
+
+A build with `--no-parallel` starts only when no other build runs, and no other build starts while it runs. That holds over all repositories, all build tools and both routes, through the build server and in process. **Call every native-image build with it**: two heavy builds at once can exhaust the memory of the machine, and only the caller knows that a build is heavy.
+
+- **The flag belongs to the one call.** No project setting stands behind it, nothing is learned from it, and no build is recognised as heavy by its command. The same command with and without the flag is two different jobs.
+- **It cannot be overtaken for ever.** Builds that came earlier go first and the running ones finish; a build that came later waits, even when a slot is free.
+- **While it waits it holds nothing**, neither a slot nor its directory.
+- **Waiting does not count against `--timeout`**, for the flagged build and for the builds that wait for it. An in-process build waits for at most 30 minutes. It then does not run and reports the error `run_alone_wait_expired`, which names the build it waited for.
+- **A process that is gone blocks nobody.** Its record no longer counts.
+
+The result carries `no_parallel` (`true` or `false`), so the caller sees that the flag was applied; `unknown` means that the build server did not report it. Which build waits for which, and until when, is shown by [the queue view](../../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when).
+
+⚠ **The guarantee covers builds started through this call.** A build tool that is started directly, by hand, by an IDE or by a script, takes no part in it: it neither waits for a flagged build nor holds one back.
+
+`--no-parallel` is a flag of `run`. The `--no-parallel` that `module-tests` accepts inside `--command-args` for Python is a different one: it only makes pytest run without parallel workers.
 
 **Output Format (TOON)**:
 
