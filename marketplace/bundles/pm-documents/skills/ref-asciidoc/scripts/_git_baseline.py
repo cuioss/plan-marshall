@@ -79,7 +79,7 @@ class GitBaseline:
 
         Args:
             directory: An existing directory inside the repository's working tree.
-            ref: Any git revision that names one commit.
+            ref: A branch, a tag, a commit id or an expression such as ``HEAD~1``.
 
         Raises:
             BaselineError: When git cannot be run, there is no repository or no
