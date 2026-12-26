@@ -36,6 +36,7 @@ from _task_artifacts import (
     capture_task_start_sha,
     is_object_id,
     plan_branch_start,
+    recorded_baseline,
     recovery_baseline,
 )
 from _tasks_core import (
@@ -47,11 +48,13 @@ from _tasks_core import (
     get_plan_dir,
     get_tasks_dir,
     has_open_step,
+    is_infeasible,
     normalize_step_path,
     output_error,
     parse_depends_on,
     parse_stdin_task,
     parse_task_file,
+    refuse_infeasible,
     validate_deliverable,
     validate_domain,
     validate_origin,
@@ -838,8 +841,7 @@ def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_bef
         if status == 'in_progress':
             capture_task_start_sha(task)
         return
-    existing = task.get(TASK_START_SHA_FIELD)
-    if not (isinstance(existing, str) and existing.strip()):
+    if recorded_baseline(task) is None:
         task[TASK_START_SHA_FIELD] = plan_branch_start(plan_id)
 
 
@@ -847,7 +849,8 @@ def cmd_update(args) -> dict:
     """Handle 'update' subcommand.
 
     ``--status done`` is refused as a whole, before any field is applied: the
-    closing ``finalize-step`` is the only call that closes a task.
+    closing ``finalize-step`` is the only call that closes a task. Every status
+    but ``infeasible`` itself is refused the same way on an ``infeasible`` task.
     ``--status pending`` makes a task with no open step runnable again (see
     :func:`_reopen_last_step`), and the result names the step in
     ``reopened_step``.
@@ -861,6 +864,8 @@ def cmd_update(args) -> dict:
     content = filepath.read_text(encoding='utf-8')
     task = parse_task_file(content)
 
+    if args.status not in (None, 'infeasible') and is_infeasible(task):
+        return refuse_infeasible(args.plan_id, args.task_number)
     if args.status == 'done':
         return _refuse_close_through_update(args.plan_id, args.task_number, task)
 
@@ -940,8 +945,8 @@ def cmd_update(args) -> dict:
     if supplied_baseline is not None:
         if not isinstance(supplied_baseline, str) or not is_object_id(supplied_baseline):
             return output_error(f'task-start-sha must be a well-formed git object id, got {supplied_baseline!r}')
-        existing_baseline = task.get(TASK_START_SHA_FIELD)
-        if isinstance(existing_baseline, str) and existing_baseline.strip():
+        existing_baseline = recorded_baseline(task)
+        if existing_baseline is not None:
             return output_error(
                 f'task already records task_start_sha {existing_baseline}; the baseline is never moved forward'
             )

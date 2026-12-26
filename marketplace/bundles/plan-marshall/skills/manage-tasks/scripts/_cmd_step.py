@@ -29,9 +29,11 @@ from _tasks_core import (
     format_task_file,
     get_tasks_dir,
     is_finished_step,
+    is_infeasible,
     normalize_step_path,
     output_error,
     parse_task_file,
+    refuse_infeasible,
     validate_step_intent,
 )
 from constants import FILE_SOLUTION_OUTLINE
@@ -486,6 +488,9 @@ def cmd_finalize_step(args) -> dict:
 
     if not step_found:
         return output_error(f'Step {args.step} not found in TASK-{args.task_number}')
+
+    if is_infeasible(task):
+        return refuse_infeasible(args.plan_id, args.task_number)
 
     # Capture the task-start baseline only when THIS call actually opens the
     # task, decided before anything below writes to the record. An unconditional

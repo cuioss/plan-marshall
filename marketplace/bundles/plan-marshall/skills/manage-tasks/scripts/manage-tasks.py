@@ -208,7 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Record the start of the plan's branch as the baseline of a task that carries none "
-            '(a commit id, not later than the merge base with the base branch; never overwrites one).'
+            '(a commit id, not later than the merge base with the base branch; never overwrites a well-formed one).'
         ),
     )
     # Cost-field write-back (the only persistence path for the T-shirt cost

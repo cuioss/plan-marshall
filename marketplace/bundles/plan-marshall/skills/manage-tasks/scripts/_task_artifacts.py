@@ -175,6 +175,16 @@ def capture_task_start_sha(task: dict) -> str | None:
     return sha
 
 
+def recorded_baseline(task: dict) -> str | None:
+    """Return the baseline ``task`` carries, or ``None`` when it carries none a diff can be read against.
+
+    A malformed value is no baseline: every reader refuses it, so replacing it
+    with the start of the plan's branch loses nothing.
+    """
+    existing = task.get(TASK_START_SHA_FIELD)
+    return existing if isinstance(existing, str) and is_object_id(existing) else None
+
+
 class BaselineRefused(Exception):
     """A baseline that must not be recorded or cannot be read, with the error code of the refusal."""
 

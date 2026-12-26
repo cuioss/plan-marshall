@@ -378,6 +378,25 @@ def has_open_step(task: dict) -> bool:
     return any(not is_finished_step(step) for step in task.get('steps', []))
 
 
+#: Error code of a call that would take an ``infeasible`` task back into work.
+TASK_INFEASIBLE_IS_TERMINAL = 'task_infeasible_is_terminal'
+
+
+def is_infeasible(task: dict) -> bool:
+    """Report whether ``task`` was given up as not buildable, which is final."""
+    return task.get('status') == 'infeasible'
+
+
+def refuse_infeasible(plan_id: str, task_number: int) -> dict:
+    """Build the refusal for a call that would take an infeasible task back; the caller writes nothing."""
+    return output_error(
+        f'TASK-{task_number} is infeasible, which is final, and nothing was written. '
+        f'A replacement task carries work that can be built: `{MANAGE_TASKS_COMMAND} prepare-add '
+        f'--plan-id {plan_id}`, then `commit-add`',
+        TASK_INFEASIBLE_IS_TERMINAL,
+    )
+
+
 # =============================================================================
 # Per-task changed_files persistence
 # =============================================================================

@@ -773,8 +773,9 @@ def evaluate_no_progress(
 def cmd_next_tasks(args) -> dict:
     """Handle 'next-tasks' subcommand.
 
-    Returns all tasks that are ready for parallel execution
-    (all depends_on tasks are completed).
+    Returns all tasks that are ready for parallel execution: every depends_on
+    task is completed and a step is open. A pending task with no open step cannot
+    run; it is named in ``tasks_without_open_step``, as ``next`` names it.
     """
     task_dir = get_tasks_dir(args.plan_id)
     all_tasks = get_all_tasks(task_dir)
@@ -785,9 +786,13 @@ def cmd_next_tasks(args) -> dict:
     # Find all pending tasks with satisfied dependencies
     ready_tasks = []
     blocked_tasks = []
+    stuck_tasks = []
 
     for _path, task in all_tasks:
         if task.get('status') != 'pending':
+            continue
+        if not has_open_step(task):
+            stuck_tasks.append(_stuck_task(args.plan_id, task))
             continue
 
         deps = task.get('depends_on', [])
@@ -836,4 +841,5 @@ def cmd_next_tasks(args) -> dict:
         'ready_tasks': ready_tasks,
         'in_progress_tasks': in_progress_tasks,
         'blocked_tasks': blocked_tasks,
+        'tasks_without_open_step': stuck_tasks,
     }

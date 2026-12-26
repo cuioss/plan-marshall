@@ -16,10 +16,12 @@ from _manage_tasks_fixtures import (
     _core,
     _finalize_step_ns,
     _next_ns,
+    _next_tasks_ns,
     add_basic_task,
     cmd_add_step,
     cmd_finalize_step,
     cmd_next,
+    cmd_next_tasks,
     cmd_update,
 )
 
@@ -223,6 +225,25 @@ def test_next_passes_over_a_pending_task_without_an_open_step(plan_context):
 
     assert _selected('stuck-hides') == (2, 1)
     assert _selected('stuck-control') == (1, 2)
+
+
+def test_next_tasks_lists_only_tasks_that_can_run_as_ready(plan_context):
+    """``next-tasks`` and ``next`` apply one rule; following the way out makes the task ready."""
+    plan_id = 'stuck-ready'
+    _owed_task(plan_id)
+    add_basic_task(plan_id=plan_id, title='Later Task', deliverable=2, steps=['src/main/java/C.java'])
+    _legacy_reset(plan_id)
+
+    stuck = cmd_next_tasks(_next_tasks_ns(plan_id=plan_id))
+    _update(plan_id, '--status', 'pending')
+    reset = cmd_next_tasks(_next_tasks_ns(plan_id=plan_id))
+
+    assert [task['number'] for task in stuck['ready_tasks']] == [2]
+    assert stuck['ready_count'] == 1
+    assert [task['number'] for task in stuck['tasks_without_open_step']] == [1]
+    assert '--status pending' in stuck['tasks_without_open_step'][0]['way_out']
+    assert [task['number'] for task in reset['ready_tasks']] == [1, 2]
+    assert reset['tasks_without_open_step'] == []
 
 
 def test_next_names_the_last_pending_task_without_an_open_step_and_its_way_out(plan_context):

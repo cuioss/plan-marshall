@@ -27,6 +27,7 @@ from conftest import get_skill_dir, load_script_module, parse_ns
 _PLAN = 'baseline-recovery'
 _MANAGE_TASKS = 'python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks '
 _KEPT_LINE = {'kind': 'line_preserved', 'path': 'src/a.py', 'value': 'keep'}
+_MALFORMED = {'task_start_sha': '--output=/tmp/diff'}
 
 _reversal_check = load_script_module(
     'plan-marshall', 'phase-5-execute', 'reversal_check.py', module_name='_baseline_recovery_reversal_check'
@@ -148,11 +149,13 @@ def _check_verdict(repo: _PlanRepo, base: str, tmp_path: Path, capsys) -> str:
 # --- the recovery ----------------------------------------------------------
 
 
-def test_the_named_recovery_makes_the_check_report_a_committed_reversal(plan_repo, tmp_path, capsys):
+@pytest.mark.parametrize('stored', [{}, _MALFORMED], ids=['absent', 'malformed'])
+def test_the_named_recovery_makes_the_check_report_a_committed_reversal(plan_repo, tmp_path, capsys, stored):
     """Following the refusal's command records the branch start, and the check sees the reversal.
 
     The control differs in the base alone: against HEAD the same tree reads clean.
     """
+    plan_repo.store(**stored)
     recovered = _update(*_named_update(_close_refusal()))
 
     baseline = plan_repo.record()['task_start_sha']
@@ -231,6 +234,16 @@ def test_running_an_opened_task_again_records_the_branch_start(plan_repo, tmp_pa
     baseline = plan_repo.record()['task_start_sha']
     assert reset['task']['task_start_sha'] == baseline == plan_repo.commits['start']
     assert _check_verdict(plan_repo, baseline, tmp_path, capsys) == 'reversal'
+
+
+@pytest.mark.parametrize('commit', [None, 'first'], ids=['malformed', 'well-formed'])
+def test_a_reset_replaces_a_baseline_only_when_it_is_malformed(plan_repo, commit):
+    """No diff can be read against a malformed value; a well-formed one is kept."""
+    plan_repo.store(**(_MALFORMED if commit is None else {'task_start_sha': plan_repo.commits[commit]}))
+
+    _update('--plan-id', _PLAN, '--task-number', '1', '--status', 'pending')
+
+    assert plan_repo.record()['task_start_sha'] == plan_repo.commits[commit or 'start']
 
 
 def test_a_task_that_never_ran_still_opens_at_head(plan_repo):
