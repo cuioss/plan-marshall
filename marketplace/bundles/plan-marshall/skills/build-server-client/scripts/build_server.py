@@ -713,28 +713,29 @@ _QUEUE_REMEDIES = {
     REASON_VERSION_MISMATCH: 'upgrade',
     REASON_IMPOSTOR_SOCKET: 'status',
     REASON_HANDSHAKE_FAILED: 'status',
+    REASON_UNREACHABLE: 'status',
 }
 """The control verb :func:`run_queue` names per reason; ``start`` for any other one.
 
-Something answers on the socket, or owns it, in the last two cases, so a start does not
+Something answers on the socket, or owns it, in the last three cases, so a start does not
 help before ``status`` has told what it is."""
 
 
 def run_queue(_args: Namespace) -> dict[str, Any]:
     """List every build of the machine in expected start order.
 
-    The rows name the commands of other sessions, so this verb writes no log entry.
+    A daemon that has answered the handshake and not this request is up and busy, so the
+    remedy is to ask again. The rows name the commands of other sessions, so this verb
+    writes no log entry.
     """
-    reply: dict[str, Any] | None = None
     _, reason = _handshake(_socket_path())
-    if reason is None:
-        try:
-            reply = _call_daemon({'op': 'queue'}, timeout=_CONNECT_TIMEOUT_SECONDS)
-        except (OSError, FrameError):
-            reason = REASON_UNREACHABLE
-    if reply is None:
+    if reason is not None:
         remedy = _QUEUE_REMEDIES.get(str(reason), 'start')
         return {'status': 'success', 'daemon': 'down', 'reason': reason, **queue_view(None, remedy)}
+    try:
+        reply = _call_daemon({'op': 'queue'}, timeout=_CONNECT_TIMEOUT_SECONDS)
+    except (OSError, FrameError):
+        return {'status': 'success', 'daemon': 'up', 'reason': REASON_UNREACHABLE, **queue_view(None, '')}
     return {'status': 'success', 'daemon': 'up', **queue_view(reply)}
 
 
