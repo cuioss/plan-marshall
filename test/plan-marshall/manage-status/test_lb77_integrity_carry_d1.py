@@ -276,7 +276,7 @@ def test_a_block_committed_while_the_lane_write_enters_the_guard_survives(plan_c
     monkeypatch.setattr(
         _locks,
         'held_guard',
-        lambda guard_path: _guard_with_concurrent_commit(guard_path, armed),
+        lambda guard_path, *_timeout: _guard_with_concurrent_commit(guard_path, armed),
     )
 
     result = _FINALIZE_STEPS._set_lane_plan_local(PLAN_ID, _STEP_ID, 'standard')
