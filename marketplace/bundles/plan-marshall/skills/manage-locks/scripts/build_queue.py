@@ -1370,10 +1370,12 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
 
     The run-alone rule is decided in the same mutation: a build that runs alone waits
     until no other build runs, and no build is admitted while one that runs alone runs
-    or is ahead. The CHILD of a server job is not asked again — the server applied the
-    rule when it admitted the job, and the job counts as running from then on. A waiter
-    that the run-alone rule holds back keeps nobody from the directory: a child that
-    found one ahead would wait for it while it waits for the child's own job.
+    or is ahead. The CHILD of a server job had its turn when the server admitted the job,
+    and the job counts as running from then on, so no waiting build holds the child back.
+    A build that RUNS still does: the server admits without this file when it cannot be
+    written, and then does not see every build. A waiter that the run-alone rule holds
+    back keeps nobody from the directory: a child that found one ahead would wait for it
+    while it waits for the child's own job.
 
     Args:
         args: Namespace with ``directory``, ``plan_id``, ``command``, ``pid``,
@@ -1449,7 +1451,7 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
         # A child whose admission did not reach the file asks in the place of its
         # job, which must not count as another build for it.
         asking = own_job or build_of_record(waiter, directory, running=False, in_process=not job_id)
-        blocker = None if asking.running else lone_block(asking, builds)
+        blocker = lone_block(asking, [build for build in builds if build.running] if asking.running else builds)
         if holder is None and ahead is None and blocker is None:
             locks[directory] = {**identity, 'acquired_at': now}
             waiters = [entry for entry in waiters if entry['ticket'] != ticket]
