@@ -1121,12 +1121,14 @@ def main() -> int:
         description=(
             'Stamp refire_waiver {head, basis} on the done record of each named '
             '6-finalize step, and change nothing else: no finding is resolved, no '
-            'outcome changes and no head_at_completion moves. Record one only on the '
-            "operator's own answer; it holds for --head alone. Everything is "
-            'validated before the write, and the list is waived whole or not at all: '
-            'a blank --rationale, a --head that is not the full SHA of the '
-            "plan worktree's current HEAD, or a step with no done record refuses the "
-            'call. Repeating a call writes nothing.'
+            'outcome changes and no head_at_completion moves. It requires the '
+            "operator's answer recorded on the branch-cleanup halt (halt record "
+            '--escalate-ask, then halt answer) for exactly these steps at exactly '
+            'this head, and holds for --head alone. Everything is validated before '
+            'the write, and the list is waived whole or not at all: a missing or '
+            'non-matching answer, a blank or placeholder --rationale, a --head that '
+            "is not the full SHA of the plan worktree's current HEAD, or a step with "
+            'no done record refuses the call. Repeating a call writes nothing.'
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
@@ -1151,7 +1153,8 @@ def main() -> int:
         required=True,
         help=(
             "The operator's reason the steps need not run again. Persisted in the "
-            "waiver's basis; a blank rationale is refused with blank_rationale."
+            "waiver's basis; a blank rationale is refused with blank_rationale, an "
+            'unreplaced placeholder with placeholder_rationale.'
         ),
     )
     loop_back_waive_parser.set_defaults(func=cmd_loop_back_waive_refire)

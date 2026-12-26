@@ -518,21 +518,36 @@ def _classify_verdict_currency(step: str, project_dir: str, recorded_sha: str, h
 
 
 def _waiver_remedy(plan_id: str, steps: list[str], head: str) -> str:
-    """Name the call that records the operator's waiver for ``steps`` at ``head``.
+    """Name the calls that record the operator's waiver for ``steps`` at ``head``.
+
+    Three calls, in order: record the question with its one option, record the
+    operator's selection, stamp the waiver. The option's text and the step whose
+    halt carries it come from the verb that checks the answer, so the two cannot
+    disagree about what the operator was asked.
 
     Empty when ``steps`` is: only a completed step can be waived, and naming any
-    other would refuse the whole call. ``{rationale}`` is the one value left open,
-    because the reason is the operator's to give. It sits in single quotes: the
-    TOON this message travels in escapes a double quote, and the printed command
-    must run as printed.
+    other would refuse the whole call. Empty too when that verb cannot be
+    imported, which leaves the re-run as the remedy. ``{rationale}`` is the one
+    value left open, because the reason is the operator's to give. Every quoted
+    value sits in single quotes: the TOON this message travels in escapes a
+    double quote, and the printed calls must run as printed.
     """
     if not steps:
         return ''
+    try:
+        from _cmd_loop_back import WAIVER_QUESTION_STEP, waive_refire_option
+    except Exception:  # a verb that cannot be imported cannot record a waiver either
+        return ''
+    option = waive_refire_option(steps, head)
     named = ' '.join(f'--step {step}' for step in steps)
+    call = f'python3 .plan/execute-script.py {_MANAGE_STATUS_NOTATION}'
+    halt = f'--plan-id {plan_id} --phase {HEAD_BINDING_PHASE} --step {WAIVER_QUESTION_STEP}'
     return (
-        " Or, only on the operator's own answer that a completed step need not run again, record the "
-        f'waiver with `python3 .plan/execute-script.py {_MANAGE_STATUS_NOTATION} loop-back waive-refire '
-        f"--plan-id {plan_id} {named} --head {head} --rationale '{{rationale}}'`, "
+        ' Or the operator decides that the completed steps need not run again. Record the question with '
+        f"`{call} halt record {halt} --outcome halted --reason '{MERGE_HEAD_NOT_GATED}' --escalate-ask "
+        f"--option '{option}'`, then ask the operator, offering that option. Only when the operator selects it, "
+        f"record the answer with `{call} halt answer {halt} --selected '{option}'` and the waiver with "
+        f"`{call} loop-back waive-refire --plan-id {plan_id} {named} --head {head} --rationale '{{rationale}}'`, "
         'which holds at that head alone, then re-run this merge.'
     )
 

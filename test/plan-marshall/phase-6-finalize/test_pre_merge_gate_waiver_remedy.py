@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""The waiver command the merge gate's refusal names is one an operator can run.
+"""The calls the merge gate's refusal names for a waiver are ones that can be run.
 
-A refusal that names a remedy is only as good as that remedy, so the command is
-taken out of the message and run as printed: against a real repository, through
-the real parser, on the plan the gate itself reads. The gate must then admit the
-candidate at that head and refuse it once HEAD moves again.
+A refusal that names a remedy is only as good as that remedy, so the calls are
+taken out of the message and run as printed, in order: against a real repository,
+through the real parser, on the plan the gate itself reads. The gate must then
+admit the candidate at that head and refuse it once HEAD moves again.
 """
 
 from __future__ import annotations
@@ -104,24 +104,35 @@ def _merge(repo: Path) -> dict[str, Any]:
     return result
 
 
-def _named_argv(refusal: dict[str, Any]) -> list[str]:
-    """The arguments of the command as the gate's TOON output shows it, with the reason filled in."""
+def _named_calls(refusal: dict[str, Any]) -> list[list[str]]:
+    """The arguments of each call as the gate's TOON output shows it, with the reason filled in."""
     printed = gate.serialize_toon(refusal)
-    found = _COMMAND_RE.search(printed)
-    assert found, f'the refusal names no runnable command: {printed}'
-    return shlex.split(found.group(1).replace('{rationale}', _RATIONALE))
+    calls = [shlex.split(found.replace('{rationale}', _RATIONALE)) for found in _COMMAND_RE.findall(printed)]
+    assert [call[:2] for call in calls] == [
+        ['halt', 'record'],
+        ['halt', 'answer'],
+        ['loop-back', 'waive-refire'],
+    ], printed
+    return calls
 
 
-def _run_named_command(refusal: dict[str, Any], repo: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    args = parse_ns('plan-marshall', 'manage-status', 'manage-status.py', *_named_argv(refusal), register=False)
+def _run(argv: list[str], repo: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    args = parse_ns('plan-marshall', 'manage-status', 'manage-status.py', *argv, register=False)
     monkeypatch.setattr(
-        sys.modules[args.func.__module__],
+        sys.modules['_cmd_loop_back'],
         'resolve_plan_context',
         lambda _plan_id, *, ensure=True: SimpleNamespace(worktree_path=str(repo)),
     )
     result = args.func(args)
     assert isinstance(result, dict)
     return result
+
+
+def _run_named_calls(refusal: dict[str, Any], repo: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Run every printed call in order and return the last one's result."""
+    results = [_run(argv, repo, monkeypatch) for argv in _named_calls(refusal)]
+    assert [result['status'] for result in results[:-1]] == ['success', 'success'], results
+    return results[-1]
 
 
 @pytest.fixture(autouse=True)
@@ -134,8 +145,8 @@ def _merge_mutex_held(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_the_command_the_refusal_names_admits_this_head_and_no_later_one(plan_context, repo, monkeypatch):
-    """Refused, waived by the printed command, admitted, then refused again after one commit."""
+def test_the_calls_the_refusal_names_admit_this_head_and_no_later_one(plan_context, repo, monkeypatch):
+    """Refused, waived by the printed calls, admitted, then refused again after one commit."""
     reviewed = _commit(repo, 'reviewed')
     candidate = _commit(repo, 'candidate')
     _make_plan(dict.fromkeys(_REVIEWS, 'done'), reviewed)
@@ -144,7 +155,7 @@ def test_the_command_the_refusal_names_admits_this_head_and_no_later_one(plan_co
     # Matched control: with nothing recorded in between, asking again changes nothing.
     assert _merge(repo)['error'] == gate.MERGE_HEAD_NOT_GATED
 
-    waived = _run_named_command(refusal, repo, monkeypatch)
+    waived = _run_named_calls(refusal, repo, monkeypatch)
 
     assert waived['status'] == 'success', waived
     assert waived['waived_steps'] == _REVIEWS
@@ -159,14 +170,28 @@ def test_the_command_the_refusal_names_admits_this_head_and_no_later_one(plan_co
     assert {item['step'] for item in moved['steps']} == set(_REVIEWS)
 
 
-def test_the_named_command_leaves_out_a_step_that_can_only_be_re_run(plan_context, repo, monkeypatch):
+def test_the_waiver_call_run_without_the_operators_answer_leaves_the_gate_closed(plan_context, repo, monkeypatch):
+    """The question alone is no answer: with the middle call left out, the last one is refused."""
+    reviewed = _commit(repo, 'reviewed')
+    _commit(repo, 'candidate')
+    _make_plan(dict.fromkeys(_REVIEWS, 'done'), reviewed)
+    record, _answer, waive = _named_calls(_merge(repo))
+
+    assert _run(record, repo, monkeypatch)['status'] == 'success'
+    unanswered = _run(waive, repo, monkeypatch)
+
+    assert unanswered['error'] == 'waiver_answer_required', unanswered
+    assert _merge(repo)['error'] == gate.MERGE_HEAD_NOT_GATED
+
+
+def test_the_named_calls_leave_out_a_step_that_can_only_be_re_run(plan_context, repo, monkeypatch):
     """A step with no completion cannot be waived, so naming it would refuse the whole call."""
     reviewed = _commit(repo, 'reviewed')
     _commit(repo, 'candidate')
     _make_plan({'code-review': 'loop_back', 'functional-review': 'done'}, reviewed)
     refusal = _merge(repo)
 
-    waived = _run_named_command(refusal, repo, monkeypatch)
+    waived = _run_named_calls(refusal, repo, monkeypatch)
 
     assert waived['status'] == 'success', waived
     assert waived['waived_steps'] == ['functional-review']

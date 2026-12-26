@@ -65,9 +65,11 @@ validated before the first write — a named finding that is not pending in the
 answers for steps that completed at an earlier HEAD, which ``close`` refuses to
 close at a HEAD they were not validated at. It stamps the same waiver ``close``
 stamps, resolves no finding, and leaves every other key of each step's record as
-it was. The list is waived whole or not at all, the waiver names the plan
-worktree's current HEAD and holds for that HEAD alone, and one decision-log line
-records the decision.
+it was. It rests on the operator's recorded answer: the option stored on the
+merge step's halt must be the one :func:`waive_refire_option` builds from the
+call's own steps and head. The list is waived whole or not at all, the waiver
+names the plan worktree's current HEAD and holds for that HEAD alone, and one
+decision-log line records the decision.
 
 The verdict travels in the TOON per the output contract — every verb exits 0 on
 every verdict. A store this module cannot interpret is reported as an error
@@ -79,6 +81,13 @@ import argparse
 import re
 from typing import Any
 
+from _cmd_halt import (
+    ANSWERED_BY_LEAF,
+    ANSWERED_BY_UNKNOWN,
+    UNKNOWN_SOURCE_WARNING,
+    halt_answer_context,
+    read_halt_record,
+)
 from _cmd_mark_step import (
     FIX_CAUSE,
     LOOP_BACK_CAUSES,
@@ -87,6 +96,7 @@ from _cmd_mark_step import (
     find_step_record,
     write_refire_waiver,
 )
+from _cmd_merge_authorization import normalize_option
 from _criteria_snapshot import (
     OVERRIDE_HEADS_KEY,
     file_content_hash,
@@ -161,6 +171,13 @@ OPERATOR_OVERRIDE = 'operator_override'
 #: abbreviation is refused: the closing HEAD is compared for equality against the
 #: live HEAD by the re-fire waiver's reader, and an abbreviation never equals it.
 _FULL_SHA_RE = re.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$')
+
+#: The step whose halt carries the waiver question: the merge step, whose gate
+#: refuses the candidate and prints the question.
+WAIVER_QUESTION_STEP = 'branch-cleanup'
+
+#: A rationale that is nothing but a placeholder of a printed or documented call.
+_PLACEHOLDER_RE = re.compile(r'^(?:\{[^{}]*\}|<[^<>]*>)$')
 
 
 def state_rule_key(step: str) -> str:
@@ -930,6 +947,75 @@ def _waive_error(plan_id: str, error: str, steps: list[str], message: str, **ext
     }
 
 
+def waive_refire_option(steps: list[str], head: str) -> str:
+    """Return the option an operator selects to waive the re-run of ``steps`` at ``head``.
+
+    The merge gate offers this text and ``waive-refire`` compares the recorded
+    answer with it, so an answer holds for exactly the steps and the head it
+    names. The steps are canonical, sorted and named once each: two lists that
+    differ only in order or spelling are the same question.
+    """
+    return f'Waive the re-run of {", ".join(sorted({canonicalize_step_key(step) for step in steps}))} at {head}'
+
+
+def _waiver_answer(
+    status: dict[str, Any], plan_id: str, steps: list[str], head: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Judge the recorded operator answer for ``steps`` at ``head``.
+
+    Returns ``(refusal, None)`` when the merge step's halt holds no operator
+    answer for exactly this waiver, or ``(None, warning)`` when it does;
+    ``warning`` is ``None`` unless the answer's source is ``unknown``.
+    """
+    where = f'The halt of step {WAIVER_QUESTION_STEP!r} in phase {CLOSE_PHASE!r}'
+    expected = waive_refire_option(steps, head)
+    record = read_halt_record(status, CLOSE_PHASE, WAIVER_QUESTION_STEP)
+    if record is not None and record.get('malformed'):
+        return _waive_error(
+            plan_id,
+            'halt_unreadable',
+            steps,
+            f'{where} cannot be read, so no operator answer is shown. Repair status.metadata.halts, then '
+            'record the question and its answer again.',
+        ), None
+    context = halt_answer_context(status, CLOSE_PHASE, WAIVER_QUESTION_STEP)
+    if record is None or context is None:
+        return _waive_error(
+            plan_id,
+            'waiver_answer_required',
+            steps,
+            f'{where} holds no operator answer. Record the question with halt record --escalate-ask --option, ask '
+            'the operator, and record the selected option with halt answer --selected.',
+            expected_option=expected,
+        ), None
+    if context['state'] == ANSWERED_BY_LEAF:
+        return _waive_error(
+            plan_id,
+            'halt_answer_leaf_sourced',
+            steps,
+            f"{where} holds a leaf-sourced answer (answered_by=leaf), which is not an operator's selection.",
+        ), None
+    if context['state'] == 'unreadable':
+        return _waive_error(
+            plan_id,
+            'halt_answer_context_unreadable',
+            steps,
+            f'{where} holds an answer whose source cannot be read (answered_by={context["answered_by"]!r}).',
+        ), None
+    selected = str(record['answer'].get('selected') or '')
+    if normalize_option(selected) != normalize_option(expected):
+        return _waive_error(
+            plan_id,
+            'waiver_answer_mismatch',
+            steps,
+            f'The recorded operator answer ({selected!r}) is not the option for these steps at this head '
+            f'({expected!r}). An answer holds for exactly the steps and the head it names.',
+            recorded_answer=selected,
+            expected_option=expected,
+        ), None
+    return None, UNKNOWN_SOURCE_WARNING if context['state'] == ANSWERED_BY_UNKNOWN else None
+
+
 def cmd_loop_back_waive_refire(args: argparse.Namespace) -> dict[str, Any] | None:
     """Record the operator's re-fire waiver on completed steps, closing nothing."""
     status = require_status(args)
@@ -949,6 +1035,13 @@ def cmd_loop_back_waive_refire(args: argparse.Namespace) -> dict[str, Any] | Non
             'blank_rationale',
             steps,
             '--rationale must state why the steps need not run again; a blank rationale is refused.',
+        )
+    if _PLACEHOLDER_RE.match(rationale):
+        return _waive_error(
+            plan_id,
+            'placeholder_rationale',
+            steps,
+            f"--rationale {rationale!r} is an unreplaced placeholder. Pass the operator's reason in its place.",
         )
     if not _FULL_SHA_RE.match(head):
         return _waive_error(
@@ -985,6 +1078,9 @@ def cmd_loop_back_waive_refire(args: argparse.Namespace) -> dict[str, Any] | Non
             f"--head {head} is not the HEAD of the plan's working tree ({current_head}).",
             current_head=current_head,
         )
+    answer_refusal, answer_warning = _waiver_answer(status, plan_id, steps, head)
+    if answer_refusal is not None:
+        return answer_refusal
 
     basis = f'operator waiver: {rationale}'
     changed, refusals = _record_operator_waivers(plan_id, steps, head, basis)
@@ -1004,6 +1100,8 @@ def cmd_loop_back_waive_refire(args: argparse.Namespace) -> dict[str, Any] | Non
         'basis': basis,
         'changed': changed,
     }
+    if answer_warning is not None:
+        result['warning'] = answer_warning
     if changed:
         # The waiver is persisted above; a line that did not land is reported, never raised.
         log_error = _write_decision_line(

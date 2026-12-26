@@ -14,66 +14,33 @@ here are the ones that keep it that narrow:
 * a repeated call changes nothing, and a stamp that could not be taken is reported
   with nothing written.
 
-Every call is built by the script's own parser, and each test uses its own
-``plan_id`` so no test reads another's status document.
+The operator answer the verb rests on has its own module,
+``test_loop_back_waive_refire_answer.py``; here it is recorded wherever a waiver is
+expected to land. Every call is built by the script's own parser, and each test uses
+its own ``plan_id`` so no test reads another's status document.
 """
 
 from __future__ import annotations
 
-import copy
-import importlib
-import sys
-from argparse import Namespace
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from _mark_step_done_fixtures import _tmp_repo_two_heads
-
-from conftest import load_script_module, parse_ns
-
-_lifecycle = load_script_module('plan-marshall', 'manage-status', '_cmd_lifecycle.py', '_waive_refire_lifecycle')
-_status_core = load_script_module('plan-marshall', 'manage-status', '_status_core.py', '_waive_refire_status_core')
-
-read_status = _status_core.read_status
-write_status = _status_core.write_status
-
-_PHASE = '6-finalize'
-_STEP = 'functional-review'
-_OTHER_STEP = 'pre-push-quality-gate'
-_RATIONALE = 'the last commit only rewords a comment'
-_LOG_MARKER = 'loop-back-waive-refire'
-
-
-def _done_record(head: str) -> dict[str, Any]:
-    """A completed record carrying every optional key a waiver must leave alone."""
-    return {
-        'outcome': 'done',
-        'display_detail': 'review closed with no blocking finding',
-        'head_at_completion': head,
-        'facts': {'may_close': 'yes', 'acceptance': 'accepted'},
-        'firing_count': 2,
-        'prior_firings': [{'outcome': 'loop_back', 'loop_back_target': _PHASE, 'loop_back_cause': 'fix'}],
-    }
-
-
-def _parse(verb: str, plan_id: str, steps: list[str], head: str, rationale: str, *extra: str) -> Namespace:
-    step_args = [f'--step={step}' for step in steps]
-    values = [f'--plan-id={plan_id}', f'--head={head}', f'--rationale={rationale}']
-    argv = ['loop-back', verb, *values, *step_args, *extra]
-    args: Namespace = parse_ns('plan-marshall', 'manage-status', 'manage-status.py', *argv, register=False)
-    return args
-
-
-def _handler() -> Any:
-    """The module the parsed command dispatches into, where its seams are bound."""
-    return importlib.import_module('_cmd_loop_back')
-
-
-def _call(args: Namespace) -> dict[str, Any]:
-    result = args.func(args)
-    assert result is not None
-    return cast(dict[str, Any], result)
+from _waive_refire_fixtures import OTHER_STEP as _OTHER_STEP
+from _waive_refire_fixtures import PHASE as _PHASE
+from _waive_refire_fixtures import RATIONALE as _RATIONALE
+from _waive_refire_fixtures import STEP as _STEP
+from _waive_refire_fixtures import answer as _answer
+from _waive_refire_fixtures import call as _call
+from _waive_refire_fixtures import done_record as _done_record
+from _waive_refire_fixtures import handler as _handler
+from _waive_refire_fixtures import make_plan as _make_plan
+from _waive_refire_fixtures import parse as _parse
+from _waive_refire_fixtures import pin_worktree, read_status, write_status
+from _waive_refire_fixtures import records as _records
+from _waive_refire_fixtures import status_bytes as _status_bytes
+from _waive_refire_fixtures import waiver_lines as _waiver_lines
 
 
 @pytest.fixture
@@ -87,49 +54,12 @@ def heads(tmp_path, monkeypatch) -> SimpleNamespace:
 def waive(plan_context, heads, monkeypatch):
     """Call the verb with the plan's worktree pinned to ``heads.repo``; ``None`` is unresolvable."""
 
-    def _resolve(_plan_id: str, *, ensure: bool = True) -> SimpleNamespace:
-        if heads.repo is None:
-            raise _handler().WorktreeResolutionError('the plan worktree could not be resolved')
-        return SimpleNamespace(worktree_path=str(heads.repo))
-
     def _waive(plan_id: str, steps: list[str], head: str | None = None, rationale: str = _RATIONALE) -> dict[str, Any]:
         args = _parse('waive-refire', plan_id, steps, heads.current if head is None else head, rationale)
-        monkeypatch.setattr(_handler(), 'resolve_plan_context', _resolve)
+        pin_worktree(monkeypatch, heads.repo)
         return _call(args)
 
     return _waive
-
-
-def _make_plan(plan_id: str, records: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Create a plan holding ``records`` and return its status document."""
-    _lifecycle.cmd_create(
-        Namespace(
-            plan_id=plan_id,
-            title='Waive Re-fire Test',
-            phases='1-init,2-refine,3-outline,4-plan,5-execute,6-finalize',
-            force=False,
-        )
-    )
-    status = read_status(plan_id)
-    status.setdefault('metadata', {})['phase_steps'] = {_PHASE: copy.deepcopy(records)}
-    write_status(plan_id, status)
-    return cast(dict[str, Any], read_status(plan_id))
-
-
-def _records(plan_id: str) -> dict[str, Any]:
-    return cast(dict[str, Any], read_status(plan_id)['metadata']['phase_steps'][_PHASE])
-
-
-def _status_bytes(plan_id: str) -> bytes:
-    return cast(bytes, _status_core.get_status_path(plan_id).read_bytes())
-
-
-def _waiver_lines(plan_id: str) -> list[str]:
-    """The decision-log messages the verb wrote for ``plan_id``."""
-    logging = sys.modules[_handler().log_decision.__module__]
-    logged = logging.read_decision_log(plan_id)
-    assert logged['status'] == 'success', logged
-    return [entry['message'] for entry in logged['entries'] if _LOG_MARKER in entry['message']]
 
 
 # =============================================================================
@@ -140,7 +70,9 @@ def _waiver_lines(plan_id: str) -> list[str]:
 def test_a_step_validated_at_an_earlier_head_is_waived_and_only_the_waiver_is_added(waive, heads):
     """One call stamps the waiver at the current head and changes nothing else in the document."""
     plan_id = 'waive-refire-earlier-head'
-    before = _make_plan(plan_id, {_STEP: _done_record(heads.earlier), _OTHER_STEP: _done_record(heads.earlier)})
+    _make_plan(plan_id, {_STEP: _done_record(heads.earlier), _OTHER_STEP: _done_record(heads.earlier)})
+    _answer(plan_id, [_STEP], heads.current)
+    before = read_status(plan_id)
 
     result = waive(plan_id, [_STEP])
 
@@ -180,6 +112,7 @@ def test_a_waiver_leaves_a_pending_finding_pending(waive, heads):
         plan_id, _PHASE, 'qgate', 'bug', 'state finding', 'detail', severity='warning', rule=f'{_STEP}-state'
     )
     assert filed['status'] == 'success', filed
+    _answer(plan_id, [_STEP], heads.current)
 
     assert waive(plan_id, [_STEP])['status'] == 'success'
 
@@ -191,6 +124,7 @@ def test_a_prefixed_and_a_repeated_step_name_are_one_waiver(waive, heads):
     """Both spellings of one step reach its record once, under the canonical key."""
     plan_id = 'waive-refire-canonical'
     _make_plan(plan_id, {_STEP: _done_record(heads.earlier)})
+    _answer(plan_id, [_STEP], heads.current)
 
     result = waive(plan_id, [f'default:{_STEP}', _STEP])
 
@@ -228,6 +162,7 @@ def test_a_list_is_waived_whole_or_not_at_all(waive, heads, other_outcome, waive
     plan_id = f'waive-refire-list-{other_outcome.replace("_", "-")}'
     other = {**_done_record(heads.earlier), 'outcome': other_outcome}
     _make_plan(plan_id, {_STEP: _done_record(heads.earlier), _OTHER_STEP: other})
+    _answer(plan_id, [_STEP, _OTHER_STEP], heads.current)
     before = _status_bytes(plan_id)
 
     result = waive(plan_id, [_STEP, _OTHER_STEP])
@@ -305,6 +240,7 @@ def test_a_repeated_call_is_idempotent(waive, heads, second_rationale, changed):
     """The identical call writes and logs nothing; one that says something new does both."""
     plan_id = f'waive-refire-repeat-{str(changed).lower()}'
     _make_plan(plan_id, {_STEP: _done_record(heads.earlier)})
+    _answer(plan_id, [_STEP], heads.current)
     assert waive(plan_id, [_STEP])['changed'] is True
     before = _status_bytes(plan_id)
 
@@ -322,6 +258,7 @@ def test_a_status_guard_that_times_out_is_reported_and_nothing_is_written(waive,
     """A stamp that could not take the guard is an error naming every step it owed."""
     plan_id = 'waive-refire-guard-timeout'
     _make_plan(plan_id, {_STEP: _done_record(heads.earlier), _OTHER_STEP: _done_record(heads.earlier)})
+    _answer(plan_id, [_STEP, _OTHER_STEP], heads.current)
     before = _status_bytes(plan_id)
 
     def _guard_never_frees(_path: Any, _mutate: Any) -> Any:
@@ -343,6 +280,7 @@ def test_a_step_re_fired_before_the_stamp_refuses_the_whole_list(waive, heads, m
     """The list is judged again under the guard, so a late re-fire leaves no partial waiver."""
     plan_id = 'waive-refire-late-refire'
     _make_plan(plan_id, {_STEP: _done_record(heads.earlier), _OTHER_STEP: _done_record(heads.earlier)})
+    _answer(plan_id, [_STEP, _OTHER_STEP], heads.current)
     handler = _handler()
     real_rmw_json = handler.rmw_json
 
@@ -365,6 +303,7 @@ def test_a_waiver_writes_one_decision_line_naming_the_steps_the_head_and_the_rea
     """The operator's decision is in the decision log, not only on the record."""
     plan_id = 'waive-refire-decision-line'
     _make_plan(plan_id, {_STEP: _done_record(heads.earlier), _OTHER_STEP: _done_record(heads.earlier)})
+    _answer(plan_id, [_STEP, _OTHER_STEP], heads.current)
 
     result = waive(plan_id, [_STEP, _OTHER_STEP])
 
@@ -379,6 +318,7 @@ def test_a_log_write_that_fails_leaves_the_waiver_in_place_and_is_reported(waive
     """The waiver is persisted before the line is written, and survives its failure."""
     plan_id = 'waive-refire-log-raises'
     _make_plan(plan_id, {_STEP: _done_record(heads.earlier)})
+    _answer(plan_id, [_STEP], heads.current)
 
     def _raise(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise OSError('decision log is not writable')
