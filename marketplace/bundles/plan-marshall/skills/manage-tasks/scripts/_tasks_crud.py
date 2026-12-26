@@ -30,7 +30,13 @@ import sys
 from pathlib import Path
 
 from _cmd_step import REVERSAL_VERDICT_FIELD
-from _task_artifacts import TASK_START_SHA_FIELD, capture_task_start_sha, is_object_id
+from _task_artifacts import (
+    TASK_START_SHA_FIELD,
+    BaselineRefused,
+    capture_task_start_sha,
+    is_object_id,
+    recovery_baseline,
+)
 from _tasks_core import (
     DELIVERABLE_ZERO_ORIGINS,
     find_task_file,
@@ -928,7 +934,10 @@ def cmd_update(args) -> dict:
             return output_error(
                 f'task already records task_start_sha {existing_baseline}; the baseline is never moved forward'
             )
-        task[TASK_START_SHA_FIELD] = supplied_baseline.strip()
+        try:
+            task[TASK_START_SHA_FIELD] = recovery_baseline(args.plan_id, supplied_baseline)
+        except BaselineRefused as refused:
+            return output_error(f'{refused}. Nothing was written.', refused.code)
 
     # Filename uses TASK-NNN format - doesn't change when title changes
     new_content = format_task_file(task)

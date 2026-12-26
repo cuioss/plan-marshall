@@ -1968,14 +1968,19 @@ def test_owed_close_after_a_build_rewrite_carries_a_fresh_verdict_and_closes(pla
     assert stale['error'] == 'reversal_verdict_stale'
 
 
-def test_a_baseline_less_already_open_task_states_the_recovery_and_the_update_records_it(plan_context):
-    """A task with no task_start_sha refuses naming the exact recovery; the recorded baseline then closes."""
+def test_a_baseline_less_already_open_task_states_the_recovery_and_the_update_records_it(plan_context, monkeypatch):
+    """A task with no task_start_sha refuses naming the exact recovery; the recorded baseline then closes.
+
+    The branch start is pinned to HEAD, so the outcome does not depend on the
+    branches of the checkout the suite runs in.
+    """
     add_basic_task(plan_id='rv-nobaseline', title='No Baseline', deliverable=1, steps=['src/a.py'])
     persisted = _persisted_task(plan_context, 'rv-nobaseline')
     persisted['status'] = 'in_progress'
     persisted.pop('task_start_sha', None)
     _write_persisted_task(plan_context, 'rv-nobaseline', persisted)
     head = _head_sha()
+    monkeypatch.setattr(_artifacts, 'plan_branch_start', lambda _plan_id: head)
 
     refused = cmd_finalize_step(
         _finalize_step_ns(
@@ -2022,36 +2027,6 @@ def test_a_baseline_less_already_open_task_states_the_recovery_and_the_update_re
     assert _persisted_task(plan_context, 'rv-nobaseline')['task_start_sha'] == head
     assert closed['status'] == 'success'
     assert closed['task_status'] == 'done'
-
-
-def test_an_explicit_baseline_with_opening_status_is_applied_not_auto_captured(plan_context):
-    """--status in_progress --task-start-sha records the explicit baseline; the automatic capture is skipped."""
-    add_basic_task(plan_id='rv-update-explicit', title='Explicit Baseline', deliverable=1, steps=['src/a.py'])
-    supplied = 'a' * 40
-
-    result = cmd_update(
-        Namespace(
-            plan_id='rv-update-explicit',
-            task_number=1,
-            title=None,
-            description=None,
-            depends_on=None,
-            status='in_progress',
-            domain=None,
-            profile=None,
-            skills=None,
-            deliverable=None,
-            cost_size=None,
-            predicted_cost_tokens=None,
-            envelope_id=None,
-            task_start_sha=supplied,
-        )
-    )
-
-    assert result['status'] == 'success', result
-    persisted = _persisted_task(plan_context, 'rv-update-explicit')
-    assert persisted['status'] == 'in_progress'
-    assert persisted['task_start_sha'] == supplied
 
 
 def test_a_baseline_less_task_with_approved_decisions_states_the_exact_recovery(plan_context):
@@ -2120,4 +2095,4 @@ def test_execution_and_workflow_docs_name_the_owed_close_flags_and_baseline_roll
     assert '--base-ref {task_start_sha}' in execution
     assert 'Baseline-less rollout' in workflow
     assert '--task-start-sha <start-commit-sha>' in workflow
-    assert 'git rev-parse HEAD' in workflow
+    assert 'merge-base HEAD origin/{base_branch}' in workflow

@@ -137,13 +137,18 @@ A command literal that invokes a BUILD in a `verification`-profile task's `steps
 
 ## Artifact-Baseline Field
 
-`task_start_sha` is written by `manage-tasks` itself, not by a caller, and it is
-the base the `[ARTIFACT]` channel diffs against.
+`task_start_sha` is the base the `[ARTIFACT]` channel and the reversal check diff
+against. `manage-tasks` captures it when a task opens. A caller supplies it in one
+case only: the recovery of an already-opened task that carries none, through
+`update --task-start-sha`, which refuses a commit later than the start of the
+plan's branch — see
+[`phase-5-execute/standards/workflow.md`](../../phase-5-execute/standards/workflow.md)
+§ "Reversal Check" → "Baseline-less rollout".
 
 | Property | Value |
 |----------|-------|
 | Type | string — a git object id, validated by `is_object_id` |
-| Producer | `_task_artifacts.capture_task_start_sha` |
+| Producer | `_task_artifacts.capture_task_start_sha`; for the recovery, `_task_artifacts.recovery_baseline` |
 | Write path | An OPENING transition into `in_progress`, from either entry point — but the two entry points do not gate the same population. `update --status in_progress` REACHES the capture on any transition into `in_progress`, a `done`/`failed` reopening included. The implicit flip inside `finalize-step` reaches it only from a status that was never opened: a call on an `in_progress`, `done` or `failed` record (`_ALREADY_OPENED_TASK_STATUSES`) is a retry of a task that already ran, and stamping the current HEAD there records a base taken after that task's own edits. ⛔ Reaching the capture is not the same as writing. The SHA lands only when the task carries none, so a REOPENED task keeps the base its first run recorded and does NOT take the current HEAD — see Idempotent below for what that means for the artifact list |
 | Serialisation | `_tasks_core.format_task_file` (`json.dumps` over the whole record), so the key reaches `TASK-NNN.json` on disk |
 

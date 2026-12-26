@@ -45,16 +45,26 @@ newly created file is untracked and appears in NEITHER form until it is staged.
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
 from pathlib import Path
 
-from file_ops import cwd_checkout_root
+from _references_core import resolve_base_ref
+from constants import FILE_REFERENCES
+from file_ops import cwd_checkout_root, get_plan_dir
 from plan_logging import log_entry
 from worktree_digest import _DIFF_FLAGS, is_object_id, worktree_state_digest
 
 #: The task-record field holding the baseline SHA. Written by
-#: :func:`capture_task_start_sha`, read by :func:`emit_artifact_lines`.
+#: :func:`capture_task_start_sha` and by ``update --task-start-sha``, read by
+#: :func:`emit_artifact_lines` and the reversal gate.
 TASK_START_SHA_FIELD = 'task_start_sha'
+
+#: Error codes of the ``update --task-start-sha`` refusals (:func:`recovery_baseline`).
+TASK_START_SHA_NOT_FOUND = 'task_start_sha_not_found'
+TASK_START_SHA_NOT_ANCESTOR = 'task_start_sha_not_ancestor'
+TASK_START_SHA_AFTER_BRANCH_START = 'task_start_sha_after_branch_start'
+TASK_START_STATE_UNREADABLE = 'task_start_state_unreadable'
 
 #: The caller prefix's first two segments. The third is the numeric task id — a
 #: documented exception to the two-segment ``(bundle:skill)`` convention, so a
@@ -159,6 +169,120 @@ def capture_task_start_sha(task: dict) -> str | None:
     sha = head.strip()
     task[TASK_START_SHA_FIELD] = sha
     return sha
+
+
+class BaselineRefused(Exception):
+    """A supplied baseline that must not be recorded, with the error code of the refusal."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _unreadable(detail: str) -> BaselineRefused:
+    return BaselineRefused(TASK_START_STATE_UNREADABLE, f'the start of the plan branch cannot be read: {detail}')
+
+
+def _probe(*argv: str) -> tuple[int, str]:
+    """Run one git command in the checkout and return its exit status and stdout.
+
+    Unlike :func:`_git` it keeps the exit status, because git answers "no" with
+    ``1`` and "I could not look" with anything else, and the two must not share
+    one refusal.
+    """
+    try:
+        completed = subprocess.run(
+            ['git', '-C', str(_checkout_root()), *argv],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _unreadable(f'git could not run: {exc}') from exc
+    if completed.returncode not in (0, 1):
+        raise _unreadable(completed.stderr.strip() or f'git {argv[0]} exited {completed.returncode}')
+    return completed.returncode, completed.stdout.strip()
+
+
+def _commit_id(revision: str) -> str | None:
+    """Return the full id of the commit ``revision`` names, or ``None`` when there is none."""
+    status, out = _probe('rev-parse', '--verify', '--quiet', '--end-of-options', f'{revision}^{{commit}}')
+    return out if status == 0 else None
+
+
+def _is_ancestor(commit: str, descendant: str) -> bool:
+    return _probe('merge-base', '--is-ancestor', commit, descendant)[0] == 0
+
+
+def _references_naming_a_base_branch(plan_id: str) -> dict:
+    """Return the plan's references once they are shown to name a base branch.
+
+    ``resolve_base_ref`` reads a missing name as ``main``. A baseline measured
+    against a guessed branch could hide a committed change, so the name is
+    required here.
+    """
+    path = get_plan_dir(plan_id) / FILE_REFERENCES
+    try:
+        references = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise _unreadable(f'{FILE_REFERENCES} could not be read: {exc}') from exc
+    name = references.get('base_branch') if isinstance(references, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        raise _unreadable(f'{FILE_REFERENCES} names no base_branch')
+    return dict(references)
+
+
+def plan_branch_start(plan_id: str) -> str:
+    """Return the commit the plan's branch started from: the merge base of HEAD and its base branch.
+
+    Raises:
+        BaselineRefused: when the references, the base branch or the repository
+            cannot be read, or HEAD shares no commit with the base branch.
+    """
+    references = _references_naming_a_base_branch(plan_id)
+    head = _commit_id('HEAD')
+    if head is None:
+        raise _unreadable('HEAD names no commit')
+    base_ref = resolve_base_ref(None, references, _checkout_root())
+    base = _commit_id(base_ref)
+    if base is None:
+        raise _unreadable(f'the base branch {base_ref} names no commit')
+    status, start = _probe('merge-base', head, base)
+    if status != 0 or not is_object_id(start):
+        raise _unreadable(f'HEAD and the base branch {base_ref} share no commit')
+    return start
+
+
+def recovery_baseline(plan_id: str, supplied: str) -> str:
+    """Return the full id of ``supplied`` when it may stand as an opened task's baseline.
+
+    The baseline must not be later than the start of the plan's branch: every
+    change committed before it is missing from the diff the reversal check
+    reads. An earlier commit only widens that diff.
+
+    Raises:
+        BaselineRefused: when the commit does not exist, is not an ancestor of
+            HEAD or is later than the branch start, or when that start cannot
+            be read.
+    """
+    start = plan_branch_start(plan_id)
+    commit = _commit_id(supplied.strip())
+    if commit is None:
+        raise BaselineRefused(TASK_START_SHA_NOT_FOUND, f'{supplied.strip()} names no commit in this repository')
+    if not _is_ancestor(commit, 'HEAD'):
+        raise BaselineRefused(
+            TASK_START_SHA_NOT_ANCESTOR,
+            f'{commit} is not an ancestor of HEAD, so the task cannot have started from it; '
+            f'the plan branch starts at {start}',
+        )
+    if not _is_ancestor(commit, start):
+        raise BaselineRefused(
+            TASK_START_SHA_AFTER_BRANCH_START,
+            f'{commit} is later than {start}, where the plan branch starts, so the reversal check '
+            'would not see what was committed in between',
+        )
+    return commit
 
 
 def _message(task_number: int, body: str) -> str:

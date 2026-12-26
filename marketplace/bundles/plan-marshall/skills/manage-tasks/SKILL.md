@@ -67,7 +67,7 @@ Script: `plan-marshall:manage-tasks:manage-tasks`
 | `prepare-add` | `--plan-id [--slot]` | Allocate a scratch path under `<plan>/work/pending-tasks/` (Step 1 of add flow) |
 | `commit-add` | `--plan-id [--slot]` | Read the prepared TOON file, validate, create TASK-NNN.json, delete scratch (Step 3 of add flow) |
 | `batch-add` | `--plan-id (--tasks-file PATH \| --tasks-json JSON \| stdin)` | Atomically create N tasks from a JSON array. Preferred form is `--tasks-file PATH` pointing at a staged plan-relative file (e.g. `work/tasks-batch.json`); `--tasks-json` and stdin remain available for trivial payloads. The two flags are mutually exclusive. All-or-nothing semantics: if any entry fails validation, no `TASK-NNN.json` is written. |
-| `update` | `--plan-id --task-number [--title] [--description] [--depends-on] [--status] [--domain] [--profile] [--skills] [--deliverable] [--task-start-sha] [--cost-size] [--predicted-cost-tokens] [--envelope-id]` | Update task metadata. `--status done` is refused with `task_close_requires_finalize_step` and nothing is written, the call's other fields included: only the closing `finalize-step` closes a task, because it carries the verification-owed hold and the reversal-verdict gate — see "Finalize-step verification-owed flag contract" below. `--status pending` on a task with no open step reopens its last step and returns it as `reopened_step` — see [`standards/task-contract.md`](standards/task-contract.md) § "Task State Machine". `--task-start-sha` records the task-start baseline on a task that carries none (a well-formed git object id; never overwrites an existing baseline) — the documented recovery for an already-`in_progress` task left baseline-less by an older run. The three cost-field flags are the refresh path for the T-shirt cost mechanism — they persist `cost_size` (`XS`/`S`/`M`/`L`/`XL`/`XXL`), `predicted_cost_tokens` (non-negative int), and `envelope_id` (1-based positive int) onto the task record, mirroring the read shape surfaced by `next` and `get`. The `derive-cost-size` / `pack-envelopes` compute verbs stay pure; this verb is where their output lands on disk. `commit-add` stamps the same three fields at creation. |
+| `update` | `--plan-id --task-number [--title] [--description] [--depends-on] [--status] [--domain] [--profile] [--skills] [--deliverable] [--task-start-sha] [--cost-size] [--predicted-cost-tokens] [--envelope-id]` | Update task metadata. `--status done` is refused with `task_close_requires_finalize_step` and nothing is written, the call's other fields included: only the closing `finalize-step` closes a task, because it carries the verification-owed hold and the reversal-verdict gate — see "Finalize-step verification-owed flag contract" below. `--status pending` on a task with no open step reopens its last step and returns it as `reopened_step` — see [`standards/task-contract.md`](standards/task-contract.md) § "Task State Machine". `--task-start-sha <start-commit-sha>` is the recovery of an already-opened task that carries no baseline: it records the start of the plan's branch, `git merge-base HEAD origin/{base_branch}`, and stores the full commit id. It never overwrites an existing baseline, and it refuses a commit that does not exist, is not an ancestor of `HEAD` or is later than the branch start, and a repository state it cannot read — each with its own code (§ "Error Responses"), the call's other fields included. The procedure is [`phase-5-execute/standards/workflow.md`](../phase-5-execute/standards/workflow.md) § "Reversal Check" → "Baseline-less rollout". The three cost-field flags are the refresh path for the T-shirt cost mechanism — they persist `cost_size` (`XS`/`S`/`M`/`L`/`XL`/`XXL`), `predicted_cost_tokens` (non-negative int), and `envelope_id` (1-based positive int) onto the task record, mirroring the read shape surfaced by `next` and `get`. The `derive-cost-size` / `pack-envelopes` compute verbs stay pure; this verb is where their output lands on disk. `commit-add` stamps the same three fields at creation. |
 | `remove` | `--plan-id --task-number` | Remove a task |
 | `list` | `--plan-id [--status] [--deliverable] [--ready] [--domain] [--profile]` | List all tasks; `--domain` / `--profile` filter the result set |
 | `read` | `--plan-id --task-number` | Read single task details |
@@ -951,10 +951,9 @@ not have.
 is captured on the FIRST transition of a task into `in_progress` — the implicit
 flip inside `finalize-step`, and the explicit `update --status in_progress` —
 and the capture is idempotent, so a re-entry cannot move the base forward and
-shrink the artifact list. Nothing else writes the field: before this contract it
-was named only by documentation, with no script reading or writing it, which
-made the prose-instructed channel unimplementable as written. A task carrying no
-baseline emits nothing rather than deriving a list from a guessed base.
+shrink the artifact list. The one other writer is `update --task-start-sha`, on
+an opened task that carries none (see the `update` row above). A task carrying
+no baseline emits nothing rather than deriving a list from a guessed base.
 
 ⚠ **Two boundaries a reader must know.** Commits fire at the per-deliverable
 chain tail, so two tasks of the SAME deliverable share one base and the later
@@ -1446,6 +1445,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks update \
   [--title TEXT] [--description TEXT] [--depends-on REFS ...] \
   [--status {pending|in_progress|blocked|infeasible}] \
   [--domain DOMAIN] [--profile PROFILE] [--skills CSV] [--deliverable N] \
+  [--task-start-sha SHA] \
   [--cost-size {XS|S|M|L|XL|XXL}] [--predicted-cost-tokens N] [--envelope-id N]
 ```
 
@@ -1599,6 +1599,10 @@ Deterministically packs the plan's tasks (number order) into budget-bounded exec
 | `circular_dependency` | Task dependency creates a cycle (detected during `next`) |
 | `invalid_outcome` | Step outcome not `done`, `skipped`, or `failed` |
 | `task_close_requires_finalize_step` | `update` was asked to set a task `done`; only the closing `finalize-step` does |
+| `task_start_sha_not_found` | `--task-start-sha` names no commit in the repository |
+| `task_start_sha_not_ancestor` | `--task-start-sha` names a commit that is not an ancestor of `HEAD` |
+| `task_start_sha_after_branch_start` | `--task-start-sha` names a commit later than the start of the plan's branch, so the reversal check would miss what was committed in between |
+| `task_start_state_unreadable` | The start of the plan's branch cannot be read: `references.json` or its `base_branch`, the base branch itself, or the repository |
 | `plan_dir_not_found` | Plan directory doesn't exist |
 
 ---

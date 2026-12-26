@@ -206,7 +206,10 @@ def build_parser() -> argparse.ArgumentParser:
         '--task-start-sha',
         dest='task_start_sha',
         default=None,
-        help='Record the task-start baseline on a task that carries none (a git object id; never overwrites one).',
+        help=(
+            "Record the start of the plan's branch as the baseline of a task that carries none "
+            '(a commit id, not later than the merge base with the base branch; never overwrites one).'
+        ),
     )
     # Cost-field write-back (the only persistence path for the T-shirt cost
     # mechanism — the derive-cost-size / pack-envelopes compute verbs stay pure).

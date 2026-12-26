@@ -13,14 +13,17 @@ from pathlib import Path
 from _criteria_snapshot import SNAPSHOT_FILE, authorized_decision_records
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
+    BaselineRefused,
     capture_task_start_sha,
     current_diff_bytes,
     current_diff_digest,
     current_worktree_state_digest,
     emit_artifact_lines,
     is_object_id,
+    plan_branch_start,
 )
 from _tasks_core import (
+    MANAGE_TASKS_COMMAND,
     calculate_progress,
     find_task_file,
     format_task_file,
@@ -170,12 +173,16 @@ def _missing_baseline_message(plan_id: str, task: dict, task_number: int | None 
     raw_number = task.get('number', task_number)
     label = f'TASK-{raw_number:03d}' if isinstance(raw_number, int) else 'the task'
     number_arg = raw_number if isinstance(raw_number, int) else task_number
+    try:
+        start, source = plan_branch_start(plan_id), "the merge base of HEAD and the plan's base branch"
+    except BaselineRefused as refused:
+        start = '<start-commit-sha>'
+        source = f"`git merge-base HEAD origin/<base-branch>` prints it once the plan's base branch is known; {refused}"
     return (
         f'{label} carries no readable {TASK_START_SHA_FIELD} baseline, '
-        'so the worktree state cannot be observed against the task start; record the baseline '
-        f'with `manage-tasks update --plan-id {plan_id} --task-number {number_arg} '
-        '--task-start-sha <start-commit-sha>` (the commit the task started from), then re-run '
-        'the reversal check and close'
+        "so the worktree state cannot be observed against the task start; record the start of the plan's branch "
+        f'with `{MANAGE_TASKS_COMMAND} update --plan-id {plan_id} --task-number {number_arg} '
+        f'--task-start-sha {start}` ({source}), then re-run the reversal check and close'
     )
 
 
