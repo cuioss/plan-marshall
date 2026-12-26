@@ -786,7 +786,7 @@ def test_factory_cmd_run_emits_timeout_on_saturation(monkeypatch, capsys):
 
     _execute_direct, cmd_run = factory.create_execute_handlers(config, _fake_parse_log)
 
-    def _saturated(plan_id):
+    def _saturated(plan_id, *, token):
         from contextlib import contextmanager
 
         @contextmanager

@@ -789,12 +789,12 @@ def _entry_identity(entry: dict[str, Any]) -> str:
     return str(entry.get('plan_id', ''))
 
 
-def _holder_view(holder: dict[str, Any] | None, now: float, *, running: bool) -> dict[str, Any]:
+def _holder_view(holder: dict[str, Any] | None, now: float) -> dict[str, Any]:
     """Render a holder (or a waiter that is being waited on) for a result payload.
 
     ``held_seconds`` is measured from the record's own ``acquired_at``/``ts``, so
     the caller learns how long the blocking build has been running rather than
-    only who it is. ``running`` tells a build that runs from one that still waits.
+    only who it is.
     """
     if not holder:
         return {}
@@ -816,7 +816,6 @@ def _holder_view(holder: dict[str, Any] | None, now: float, *, running: bool) ->
         'held_seconds': held,
         'job_id': report_safe(str(holder.get('job_id') or '')),
         'no_parallel': holder.get('no_parallel') is True,
-        'running': running,
     }
 
 
@@ -1387,7 +1386,8 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
     Returns:
         ``{status, admission, waiting_on, waiting_reason, queue_path}`` where
         ``admission`` is ``admitted`` or ``blocked``, ``waiting_on`` describes the
-        build that blocks this one and ``waiting_reason`` why (``directory``,
+        build that blocks this one (its ``running`` tells whether that build runs or
+        waits itself) and ``waiting_reason`` why (``directory``,
         ``no_parallel`` or ``run_alone``; empty when admitted). The CALLER measures
         its own wait — this function has no notion of when the caller started waiting.
     """
@@ -1459,10 +1459,10 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
                 waiters.append(waiter)
             if blocker is not None:
                 outcome['waiting_reason'] = lone_reason(blocker)
-                outcome['waiting_on'] = _holder_view(blocker.record, now, running=blocker.running)
+                outcome['waiting_on'] = {**_holder_view(blocker.record, now), 'running': blocker.running}
             else:
                 outcome['waiting_reason'] = WAITS_FOR_DIRECTORY
-                outcome['waiting_on'] = _holder_view(holder or ahead, now, running=holder is not None)
+                outcome['waiting_on'] = {**_holder_view(holder or ahead, now), 'running': holder is not None}
         state[DIRECTORY_LOCKS_FIELD] = locks
         state[DIRECTORY_WAITERS_FIELD] = waiters
         return state
