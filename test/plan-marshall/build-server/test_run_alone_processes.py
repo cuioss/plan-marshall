@@ -27,7 +27,7 @@ from _marshalld_scheduler import Scheduler
 NOTATION = 'plan-marshall:build-pyproject:pyproject_build'
 
 #: Stands in for a tree's executor: the build is a sleep inside the real lock.
-_BUILD = '''
+_BUILD = """
 import os, sys, time
 sys.path[:0] = {paths!r}
 import _build_queue_slot as slot
@@ -45,7 +45,7 @@ with slot.directory_lock(
     time.sleep(float(sys.argv[-1]))
     with open({spans!r}, 'a') as handle:
         handle.write('%s %r %r\\n' % (os.path.basename(tree), start, time.time()))
-'''
+"""
 
 
 class _Builds:
@@ -70,7 +70,9 @@ class _Builds:
         )
         return [sys.executable, str(script), NOTATION, 'run', *flags, '--command-args', str(seconds)], str(tree)
 
-    async def start(self, name: str, route: str, *flags: str, seconds: float = 0.3) -> asyncio.subprocess.Process | None:
+    async def start(
+        self, name: str, route: str, *flags: str, seconds: float = 0.3
+    ) -> asyncio.subprocess.Process | None:
         """Start a build and return once it is known to the machine."""
         command, tree = self._command(name, seconds, flags)
         if route == 'server':

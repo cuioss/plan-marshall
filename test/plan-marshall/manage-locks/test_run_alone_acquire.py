@@ -18,7 +18,7 @@ import time
 from argparse import Namespace
 
 import pytest
-from _build_queue_fixtures import build_queue, isolated_base  # noqa: F401 - pytest fixture
+from _build_queue_fixtures import build_queue, isolated_base
 
 DEAD_PID = 999_999
 
@@ -52,9 +52,7 @@ class _Machine:
         return bool(self.ask(name, **build)['admission'] == 'admitted')
 
     def finish(self, name: str, *, directory: str = '') -> None:
-        build_queue.run_directory_release(
-            Namespace(directory=self.directory(directory or name), ticket=f't-{name}')
-        )
+        build_queue.run_directory_release(Namespace(directory=self.directory(directory or name), ticket=f't-{name}'))
 
     def edit(self, change) -> None:
         state = json.loads(self._path.read_text(encoding='utf-8')) if self._path.exists() else {}
@@ -78,7 +76,7 @@ class _Machine:
 
 
 @pytest.fixture
-def machine(isolated_base: dict) -> _Machine:  # noqa: F811 - the imported fixture
+def machine(isolated_base: dict) -> _Machine:
     return _Machine(isolated_base)
 
 
