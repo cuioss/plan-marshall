@@ -939,7 +939,9 @@ def test_an_exhausted_run_alone_wait_names_the_build_it_waited_for(
 
 @pytest.mark.real_directory_lock
 @pytest.mark.parametrize(
-    ('job_state', 'said'), [('queued', "to run 'module-tests'"), ('running', "is running 'module-tests'")]
+    ('job_state', 'said'),
+    [('queued', "to run 'module-tests'"), ('running', "is running 'module-tests'")],
+    ids=['queued', 'control-running'],
 )
 def test_a_build_that_still_waits_is_not_said_to_run(tmp_path, isolated_home, job_state, said):
     job = {'job_id': 'J', 'state': job_state, 'directory': '/elsewhere', 'plan_id': 'other-plan', 'pid': os.getpid()}
@@ -961,12 +963,12 @@ def test_the_lease_states_the_ticket_of_the_lock_record(tmp_path, isolated_home)
         assert state['directory_locks'][_directory_key(tmp_path / 'W1')]['ticket'] == lease.ticket
 
 
-@pytest.mark.parametrize(('given', 'same'), [('TICKET', True), ('', False)], ids=['given', 'control-minted'])
+@pytest.mark.parametrize(('given', 'same'), [({'token': 'TICKET'}, True), ({}, False)], ids=['given', 'control'])
 def test_a_slot_is_asked_for_under_the_given_token(monkeypatch, given, same):
     double = _QueueDouble([{'status': 'success', 'admission': 'admitted', 'id': 'P:1'}])
     _install_queue(monkeypatch, double)
 
-    with build_queue_slot('a-real-plan', token=given):
+    with build_queue_slot('a-real-plan', **given):
         pass
 
     assert (double.acquire_tokens == ['TICKET']) is same
