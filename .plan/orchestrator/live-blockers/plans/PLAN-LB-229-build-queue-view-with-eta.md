@@ -53,8 +53,8 @@ heavy, so the caller says it in the build call.
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing, pm-plugin-development:plugin-script-architecture
    - Persona: implementer
 3. Add a read-only daemon operation that lists every running and queued job in expected start order. Each row names the
-   job id, the state, the repository, the worktree, the plan, the command, the time it has run or waited, whether it is flagged, and what
-   it waits for. A running job has its expected remaining time; once it has run longer than its estimate it is `overdue` and no
+   job id, the state, the repository, the worktree, the plan, the command, the time it has run or waited, its `no_parallel` value, and
+   what it waits for. A running job has its expected remaining time; once it has run longer than its estimate it is `overdue` and no
    remaining time is stated. A queued job has its expected start and end, computed by applying the scheduler's own admission
    rule (slots, rotation over projects, one job per directory, a flagged job alone) to the expected ends, never by a second copy of that rule.
    An estimate is `n/a` when the job has no history, and a start or end is `n/a` when it depends on a job whose end is
@@ -68,7 +68,11 @@ heavy, so the caller says it in the build call.
 4. Make the view reachable from where sessions already are. `build_server queue` prints the list for any session, whether or
    not it submitted a job; `manage_build_server status` shows the same rows beside its counts. The replies of `submit` and
    `wait`, and the running hand-back of the build wrapper, carry the expected start and end of the caller's own job in its
-   TOON and its JSON form, also while it is queued. Times are given in seconds from now and as a local clock time. The
+   TOON and its JSON form, also while it is queued. The same
+   replies and the final result of a build carry `no_parallel` (true or false) for that build, so a caller sees that its flag
+   was applied; a daemon that does not report it reads `unknown`, never false. A build that waits because of a flagged build
+   says so: the reply names that build and the reason, apart from a wait for a slot or for the directory, and `status` says
+   whether a flagged build runs or is next. Times are given in seconds from now and as a local clock time. The
    existing field `eta` of a running job is the expected remaining time, or `n/a`, everywhere it appears. A daemon that is
    down and a daemon that predates the operation are each named as that, with the remedy, and never shown as an empty queue.
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing, pm-plugin-development:plugin-script-architecture, pm-plugin-development:plugin-architecture
@@ -80,7 +84,7 @@ heavy, so the caller says it in the build call.
    - Skills: plan-marshall:ref-code-quality, pm-documents:ref-documentation, pm-documents:ref-asciidoc, pm-plugin-development:plugin-architecture
    - Persona: documenter
 
-Done when: with two running and three queued jobs of two projects, a session that submitted none of them gets one list with all five in the order in which the scheduler then really admits them, shown by a test that compares the list with the admission of the real scheduler; the estimate of a job is the median of earlier successful runs of the same command in the same repository, and a test shows that a failed run, another repository and another command do not change it; a job without history reads `n/a`, so does every start that depends on it, and its latest end is still stated; a running job past its estimate reads `overdue`; an in-process build is listed exactly once and marked; `submit`, `wait` and the wrapper's running hand-back state the same expected end as the list at the same moment; a stopped daemon and an older daemon are named and not shown as an empty queue; no other build, flagged or not, runs at any moment while a build with `--no-parallel` runs, on any mix of the two routes, shown by tests that record the overlap of real child processes, with two unflagged builds that do overlap as the control; a flagged build starts although builds without the flag keep arriving; every edge named above has a test; each test of a changed behaviour fails without the change and has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too).
+Done when: with two running and three queued jobs of two projects, a session that submitted none of them gets one list with all five in the order in which the scheduler then really admits them, shown by a test that compares the list with the admission of the real scheduler; the estimate of a job is the median of earlier successful runs of the same command in the same repository, and a test shows that a failed run, another repository and another command do not change it; a job without history reads `n/a`, so does every start that depends on it, and its latest end is still stated; a running job past its estimate reads `overdue`; an in-process build is listed exactly once and marked; `submit`, `wait` and the wrapper's running hand-back state the same expected end as the list at the same moment; a stopped daemon and an older daemon are named and not shown as an empty queue; no other build, flagged or not, runs at any moment while a build with `--no-parallel` runs, on any mix of the two routes, shown by tests that record the overlap of real child processes, with two unflagged builds that do overlap as the control; a flagged build starts although builds without the flag keep arriving; `no_parallel` has the same value in the list, in `status`, in the replies of `submit` and `wait`, in the running hand-back and in the final result, in TOON and in JSON, for a flagged and for an unflagged build on both routes, and a waiting build names the flagged build as the reason; every edge named above has a test; each test of a changed behaviour fails without the change and has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too).
 
 ## Standing Constraints
 
