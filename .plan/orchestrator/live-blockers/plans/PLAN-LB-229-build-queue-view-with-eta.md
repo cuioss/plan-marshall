@@ -1,4 +1,4 @@
-# PLAN-LB-229: Any session can see the build queue with expected ends, and a build can ask not to run beside another heavy one
+# PLAN-LB-229: Any session can see the build queue with expected ends, and a build can ask to run alone
 
 epic: live-blockers
 workstream: WS-02
@@ -36,24 +36,27 @@ heavy, so the caller says it in the build call.
    history file (no estimate, no failed request).
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing, pm-plugin-development:plugin-script-architecture
    - Persona: implementer
-2. Add the flag `--no-parallel` to the `run` call that all build tools share. At most one build with the flag runs on the
-   machine at a time, over all repositories, all build tools and both routes, through the server and in process. A build
-   without the flag is not affected and may run beside it. The flag belongs to the one call: there is no project setting, no
-   learned value and no detection from the command. While a flagged build runs, the server keeps another flagged job queued
-   without spending a slot on it, and admits jobs without the flag that stand behind it; among flagged builds the order is
-   first come, first served, over all projects. An in-process build waits in the same way. Waiting does not count against the
-   timeout of the build. A build whose wait bound ends does not run and names the build it waited for. A holder whose process
-   is gone blocks nobody. The edges are two flagged builds of two repositories (one waits), a flagged and an unflagged one
-   (both run), one flagged build in process and one on the server, in both orders, a flagged build that is killed, a flagged
-   job at the head of the queue with an unflagged one behind it, a flagged build waiting for its directory and for the flag
-   at once (no deadlock, no slot held), and the same build submitted with and without the flag (two different jobs).
+2. Add the flag `--no-parallel` to the `run` call that all build tools share. A build with the flag runs ALONE on the
+   machine: it starts only when no other build runs, and while it runs no other build starts, flagged or not, over all
+   repositories, all build tools and both routes, through the server and in process. The flag belongs to the one call: there
+   is no project setting, no learned value and no detection from the command. A flagged build cannot be overtaken for ever:
+   once it is its turn, no build that came later starts before it, the builds that already run finish, and then it starts;
+   builds that came earlier go first. While it waits it holds no slot and no directory. An in-process build follows the same
+   rule on both sides, as the flagged one and as the one that waits. Waiting does not count against the timeout of a build.
+   A build whose wait bound ends does not run and names the build it waited for. A holder or a waiter whose process is gone
+   blocks nobody. A server job that was admitted before the flagged build's turn finishes, its child included, although that
+   child takes its directory lock later. The edges are a flagged build arriving while two others run (it waits for both), a
+   build without the flag arriving while a flagged one runs and while one waits (it waits), free slots during a flagged build
+   (they stay free), two flagged builds of two repositories, each pair of routes in both orders, a flagged build that is
+   killed while it runs and while it waits, a flagged build and another one for the same directory (no deadlock), and the same
+   build submitted with and without the flag (two different jobs).
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing, pm-plugin-development:plugin-script-architecture
    - Persona: implementer
 3. Add a read-only daemon operation that lists every running and queued job in expected start order. Each row names the
-   job id, the state, the repository, the worktree, the plan, the command, the time it has run or waited, whether it is flagged, and what
-   it waits for. A running job has its expected remaining time; once it has run longer than its estimate it is `overdue` and no
+   job id, the state, the repository, the worktree, the plan, the command, the time it has run or waited, its `no_parallel` value, and
+   what it waits for. A running job has its expected remaining time; once it has run longer than its estimate it is `overdue` and no
    remaining time is stated. A queued job has its expected start and end, computed by applying the scheduler's own admission
-   rule (slots, rotation over projects, one job per directory, one flagged job) to the expected ends, never by a second copy of that rule.
+   rule (slots, rotation over projects, one job per directory, a flagged job alone) to the expected ends, never by a second copy of that rule.
    An estimate is `n/a` when the job has no history, and a start or end is `n/a` when it depends on a job whose end is
    `n/a` or overdue. The timeout bound of the job is a separate field, the latest end, and never stands in for an estimate. Builds that
    run in process, outside the server, are listed from the per-directory locks and marked as such, with the same estimate
@@ -65,7 +68,11 @@ heavy, so the caller says it in the build call.
 4. Make the view reachable from where sessions already are. `build_server queue` prints the list for any session, whether or
    not it submitted a job; `manage_build_server status` shows the same rows beside its counts. The replies of `submit` and
    `wait`, and the running hand-back of the build wrapper, carry the expected start and end of the caller's own job in its
-   TOON and its JSON form, also while it is queued. Times are given in seconds from now and as a local clock time. The
+   TOON and its JSON form, also while it is queued. The same
+   replies and the final result of a build carry `no_parallel` (true or false) for that build, so a caller sees that its flag
+   was applied; a daemon that does not report it reads `unknown`, never false. A build that waits because of a flagged build
+   says so: the reply names that build and the reason, apart from a wait for a slot or for the directory, and `status` says
+   whether a flagged build runs or is next. Times are given in seconds from now and as a local clock time. The
    existing field `eta` of a running job is the expected remaining time, or `n/a`, everywhere it appears. A daemon that is
    down and a daemon that predates the operation are each named as that, with the remedy, and never shown as an empty queue.
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing, pm-plugin-development:plugin-script-architecture, pm-plugin-development:plugin-architecture
@@ -77,7 +84,7 @@ heavy, so the caller says it in the build call.
    - Skills: plan-marshall:ref-code-quality, pm-documents:ref-documentation, pm-documents:ref-asciidoc, pm-plugin-development:plugin-architecture
    - Persona: documenter
 
-Done when: with two running and three queued jobs of two projects, a session that submitted none of them gets one list with all five in the order in which the scheduler then really admits them, shown by a test that compares the list with the admission of the real scheduler; the estimate of a job is the median of earlier successful runs of the same command in the same repository, and a test shows that a failed run, another repository and another command do not change it; a job without history reads `n/a`, so does every start that depends on it, and its latest end is still stated; a running job past its estimate reads `overdue`; an in-process build is listed exactly once and marked; `submit`, `wait` and the wrapper's running hand-back state the same expected end as the list at the same moment; a stopped daemon and an older daemon are named and not shown as an empty queue; two builds with `--no-parallel` never run at the same time on any mix of the two routes, while a build without it runs beside them, shown by tests that record the overlap of real child processes; every edge named above has a test; each test of a changed behaviour fails without the change and has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too).
+Done when: with two running and three queued jobs of two projects, a session that submitted none of them gets one list with all five in the order in which the scheduler then really admits them, shown by a test that compares the list with the admission of the real scheduler; the estimate of a job is the median of earlier successful runs of the same command in the same repository, and a test shows that a failed run, another repository and another command do not change it; a job without history reads `n/a`, so does every start that depends on it, and its latest end is still stated; a running job past its estimate reads `overdue`; an in-process build is listed exactly once and marked; `submit`, `wait` and the wrapper's running hand-back state the same expected end as the list at the same moment; a stopped daemon and an older daemon are named and not shown as an empty queue; no other build, flagged or not, runs at any moment while a build with `--no-parallel` runs, on any mix of the two routes, shown by tests that record the overlap of real child processes, with two unflagged builds that do overlap as the control; a flagged build starts although builds without the flag keep arriving; `no_parallel` has the same value in the list, in `status`, in the replies of `submit` and `wait`, in the running hand-back and in the final result, in TOON and in JSON, for a flagged and for an unflagged build on both routes, and a waiting build names the flagged build as the reason; every edge named above has a test; each test of a changed behaviour fails without the change and has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too).
 
 ## Standing Constraints
 
@@ -89,7 +96,7 @@ Done when: with two running and three queued jobs of two projects, a session tha
   checks, the lane's own self-review, and `review-gate` reporting `merge_allowed: true`. A comment that a bot or a person
   posts anyway is handled as usual.
 - The view changes nothing: it admits, reorders, cancels and restarts no job. The admission rule gains the flag and is
-  otherwise unchanged; without a flagged job in the queue the order of admission is the same as before.
+  otherwise unchanged; without a flagged build running or waiting on the machine the order of admission is the same as before.
 - The flag is not part of the history key: it does not change how long a build takes.
 - One reader and one writer hold the state of the flag for both routes; the server and the wrapper do not keep two.
 - The commands appear in the reply only, never in the interaction audit, the work log or another log; those keep to the
@@ -132,12 +139,16 @@ Done when: with two running and three queued jobs of two projects, a session tha
 - OBSERVED: a build passes the server when it is asked to, when the project is not registered, or when the server is down,
   so a flag that only the server knows would not hold — read at the routing audit of this machine and
   `_build_execute_factory.py`.
-- HYPOTHESIS: the flag can be a second key beside the per-directory lock in the same machine-wide file, taken in one fixed
-  order (flag, directory, slot), with the server treating a flagged job as not admissible while the key is held —
-  confirm/refute at `_build_directory_state.py`, `_admit_ready` and `directory_lock` (verify-at-outline).
+- HYPOTHESIS: every in-process build, plan-less ones included, already takes a per-directory lock in one machine-wide file,
+  so "another build runs" can be read there together with the server's running set, and the flagged build needs one more
+  record beside those locks, taken in one fixed order — confirm/refute at `_build_directory_state.py`, `_admit_ready`,
+  `directory_lock` and `_held_directories` (verify-at-outline).
+- HYPOTHESIS: no build starts another build through the wrapper and waits for it — confirm/refute at the outline
+  (verify-at-outline). If one does, the inner build runs under the outer one's hold and never waits for a flagged build that
+  waits for the outer one.
 - HYPOTHESIS: the freshness check and the build record compare builds without regard to an unknown `run` flag —
   confirm/refute at `manage-tasks/scripts/_freshness_crosscheck.py` (verify-at-outline).
-- HYPOTHESIS: an in-process build delays a server job only through its directory and takes no slot of the server —
+- HYPOTHESIS: an in-process build without the flag delays a server job only through its directory and takes no slot of the server —
   confirm/refute at `_admit_ready` and `_build_queue_slot.py` (verify-at-outline).
 - HYPOTHESIS: the lock record can carry the build tool's notation without breaking a reader of an older record —
   confirm/refute at `_build_directory_state.py` and the callers of `directory_lock` (verify-at-outline). Without it the
@@ -147,7 +158,8 @@ Done when: with two running and three queued jobs of two projects, a session tha
 - HYPOTHESIS: the wait bound a queued job has left is its bound counted from admission, so its latest end depends on the
   latest ends of the jobs ahead — confirm/refute at `_resolve_job_timeout` (`:860`) and the supervisor (verify-at-outline).
 - HYPOTHESIS: a changed daemon and a new verb take effect only after the bundle sync, the executor regeneration and a
-  daemon restart — confirm/refute at `manage_build_server upgrade` (verify-at-outline), and say so in the landing message.
+  daemon restart — confirm/refute at `manage_build_server upgrade` (verify-at-outline), and say so in the landing message. A session on an
+  older install does not know the flag and starts its in-process builds beside a flagged one; the message says that too.
 - Verify-first clause: reproduce the wrong estimate and the missing estimate of a queued job with failing tests before
   changing code.
 
