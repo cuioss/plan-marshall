@@ -228,9 +228,9 @@ Eight further marketplace bodies carry a `## Foundational Practices` block today
 │  │                      │                                                │ │
 │  └──────────────────────┴────────────────────────────────────────────────┘ │
 │                                                                             │
-│  Workflow docs are addressed via `{bundle}:{skill}/workflow/{file}.md` or  │
-│  `{bundle}:{skill}/SKILL.md` notation; the dispatcher Read()s the resolved │
-│  path and follows it as the workflow body.                                 │
+│  Workflow docs are addressed by the notations listed in extension-api's     │
+│  `ext-point-execution-context-workflow.md` § Addressing; the dispatcher     │
+│  Read()s the resolved path and follows it as the workflow body.             │
 │                                                                             │
 │  NOTE: Phases 2-refine, 3-outline, and 5-execute may also load skills     │
 │  directly in main context (no Task: dispatch) when the workflow needs    │

@@ -323,7 +323,9 @@ def compute_plan_branch_diff(worktree: Path, base_ref: str) -> set[str]:
             cause the footprint to be computed against an empty set, so we
             surface the error loudly to make it immediately actionable.
     """
-    diff_proc = _run_git(worktree, ['diff', '--name-only', f'{base_ref}...HEAD'])
+    # ``base_ref`` comes from references.json: ``--end-of-options`` keeps a value such
+    # as ``--output=<path>`` from being read as a git option.
+    diff_proc = _run_git(worktree, ['diff', '--name-only', '--end-of-options', f'{base_ref}...HEAD'])
     if diff_proc.returncode != 0:
         raise subprocess.CalledProcessError(
             diff_proc.returncode,

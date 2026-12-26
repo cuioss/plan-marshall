@@ -35,6 +35,7 @@ Usage:
     python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back admit --plan-id EXAMPLE-PLAN --source automatic-review --ceiling 3
     python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back grant --plan-id EXAMPLE-PLAN --source automatic-review --rounds 1 --reason "one more review round for the last fix"
     python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back close --plan-id EXAMPLE-PLAN --step code-review --head 76c7200b6f1d2c3a4b5e6f708192a3b4c5d6e7f8 --rationale "operator accepted the two residual findings" --accept a3f2c1 --accept b4e3d2 --waive-refire pre-push-quality-gate
+    python3 .plan/execute-script.py plan-marshall:manage-status:manage-status loop-back waive-refire --plan-id EXAMPLE-PLAN --step code-review --step functional-review --head 76c7200b6f1d2c3a4b5e6f708192a3b4c5d6e7f8 --rationale "the last commit only rewords a comment"
     python3 .plan/execute-script.py plan-marshall:manage-status:manage-status sibling-collision-check --plan-id EXAMPLE-PLAN
     python3 .plan/execute-script.py plan-marshall:manage-status:manage-status create --store orchestrator --plan-id example-epic --title "Epic"
     python3 .plan/execute-script.py plan-marshall:manage-status:manage-status update-field --plan-id example-epic --field resume_anchor --value "next action"
@@ -65,6 +66,7 @@ from _cmd_loop_back import (
     cmd_loop_back_admit,
     cmd_loop_back_close,
     cmd_loop_back_grant,
+    cmd_loop_back_waive_refire,
 )
 from _cmd_mark_step import VALID_LOOP_BACK_TARGETS, cmd_mark_step_done
 from _cmd_merge_authorization import (
@@ -912,12 +914,13 @@ def main() -> int:
     )
     halt_read_parser.set_defaults(func=cmd_halt_read)
 
-    # loop-back (admit | grant | close)
+    # loop-back (admit | grant | close | waive-refire)
     loop_back_parser = subparsers.add_parser(
         'loop-back',
         help=(
             'Budget finalize loop-back rounds per requesting source and cause in '
-            'status.metadata.loop_back_budgets, or close a step on named findings'
+            'status.metadata.loop_back_budgets, close a step on named findings, or '
+            'waive the re-fire of completed steps'
         ),
         description=(
             'Budget finalize loop-back rounds PER REQUESTING SOURCE AND CAUSE, so one '
@@ -940,7 +943,9 @@ def main() -> int:
             "round is refused and writes nothing. 'close' is the other way forward: "
             'it ends the loop instead of extending it, recording a finalize step '
             'done on named residual findings as an operator override '
-            '(may_close=operator_override), and touches no budget. Every verb '
+            "(may_close=operator_override), and touches no budget. 'waive-refire' "
+            "records the operator's waiver on steps completed at an earlier HEAD, "
+            'closing nothing and touching no budget. Every verb '
             'exits 0 on every verdict — the verdict travels in the TOON.'
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1109,6 +1114,47 @@ def main() -> int:
         ),
     )
     loop_back_close_parser.set_defaults(func=cmd_loop_back_close)
+
+    loop_back_waive_parser = loop_back_subparsers.add_parser(
+        'waive-refire',
+        help="Record the operator's re-fire waiver on completed 6-finalize steps, closing nothing",
+        description=(
+            'Stamp refire_waiver {head, basis} on the done record of each named '
+            '6-finalize step, and change nothing else: no finding is resolved, no '
+            'outcome changes and no head_at_completion moves. Record one only on the '
+            "operator's own answer; it holds for --head alone. Everything is "
+            'validated before the write, and the list is waived whole or not at all: '
+            'a blank --rationale, a --head that is not the full SHA of the '
+            "plan worktree's current HEAD, or a step with no done record refuses the "
+            'call. Repeating a call writes nothing.'
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    add_plan_id_arg(loop_back_waive_parser)
+    loop_back_waive_parser.add_argument(
+        '--step',
+        action='append',
+        required=True,
+        help='A 6-finalize step whose re-fire at --head is waived. Repeatable; each must hold a done record.',
+    )
+    loop_back_waive_parser.add_argument(
+        '--head',
+        required=True,
+        help=(
+            "The plan worktree's current HEAD as a full commit SHA. An abbreviation is "
+            'refused with invalid_head, any other commit with head_not_current.'
+        ),
+    )
+    loop_back_waive_parser.add_argument(
+        '--rationale',
+        required=True,
+        help=(
+            "The operator's reason the steps need not run again. Persisted in the "
+            "waiver's basis; a blank rationale is refused with blank_rationale."
+        ),
+    )
+    loop_back_waive_parser.set_defaults(func=cmd_loop_back_waive_refire)
 
     # change-type-heuristic
     change_type_parser = subparsers.add_parser(
