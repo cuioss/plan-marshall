@@ -142,7 +142,7 @@ restarts nothing.
 | Field | Meaning |
 |-------|---------|
 | `job_id`, `plan_id`, `pid` | The identity of the build. `job_id` is empty for a build that runs in process. |
-| `state` | `running` or `queued`. A build is `queued` until nothing holds it back any more. A job that the daemon has admitted is therefore still `queued` here while its child waits for the directory or for a slot of the plans, although `wait` reports it as `job_status: running`; the reply to `wait` then has a `waiting_reason`. |
+| `state` | `running` or `queued`. A build is `queued` until its turn has come. It asks for its directory and for a slot at intervals, so it can read `running` for up to a minute before it builds. A job that the daemon has admitted is therefore still `queued` here while its child waits for the directory or for a slot of the plans, although `wait` reports it as `job_status: running`; the reply to `wait` then has a `waiting_reason`. |
 | `route` | `server` for a job of the daemon, `in_process` for a build outside it. A job is listed once, although its child holds the directory lock as well. |
 | `repository`, `worktree`, `command` | What is built, and where. |
 | `no_parallel` | `true` for a build that runs alone on the machine, `false` for any other, `unknown` when its record does not say. |
@@ -153,7 +153,7 @@ restarts nothing.
 | `eta` | The expected **remaining** seconds of a running build. |
 | `overdue` | `true` when a running build has run for as long as expected, or longer. |
 | `expected_start_seconds`, `expected_end_seconds` | The expected start and end, in seconds from now. The start of a running build is negative. |
-| `latest_end_seconds` | The latest end: when the build ends if it and every other build listed now use their whole timeouts. |
+| `latest_end_seconds` | The latest end: when the build ends if it and every other build listed now use their whole timeouts. For a job that the daemon has admitted it is the end of the daemon's own bound, which runs from the admission. |
 | `expected_start_at`, `expected_end_at`, `latest_end_at` | The same three times as local clock time. |
 
 ### How the times are made, and what `n/a` means
@@ -178,7 +178,9 @@ a plan, at the slots that the builds of all plans share.
   has taken.
 
 The times describe the queue at the moment of the call. A build submitted later by
-another project takes its turn and can move them.
+another project takes its turn and can move them. They also assume that every build
+listed keeps waiting until its turn comes, although a build gives up when its own wait
+limit ends.
 
 ### The caller's own job
 
