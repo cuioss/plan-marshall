@@ -75,7 +75,8 @@ def _record() -> dict:
 
 
 def _set(**fields: object) -> None:
-    _record_path().write_text(_core.format_task_file({**_record(), **fields}), encoding='utf-8')
+    """Change fields of the record, written with the trailing newline the script writes."""
+    _record_path().write_text(_core.format_task_file({**_record(), **fields}).rstrip('\n') + '\n', encoding='utf-8')
 
 
 def _update(*argv: str) -> dict:
@@ -272,6 +273,7 @@ def test_a_limit_that_cannot_be_read_is_refused(owed, marshal_path, content):
 )
 def test_the_option_is_refused_without_a_reset_to_pending(owed, argv):
     """The control is the same call without the option, which is written."""
+    _set(status='pending')
     before = _record_path().read_bytes()
 
     refused = _update(*argv, '--count-verification-round')

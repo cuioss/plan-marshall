@@ -65,6 +65,7 @@ from _tasks_core import (
 )
 from _tasks_cost import COST_SIZES, derive_cost_size
 from _tasks_envelope import assign_envelope_at_creation
+from _tasks_rounds import VERIFICATION_ROUND_REQUIRES_RESET, RoundRefused, count_round
 from file_ops import atomic_write_file
 from input_validation import (
     LessonInventoryUnavailable,
@@ -855,7 +856,9 @@ def cmd_update(args) -> dict:
     but ``infeasible`` itself is refused the same way on an ``infeasible`` task.
     ``--status pending`` makes a task with no open step runnable again (see
     :func:`_reopen_last_step`), and the result names the step in
-    ``reopened_step``.
+    ``reopened_step``. ``--count-verification-round`` counts that reset against
+    the round limit and reports it in ``verification_round``; when the limit is
+    spent the task is set ``blocked`` instead (see :mod:`_tasks_rounds`).
     """
     task_dir = get_tasks_dir(args.plan_id)
 
@@ -871,6 +874,21 @@ def cmd_update(args) -> dict:
     if args.status == 'done':
         return _refuse_close_through_update(args.plan_id, args.task_number, task)
 
+    new_status = args.status
+    verification_round = None
+    if getattr(args, 'count_verification_round', False):
+        if args.status != 'pending':
+            return output_error(
+                '--count-verification-round counts a reset, so it needs --status pending. Nothing was written.',
+                VERIFICATION_ROUND_REQUIRES_RESET,
+            )
+        try:
+            verification_round = count_round(task)
+        except RoundRefused as refused:
+            return output_error(f'TASK-{args.task_number}: {refused}. Nothing was written.', refused.code)
+        if verification_round['limit_spent']:
+            new_status = 'blocked'
+
     if args.title:
         task['title'] = args.title
     if args.description:
@@ -882,14 +900,14 @@ def cmd_update(args) -> dict:
                 depends_on.extend(parse_depends_on(dep))
         task['depends_on'] = depends_on
     reopened_step = None
-    if args.status is not None:
-        if args.status not in _UPDATABLE_STATUSES:
-            return output_error(f'Invalid status: {args.status}. Must be one of {", ".join(_UPDATABLE_STATUSES)}')
+    if new_status is not None:
+        if new_status not in _UPDATABLE_STATUSES:
+            return output_error(f'Invalid status: {new_status}. Must be one of {", ".join(_UPDATABLE_STATUSES)}')
         # Both read before the writes below, after which a first run, a repeated
         # one and a repeated call look identical.
         prior_task_status, ran_before = task.get('status'), has_been_opened(task)
-        task['status'] = args.status
-        if args.status == 'pending':
+        task['status'] = new_status
+        if new_status == 'pending':
             reopened_step = _reopen_last_step(task)
         if not getattr(args, 'task_start_sha', None):
             try:
@@ -980,6 +998,8 @@ def cmd_update(args) -> dict:
     }
     if reopened_step is not None:
         result['reopened_step'] = reopened_step
+    if verification_round is not None:
+        result['verification_round'] = verification_round
     return result
 
 
