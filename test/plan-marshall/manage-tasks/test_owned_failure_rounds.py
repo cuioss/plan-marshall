@@ -26,8 +26,10 @@ from _manage_tasks_fixtures import (
     _finalize_step_ns,
     _next_ns,
     _read_ns,
+    _update_ns,
     add_basic_task,
     cmd_finalize_step,
+    cmd_loop_exit_guard,
     cmd_next,
     cmd_read,
     cmd_update,
@@ -57,6 +59,7 @@ _ALL_OWNED_ELEMENTS = {
     'names the counted call': _COUNTED_CALL,
     'cites the rule': _RULE_TITLE,
     'leaves a runnable owner alone': 'is not reset',
+    'clears the way for the owner': 'when it owns none of the findings and still has an open step',
     'stops at a blocked owner': 'An owner that is `blocked`',
     'branches on the spent limit': '`limit_spent: true`',
     'names the end of the rounds': _END_TITLE,
@@ -84,10 +87,17 @@ _END_ELEMENTS = {
     'reports to the operator': 'Tell the operator',
     'names the task': 'number and title',
     'names the findings': 'open finding',
+    'names the fixes left over': 'fix tasks that are still `pending`',
     'does not dispatch': 'Do not dispatch phase-5-execute',
     'does not advance the phase': 'do not transition to `6-finalize`',
     'denies a clean exit': 'does not count a `blocked` task',
     'names the way back': 'without `--count-verification-round`',
+}
+
+#: What the queue peek before a dispatch must say about an empty queue.
+_PEEK_ELEMENTS = {
+    'knows the exception': 'a task whose rounds have ended is `blocked` and is not counted',
+    'names the end of the rounds': _END_TITLE,
 }
 
 #: What the rule's one home must say.
@@ -168,7 +178,14 @@ def _owner_status() -> str:
     return str(cmd_read(_read_ns(plan_id=_PLAN_ID, number=1))['task']['status'])
 
 
-def _reset(*extra: str) -> dict:
+def _owed_ids() -> list[int]:
+    args = parse_ns(
+        'plan-marshall', 'manage-tasks', 'manage-tasks.py', 'loop-exit-guard', '--plan-id', _PLAN_ID, register=False
+    )
+    return list(cmd_loop_exit_guard(args)['owed_ids'])
+
+
+def _reset(*extra: str, task: int = 1) -> dict:
     """Run the reset with arguments built by the real parser."""
     args = parse_ns(
         'plan-marshall',
@@ -178,7 +195,7 @@ def _reset(*extra: str) -> dict:
         '--plan-id',
         _PLAN_ID,
         '--task-number',
-        '1',
+        str(task),
         '--status',
         'pending',
         *extra,
@@ -196,9 +213,25 @@ def _selected() -> int | None:
 def test_the_counted_reset_makes_the_owner_of_a_repeated_failure_run_again(owned_failure):
     """The control is the state before the call: the owner is open, and nothing can run."""
     assert _owner_status() == 'in_progress'
+    assert _owed_ids() == [1], 'the branch finds the owner to reset in this list'
     assert _selected() is None
 
     result = _reset(_OPTION)
+
+    assert result['verification_round'] == {'count': 1, 'limit': _LIMIT, 'limit_spent': False}
+    assert _selected() == 1
+
+
+def test_a_failed_task_that_owns_nothing_is_reset_so_the_owner_runs_first(owned_failure):
+    """The control is the owner's reset alone: the open task that saw the failure still comes first."""
+    add_basic_task(plan_id=_PLAN_ID, title='Verify the build', deliverable=1, steps=['src/Main.py'])
+    opened = cmd_update(_update_ns(plan_id=_PLAN_ID, number=2, status='in_progress'))
+    assert opened['status'] == 'success'
+
+    _reset(_OPTION)
+    assert _selected() == 2
+
+    result = _reset(_OPTION, task=2)
 
     assert result['verification_round'] == {'count': 1, 'limit': _LIMIT, 'limit_spent': False}
     assert _selected() == 1
@@ -247,6 +280,7 @@ def _passage(name: str) -> str:
         'new-fix-tasks': lambda: _between(execution, '- If `fix_tasks_created > 0` →', '- If `fix_tasks_created == 0`'),
         'steps-11a-11b': lambda: _between(phase_5, '**11a**:', '**11c**:'),
         'step-11e': lambda: _between(phase_5, '- If `fix_tasks_created > 0` →', '- If `fix_tasks_created == 0`'),
+        'peek': lambda: _between(execution, 'Inspect the returned TOON:', '- **`status: continue`**'),
         'end': lambda: _section(execution, _END_HEADING),
         'rule': lambda: _section(_TASK_CONTRACT.read_text(encoding='utf-8'), _RULE_HEADING),
     }
@@ -263,9 +297,14 @@ _CONTRACT = {
     'new-fix-tasks': _NEW_FIX_TASK_ELEMENTS,
     'steps-11a-11b': _LEAF_ELEMENTS,
     'step-11e': _NEW_FIX_TASK_ELEMENTS,
+    'peek': _PEEK_ELEMENTS,
     'end': _END_ELEMENTS,
     'rule': _RULE_ELEMENTS,
 }
+
+_CONTRACT_ELEMENTS = [(passage, element) for passage, elements in _CONTRACT.items() for element in elements]
+
+assert _CONTRACT_ELEMENTS, 'No contract element listed — the damaged-passage control would run no case'
 
 
 @pytest.mark.parametrize('passage', _CONTRACT)
@@ -273,9 +312,7 @@ def test_each_passage_states_its_whole_part_of_the_contract(passage):
     assert _missing(_passage(passage), _CONTRACT[passage]) == []
 
 
-@pytest.mark.parametrize(
-    ('passage', 'element'), [(passage, element) for passage, elements in _CONTRACT.items() for element in elements]
-)
+@pytest.mark.parametrize(('passage', 'element'), _CONTRACT_ELEMENTS)
 def test_a_passage_losing_one_element_is_reported(passage, element):
     """Control: the shipped passage with a single element removed is no longer complete."""
     damaged = _passage(passage).replace(_CONTRACT[passage][element], '')

@@ -168,7 +168,7 @@ Task: plan-marshall:{target}
     envelope_id: {E}
 ```
 
-Forward `task_number: {N}` as the per-task runtime input, `envelope_id: {E}` as the assigned envelope-group key (the executor runs only tasks whose `envelope_id` equals `{E}`, then yields), and `iteration: {I}` where the re-queued-verification-task path applies. The dispatched subagent **inherits the orchestrator's pinned cwd** (the worktree root pinned at phase-5 entry by `prepare_execute.py`, per ADR-002) — it does NOT start at the repo root and does NOT need a worktree path forwarded for `.plan/` resolution, which is cwd-relative; the `WORKTREE` prompt-body field is the never-edit-main-checkout salience reminder, not a path-routing mechanism. This refutes the "a subagent starts at repo root and cannot resolve the moved plan state" worry. See [`../../phase-5-execute/SKILL.md`](../../phase-5-execute/SKILL.md) § "Dispatch Protocol (cwd-Pinned Inheritance)" for the canonical contract — it is not restated here.
+Forward `task_number: {N}` as the per-task runtime input and `envelope_id: {E}` as the assigned envelope-group key (the executor runs only tasks whose `envelope_id` equals `{E}`, then yields). The dispatched subagent **inherits the orchestrator's pinned cwd** (the worktree root pinned at phase-5 entry by `prepare_execute.py`, per ADR-002) — it does NOT start at the repo root and does NOT need a worktree path forwarded for `.plan/` resolution, which is cwd-relative; the `WORKTREE` prompt-body field is the never-edit-main-checkout salience reminder, not a path-routing mechanism. This refutes the "a subagent starts at repo root and cannot resolve the moved plan state" worry. See [`../../phase-5-execute/SKILL.md`](../../phase-5-execute/SKILL.md) § "Dispatch Protocol (cwd-Pinned Inheritance)" for the canonical contract — it is not restated here.
 
 Inside that single envelope, for each task:
 1. Read task details via `manage-tasks next --plan-id {plan_id}`
@@ -296,7 +296,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks loop-exi
 
 Inspect the returned TOON:
 
-- **`status: success` with `pending_count: 0` AND `in_progress_count: 0`** — the queue is empty by the broadened predicate (see `manage-tasks/SKILL.md` § "Loop-Exit Guard"). The orchestrator MUST NOT re-dispatch the execution-context. Instead, synthesize the boundary record with the canonical clean-exit cause (the peek itself is the clean signal — there is no agent return to parse, so token / tool-use / duration counters are recorded as `0`):
+- **`status: success` with `pending_count: 0` AND `in_progress_count: 0`** — the queue is empty by the broadened predicate (see `manage-tasks/SKILL.md` § "Loop-Exit Guard"). Exception: a task whose rounds have ended is `blocked` and is not counted; while there is one, this is no clean exit and § "Ending the rounds of a task" applies instead. Otherwise the orchestrator MUST NOT re-dispatch the execution-context. Instead, synthesize the boundary record with the canonical clean-exit cause (the peek itself is the clean signal — there is no agent return to parse, so token / tool-use / duration counters are recorded as `0`):
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-metrics:manage-metrics record-dispatch-boundary \
@@ -409,9 +409,9 @@ This dispatch lives in the main-context orchestrator so every cross-envelope dis
 
 The rounds end when a counted reset returns `limit_spent: true`, or when the owner of a pending finding is `blocked`, `failed` or `infeasible`. The task cannot run, so another dispatch would report the same failure again:
 
-1. Tell the operator, for each such task, its number and title, its status, the `count` and `limit` when a reset returned them, and every open finding it owns or reported.
+1. Tell the operator, for each such task, its number and title, its status, the `count` and `limit` when a reset returned them, and every open finding it owns or reported. Name the fix tasks that are still `pending` as well: a triage that ran before the reset has resolved its findings `fixed`, so they no longer show as open.
 2. Log the same at ERROR in the work log.
-3. Stop. Do not dispatch phase-5-execute, and do not transition to `6-finalize`. `loop-exit-guard` does not count a `blocked` task, so its `status: success` is no clean exit while that task has an open finding; this binds the pre-dispatch queue peek of a later entry as well.
+3. Stop. Do not dispatch phase-5-execute, and do not transition to `6-finalize`. `loop-exit-guard` does not count a `blocked` task, so its `status: success` is no clean exit while such a task is still `blocked`, `failed` or `infeasible`; this binds the pre-dispatch queue peek of a later entry as well.
 
 How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had.
 

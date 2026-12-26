@@ -236,7 +236,7 @@ any other status and `finalize-step` refuse such a task with
 | `pending` | `in_progress`, `blocked`, `infeasible` |
 | `in_progress` | `done`, `pending` (reset), `blocked`, `infeasible` |
 | `blocked` | `pending`, `in_progress` |
-| `done` | `pending` (reset); otherwise terminal |
+| `done` | `pending` (reset), `blocked` (counted reset at the limit, see Verification Rounds below); otherwise terminal |
 | `infeasible` | (terminal) |
 
 **Reset.** `update --status pending` makes a task runnable again: a task whose
@@ -252,10 +252,12 @@ open step is runnable as it is: no step is reopened, and marker and verdict stay
 
 ### Verification Rounds
 
-A verification round is one more run of a task after a red build. A workflow that
-resets a task for such a round adds `--count-verification-round` to
-`update --status pending`. The call counts the round in the task's
-`verification_rounds` field and holds the task to the limit
+A verification round is one more run of a task after the orchestrator has handled
+the findings of its red build
+([`execution.md`](../../plan-marshall/workflow/execution.md) § "Verification-feedback
+triage (leaf returned triage_required)"). The reset for such a round adds
+`--count-verification-round` to `update --status pending`. The call counts the
+round in the task's `verification_rounds` field and holds the task to the limit
 `plan.phase-5-execute.max_iterations`; no caller keeps the counter. It belongs to
 the task, and no reset clears it.
 
