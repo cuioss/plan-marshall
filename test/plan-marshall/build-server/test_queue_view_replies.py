@@ -241,7 +241,8 @@ def test_a_stopped_daemon_is_named_with_the_remedy(server, monkeypatch):
         ('version_mismatch', 'upgrade'),
         ('impostor_socket', 'status'),
         ('handshake_failed', 'status'),
-        ('unreachable', 'start'),
+        ('unreachable', 'status'),
+        ('socket_absent', 'start'),
     ],
 )
 def test_a_daemon_that_cannot_be_asked_is_named_with_the_remedy_for_it(server, monkeypatch, reason, remedy):
@@ -277,6 +278,24 @@ def test_a_running_daemon_whose_list_does_not_arrive_is_not_to_be_started(server
     assert (status['running'], status['queue_view'], 'builds' in status) == (True, 'unreachable', False)
     assert 'ask again' in status['queue_view_message']
     assert 'manage_build_server start' not in status['queue_view_message']
+
+
+@pytest.mark.parametrize('arrives', [False, True], ids=['lost', 'control-arrives'])
+def test_the_client_does_not_call_a_daemon_down_that_has_just_answered(server, monkeypatch, arrives):
+    def call(_request, **_kwargs):
+        if arrives:
+            return {'status': 'ok', 'builds': []}
+        raise TimeoutError('no reply in time')
+
+    monkeypatch.setattr(client, '_call_daemon', call)
+
+    reply = client.run_queue(_client_args('queue'))
+
+    assert (reply['daemon'], 'builds' in reply) == ('up', arrives)
+    if not arrives:
+        assert (reply['reason'], reply['queue_view']) == ('unreachable', 'unreachable')
+        assert 'ask again' in reply['message']
+        assert 'manage_build_server start' not in reply['message']
 
 
 @pytest.mark.parametrize(('ended', 'state'), [(True, 'success'), (False, 'running')], ids=['ended', 'control'])

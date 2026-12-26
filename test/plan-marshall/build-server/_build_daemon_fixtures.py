@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from argparse import Namespace
 from types import SimpleNamespace
 from typing import Any
@@ -147,12 +148,14 @@ class Server:
         """Let a running job have started ``seconds`` earlier than it did."""
         self.daemon._progress[job_id].start -= seconds
 
-    def in_process(self, name: str, *, alone: bool = False, job_id: str = '', ticket: str = '', **record: Any) -> bool:
+    def in_process(
+        self, name: str, *, alone: bool = False, job_id: str = '', ticket: str = '', plan_id: str = '', **record: Any
+    ) -> bool:
         """Let an in-process build ask for its directory; tell whether it may start."""
         reply = _build_queue_slot._load_build_queue().run_directory_acquire(
             Namespace(
                 directory=self.tree(name),
-                plan_id=f'inproc-{os.path.basename(name)}',
+                plan_id=plan_id or f'inproc-{os.path.basename(name)}',
                 command='verify',
                 pid=os.getpid(),
                 ticket=ticket or f't-{name}',
@@ -162,6 +165,15 @@ class Server:
             )
         )
         return bool(reply['admission'] == 'admitted')
+
+    def slot(self, state: str, *tickets: str) -> None:
+        """State the slots of the plans: these builds have one (``active``) or wait for one."""
+        content = json.loads(self.queue_file.read_text(encoding='utf-8'))
+        now = time.time()
+        content.setdefault(state, []).extend(
+            {'id': f'p:{ticket}', 'plan_id': 'p', 'token': ticket, 'ts': now, 'active_since': now} for ticket in tickets
+        )
+        self.queue_file.write_text(json.dumps(content), encoding='utf-8')
 
     def in_process_done(self, name: str) -> None:
         _build_queue_slot._load_build_queue().run_directory_release(

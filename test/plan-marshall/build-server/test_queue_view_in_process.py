@@ -156,6 +156,8 @@ def test_a_build_that_holds_its_directory_runs_from_its_slot_on(
             entry = {'id': 'p:1', 'plan_id': 'p', 'token': holder['ticket'], 'ts': since, 'active_since': since}
             content[slot] = [{'id': 'p:0', 'plan_id': 'p', 'token': 'of-another-build'}, entry]
         server.queue_file.write_text(json.dumps(content), encoding='utf-8')
+        if slot == 'waiting':  # every slot is taken by a build that no lock record names
+            server.slot('active', 'unlisted-1', 'unlisted-2', 'unlisted-3')
         behind = await server.submit('x/w1')
 
         rows = {row['job_id']: row for row in (await server.queue())['builds']}

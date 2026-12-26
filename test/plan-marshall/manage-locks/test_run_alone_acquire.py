@@ -248,6 +248,23 @@ def test_a_child_whose_admission_was_not_recorded_follows_the_rule_in_its_jobs_p
     assert machine.starts('child', directory='server', job_id='job-server')
 
 
+@pytest.mark.parametrize(
+    ('running_alone', 'job_alone', 'started'),
+    [(True, False, False), (False, True, False), (False, False, True)],
+    ids=['running-build-alone', 'job-alone', 'control-ordinary'],
+)
+def test_a_child_waits_for_a_running_build_that_its_admission_overlooked(machine, running_alone, job_alone, started):
+    """An admission decided without the file is published later; the job then reads as running."""
+    machine.ask('running', alone=running_alone)
+    machine.serve(machine.job('server', alone=job_alone))
+    child = {'directory': 'server', 'job_id': 'job-server', 'alone': job_alone}
+
+    assert machine.starts('child', **child) is started
+    if not started:
+        machine.finish('running')
+        assert machine.starts('child', **child)
+
+
 def test_the_jobs_of_a_daemon_that_is_gone_block_nobody(machine):
     machine.serve(machine.job('server', alone=True), pid=DEAD_PID)
 
