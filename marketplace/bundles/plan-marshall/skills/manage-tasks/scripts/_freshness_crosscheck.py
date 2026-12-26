@@ -136,9 +136,9 @@ cross-check can decline to corroborate — because they are different facts:
 
   **The one exception to that pass is a whole-tree change against rows whose SCOPE
   cannot be read.** (A row that WAS read but does not show its tests is refused as
-  narrow instead, see :func:`_tests_refusal`.) There the inability has a claim attached to it — the change needs every
-  required analysis over the whole tree — and an unreadable row substantiates
-  none of that claim. That is the ratio this module is built on: fail closed where
+  narrow instead, see :func:`_tests_refusal`.) There the inability has a claim
+  attached to it — the change needs every required analysis over the whole tree —
+  and an unreadable row substantiates none of that claim. That is the ratio this module is built on: fail closed where
   the ledger was asked for the widest evidence and could not show it, pass with
   the inability named everywhere the change asks for less.
 
@@ -257,9 +257,9 @@ compile — and three properties bound it:**
    outside the known vocabulary, and a change whose required coverage could not be
    derived, both yield :data:`UNDETERMINED` and pass with the inability recorded —
    the same split fail-direction the attribution dimension takes, for the same
-   reason. A row whose SCOPE cannot be read refuses only where the change needs whole-tree coverage: that change claims every
-   required analysis ran over the whole tree, and a row nobody could place cannot
-   show any part of it, so the joint selection refuses it
+   reason. A row whose SCOPE cannot be read refuses only where the change needs
+   whole-tree coverage: that change claims every required analysis ran over the
+   whole tree, and a row nobody could place cannot show any part of it, so the joint selection refuses it
    (:data:`REASON_SCOPE_UNREADABLE_WHOLE_TREE`) rather than trading the false-green
    for a quiet pass on strictly no evidence. The same row still passes a change
    that needs less, with the inability recorded — so the exception is bounded by
