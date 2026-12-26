@@ -442,8 +442,8 @@ compared on **blast radius**:
 
 | Side | Source | What it yields |
 |---|---|---|
-| The row | `args`, at `--command-args` | The canonical it ran and its blast radius. Which positionals are scope depends on the row's own `notation`: a pyproject row takes the non-flag tokens that follow the canonical (its positionals are modules), an npm/Maven/Gradle row takes only a KNOWN scope-bearing flag's value (maven `-pl` / `--projects`, npm `--workspace`) because its positionals are goals, tasks or scripts. A known non-narrowing companion (`-am` / `--also-make`) is ignored. No scope tokens AND no flag means whole-tree. The Gradle submodule shape is the one positional exception: a `:module:`-prefixed task list — one task or several — reads as the narrow scoped row it was, its scope being the subproject path derived from the task tokens; a payload whose derivation is empty (`: :`) is unreadable, never whole-tree. npm keeps the drop, so a `:`-prefixed script name still yields its `--workspace` scope. Two positionals under any other notation, and any OTHER flag, make the row unreadable, never whole-tree |
-| The row | `outcome.tests_run` + `outcome.tests_population` | Whether it MEASURED that it executed zero tests |
+| The row | `args`, at `--command-args` | The canonical it ran and its blast radius. Which positionals are scope depends on the row's own `notation`: a pyproject row takes the non-flag tokens that follow the canonical (its positionals are modules), an npm/Maven/Gradle row takes only a KNOWN scope-bearing flag's value (maven `-pl` / `--projects`, npm `--workspace`) because its positionals are goals, tasks or scripts. A known non-narrowing companion (`-am` / `--also-make`) is ignored. No scope tokens AND no unread flag means whole-tree. The Gradle submodule shape is the one positional exception: a `:module:`-prefixed task list — one task or several — reads as the narrow scoped row it was, its scope being the subproject path derived from the task tokens; a payload whose derivation is empty (`: :`) is unreadable, never whole-tree. npm keeps the drop, so a `:`-prefixed script name still yields its `--workspace` scope. Two positionals under any other notation, and any OTHER flag (a declared gate's Maven profile excepted, see below), make the row unreadable, never whole-tree |
+| The row | `outcome.tests_run` + `outcome.tests_population` | Whether it MEASURED that it executed zero tests and, for a Maven profile row, whether it measured its tests at all |
 | The change | the live plan footprint via `_test_scope_divergence.resolve_test_scope`, with the registered targets and the bundle modules from the shared helpers `_test_scope_targets.resolve_registered_targets` and `resolve_bundle_modules` | The module set a scoped run must cover, and whether only a whole-tree run will do |
 
 The registered targets have one derivation, the shared helper named above; the
@@ -475,17 +475,23 @@ arguments and the executor's is therefore gone. A known scope-bearing flag
 contributes its value to the scope. Every other flag makes the row **unreadable**
 — the `-k foo` of a test filter and the `--timeout 900` of the executor are
 indistinguishable there, and either read as "no scope" would assert whole-tree
-over a run that may have been narrowed. The one exception is a flag known NOT to
-narrow the run — maven's `-am` / `--also-make`, which only adds the selected
-modules' dependencies and is always emitted beside `-pl`: ignoring it cannot
-widen a claim, so the row stays readable and its `-pl` scope is still judged. A
-neutral flag with NO scope of any kind (`package -am`) is unreadable instead,
-because nothing selected the modules. An unreadable row contributes no coverage
-and is never labelled whole-tree; the inability is recorded, and no requirement
-is credited to it. It also does not certify a **whole-tree** change: there the
-gate refuses (`build_scope_unreadable_for_whole_tree_change`) rather than pass on a
-row nobody could place, while the same row still passes a change whose blast
-radius it could plausibly cover.
+over a run that may have been narrowed. There are two exceptions. The first is a
+flag known NOT to narrow the run — maven's `-am` / `--also-make`, which only adds
+the selected modules' dependencies and is always emitted beside `-pl`: ignoring it
+cannot widen a claim, so the row stays readable and its `-pl` scope is still judged.
+A neutral flag with NO scope of any kind (`package -am`) is unreadable instead,
+because nothing selected the modules. The second is a Maven profile activation
+(`verify -Ppre-commit`) in a row whose `args` declare `--canonical quality-gate`,
+the form a Maven project's gate resolves to: the row reads as its own canonical
+(`verify`), and without that declaration it stays unreadable. `parse_row_scope`
+in `scripts/_freshness_crosscheck.py` states the exact terms.
+
+An unreadable row contributes no coverage and is never labelled whole-tree; the
+inability is recorded, and no requirement is credited to it. It also does not
+certify a **whole-tree** change: there the gate refuses
+(`build_scope_unreadable_for_whole_tree_change`) rather than pass on a row nobody
+could place, while the same row still passes a change whose blast radius it could
+plausibly cover.
 
 **What the change requires is DERIVED, not fixed.** A non-empty footprint
 requires the `test` analysis unconditionally (markdown under the bundle tree is a
@@ -500,12 +506,13 @@ demands no type-check at all of a change that altered no source.
 | `scope_cross_check` | Meaning | Gate effect |
 |---|---|---|
 | `covered` | Every required analysis was performed by a candidate row at a scope adequate for the change — by one row alone, or by several rows between them (§ "Joint selection" states the rule) | `fresh` |
-| `narrow` | The readable rows provably fall short of the change, alone and combined: at least one required analysis was performed by no row at an adequate scope | `stale` (`build_scope_narrow`) |
+| `narrow` | The readable rows fall short of the change, alone and combined: at least one required analysis was shown by no row at an adequate scope | `stale` (`build_scope_narrow`) |
 | `undetermined` | The comparison could not be performed on one side or the other | `fresh`, with the inability stated in the record — EXCEPT a whole-tree change whose candidate rows carry unreadable scope, which is `stale` (`build_scope_unreadable_for_whole_tree_change`) |
 
 The split fail-direction is the same one the attribution dimension takes, for the
-same reason: only a positive refutation fails closed, plus the single whole-tree
-exception named in the table above. `row_scopes` publishes what
+same reason: only a positive refutation fails closed, with two exceptions — the
+whole-tree one named in the table above, and a Maven profile row whose test count
+is unmeasured, which gets no test credit. `row_scopes` publishes what
 each candidate actually recorded (`'{canonical} {scope}: {covered|refusal}'`), so
 a refusal names *which* row falls short alone and *how*. Each line judges its row
 by itself, so a row that contributes to a covering set still carries its own
@@ -520,7 +527,7 @@ owners:
 |---|---|---|
 | `analysis_vocabulary_unimportable` | The canonical→analyses map (`_build_examined`) could not be imported | **This check is broken** — a deployment or `PYTHONPATH` fault, not a quiet pass. |
 | `required_coverage_unknown` | The live footprint or the registered-target set could not be resolved | The plan state — a worktree not yet materialised, or an unreadable marketplace root. |
-| `build_scope_unreadable` | No candidate row can be read for scope: none carries a usable `--command-args`, or every canonical it names is outside the vocabulary, or a row carries a flag that is neither a known scope-bearing one (`-pl`/`--projects`, `--workspace`) nor the known non-narrowing `-am`/`--also-make` | The producer when no row carries `--command-args` (something wrote rows the dispatch boundary would not have written); otherwise the argv's lost quoting, which is why an unknown flag is unreadable rather than guessed at. An unknown CANONICAL shares this token because both are inabilities, but only an unreadable row reaches the whole-tree refusal: a row whose scope is readable and adequate stays an inability that passes. |
+| `build_scope_unreadable` | No candidate row can be read for scope: none carries a usable `--command-args`, or every canonical it names is outside the vocabulary, or a row carries a flag that is neither a known scope-bearing one (`-pl`/`--projects`, `--workspace`) nor one of the two exceptions stated above | The producer when no row carries `--command-args` (something wrote rows the dispatch boundary would not have written); otherwise the argv's lost quoting, which is why an unknown flag is unreadable rather than guessed at. An unknown CANONICAL shares this token because both are inabilities, but only an unreadable row reaches the whole-tree refusal: a row whose scope is readable and adequate stays an inability that passes. |
 
 `build_scope_unreadable_for_whole_tree_change` is NOT in this vocabulary: it is a
 JOINT reason, one the selection takes when these unreadable rows meet a change that
@@ -555,8 +562,9 @@ Three bounds keep the union from crediting what was not done:
   a whole-tree test run do not add up to whole-tree lint. Each analysis needs its
   own row at an adequate scope, and two narrow rows never combine into a wide one.
 - **A row lends only what it did.** A row that measured zero tests lends no test
-  coverage; a row whose `args` cannot be read, or whose canonical is outside the
-  vocabulary, lends nothing.
+  coverage, and neither does a Maven profile row whose test count is unmeasured,
+  because a profile can switch the tests off; a row whose `args` cannot be read,
+  or whose canonical is outside the vocabulary, lends nothing.
 - **The union is taken at one worktree sha only.** Every candidate carries the
   CURRENT sha — that is the primary predicate — and no row at another sha can
   join. A sha names a tree, so a row at a different sha is evidence about a
@@ -681,7 +689,7 @@ on observed evidence.
   | `worktree_dispatch_hash_unreadable` | A row presents `worktree_sha_at_dispatch` that is not a non-empty string | The row cannot be shown stable across the build. Re-dispatch. |
   | `notation_unrelated` | Successful rows carry this sha, but every notation they name is one the architecture does not resolve | The rows are evidence of some other project's build. Dispatch a real build of THIS project — and establish where the unrelated row came from before trusting the ledger again. |
   | `notation_absent` | Successful rows carry this sha, but **none** carries a usable `notation` — the key is missing, empty, or not a string | `build_record` always emits a non-empty `notation` for a dispatched build, so no such row came from the dispatch boundary. Something other than a build of this project is writing to the ledger; find it. |
-  | `build_scope_narrow` | Successful, attributable rows carry this sha, but alone and combined they leave a required analysis uncovered — no row performed it, the rows that did were scoped too narrowly for the change, or the only test row measured zero tests | Run the missing analysis — `missing_analyses` names it — at a scope adequate for this change. Do not re-run `verify` by reflex: an analysis a row already covers needs no second run. `row_scopes` names what each row actually ran. |
+  | `build_scope_narrow` | Successful, attributable rows carry this sha, but alone and combined they leave a required analysis uncovered — no row performed it, the rows that did were scoped too narrowly for the change, or the only test row measured zero tests or is a Maven profile row whose test count is unmeasured | Run the missing analysis — `missing_analyses` names it — at a scope adequate for this change. Do not re-run `verify` by reflex: an analysis a row already covers needs no second run. `row_scopes` names what each row actually ran. |
   | `no_row_both_attributable_and_adequate` | Neither dimension refused, yet the citable rows do not cover the change — the attributable rows fall short AND every row that would close the gap was unattributable | Both remedies at once: run the analyses `missing_analyses` names, AND establish where the unattributable row came from. |
   | `build_scope_unreadable_for_whole_tree_change` | The change needs whole-tree coverage and at least one candidate row's scope could not be read — a trailing flag puts the row's blast radius inside or outside the command's lost quoting, and nobody can say which | Dispatch a build whose recorded argv carries no flag after the canonical command (or only a known scope-bearing one), so the row's scope is readable. A row written by an executor that records `command_args` is readable this way already; for an older row whose unreadability comes from one of the executor's own flags, put that flag before `--command-args` (or drop it) and re-run so the row records the payload as its own field. The message names that remedy only when such a flag is actually present — a row broken by the build tool's own flag (`-k foo`) gets the generic re-run advice instead, because it has no executor flag to move. `row_scopes` shows the rows as `unreadable`. |
 
