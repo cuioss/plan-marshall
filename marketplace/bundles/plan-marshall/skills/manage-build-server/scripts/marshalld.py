@@ -46,6 +46,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import math
 import os
 import signal
 import sys
@@ -57,10 +58,13 @@ from _build_directory_state import (
     WAITS_FOR_DIRECTORY,
     WAITS_FOR_SLOT,
     MachineBuild,
+    child_record,
     held_directories,
+    lone_block,
     lone_reason,
     machine_builds,
     slot_of,
+    slots_of_unlisted_builds,
 )
 from _build_directory_state import pid_alive as _shared_pid_alive
 from _build_queue_slot import exchange_server_jobs
@@ -109,7 +113,7 @@ from _marshalld_supervisor import (
 )
 from _marshalld_verifier import git_common_dir_resolver, verify_submit
 from file_ops import now_utc_iso
-from marketplace_paths import ensure_home_root, home_root
+from marketplace_paths import ensure_home_root, home_root, names_real_plan
 
 VERSION = '1'
 """Daemon protocol/identity version reported by ``ping`` and the handshake."""
@@ -834,30 +838,52 @@ class Daemon:
         now = time.time()
         outside = self._outside(machine_builds(state, now))
         builds = [
-            *(self._viewed_job(entry, state, outside) for entry in self._scheduler.entries()),
+            *(self._viewed_job(entry, state, outside, now) for entry in self._scheduler.entries()),
             *self._viewed_outside(outside, state, now),
         ]
-        return queue_rows(self._scheduler, outside, builds, now)
+        return queue_rows(self._scheduler, outside, builds, now, slots_of_unlisted_builds(state))
 
-    def _viewed_job(self, entry: JobEntry, state: dict[str, Any], outside: list[MachineBuild]) -> ViewedBuild:
-        """Describe one job of this daemon for the view."""
+    def _viewed_job(
+        self, entry: JobEntry, state: dict[str, Any], outside: list[MachineBuild], now: float
+    ) -> ViewedBuild:
+        """Describe one job of this daemon for the view.
+
+        The child of an admitted job still takes its directory and, for a plan, a slot. It
+        runs from the last of them on, and what came before counts as time it waited.
+        """
         build = entry.as_build()
         progress = self._progress.get(entry.job_id)
-        waiting_on, waiting_reason = (
-            ('', '') if build.running else self._wait_cause(entry.job_id, outside, held_directories(state))
-        )
+        admitted_for = elapsed = progress.elapsed() if build.running and progress else 0.0
+        needs_slot, asked = names_real_plan(entry.plan_id), math.inf
+        waiting_on = waiting_reason = ''
+        child, holds = child_record(state, entry.job_id, now) if build.running else (None, False)
+        if not build.running:
+            waiting_on, waiting_reason = self._wait_cause(entry.job_id, outside, held_directories(state))
+        elif child is not None and holds:
+            waits_for_slot, slot_since = slot_of(state, str(child.get('ticket') or ''))
+            waiting_reason = WAITS_FOR_SLOT if waits_for_slot else ''
+            needs_slot = waits_for_slot or slot_since is not None
+            since = seconds_of(child.get('acquired_at')) if slot_since is None else slot_since
+            elapsed = elapsed if since is None else min(elapsed, max(0.0, now - since))
+        elif child is not None:
+            waiting_on, waiting_reason = self._child_wait_cause(build, outside)
+            asked = seconds_of(child.get('ts')) or 0.0
+        if waiting_reason:
+            elapsed = 0.0
         return ViewedBuild(
             build=build,
             route=ROUTE_SERVER,
             repository=entry.project_root,
             command=describe_command(entry.spec.get('command')).arguments,
             no_parallel=entry.no_parallel,
-            elapsed=progress.elapsed() if build.running and progress else 0.0,
-            waited=self._scheduler.queued_seconds(entry.job_id),
+            elapsed=elapsed,
+            waited=self._scheduler.queued_seconds(entry.job_id) + admitted_for - elapsed,
             estimate=self._estimate(entry.job_id),
             bound=self._resolve_job_timeout(entry.spec.get('timeout'))[0],
             waiting_on=waiting_on,
             waiting_reason=waiting_reason,
+            needs_slot=needs_slot,
+            asked=asked,
         )
 
     def _viewed_outside(self, outside: list[MachineBuild], state: dict[str, Any], now: float) -> list[ViewedBuild]:
@@ -876,11 +902,13 @@ class Daemon:
             record = build.record
             since = seconds_of(record.get('acquired_at' if build.running else 'ts'))
             waiting_on = waiting_reason = ''
+            needs_slot = names_real_plan(str(record.get('plan_id') or ''))
             if not build.running:
                 waiting_on, waiting_reason = outside_wait_cause(build, everything, self._name_of)
             else:
                 waits_for_slot, slot_since = slot_of(state, str(record.get('ticket') or ''))
                 waiting_reason = WAITS_FOR_SLOT if waits_for_slot else ''
+                needs_slot = waits_for_slot or slot_since is not None
                 since = since if slot_since is None else slot_since
             age = 0.0 if since is None else max(0.0, now - since)
             runs = build.running and not waiting_reason
@@ -899,6 +927,7 @@ class Daemon:
                     bound=seconds_of(record.get('build_timeout_seconds')),
                     waiting_on=waiting_on,
                     waiting_reason=waiting_reason,
+                    needs_slot=needs_slot,
                 )
             )
         return viewed
@@ -991,6 +1020,18 @@ class Daemon:
         if directory:
             return directory, WAITS_FOR_DIRECTORY
         return '', WAITS_FOR_SLOT if self._scheduler.available_slots() == 0 else ''
+
+    def _child_wait_cause(self, build: MachineBuild, outside: list[MachineBuild]) -> tuple[str, str]:
+        """Return what the child of an admitted job waits for and why, like :meth:`_wait_cause`.
+
+        Only builds outside this daemon hold it back: the admission saw all its own jobs.
+        """
+        ordered = sorted(outside, key=lambda other: not other.running)
+        blocker = lone_block(build, [other for other in ordered if other.running])
+        if blocker is not None:
+            return self._name_of(blocker), lone_reason(blocker)
+        ahead = next((other for other in ordered if other.directory == build.directory), None)
+        return ('', '') if ahead is None else (self._name_of(ahead), WAITS_FOR_DIRECTORY)
 
     def _held_directories(self) -> dict[str, dict[str, Any]]:
         """Read the live in-process per-directory holders from the machine-global queue.
@@ -1116,8 +1157,8 @@ class Daemon:
 
         A file that cannot be written fails no job. The admission is then decided on
         what can still be read, the jobs stay marked as unpublished so the next call
-        publishes them, and the child of such a job applies the run-alone rule itself
-        when it takes its directory.
+        publishes them, and the child of an admitted job waits for every build that runs
+        and that the run-alone rule keeps apart from it (``build_queue directory acquire``).
 
         Returns:
             The entries admitted by this call.

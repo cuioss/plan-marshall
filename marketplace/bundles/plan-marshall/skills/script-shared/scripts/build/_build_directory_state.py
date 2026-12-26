@@ -206,9 +206,10 @@ def server_jobs(state: dict[str, Any]) -> list[dict[str, Any]]:
 def slot_of(state: dict[str, Any], ticket: str) -> tuple[bool, float | None]:
     """Return whether a build waits for its slot, and since when it has one.
 
-    An in-process build of a plan takes its directory first and its slot second, so its
-    lock record alone does not say whether it runs. The slot entry carries the ticket of
-    the lock record as its ``token``. A build that needs no slot has no entry.
+    A build of a plan takes its directory first and its slot second, the child of a server
+    job included, so its lock record alone does not say whether it runs. The slot entry
+    carries the ticket of the lock record as its ``token``. A build that needs no slot has
+    no entry.
 
     Args:
         state: The content of ``build-queue.json``.
@@ -221,8 +222,36 @@ def slot_of(state: dict[str, Any], ticket: str) -> tuple[bool, float | None]:
         return next((entry for entry in found if isinstance(entry, dict) and entry.get('token') == ticket), None)
 
     since = (entry_in('active') or {}).get('active_since')
-    has_slot = isinstance(since, (int, float)) and not isinstance(since, bool)
-    return bool(ticket) and entry_in('waiting') is not None, float(since) if ticket and has_slot else None
+    if not ticket or isinstance(since, bool) or not isinstance(since, (int, float)):
+        since = None
+    return bool(ticket) and entry_in('waiting') is not None, None if since is None else float(since)
+
+
+def slots_of_unlisted_builds(state: dict[str, Any]) -> int:
+    """Return how many slots are taken by builds that no live lock record names.
+
+    The build of an install that does not state the ticket in its slot entry is one of
+    them: its lock record does not tell that it has a slot.
+    """
+    tickets = [holder.get('ticket') for holder in held_directories(state).values()]
+    entries = state.get('active')
+    return sum(
+        isinstance(entry, dict) and entry.get('token') not in tickets
+        for entry in (entries if isinstance(entries, list) else [])
+    )
+
+
+def child_record(state: dict[str, Any], job_id: str, now: float) -> tuple[dict[str, Any] | None, bool]:
+    """Return the lock record of a server job's child, and whether it holds its directory.
+
+    The record is ``None`` for a job whose child has not asked for its directory yet.
+    """
+    waiting = (waiter for waiter in directory_waiters(state) if waiter_is_live(waiter, now))
+    for records, holds in ((held_directories(state).values(), True), (waiting, False)):
+        for record in records:
+            if str(record.get('job_id')) == job_id:
+                return record, holds
+    return None, False
 
 
 # ---------------------------------------------------------------------------
