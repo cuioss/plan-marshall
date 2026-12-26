@@ -76,7 +76,7 @@ def test_a_green_whole_tree_profile_gate_satisfies_the_tie(plan_context, monkeyp
         (_GATE, None),
         (_GATE, 'integration-tests'),
         (f'{_GATE} -Dtest=FooTest', 'quality-gate'),
-        ('verify -P !pre-commit', 'quality-gate'),
+        ('verify -P!pre-commit', 'quality-gate'),
     ],
     ids=['undeclared', 'declares-another-canonical', 'define', 'deactivated'],
 )

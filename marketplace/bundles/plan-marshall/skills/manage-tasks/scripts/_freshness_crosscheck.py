@@ -341,10 +341,9 @@ REASON_VOCABULARY_UNIMPORTABLE = 'analysis_vocabulary_unimportable'
 #: ``scope_cross_check_reason`` when no candidate row can be read for scope: its
 #: ``args`` carries no ``--command-args``, or every canonical it names is outside
 #: the known vocabulary, or a row carries a flag :func:`parse_row_scope` does not
-#: read — so its blast radius
-#: cannot be placed inside or outside the command's lost quoting. The rows were
-#: read and said nothing usable about coverage — distinct from a row that said
-#: something and was refuted.
+#: read — so its blast radius cannot be placed inside or outside the command's
+#: lost quoting. The rows were read and said nothing usable about coverage —
+#: distinct from a row that said something and was refuted.
 REASON_SCOPE_UNREADABLE = 'build_scope_unreadable'
 #: ``stale`` reason (and the joint refusal token) when a row's scope cannot be read
 #: AND the change needs whole-tree coverage. The coverage dimension still reports
@@ -372,6 +371,7 @@ ROW_CANONICAL_UNKNOWN = 'canonical_outside_vocabulary'
 ROW_CANONICAL_TOO_WEAK = 'canonical_performs_too_few_analyses'
 ROW_SCOPE_TOO_NARROW = 'scope_narrower_than_change'
 ROW_TESTS_EXECUTED_ZERO = 'tests_executed_zero'
+ROW_TESTS_UNMEASURED = 'tests_unmeasured'
 ROW_ARGS_UNREADABLE = 'args_carry_no_command_args'
 
 #: The remedy sentence a refusal carries when a row predates the
@@ -1123,6 +1123,31 @@ def _measured_zero_tests(entry: dict[str, Any]) -> bool:
     return outcome.get('tests_run') == 0
 
 
+def _tests_refusal(entry: dict[str, Any], scope: RowScope) -> str | None:
+    """Return why ``entry`` shows no test execution, or ``None`` when it may.
+
+    An unknown count passes for a row with no profile
+    (:func:`_measured_zero_tests`). A Maven profile can switch the tests off, and
+    the quality-gate declaration that makes its row readable claims no test
+    analysis, so such a row shows its tests only by a measured count.
+
+    Args:
+        entry: A ``kind=build`` ledger row.
+        scope: The row's own parsed scope.
+
+    Returns:
+        :data:`ROW_TESTS_EXECUTED_ZERO`, :data:`ROW_TESTS_UNMEASURED`, or ``None``.
+    """
+    if _measured_zero_tests(entry):
+        return ROW_TESTS_EXECUTED_ZERO
+    if not any(token.startswith('-P') for token in scope.goal_tokens):
+        return None
+    outcome = entry.get('outcome')
+    if isinstance(outcome, dict) and outcome.get('tests_population') == 'measured':
+        return None
+    return ROW_TESTS_UNMEASURED
+
+
 def _row_refusal(
     entry: dict[str, Any],
     required: RequiredCoverage,
@@ -1155,8 +1180,8 @@ def _row_refusal(
         return ROW_CANONICAL_UNKNOWN
     if not required.analyses <= performed:
         return ROW_CANONICAL_TOO_WEAK
-    if vocabulary.test in required.analyses and _measured_zero_tests(entry):
-        return ROW_TESTS_EXECUTED_ZERO
+    if vocabulary.test in required.analyses:
+        return _tests_refusal(entry, scope)
     return None
 
 
@@ -1190,9 +1215,10 @@ def row_contribution(
     as a whole, so a row too narrow for the change contributes nothing — it never
     lends its analyses to a wider row, and never borrows a wider row's scope.
 
-    A row that measured zero tests contributes no test coverage, though it still
-    contributes whatever else it performed. A row whose ``args`` cannot be read,
-    or whose canonical is outside the vocabulary, contributes nothing.
+    A row that does not show its tests (:func:`_tests_refusal`) contributes no test
+    coverage, though it still contributes whatever else it performed. A row whose
+    ``args`` cannot be read, or whose canonical is outside the vocabulary,
+    contributes nothing.
 
     Args:
         entry: A ``kind=build`` ledger row.
@@ -1209,7 +1235,7 @@ def row_contribution(
     if performed is None or not _scope_adequate(scope, required):
         return frozenset()
     contributed = required.analyses & performed
-    if _measured_zero_tests(entry):
+    if _tests_refusal(entry, scope) is not None:
         contributed -= {vocabulary.test}
     return contributed
 

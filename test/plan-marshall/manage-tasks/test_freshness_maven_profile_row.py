@@ -218,16 +218,27 @@ def test_a_row_without_the_payload_field_stays_unreadable_when_the_declaration_f
         (f'{_GATE_PAYLOAD} -Dtest=Foo', 'quality-gate', 120, 'stale', crosscheck.REASON_SCOPE_UNREADABLE_WHOLE_TREE),
         (f'{_GATE_PAYLOAD} -pl core-api', 'quality-gate', 120, 'stale', crosscheck.REASON_SCOPE_NARROW),
         (_GATE_PAYLOAD, 'quality-gate', 0, 'stale', crosscheck.REASON_SCOPE_NARROW),
+        (_GATE_PAYLOAD, 'quality-gate', None, 'stale', crosscheck.REASON_SCOPE_NARROW),
+        ('verify', 'quality-gate', None, 'fresh', None),
     ],
-    ids=['declared', 'undeclared', 'define', 'module', 'profile-ran-no-test'],
+    ids=[
+        'declared',
+        'undeclared',
+        'define',
+        'module',
+        'profile-ran-no-test',
+        'profile-tests-unmeasured',
+        'no-profile-tests-unmeasured',
+    ],
 )
 def test_the_freshness_answer_over_a_profile_row(
     plan_context, monkeypatch, tmp_path, payload, declared, tests_run, status, reason
 ) -> None:
-    """Each refusal differs from the fresh row in the one named variable."""
+    """Each refusal differs from a fresh row in the one named variable; ``None`` tests is unmeasured."""
     _stub_expected(monkeypatch, {_MAVEN})
     _stub_required(monkeypatch, _required())
-    row = _row(payload, declared=declared, outcome=_outcome_for(tests_run))
+    outcome = _outcome_for(tests_run, population='unmeasured' if tests_run is None else 'measured')
+    row = _row(payload, declared=declared, outcome=outcome)
 
     result = _run(plan_context, monkeypatch, tmp_path, [row], 'maven-profile-row')
 
@@ -236,3 +247,16 @@ def test_the_freshness_answer_over_a_profile_row(
     if status == 'fresh':
         assert result['scope_cross_check'] == crosscheck.COVERED
         assert [(r['canonical'], r['scope']) for r in result['contributing_rows']] == [('verify', 'whole-tree')]
+
+
+def test_a_profile_row_with_unmeasured_tests_still_lends_its_other_analyses(plan_context, monkeypatch, tmp_path) -> None:
+    """A separate test run supplies the one analysis the profile row cannot show."""
+    _stub_expected(monkeypatch, {_MAVEN})
+    _stub_required(monkeypatch, _required())
+    gate = _row(_GATE_PAYLOAD, outcome=_outcome_for(None, population='unmeasured'))
+    tests = _row('module-tests', declared='module-tests', outcome=_outcome_for(120))
+
+    result = _run(plan_context, monkeypatch, tmp_path, [gate, tests], 'maven-profile-union')
+
+    assert result['status'] == 'fresh', result
+    assert [row['canonical'] for row in result['contributing_rows']] == ['verify', 'module-tests']

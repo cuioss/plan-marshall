@@ -322,8 +322,9 @@ def build_record(
     an executor flag (``--timeout 900``) and a build flag (``-k foo``) are
     indistinguishable there. The executor holds the argv as a ``list[str]``
     before it joins, so the payload is one element and can be recorded as one.
-    A flag INSIDE this value stays ambiguous and is therefore still unreadable
-    to the freshness reader.
+    Which flags INSIDE this value the freshness reader can read is decided by
+    ``manage-tasks`` ``_freshness_crosscheck.parse_row_scope``; any other makes
+    the row unreadable to it.
 
     ``command``, ``command_args``, ``duration_seconds`` and ``outcome`` are all
     OPTIONAL: they default to ``None`` and stay ``None`` when the source is
