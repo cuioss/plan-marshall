@@ -70,9 +70,10 @@ positions of the rows that together cover the change. It is built in two steps.
 and a whole-tree test run do not add up to whole-tree lint: each analysis needs
 its OWN row at an adequate scope, and two narrow rows never combine into a wide
 one. The rules that keep a row from contributing what it did not do are the same
-ones that refuse it alone — a row that measured zero tests contributes no test
-coverage, and a row whose ``args`` cannot be read or whose canonical is outside
-the vocabulary contributes nothing at all.
+ones that refuse it alone — a row that measured zero tests, or a Maven profile row
+whose test count is unmeasured, contributes no test coverage, and a row whose
+``args`` cannot be read or whose canonical is outside the vocabulary contributes
+nothing at all.
 
 ⛔ **Narrow units are never an input to the coverage dimension.** The change
 side is the change's module set and its whole-tree verdict, derived without the
@@ -133,10 +134,11 @@ cross-check can decline to corroborate — because they are different facts:
   on a supplementary check that could not run trades a false-green for a
   false-red on strictly less evidence.
 
-  **The one exception is a whole-tree change against rows whose SCOPE cannot be
-  read.** There the inability has a claim attached to it — the change needs every
-  required analysis over the whole tree — and an unreadable row substantiates
-  none of that claim. That is the ratio this module is built on: fail closed where
+  **The one exception to that pass is a whole-tree change against rows whose SCOPE
+  cannot be read.** (A row that WAS read but does not show its tests is refused as
+  narrow instead, see :func:`_tests_refusal`.) There the inability has a claim
+  attached to it — the change needs every required analysis over the whole tree —
+  and an unreadable row substantiates none of that claim. That is the ratio this module is built on: fail closed where
   the ledger was asked for the widest evidence and could not show it, pass with
   the inability named everywhere the change asks for less.
 
@@ -205,7 +207,8 @@ A flag after the canonical is a different matter, and :func:`parse_row_scope`
 resolves it conservatively: a KNOWN scope-bearing flag (maven's ``-pl`` /
 ``--projects`` and npm's ``--workspace``, each grounded in the resolver that emits
 it) contributes its value to the scope, a known non-narrowing companion
-(``-am`` / ``--also-make``) is ignored, and **any other flag makes the row
+(``-am`` / ``--also-make``) is ignored, a Maven profile activation is read when the
+row declares that it ran the quality gate, and **any other flag makes the row
 unreadable**. Reading an unknown flag as "no scope" would assert whole-tree over a
 run that might have been narrowed inside the lost quoting — the false-green
 direction — so it is an inability with its reason recorded instead.
@@ -248,14 +251,15 @@ compile — and three properties bound it:**
    ``.py`` file does not require the compile/lint dimensions, and an empty
    footprint requires nothing — see :func:`required_coverage`. The gate demands a
    whole-tree ``verify`` only of a change whose blast radius is whole-tree.
-3. **Only a POSITIVE refutation fails closed, and one inability fails closed with
-   it.** A canonical outside the known vocabulary, and a change whose required
-   coverage could not be derived, both yield :data:`UNDETERMINED` and pass with the
-   inability recorded — the same split fail-direction the attribution dimension
-   takes, for the same reason. A row whose SCOPE cannot be read is the exception,
-   and only where the change needs whole-tree coverage: that change claims every
-   required analysis ran over the whole tree, and a row nobody could place cannot
-   show any part of it, so the joint selection refuses it
+3. **Only a POSITIVE refutation fails closed, and two inabilities fail closed with
+   it.** A Maven profile row whose test count is unmeasured gets no test credit
+   (:func:`_tests_refusal`), and the other is an unreadable scope. A canonical
+   outside the known vocabulary, and a change whose required coverage could not be
+   derived, both yield :data:`UNDETERMINED` and pass with the inability recorded —
+   the same split fail-direction the attribution dimension takes, for the same
+   reason. A row whose SCOPE cannot be read refuses only where the change needs
+   whole-tree coverage: that change claims every required analysis ran over the
+   whole tree, and a row nobody could place cannot show any part of it, so the joint selection refuses it
    (:data:`REASON_SCOPE_UNREADABLE_WHOLE_TREE`) rather than trading the false-green
    for a quiet pass on strictly no evidence. The same row still passes a change
    that needs less, with the inability recorded — so the exception is bounded by
@@ -274,6 +278,7 @@ so a mutated tree has no candidates and never gets here.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -314,9 +319,9 @@ REASON_NOTATION_UNRELATED = 'notation_unrelated'
 #: rows that between them perform every required analysis at an adequate scope.
 #: The gate may cite the rows the verdict rests on.
 COVERED = 'covered'
-#: The readable candidate rows PROVABLY fall short of the change, alone and
-#: combined — at least one required analysis was performed by no row at an
-#: adequate scope. This is positive knowledge, so it fails closed.
+#: The readable candidate rows fall short of the change, alone and combined — at
+#: least one required analysis was shown by no row at an adequate scope. It fails
+#: closed: the rows were read, and what they record does not cover the change.
 NARROW = 'narrow'
 #: The coverage comparison could not be performed on either side. Nothing is
 #: known, so — like :data:`UNVERIFIED` on the attribution dimension — it passes
@@ -338,11 +343,10 @@ REASON_REQUIRED_COVERAGE_UNKNOWN = 'required_coverage_unknown'
 REASON_VOCABULARY_UNIMPORTABLE = 'analysis_vocabulary_unimportable'
 #: ``scope_cross_check_reason`` when no candidate row can be read for scope: its
 #: ``args`` carries no ``--command-args``, or every canonical it names is outside
-#: the known vocabulary, or a row carries a flag that is neither a known
-#: scope-bearing one nor a known non-narrowing companion — so its blast radius
-#: cannot be placed inside or outside the command's lost quoting. The rows were
-#: read and said nothing usable about coverage — distinct from a row that said
-#: something and was refuted.
+#: the known vocabulary, or a row carries a flag :func:`parse_row_scope` does not
+#: read — so its blast radius cannot be placed inside or outside the command's
+#: lost quoting. The rows were read and said nothing usable about coverage —
+#: distinct from a row that said something and was refuted.
 REASON_SCOPE_UNREADABLE = 'build_scope_unreadable'
 #: ``stale`` reason (and the joint refusal token) when a row's scope cannot be read
 #: AND the change needs whole-tree coverage. The coverage dimension still reports
@@ -370,6 +374,7 @@ ROW_CANONICAL_UNKNOWN = 'canonical_outside_vocabulary'
 ROW_CANONICAL_TOO_WEAK = 'canonical_performs_too_few_analyses'
 ROW_SCOPE_TOO_NARROW = 'scope_narrower_than_change'
 ROW_TESTS_EXECUTED_ZERO = 'tests_executed_zero'
+ROW_TESTS_UNMEASURED = 'tests_unmeasured'
 ROW_ARGS_UNREADABLE = 'args_carry_no_command_args'
 
 #: The remedy sentence a refusal carries when a row predates the
@@ -402,7 +407,8 @@ _COMMAND_ARGS_FLAG = '--command-args'
 #: joins its argv without quoting, so a flag after the canonical command cannot be
 #: placed inside or outside the command's own quoting — reading it as whole-tree
 #: would manufacture the false-green this dimension exists to close. Such a row
-#: returns ``None`` (UNREADABLE) instead.
+#: returns ``None`` (UNREADABLE) instead, except where :func:`parse_row_scope`
+#: states otherwise.
 _SCOPE_FLAGS: dict[str, int] = {
     '-pl': 1,
     '--projects': 1,
@@ -418,6 +424,28 @@ _SCOPE_FLAGS: dict[str, int] = {
 #: it (or a positional module) still names the scope. With NO scope of any kind
 #: the row is unreadable instead — ``package -am`` alone selects nothing.
 _SCOPE_NEUTRAL_FLAGS: frozenset[str] = frozenset({'-am', '--also-make'})
+
+#: The ``run`` flag through which a dispatch declares the canonical it runs. The
+#: command builder appends it to every resolved command, so a gate dispatched as
+#: resolved records ``--canonical quality-gate`` in its ``args``.
+_CANONICAL_FLAG = '--canonical'
+
+#: The one declaration that makes a Maven profile activation readable. The Maven
+#: discoverer maps profiles onto the quality gate and onto ``integration-tests``,
+#: ``e2e``, ``coverage`` and ``benchmark``; only the first is a gate, and it never
+#: emits a profile for ``verify``.
+_QUALITY_GATE_CANONICAL = 'quality-gate'
+
+#: Maven's profile-activation flags. NOT neutral: a profile may change what a run
+#: does, so it is read only under :data:`_QUALITY_GATE_CANONICAL`.
+_MAVEN_PROFILE_FLAGS: frozenset[str] = frozenset({'-P', '--activate-profiles'})
+
+#: A plainly activated profile id. The leading character excludes Maven's
+#: deactivation (``!x``, ``-x``) and optional (``?x``) markers.
+_MAVEN_PROFILE_ID = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')
+
+#: The Maven wrapper's notation, the only one whose ``-P`` activates a profile.
+_MAVEN_NOTATION = 'plan-marshall:build-maven:maven'
 
 #: The one notation whose POSITIONAL payload tokens are module names: the
 #: pyproject wrapper's canonical commands take ``<canonical> <module>``, so every
@@ -456,7 +484,7 @@ _PYPROJECT_NOTATION = 'plan-marshall:build-pyproject:pyproject_build'
 #: dropping it keeps the row's real ``--workspace`` scope.
 _GOAL_POSITIONAL_NOTATIONS: frozenset[str] = frozenset(
     {
-        'plan-marshall:build-maven:maven',
+        _MAVEN_NOTATION,
         'plan-marshall:build-gradle:gradle',
         'plan-marshall:build-npm:npm',
     }
@@ -560,7 +588,9 @@ class RowScope:
             notation whose positionals are modules, where the goals are the scope
             already. Two rows that agree on canonical and scope but ran different
             goals are different observations, so this keeps ``clean test`` from
-            superseding ``clean compile``.
+            superseding ``clean compile``. The Maven profiles a quality-gate row
+            activated follow the goals as sorted ``-P{id}`` tokens, for the same
+            reason: ``verify -Ppre-commit`` and ``verify`` are different runs.
     """
 
     canonical: str
@@ -769,6 +799,61 @@ def _gradle_subproject_scope(payload: list[str]) -> tuple[str, ...]:
     return tuple(modules)
 
 
+def _declares_quality_gate(entry: dict[str, Any]) -> bool:
+    """Whether the row's recorded ``args`` declare that it ran the quality gate.
+
+    Reads every ``--canonical`` the dispatch recorded, in both spellings argparse
+    accepts. Declarations that disagree say nothing reliable, so each one must
+    name :data:`_QUALITY_GATE_CANONICAL`.
+
+    Args:
+        entry: A ``kind=build`` ledger row.
+
+    Returns:
+        True when at least one declaration is recorded and all name the gate.
+    """
+    args = entry.get('args')
+    if not isinstance(args, str):
+        return False
+    tokens = args.split()
+    declared = [
+        following for token, following in zip(tokens, [*tokens[1:], ''], strict=True) if token == _CANONICAL_FLAG
+    ]
+    declared += [token.split('=', 1)[1] for token in tokens if token.startswith(f'{_CANONICAL_FLAG}=')]
+    return bool(declared) and all(name == _QUALITY_GATE_CANONICAL for name in declared)
+
+
+def _maven_profile_activation(tokens: list[str], index: int) -> tuple[list[str], int] | None:
+    """Read the Maven profile activation at ``tokens[index]``, or ``None``.
+
+    Accepts the attached (``-Px``), separate (``-P x``) and ``=`` spellings of
+    ``-P`` and the last two of ``--activate-profiles``. ``None`` means the token is
+    another flag, or a value that does not plainly activate: an empty one, or one
+    that deactivates (``!x``, ``-x``) or marks a profile optional (``?x``).
+
+    Args:
+        tokens: The row's payload tokens.
+        index: The position of the flag to read.
+
+    Returns:
+        The activated profile ids and the number of tokens consumed, or ``None``.
+    """
+    name, separator, value = tokens[index].partition('=')
+    consumed = 1
+    if name in _MAVEN_PROFILE_FLAGS:
+        if not separator:
+            value = tokens[index + 1] if index + 1 < len(tokens) else ''
+            consumed = 2
+    elif tokens[index].startswith('-P'):
+        value = tokens[index][len('-P') :]
+    else:
+        return None
+    profiles = [part for part in value.split(',') if part]
+    if not profiles or not all(_MAVEN_PROFILE_ID.fullmatch(profile) for profile in profiles):
+        return None
+    return profiles, consumed
+
+
 def parse_row_scope(entry: dict[str, Any]) -> RowScope | None:
     """Read the canonical and scope a ``kind=build`` row records, or ``None``.
 
@@ -819,10 +904,19 @@ def parse_row_scope(entry: dict[str, Any]) -> RowScope | None:
     inability whose reason is recorded, never a coverage credit: the row cannot
     certify a WHOLE-TREE change (the joint selection refuses it, see
     :data:`REASON_SCOPE_UNREADABLE_WHOLE_TREE`) and still passes a change that
-    needs less, with the inability recorded. The one exception is a KNOWN
-    non-narrowing companion (:data:`_SCOPE_NEUTRAL_FLAGS`,
-    maven's ``-am`` / ``--also-make``): it provably cannot narrow, so it is
-    ignored rather than making the row unreadable.
+    needs less, with the inability recorded. There are two exceptions:
+
+    * a KNOWN non-narrowing companion (:data:`_SCOPE_NEUTRAL_FLAGS`, maven's
+      ``-am`` / ``--also-make``) provably cannot narrow, so it is ignored;
+    * a Maven profile activation is read when the row's own ``args`` declare the
+      quality gate (:func:`_declares_quality_gate`). A profile alone may switch
+      anything on or off, but ``verify -Ppre-commit`` IS the quality gate of a
+      Maven project, and the caller's declaration is what says this run was it.
+      The row keeps the payload's own canonical (``verify``), its scope is judged
+      as ever, and the profiles join ``goal_tokens``, so a run with other
+      profiles stays a different observation. The declaration vouches for
+      nothing else: any other flag, and a profile that is not plainly activated
+      (``!x``), still yields ``None``.
 
     ``command`` is deliberately not consulted as a fallback — see the module
     docstring for why a build-tool-specific command line cannot be read for scope
@@ -839,6 +933,8 @@ def parse_row_scope(entry: dict[str, Any]) -> RowScope | None:
         return None
     payload: list[str] = []
     scope: list[str] = []
+    profiles: set[str] = set()
+    profiles_readable = entry.get('notation') == _MAVEN_NOTATION and _declares_quality_gate(entry)
     saw_neutral = False
     index = 0
     while index < len(rest):
@@ -851,7 +947,15 @@ def parse_row_scope(entry: dict[str, Any]) -> RowScope | None:
             name, separator, inline = token.partition('=')
             arity = _SCOPE_FLAGS.get(name)
             if arity is None:
-                return None
+                if not profiles_readable:
+                    return None
+                activation = _maven_profile_activation(rest, index)
+                if activation is None:
+                    return None
+                activated, consumed = activation
+                profiles.update(activated)
+                index += consumed
+                continue
             if separator:
                 values = [inline]
             else:
@@ -878,6 +982,8 @@ def parse_row_scope(entry: dict[str, Any]) -> RowScope | None:
     notation = entry.get('notation')
     is_goal_positional = isinstance(notation, str) and notation in _GOAL_POSITIONAL_NOTATIONS
     goals: tuple[str, ...] = tuple(payload[1:]) if is_goal_positional else ()
+    # Sorted, so one profile set is one identity in whatever order it was written.
+    goals += tuple(f'-P{profile}' for profile in sorted(profiles))
     if is_goal_positional:
         # The remaining positionals are the tool's own goals, tasks or script
         # names. They narrow nothing, so they are dropped rather than read as a
@@ -1020,6 +1126,31 @@ def _measured_zero_tests(entry: dict[str, Any]) -> bool:
     return outcome.get('tests_run') == 0
 
 
+def _tests_refusal(entry: dict[str, Any], scope: RowScope) -> str | None:
+    """Return why ``entry`` shows no test execution, or ``None`` when it may.
+
+    An unknown count passes for a row with no profile
+    (:func:`_measured_zero_tests`). A Maven profile can switch the tests off, and
+    the quality-gate declaration that makes its row readable claims no test
+    analysis, so such a row shows its tests only by a measured count.
+
+    Args:
+        entry: A ``kind=build`` ledger row.
+        scope: The row's own parsed scope.
+
+    Returns:
+        :data:`ROW_TESTS_EXECUTED_ZERO`, :data:`ROW_TESTS_UNMEASURED`, or ``None``.
+    """
+    if _measured_zero_tests(entry):
+        return ROW_TESTS_EXECUTED_ZERO
+    if not any(token.startswith('-P') for token in scope.goal_tokens):
+        return None
+    outcome = entry.get('outcome')
+    if isinstance(outcome, dict) and outcome.get('tests_population') == 'measured':
+        return None
+    return ROW_TESTS_UNMEASURED
+
+
 def _row_refusal(
     entry: dict[str, Any],
     required: RequiredCoverage,
@@ -1052,8 +1183,8 @@ def _row_refusal(
         return ROW_CANONICAL_UNKNOWN
     if not required.analyses <= performed:
         return ROW_CANONICAL_TOO_WEAK
-    if vocabulary.test in required.analyses and _measured_zero_tests(entry):
-        return ROW_TESTS_EXECUTED_ZERO
+    if vocabulary.test in required.analyses:
+        return _tests_refusal(entry, scope)
     return None
 
 
@@ -1087,9 +1218,10 @@ def row_contribution(
     as a whole, so a row too narrow for the change contributes nothing — it never
     lends its analyses to a wider row, and never borrows a wider row's scope.
 
-    A row that measured zero tests contributes no test coverage, though it still
-    contributes whatever else it performed. A row whose ``args`` cannot be read,
-    or whose canonical is outside the vocabulary, contributes nothing.
+    A row that does not show its tests (:func:`_tests_refusal`) contributes no test
+    coverage, though it still contributes whatever else it performed. A row whose
+    ``args`` cannot be read, or whose canonical is outside the vocabulary,
+    contributes nothing.
 
     Args:
         entry: A ``kind=build`` ledger row.
@@ -1106,7 +1238,7 @@ def row_contribution(
     if performed is None or not _scope_adequate(scope, required):
         return frozenset()
     contributed = required.analyses & performed
-    if _measured_zero_tests(entry):
+    if _tests_refusal(entry, scope) is not None:
         contributed -= {vocabulary.test}
     return contributed
 
