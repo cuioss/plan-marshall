@@ -7,12 +7,17 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import tempfile
+import time
 from argparse import Namespace
+from pathlib import Path
 
 import _build_queue_slot
 import marshalld
 import pytest
 from _build_daemon_fixtures import NOTATION, Server
+from _marshalld_journal import Journal
 from _marshalld_scheduler import Scheduler
 
 
@@ -84,15 +89,33 @@ def test_an_earlier_queued_job_goes_before_the_flagged_one(server):
     server.run(scenario, slots=1)
 
 
-def test_two_flagged_jobs_of_two_repositories_take_turns(server):
+@ALONE_OR_NOT
+def test_two_flagged_jobs_of_two_repositories_take_turns(server, flag, expected):
     async def scenario(server):
-        first = await server.submit('a/w1', '--no-parallel')
-        second = await server.submit('b/w1', '--no-parallel')
+        first = await server.submit('a/w1', *flag)
+        second = await server.submit('b/w1', *flag)
 
         assert (await server.status(first))['status'] == 'running'
-        assert (await server.status(second))['status'] == 'queued'
+        assert (await server.status(second))['status'] == expected
         await server.finish('a/w1')
         assert (await server.status(second))['status'] == 'running'
+
+    server.run(scenario)
+
+
+def test_the_wait_for_a_flagged_job_is_not_part_of_the_timeout(server):
+    """The control is the flagged job, which started at once with the same timeout."""
+
+    async def scenario(server):
+        lone = await server.submit('a/w1', '--no-parallel', timeout=3000)
+        waiting = await server.submit('b/w1', timeout=3000)
+        server.daemon._scheduler.entry(waiting).enqueued_at -= 2000
+
+        await server.finish('a/w1')
+        reply = await server.status(waiting)
+
+        assert (reply['status'], reply['queued_seconds'] >= 2000) == ('running', True)
+        assert server.job_timeouts[waiting] == server.job_timeouts[lone] >= 3000
 
     server.run(scenario)
 
@@ -260,6 +283,60 @@ def test_a_queue_file_that_cannot_be_written_stops_no_job(server, monkeypatch):
         assert [job['job_id'] for job in jobs] == [running, lone]
 
     server.run(scenario)
+
+
+@pytest.mark.parametrize('held', [True, False], ids=['file-in-use', 'control-free'])
+def test_a_queue_file_in_use_keeps_no_caller_waiting(server, held):
+    """A client gives up after five seconds and would then run its build a second time."""
+    guard = server.queue_file.with_name('build-queue.json.lock')
+
+    async def scenario(server):
+        if held:
+            guard.touch()
+        started = time.monotonic()
+        job = await server.submit('a/w1')
+        assert time.monotonic() - started < 2
+        replies = [await server.status(job) for _ in range(20)]
+        assert time.monotonic() - started < 2
+        assert {reply['status'] for reply in replies} == {'running'}
+
+        guard.unlink(missing_ok=True)
+        for _ in range(500):
+            if server.queue_file.exists():
+                break
+            await asyncio.sleep(0.01)
+        jobs = json.loads(server.queue_file.read_text(encoding='utf-8'))['server_jobs']
+        assert [record['job_id'] for record in jobs] == [job]
+
+    server.run(scenario)
+
+
+def test_a_daemon_that_stops_leaves_no_job_in_the_file(monkeypatch):
+    """Its process id may later belong to another process, and its jobs would count again."""
+    # A Unix socket path is limited to about 104 bytes, which tmp_path can exceed.
+    home = Path(tempfile.mkdtemp(prefix='mld-'))
+    bench = Server(home, monkeypatch)
+    recorded = []
+
+    async def scenario():
+        bench.daemon = marshalld.Daemon(scheduler=Scheduler(), journal=Journal(), log_dir=home / 'logs')
+        serving = asyncio.create_task(bench.daemon.serve())
+        try:
+            while not marshalld.pidfile_path().exists():
+                await asyncio.sleep(0.01)
+            await bench.submit('a/w1')
+            recorded.append(json.loads(bench.queue_file.read_text(encoding='utf-8'))['server_jobs'])
+        finally:
+            serving.cancel()
+            await asyncio.gather(serving, return_exceptions=True)
+        recorded.append(json.loads(bench.queue_file.read_text(encoding='utf-8'))['server_jobs'])
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), timeout=20))
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+    assert [len(jobs) for jobs in recorded] == [1, 0]
 
 
 def test_the_order_is_unchanged_without_a_flagged_build():

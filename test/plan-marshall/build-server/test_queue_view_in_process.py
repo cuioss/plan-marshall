@@ -131,6 +131,61 @@ def test_waiting_in_process_builds_are_listed_in_their_order(server):
     server.run(scenario)
 
 
+@pytest.mark.parametrize(
+    ('slot', 'state', 'elapsed', 'queued', 'reason', 'end'),
+    [
+        pytest.param('waiting', 'queued', 0, 40, 'slot', 'n/a', id='waits-for-a-slot'),
+        pytest.param('active', 'running', 10, 'n/a', '', 90, id='got-its-slot-later'),
+        pytest.param(None, 'running', 40, 'n/a', '', 60, id='control-needs-no-slot'),
+    ],
+)
+def test_a_build_that_holds_its_directory_runs_from_its_slot_on(
+    server, slot, state, elapsed, queued, reason, end
+):
+    """It took its directory 40 seconds ago; the entry of its slot carries its lock ticket."""
+
+    async def scenario(server):
+        server.register('x')
+        server.learn('x', 100)
+        assert server.in_process('x/w1', **BUILD)
+        content = json.loads(server.queue_file.read_text(encoding='utf-8'))
+        holder = content['directory_locks'][server.tree('x/w1')]
+        holder['acquired_at'] -= 40
+        if slot:
+            since = holder['acquired_at'] + 30
+            entry = {'id': 'p:1', 'plan_id': 'p', 'token': holder['ticket'], 'ts': since, 'active_since': since}
+            content[slot] = [{'id': 'p:0', 'plan_id': 'p', 'token': 'of-another-build'}, entry]
+        server.queue_file.write_text(json.dumps(content), encoding='utf-8')
+        behind = await server.submit('x/w1')
+
+        rows = {row['job_id']: row for row in (await server.queue())['builds']}
+
+        row = rows['']
+        assert (row['state'], row['waiting_reason']) == (state, reason)
+        assert (row['elapsed'], row['queued_seconds']) == (near(elapsed), near(queued))
+        assert (row['expected_end_seconds'], row['eta']) == (near(end), near(end))
+        assert row['latest_end_seconds'] == ('n/a' if reason else near(600 - elapsed))
+        assert row['expected_start_seconds'] == ('n/a' if reason else near(-elapsed))
+        assert (rows[behind]['waiting_reason'], rows[behind]['expected_start_seconds']) == ('directory', near(end))
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('job_id', [['x'], {'x': 1}, 7, ''], ids=['list', 'object', 'number', 'control-none'])
+def test_a_record_with_a_malformed_job_id_costs_no_request(server, job_id):
+    async def scenario(server):
+        assert server.in_process('x/w1', **BUILD)
+        edit_holder(server, 'x/w1', lambda holder: holder.update(job_id=job_id))
+        job = await server.submit('a/w1')
+
+        rows = (await server.queue())['builds']
+
+        assert len(rows) == 2
+        assert (await server.status(job))['status'] == 'running'
+
+    server.run(scenario)
+
+
 def test_a_record_that_states_less_has_no_estimate(server):
     """An older install writes neither the build tool, nor the bound, nor the flag."""
 

@@ -19,7 +19,9 @@ from toon_parser import parse_toon
 from conftest import parse_ns
 
 _FORMATS = pytest.mark.parametrize('output_format', ['toon', 'json'])
-_FLAG = pytest.mark.parametrize(('flags', 'alone'), [(['--no-parallel'], True), ([], False)], ids=['flagged', 'control'])
+_FLAG = pytest.mark.parametrize(
+    ('flags', 'alone'), [(['--no-parallel'], True), ([], False)], ids=['flagged', 'control']
+)
 
 #: What a queued job's wait reply states about its place in the queue.
 _VIEW = {
@@ -47,7 +49,8 @@ class _Client:
         return {'preflight': 'ready'}
 
     def run_submit(self, _args):
-        return {'status': 'success', 'job_id': 'JOB-1', **_VIEW}
+        alone = self._waited.get('no_parallel', False)
+        return {'status': 'success', 'job_id': 'JOB-1', **_VIEW, 'no_parallel': alone}
 
     def run_wait(self, _args):
         return {'status': 'success', **self._waited}
@@ -79,16 +82,26 @@ def printed(monkeypatch, capsys, tmp_path):
 
 @pytest.fixture
 def in_process(monkeypatch):
-    """Let the in-process build of the test end with the given result."""
+    """Let the in-process build of the test end with the given result.
 
-    @contextmanager
-    def _free(*_args, **_kwargs):
-        yield SimpleNamespace(waited_seconds=0.0)
+    Returns the arguments the build was started with, once it ran.
+    """
 
-    def end_with(**result: Any) -> None:
+    def end_with(waited: float = 0.0, **result: Any) -> dict[str, Any]:
         ended = {'exit_code': 0, 'duration_seconds': 1, 'log_file': '', 'command': 'c', **result}
-        monkeypatch.setattr(factory, 'directory_lock', _free)
-        monkeypatch.setattr(factory, 'execute_direct_base', lambda **_kwargs: ended)
+        started: dict[str, Any] = {}
+
+        @contextmanager
+        def lock(*_args, **_kwargs):
+            yield SimpleNamespace(waited_seconds=waited, ticket='TICKET')
+
+        def build(**kwargs):
+            started.update(kwargs)
+            return ended
+
+        monkeypatch.setattr(factory, 'directory_lock', lock)
+        monkeypatch.setattr(factory, 'execute_direct_base', build)
+        return started
 
     return end_with
 
@@ -101,14 +114,18 @@ def _expire(monkeypatch, *, after_a_wait: bool) -> None:
 
 
 @_FORMATS
+@_FLAG
 @pytest.mark.parametrize('after_a_wait', [True, False], ids=['after-a-wait', 'before-the-next-wait'])
-def test_the_running_hand_back_states_the_place_in_the_queue(printed, monkeypatch, output_format, after_a_wait):
+def test_the_running_hand_back_states_the_place_in_the_queue(
+    printed, monkeypatch, output_format, flags, alone, after_a_wait
+):
     _expire(monkeypatch, after_a_wait=after_a_wait)
+    view = {**_VIEW, 'no_parallel': alone}
 
-    result = printed(output_format, [], {'job_status': 'queued', 'queued_seconds': 12, **_VIEW})
+    result = printed(output_format, flags, {'job_status': 'queued', 'queued_seconds': 12, **view})
 
     assert (result['status'], result['job_status'], result['queued_seconds']) == ('running', 'queued', 12)
-    assert {name: result.get(name) for name in _VIEW} == _VIEW
+    assert {name: result.get(name) for name in _VIEW} == view
 
 
 @_FORMATS
@@ -150,3 +167,30 @@ def test_an_in_process_result_says_whether_the_build_ran_alone(
     in_process(status=status, exit_code=0 if status == 'success' else 1)
 
     assert printed(output_format, flags)['no_parallel'] is alone
+
+
+@pytest.mark.parametrize('waited', [500, 0], ids=['waited', 'control'])
+def test_the_wait_for_the_turn_is_not_part_of_the_timeout(printed, in_process, waited):
+    started = in_process(waited=float(waited), status='success')
+
+    result = printed('toon', ['--timeout', '300'])
+
+    assert result.get('queued_seconds', 0) == waited
+    assert started['explicit_timeout'] == 300
+
+
+def test_the_slot_entry_of_a_build_carries_its_lock_ticket(printed, in_process, monkeypatch):
+    """So the view of the queue knows the build that holds its directory and waits for a slot."""
+    tokens = []
+
+    @contextmanager
+    def slot(_plan_id, *, token='', **_kwargs):
+        tokens.append(token)
+        yield
+
+    in_process(status='success')
+    monkeypatch.setattr(factory, 'build_queue_slot', slot)
+
+    printed('toon', [])
+
+    assert tokens == ['TICKET']

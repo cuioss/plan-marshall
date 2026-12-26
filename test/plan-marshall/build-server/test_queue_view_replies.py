@@ -235,6 +235,64 @@ def test_a_stopped_daemon_is_named_with_the_remedy(server, monkeypatch):
     assert 'builds' not in reply
 
 
+@pytest.mark.parametrize(
+    ('reason', 'remedy'),
+    [
+        ('version_mismatch', 'upgrade'),
+        ('impostor_socket', 'status'),
+        ('handshake_failed', 'status'),
+        ('unreachable', 'start'),
+    ],
+)
+def test_a_daemon_that_cannot_be_asked_is_named_with_the_remedy_for_it(server, monkeypatch, reason, remedy):
+    monkeypatch.setattr(client, '_handshake', lambda _path: (None, reason))
+
+    reply = client.run_queue(_client_args('queue'))
+
+    assert (reply['daemon'], reply['reason'], reply['queue_view']) == ('down', reason, 'unreachable')
+    assert reply['message'].count('manage_build_server ') == 1
+    assert f'manage_build_server {remedy}' in reply['message']
+
+
+@pytest.mark.parametrize(
+    ('reason', 'remedy'),
+    [('no_pidfile', 'start'), ('dead', 'start'), ('stale_pid', 'start'), ('unreachable', 'upgrade')],
+)
+def test_the_status_of_a_daemon_that_does_not_answer_names_the_remedy(server, monkeypatch, reason, remedy):
+    monkeypatch.setattr(control, '_ask', lambda _op, **_kwargs: None)
+    monkeypatch.setattr(control, '_down_reason', lambda: reason)
+
+    status = control.run_status(_STATUS_ARGS)
+
+    assert (status['running'], status['reason'], status['queue_view']) == (False, reason, 'unreachable')
+    assert f'manage_build_server {remedy}' in status['queue_view_message']
+    assert 'builds' not in status
+
+
+def test_a_running_daemon_whose_list_does_not_arrive_is_not_to_be_started(server, monkeypatch):
+    monkeypatch.setattr(control, '_ask', lambda op, **_kwargs: {'status': 'ok'} if op == 'ping' else None)
+
+    status = control.run_status(_STATUS_ARGS)
+
+    assert (status['running'], status['queue_view'], 'builds' in status) == (True, 'unreachable', False)
+    assert 'ask again' in status['queue_view_message']
+    assert 'manage_build_server start' not in status['queue_view_message']
+
+
+@pytest.mark.parametrize(('ended', 'state'), [(True, 'success'), (False, 'running')], ids=['ended', 'control'])
+def test_a_wait_without_a_bound_returns_the_result_of_an_ended_job(server, ended, state):
+    async def scenario(bench: Server) -> None:
+        job = await bench.submit('a/w1', '--no-parallel')
+        if ended:
+            await bench.finish('a/w1')
+
+        reply = _wait(job)
+
+        assert (reply['job_status'], reply['no_parallel']) == (state, True)
+
+    server.run(scenario)
+
+
 def test_a_daemon_without_the_operation_is_named_with_the_remedy(server, monkeypatch):
     def older(request, **_kwargs):
         if request['op'] == 'ping':

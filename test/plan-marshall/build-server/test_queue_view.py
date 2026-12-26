@@ -149,7 +149,10 @@ def test_a_start_after_a_job_without_history_is_not_stated(server, history, star
 
         assert rows[first]['eta'] == rows[first]['expected_end_seconds'] == near(start)
         assert (rows[first]['overdue'], rows[first]['samples']) == (False, int(history))
-        assert (rows[second]['expected_start_seconds'], rows[second]['expected_end_seconds']) == (near(start), near(end))
+        assert (rows[second]['expected_start_seconds'], rows[second]['expected_end_seconds']) == (
+            near(start),
+            near(end),
+        )
         assert (rows[first]['latest_end_seconds'], rows[second]['latest_end_seconds']) == (near(1800), near(3600))
 
     server.run(scenario, slots=1)
@@ -179,6 +182,46 @@ def test_a_start_that_does_not_depend_on_the_job_without_history_is_stated(serve
         assert (await rows_by_id(server))[behind]['expected_start_seconds'] == near(100)
 
     server.run(scenario, slots=3)
+
+
+@pytest.mark.parametrize('history', [True, False], ids=['control-history', 'no-history'])
+def test_a_start_that_an_end_in_between_would_move_is_not_stated(server, history):
+    """``a/w1`` ends at 90, or at an unknown time.
+
+    The second job of ``b/w1`` would start at 100 if ``a/w1`` ended at once and also if it
+    never did, but at 130 if it ends at 90: the turn then goes to other projects first.
+    """
+
+    async def scenario(server):
+        for repository, seconds in (('b', 100), ('c', 40), ('e', 200)):
+            server.learn(repository, seconds)
+        if history:
+            server.learn('a', 90)
+        await server.submit('b/w1')
+        await server.submit('a/w1')
+        behind = await server.submit('b/w1', '--canonical', 'verify')
+        others = [await server.submit('c/w1'), await server.submit('e/w1')]
+
+        listed = (await server.queue())['builds']
+
+        assert [row['job_id'] for row in listed[2:]] == [*others, behind]
+        starts = [row['expected_start_seconds'] for row in listed[2:]]
+        assert starts == ([near(90), near(100), near(130)] if history else ['n/a'] * 3)
+
+    server.run(scenario, slots=2)
+
+
+def test_the_order_is_listed_although_no_start_is_known(server):
+    async def scenario(server):
+        jobs = {await server.submit(name): name for name in ('a/w1', 'a/w2', 'a/w3', 'b/w1')}
+
+        listed = [row['job_id'] for row in (await server.queue())['builds']]
+
+        for job in listed:
+            await server.finish(jobs[job])
+        assert server.job_env == listed
+
+    server.run(scenario, slots=1)
 
 
 @pytest.mark.parametrize(

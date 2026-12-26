@@ -89,6 +89,12 @@ class _Builds:
         path = marshalld.home_root() / 'build-queue.json'
         return json.dumps(json.loads(path.read_text(encoding='utf-8'))) if path.exists() else ''
 
+    def lock_pid(self, name: str) -> int:
+        """The process that holds the directory of a build or waits for its turn, or 0."""
+        state = json.loads(self._queue_text() or '{}')
+        records = [*state.get('directory_locks', {}).values(), *state.get('directory_waiters', [])]
+        return next((record['pid'] for record in records if record['plan_id'] == name), 0)
+
     def runs(self) -> list[tuple[str, tuple[float, float]]]:
         """The builds that ended, in the order they did, each with its start and end."""
         lines = self._spans.read_text(encoding='utf-8').splitlines() if self._spans.exists() else []
@@ -191,18 +197,24 @@ def test_a_flagged_build_gets_its_turn_among_builds_that_keep_coming(run):
     run(scenario)
 
 
-@pytest.mark.parametrize('running', [True, False], ids=['while-running', 'while-waiting'])
-def test_a_killed_flagged_build_holds_nobody_back(run, running):
+@pytest.mark.parametrize(
+    ('route', 'state'),
+    [('in_process', 'running'), ('server', 'running'), ('in_process', 'queued')],
+    ids=['in-process-while-running', 'job-while-running', 'in-process-while-waiting'],
+)
+def test_a_killed_flagged_build_holds_nobody_back(run, route, state):
     async def scenario(builds):
-        if not running:
-            await builds.start('early', 'server', seconds=1.0)
-        lone = await builds.start('lone', 'in_process', '--no-parallel', seconds=60)
+        if state == 'queued':
+            await builds.start('early', 'server', seconds=3.0)
+        await builds.start('lone', route, '--no-parallel', seconds=60)
+        await builds.until(lambda: builds.lock_pid('lone'))
         await builds.start('other', 'server')
-        await asyncio.sleep(0.2)
-        assert 'other' not in builds.spans()
 
-        os.kill(lone.pid, signal.SIGKILL)
-        await lone.wait()
+        rows = {row['plan_id']: row for row in (await builds.daemon.handle_request({'op': 'queue'}))['builds']}
+        assert rows['lone']['state'] == state
+        assert (rows['other']['state'], rows['other']['waiting_reason']) == ('queued', 'no_parallel')
+
+        os.kill(builds.lock_pid('lone'), signal.SIGKILL)
 
         await builds.all_ran('other')
 
@@ -211,7 +223,11 @@ def test_a_killed_flagged_build_holds_nobody_back(run, running):
 
 @ROUTE_PAIRS
 def test_a_flagged_build_and_another_of_its_directory_both_finish(run, first, second):
-    """Both wait for one directory and for each other's turn, and neither for ever."""
+    """Both wait for one directory and for each other's turn, and neither for ever.
+
+    The directory alone keeps the two apart, so this pins the absence of a deadlock and
+    not the run-alone rule.
+    """
 
     async def scenario(builds):
         await builds.start('early', 'server', seconds=0.4)

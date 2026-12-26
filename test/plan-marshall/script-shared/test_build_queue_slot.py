@@ -938,6 +938,42 @@ def test_an_exhausted_run_alone_wait_names_the_build_it_waited_for(
 
 
 @pytest.mark.real_directory_lock
+@pytest.mark.parametrize(
+    ('job_state', 'said'), [('queued', "to run 'module-tests'"), ('running', "is running 'module-tests'")]
+)
+def test_a_build_that_still_waits_is_not_said_to_run(tmp_path, isolated_home, job_state, said):
+    job = {'job_id': 'J', 'state': job_state, 'directory': '/elsewhere', 'plan_id': 'other-plan', 'pid': os.getpid()}
+    job |= {'command': 'module-tests', 'no_parallel': True, 'ts': time.time() - 30}
+    (isolated_home / 'build-queue.json').write_text(json.dumps({'server_jobs': [job]}), encoding='utf-8')
+
+    with pytest.raises(bqs.DirectoryBusy) as excinfo:
+        with bqs.directory_lock(str(tmp_path / 'W1'), plan_id='mine', command='x', timeout_seconds=0.05):
+            raise AssertionError('the build must not run')  # pragma: no cover
+
+    assert said in str(excinfo.value)
+    assert ('is running' in str(excinfo.value)) is (job_state == 'running')
+
+
+@pytest.mark.real_directory_lock
+def test_the_lease_states_the_ticket_of_the_lock_record(tmp_path, isolated_home):
+    with bqs.directory_lock(str(tmp_path / 'W1'), plan_id=NO_PLAN_SENTINEL, command='x') as lease:
+        state = json.loads((isolated_home / 'build-queue.json').read_text(encoding='utf-8'))
+        assert state['directory_locks'][_directory_key(tmp_path / 'W1')]['ticket'] == lease.ticket
+
+
+@pytest.mark.parametrize(('given', 'same'), [('TICKET', True), ('', False)], ids=['given', 'control-minted'])
+def test_a_slot_is_asked_for_under_the_given_token(monkeypatch, given, same):
+    double = _QueueDouble([{'status': 'success', 'admission': 'admitted', 'id': 'P:1'}])
+    _install_queue(monkeypatch, double)
+
+    with build_queue_slot('a-real-plan', token=given):
+        pass
+
+    assert (double.acquire_tokens == ['TICKET']) is same
+    assert all(double.acquire_tokens)
+
+
+@pytest.mark.real_directory_lock
 def test_an_interrupt_during_the_wait_drops_the_waiter(tmp_path, isolated_home, monkeypatch):
     """A reap mid-wait must not leave a waiter pinning the directory.
 

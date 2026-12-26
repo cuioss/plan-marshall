@@ -47,9 +47,12 @@ class Server:
         self.queue_file = self.home / 'build-queue.json'
         #: The ids of the jobs in the order in which they started.
         self.job_env: list[str] = []
+        #: The timeout each job was started with, by its id.
+        self.job_timeouts: dict[str, int] = {}
 
-        async def run_job(_command, project_path, *, job_id, **_kwargs):
+        async def run_job(_command, project_path, *, job_id, timeout, **_kwargs):
             self.job_env.append(job_id)
+            self.job_timeouts[job_id] = timeout
             await self._gates.setdefault(project_path, asyncio.Event()).wait()
             return {'status': 'success', 'exit_code': 0, 'duration_seconds': 1, 'log_file': ''}
 
@@ -144,9 +147,7 @@ class Server:
         """Let a running job have started ``seconds`` earlier than it did."""
         self.daemon._progress[job_id].start -= seconds
 
-    def in_process(
-        self, name: str, *, alone: bool = False, job_id: str = '', ticket: str = '', **record: Any
-    ) -> bool:
+    def in_process(self, name: str, *, alone: bool = False, job_id: str = '', ticket: str = '', **record: Any) -> bool:
         """Let an in-process build ask for its directory; tell whether it may start."""
         reply = _build_queue_slot._load_build_queue().run_directory_acquire(
             Namespace(

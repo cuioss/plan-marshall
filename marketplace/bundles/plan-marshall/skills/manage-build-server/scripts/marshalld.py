@@ -961,9 +961,7 @@ class Daemon:
         """
         return str(report_safe(f'{record.get("plan_id") or "NO_PLAN"} (pid {record.get("pid")})'))
 
-    def _wait_cause(
-        self, job_id: str, outside: list[MachineBuild], held: dict[str, dict[str, Any]]
-    ) -> tuple[str, str]:
+    def _wait_cause(self, job_id: str, outside: list[MachineBuild], held: dict[str, dict[str, Any]]) -> tuple[str, str]:
         """Return what a queued job waits for and why, as ``(waiting_on, waiting_reason)``.
 
         The run-alone rule is named before the directory and the directory before the
