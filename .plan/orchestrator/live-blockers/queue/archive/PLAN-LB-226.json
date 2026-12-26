@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-226",
+  "slug": "gate-row-with-a-maven-profile-is-readable",
+  "workstream": "WS-02",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-226-gate-row-with-a-maven-profile-is-readable",
+  "pr": "#2194",
+  "landing": "landings/PLAN-LB-226.md",
+  "seq": 226
+}

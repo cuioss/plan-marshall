@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-227",
+  "slug": "asciidoc-validate-names-new-findings",
+  "workstream": "WS-06",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-227-asciidoc-validate-names-new-findings",
+  "pr": "#2193",
+  "landing": "landings/PLAN-LB-227.md",
+  "seq": 227
+}
