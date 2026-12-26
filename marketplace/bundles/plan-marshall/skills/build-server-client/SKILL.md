@@ -160,7 +160,7 @@ restarts nothing.
 
 The estimate of a build is the median duration of its most recent successful runs: the
 same command arguments, with the same build tool, in the same repository, over all of
-its worktrees. Only the runs of the build server count: an in-process build gets an
+its worktrees. It covers the build itself and not the time it waited. Only the runs of the build server count: an in-process build gets an
 estimate from them and adds none. A failed run does not count, and `--no-parallel` makes
 no difference to the estimate. The expected start and end of a waiting build follow from
 the estimates of the builds ahead of it. The daemon's own admission rule decides which job
