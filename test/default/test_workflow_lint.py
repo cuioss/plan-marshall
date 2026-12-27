@@ -260,7 +260,7 @@ def _write_scopes(scopes: dict[str, str]) -> set[str]:
 
 #: TOP-LEVEL write scopes that are deliberate, keyed ``(filename, scope)`` so the
 #: population is countable and each entry carries its own justification. Derived
-#: at execute time from a walk of .github/workflows/: six workflows, each of which
+#: at execute time from a walk of .github/workflows/: seven workflows, each of which
 #: declares a top-level block that is entirely read (python-verify.yml carries
 #: `pull-requests: read` beside `contents: read`, still a read scope).
 #: No workflow holds a top-level write scope, so the allowlist is empty.
