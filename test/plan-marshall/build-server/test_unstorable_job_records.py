@@ -177,6 +177,34 @@ def test_every_job_admitted_in_one_pass_starts_when_one_start_cannot_be_stored(s
     server.run(scenario)
 
 
+@pytest.mark.parametrize('refused', [True, False], ids=['one-refused', 'control-all-stored'])
+def test_later_builds_on_both_routes_start_after_a_start_that_could_not_be_stored(server, monkeypatch, refused):
+    """After the refused status a later job of the server and a later in-process build both start."""
+
+    async def scenario(server):
+        assert server.in_process('x/w1', alone=True)
+        jobs = [await server.submit(name) for name in ('a/w1', 'b/w1', 'c/w1')]
+        stored = server.daemon._journal.record_status
+
+        def record_status(job_id, status):
+            if refused and job_id == jobs[1]:
+                raise DISK_FULL
+            return stored(job_id, status)
+
+        monkeypatch.setattr(server.daemon._journal, 'record_status', record_status)
+        server.in_process_done('x/w1')
+        assert [(await server.status(job))['status'] for job in jobs] == ['running'] * 3
+
+        later = await server.submit('d/w1')
+
+        assert (await server.status(later))['status'] == 'running'
+        assert server.in_process('y/w1')
+        await server.finish('b/w1')
+        assert (await server.status(jobs[1]))['status'] == 'success'
+
+    server.run(scenario, slots=5)
+
+
 def test_a_daemon_start_after_a_lost_result_ends_the_job_and_builds_go_on(server, monkeypatch):
     """Unchanged behaviour: the record of the lost result still says ``running``."""
     lost = []
