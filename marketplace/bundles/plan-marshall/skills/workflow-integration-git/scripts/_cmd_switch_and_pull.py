@@ -36,10 +36,31 @@ Escape hatch  (``--project-dir``): uses the supplied path directly, and remains
 
 from __future__ import annotations
 
+import random
+import time
 from pathlib import Path
 
 from git_provider import run_git
 from marketplace_paths import main_checkout_root
+
+#: How often checkout and pull run, as a pair, while another git process is in the way.
+MAX_ATTEMPTS = 5
+
+#: Base of the wait between two attempts, in seconds.
+PAUSE_SECONDS = 0.3
+
+#: Parts of a git failure message that name a lock, or a ref or FETCH_HEAD that another
+#: git process on the same checkout wrote in the same moment.
+_OTHER_GIT_PROCESS_MARKERS = (
+    'index.lock',
+    'another git process',
+    'cannot lock ref',
+    'unable to update local ref',
+    'incorrect old value provided',
+    'cannot rebase onto multiple branches',
+    'unable to create',
+    '.lock',
+)
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -130,6 +151,62 @@ def _verify_git_repo(path: Path) -> str | None:
     return None
 
 
+def _pause(attempt: int) -> None:
+    """Wait before the next attempt; longer after each one, and not in step with a second caller."""
+    time.sleep(PAUSE_SECONDS * attempt + random.uniform(0, PAUSE_SECONDS))
+
+
+def _met_other_git_process(stderr: str) -> bool:
+    """Whether a git failure message says another git process held what this one needed."""
+    lowered = stderr.lower()
+    return any(marker in lowered for marker in _OTHER_GIT_PROCESS_MARKERS)
+
+
+def _head(project_path: Path) -> str:
+    rc, out, _err = run_git(['-C', str(project_path), 'rev-parse', 'HEAD'])
+    return out.strip() if rc == 0 else ''
+
+
+def _checkout_and_pull(project_path: Path, base_branch: str) -> dict:
+    """Run one checkout and one pull; return ``{}`` on success, else the failure fields.
+
+    The failure carries ``other_git_process``: true when the message names a lock or a
+    ref another git process changed, or when HEAD moved under a failing pull. Only that
+    case is worth another attempt. Uncommitted changes and every other failure are final.
+    """
+    rc, _out, err = run_git(['-C', str(project_path), 'checkout', base_branch])
+    if rc != 0:
+        if _met_other_git_process(err):
+            return {
+                'error_type': 'pull_failed',
+                'message': f'git checkout {base_branch} failed: {err.strip()}',
+                'other_git_process': True,
+            }
+        err_lower = err.lower()
+        if 'conflict' in err_lower or 'overwrit' in err_lower or 'uncommitted' in err_lower:
+            return {
+                'error_type': 'merge_conflict',
+                'message': f'checkout failed due to uncommitted changes: {err.strip()}',
+                'other_git_process': False,
+            }
+        return {
+            'error_type': 'pull_failed',
+            'message': f'git checkout {base_branch} failed: {err.strip()}',
+            'other_git_process': False,
+        }
+
+    # Invariant §5.2.3 — explicit pull origin {base_branch}.
+    head_before = _head(project_path)
+    rc, _pull_out, pull_err = run_git(['-C', str(project_path), 'pull', 'origin', base_branch])
+    if rc != 0:
+        return {
+            'error_type': 'pull_failed',
+            'message': f'git pull origin {base_branch} failed: {pull_err.strip() or "non-zero exit"}',
+            'other_git_process': _met_other_git_process(pull_err) or _head(project_path) != head_before,
+        }
+    return {}
+
+
 # ---------------------------------------------------------------------------
 # Public command handler
 # ---------------------------------------------------------------------------
@@ -143,6 +220,10 @@ def cmd_switch_and_pull(args) -> dict:
     3. ``git checkout {base_branch}``.
     4. ``git pull origin {base_branch}`` (explicit form — Drift 1 resolution).
     5. Capture ``post_sha`` and compute ``commits_pulled``.
+
+    Steps 3 and 4 run as a pair up to ``MAX_ATTEMPTS`` times when another git process
+    on the same checkout was in the way; the error then carries ``attempts``.
+    Uncommitted changes and a missing base branch are reported at once.
     """
     plan_id: str | None = getattr(args, 'plan_id', None)
     project_dir_arg: str | None = getattr(args, 'project_dir', None)
@@ -193,36 +274,20 @@ def cmd_switch_and_pull(args) -> dict:
         }
     pre_sha = pre_sha_out.strip()
 
-    # Checkout the base branch.
-    rc, _out, err = run_git(['-C', str(project_path), 'checkout', base_branch])
-    if rc != 0:
-        err_lower = err.lower()
-        if 'conflict' in err_lower or 'overwrite' in err_lower or 'uncommitted' in err_lower:
-            return {
-                **envelope,
-                'status': 'error',
-                'error_type': 'merge_conflict',
-                'pre_sha': pre_sha,
-                'message': f'checkout failed due to uncommitted changes: {err.strip()}',
-            }
-        return {
-            **envelope,
-            'status': 'error',
-            'error_type': 'pull_failed',
-            'pre_sha': pre_sha,
-            'message': f'git checkout {base_branch} failed: {err.strip()}',
-        }
-
-    # Invariant §5.2.3 — explicit pull origin {base_branch}.
-    rc, _pull_out, pull_err = run_git(['-C', str(project_path), 'pull', 'origin', base_branch])
-    if rc != 0:
-        return {
-            **envelope,
-            'status': 'error',
-            'error_type': 'pull_failed',
-            'pre_sha': pre_sha,
-            'message': f'git pull origin {base_branch} failed: {pull_err.strip() or "non-zero exit"}',
-        }
+    # Checkout and pull, repeated as a pair while another git process is in the way.
+    failure: dict = {}
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        failure = _checkout_and_pull(project_path, base_branch)
+        if not failure:
+            break
+        if not failure.pop('other_git_process') or attempt == MAX_ATTEMPTS:
+            failure.setdefault('attempts', attempt)
+            break
+        _pause(attempt)
+    if failure:
+        if failure['attempts'] == 1:
+            del failure['attempts']
+        return {**envelope, 'status': 'error', 'pre_sha': pre_sha, **failure}
 
     # Capture post_sha.
     rc, post_sha_out, _err = run_git(['-C', str(project_path), 'rev-parse', 'HEAD'])
