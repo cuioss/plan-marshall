@@ -68,7 +68,7 @@ The exit-code contract for every `python3 .plan/execute-script.py` call in this 
 
 A step MAY carry a STRICTER disposition than "STOP and return an error" — the pre-merge barrier's two § "UNKNOWN — …" branches route a failed `fetch_findings` / `ci checks pull-request-runs` / `review_completeness check` into an explicit UNKNOWN verdict that blocks the merge and is never authorizable. That is this convention's "unless a step explicitly states otherwise" at work: a tighter handling of the same non-zero exit, never a licence to swallow it.
 
-This document carries NO step-activation logic. Activation is controlled by the dispatcher in `phase-6-finalize/SKILL.md` Step 3 and is driven solely by presence of `branch-cleanup` in `manifest.phase_6.steps`. When the dispatcher runs this step, the executor always runs to completion and records `outcome=done`. Runtime no-op cases (no PR found, branch already in sync) are recorded with an honest `display_detail` rather than a "skip". The user-prompt branches (interactive `AskUserQuestion` decline paths) remain permitted by `validation.md` and are unchanged.
+This document carries NO step-activation logic. Activation is controlled by the dispatcher in `phase-6-finalize/SKILL.md` Step 3 and is driven solely by presence of `branch-cleanup` in `manifest.phase_6.steps`. When the dispatcher runs this step, the executor runs to completion and records `outcome=done`, unless it loops back or stops — a stop records `outcome=failed` (§ "Mark Step Complete", Branch G). Runtime no-op cases (no PR found, branch already in sync) are recorded with an honest `display_detail` rather than a "skip". The user-prompt branches (interactive `AskUserQuestion` decline paths) remain permitted by `validation.md` and are unchanged.
 
 ## Inputs
 
@@ -245,7 +245,7 @@ Parse the TOON return for fields `classification`, `auto_reconcilable`, `conflic
 
 Branch on the returned `status` **before** parsing `classification` — the wrapper prints the payload through a helper that always exits 0, so an "if the script exits non-zero" test never fires and a skipped or errored payload carries no `classification` field to parse:
 
-- **`status: error`** → STOP and return the error TOON to the dispatcher verbatim. Do NOT silently fall back to `needs_user` on classifier failure — a broken probe is a different signal than a real conflict and must surface as an error so the user can repair the environment.
+- **`status: error`** → STOP and return the error TOON to the dispatcher verbatim. Do NOT silently fall back to `needs_user` on classifier failure — a broken probe is a different signal than a real conflict and must surface as an error so the user can repair the environment. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 - **`status: skipped`** → force `{decision} = needs_user` with `{classification} = unclassified`, and log the returned `reason`. A skip is the probe declining to classify (no worktree, no remote, a failed fetch, an unresolvable HEAD, or an unresolvable merge base), which is not evidence that the rebase is safe — and it is not a classification, so the gate is told so explicitly rather than given an invented one.
 - **`status: success`** → proceed to parse `classification`.
 - **`status: success`** → proceed to parse `classification`.
@@ -287,7 +287,7 @@ Three facts the return fixes, each closing an observed untruth:
 - **`queue_wait: forbidden` on the content-conflict path.** On that path no merge-queue wait may follow the question — not as an offered option, not as the action the description names, and not as a wait after the answer. "Wait for the queue" is exactly what the operator was told to do while a PR that could not enter that queue was hand-rebased anyway. Every other `needs_user` verdict carries `queue_wait: permitted` and its route by the queue setting, so a required queue is waited on through the queue route, never bypassed by a direct merge.
 - **The options name the actions they authorize** (`options[].authorizes`). Only the selected option's actions may be performed.
 
-When the gate itself refuses, STOP and surface the refusal to the dispatcher — never fall back to a hand-written prompt, and never to the auto-proceed route.
+When the gate itself refuses, STOP and surface the refusal to the dispatcher — never fall back to a hand-written prompt, and never to the auto-proceed route. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 #### Log the classifier decision
 
@@ -364,7 +364,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 
 This trigger is GitHub-only, because the field it reads is. GitLab reports no `truncated` field at all — do not look for one there; on that provider the check rests on Trigger 1 alone.
 
-→ Abort cleanup on **either** trigger. On Trigger 1 the user was already informed about those PRs in the confirmation dialog but confirmed anyway — however, deleting a branch with dependent PRs is too destructive. Log and skip.
+→ Abort cleanup on **either** trigger. On Trigger 1 the user was already informed about those PRs in the confirmation dialog but confirmed anyway — however, deleting a branch with dependent PRs is too destructive. Log the trigger. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 ### Read PR Merge Strategy
 
@@ -405,7 +405,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup pre-merge rebase routing: use_merge_queue={use_merge_queue} (provenance: default:branch-cleanup step-params object, Conflict-Severity Classifier one-stop read) — running {rebase SKIPPED, the merge queue rebases and re-tests as the authoritative gate | worktree-rebase-to + force-push-with-lease, authoritative | stop: {queue_wait=forbidden conflicts with the required merge queue | use_merge_queue is unreadable — fails closed, never a direct merge}}"
 ```
 
-- **`queue_wait: forbidden` beside a required merge queue (a content-conflict `needs_user` with `use_merge_queue == true`), or an unreadable `use_merge_queue`** — STOP before any rebase or force-push. The content-conflict verdict forbids a merge-queue wait while the required queue forbids a direct `safe-merge` (queue_wait=forbidden conflicts with the required merge queue); the routing selects no `--route`, releases the merge admission (§ "Merge-Mutex Hold Window" invariant 4), logs the stop reason named in § "Merge routing (`use_merge_queue`)" and returns. An unreadable queue setting fails closed to the same stop and never routes a direct merge. A non-content `needs_user` beside a required queue is NOT this stop: it carries `queue_wait: permitted` and routes to `merge-queue` after its operator question, never to a direct merge.
+- **`queue_wait: forbidden` beside a required merge queue (a content-conflict `needs_user` with `use_merge_queue == true`), or an unreadable `use_merge_queue`** — STOP before any rebase or force-push. The content-conflict verdict forbids a merge-queue wait while the required queue forbids a direct `safe-merge` (queue_wait=forbidden conflicts with the required merge queue); the routing selects no `--route`, releases the merge admission (§ "Merge-Mutex Hold Window" invariant 4), and logs the stop reason named in § "Merge routing (`use_merge_queue`)". Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. An unreadable queue setting fails closed to the same stop and never routes a direct merge. A non-content `needs_user` beside a required queue is NOT this stop: it carries `queue_wait: permitted` and routes to `merge-queue` after its operator question, never to a direct merge.
 
 - **`use_merge_queue == true`** (and `queue_wait` not forbidden) — SKIP the rebase and the force-push-with-lease below, and proceed directly to the CI gate. The queue rebases-and-re-tests the branch against the latest base as its own authoritative gate and refuses a still-red result, so a rebase here duplicates it while re-staling every recorded head-dependent verdict.
 
@@ -420,7 +420,7 @@ python3 .plan/execute-script.py plan-marshall:phase-6-finalize:conflict_gate pus
   --plan-id {plan_id} --answer "{the option label the operator selected}" --action rebase
 ```
 
-`authorized: true` is the only admission; a refusal is a STOP (release the merge admission per § "Merge-Mutex Hold Window" invariant 4 and return) — it is never a licence to rebase "just locally". On the `auto_proceed` route no question fired, so the route itself is the authorization and this check is not issued: that is the only sense in which the rebase is unconditional.
+`authorized: true` is the only admission; a refusal is a STOP (release the merge admission per § "Merge-Mutex Hold Window" invariant 4) — it is never a licence to rebase "just locally". Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. On the `auto_proceed` route no question fired, so the route itself is the authorization and this check is not issued: that is the only sense in which the rebase is unconditional.
 
 Dispatch the rebase via the structured `worktree-rebase-to` verb so the result is consumed as a TOON payload (rather than ad-hoc shell parsing):
 
@@ -441,7 +441,7 @@ Parse the returned TOON and branch on `status`:
     work --plan-id {plan_id} --level ERROR --message "[ERROR] (plan-marshall:phase-6-finalize) Branch cleanup: worktree-rebase-to onto {base_branch} produced conflicts in {conflicts} — resolve manually in the worktree (rebase is left in progress) and re-run finalize"
   ```
 
-  Do NOT proceed with force-push, merge, or any cleanup. The conflicted rebase state is intentionally preserved so the user can resolve conflicts in the worktree and run `git rebase --continue` or `git rebase --abort` as appropriate. **Release-on-abort**: before returning, give up the merge admission per § "Merge-Mutex Hold Window" invariant 4 — `merge_lock release --plan-id {plan_id}` when the widened hold was acquired, and `merge_lock dequeue --plan-id {plan_id}` otherwise, never `release`.
+  Do NOT proceed with force-push, merge, or any cleanup. The conflicted rebase state is intentionally preserved so the user can resolve conflicts in the worktree and run `git rebase --continue` or `git rebase --abort` as appropriate. **Release-on-abort**: before returning, give up the merge admission per § "Merge-Mutex Hold Window" invariant 4 — `merge_lock release --plan-id {plan_id}` when the widened hold was acquired, and `merge_lock dequeue --plan-id {plan_id}` otherwise, never `release`. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 - `status: error` → ABORT cleanup with a fatal error using the returned `error` and `message` fields:
 
@@ -450,7 +450,7 @@ Parse the returned TOON and branch on `status`:
     work --plan-id {plan_id} --level ERROR --message "[ERROR] (plan-marshall:phase-6-finalize) Branch cleanup: worktree-rebase-to failed - {error}: {message}"
   ```
 
-  Then return — do NOT proceed with force-push or merge. **Release-on-abort**: give up the merge admission before returning — release when this run holds the lock, `merge_lock dequeue` otherwise (§ "Merge-Mutex Hold Window" invariant 4).
+  Do NOT proceed with force-push or merge. **Release-on-abort**: give up the merge admission before returning — release when this run holds the lock, `merge_lock dequeue` otherwise (§ "Merge-Mutex Hold Window" invariant 4). Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 On a successful rebase, two gates run on the REBASED head before anything is pushed.
 
@@ -461,7 +461,7 @@ python3 .plan/execute-script.py plan-marshall:phase-6-finalize:conflict_gate pus
   --plan-id {plan_id} --answer "{the option label the operator selected}" --action force-push
 ```
 
-`status: success, authorized: true` is the only admission. `error: push_not_authorized` names what the answer DID authorize (`option_authorizes[]`) or, for an answer that resolves to no gate option, the labels that would authorize this action (`authorizing_options[]`); `unknown_action` / `invalid_answer` are invocation refusals. ⛔ **A refusal is a STOP: do not rebase, do not push, and do not treat a consent given at the gate question as covering this action.** A free-text answer ("ok", "yes", "go ahead") resolves to no option and therefore authorizes nothing — matching is against the gate's own option labels, so a paraphrase is refused rather than read generously. On the auto-proceed path no question fired, so the auto-proceed route itself is the authorization and this check is not issued.
+`status: success, authorized: true` is the only admission. `error: push_not_authorized` names what the answer DID authorize (`option_authorizes[]`) or, for an answer that resolves to no gate option, the labels that would authorize this action (`authorizing_options[]`); `unknown_action` / `invalid_answer` are invocation refusals. ⛔ **A refusal is a STOP: do not rebase, do not push, and do not treat a consent given at the gate question as covering this action.** A free-text answer ("ok", "yes", "go ahead") resolves to no option and therefore authorizes nothing — matching is against the gate's own option labels, so a paraphrase is refused rather than read generously. Release the merge admission per § "Merge-Mutex Hold Window" invariant 4. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. On the auto-proceed path no question fired, so the auto-proceed route itself is the authorization and this check is not issued.
 
 **Gate 2 — pre-push freshness on the rebased head.** The rebase moved HEAD, so the `default:pre-push-quality-gate` stamp taken before the rebase covers a tree that no longer exists:
 
@@ -470,7 +470,7 @@ python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks pre-comm
   --plan-id {plan_id}
 ```
 
-Only `status: fresh` and `status: exempt` admit the push. `stale` / `undecidable` STOP it with the returned `reason` surfaced: re-run the project's pre-push quality gate against the rebased head and re-check, rather than pushing a tree no successful build has observed. The push-refusal gate at the verb boundary is the backstop beside this one (see `workflow-integration-git` § "Push refusal"); this check is the call-site guard that runs before it.
+Only `status: fresh` and `status: exempt` admit the push. `stale` / `undecidable` STOP it with the returned `reason` surfaced: re-run the project's pre-push quality gate against the rebased head and re-check, rather than pushing a tree no successful build has observed. Give up the merge admission per § "Merge-Mutex Hold Window" invariant 4. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. The push-refusal gate at the verb boundary is the backstop beside this one (see `workflow-integration-git` § "Push refusal"); this check is the call-site guard that runs before it.
 
 With both gates passed, push the rewritten history with a lease guard via the `force-push-with-lease` verb (see `workflow-integration-git` Canonical invocations → `force-push-with-lease`):
 
@@ -479,7 +479,7 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-git:git-workf
   force-push-with-lease --plan-id {plan_id}
 ```
 
-Parse the TOON output. On `status: rejected` (lease violation — remote moved since last fetch), ABORT cleanup and surface the error. On `status: error`, ABORT cleanup and return the error TOON verbatim to the dispatcher. On `status: success`, continue to the CI wait below. **Release-on-abort**: on either the `rejected` or `error` branch, give up the merge admission before returning — release when this run holds the lock, `merge_lock dequeue` otherwise (§ "Merge-Mutex Hold Window" invariant 4) — a lease violation means `origin/{base_branch}` moved, so holding the lock further would only block the plan that legitimately advanced it.
+Parse the TOON output. On `status: rejected` (lease violation — remote moved since last fetch), ABORT cleanup and surface the error. On `status: error`, ABORT cleanup and return the error TOON verbatim to the dispatcher. On `status: success`, continue to the CI wait below. **Release-on-abort**: on either the `rejected` or `error` branch, give up the merge admission before returning — release when this run holds the lock, `merge_lock dequeue` otherwise (§ "Merge-Mutex Hold Window" invariant 4) — a lease violation means `origin/{base_branch}` moved, so holding the lock further would only block the plan that legitimately advanced it. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 **`head_not_validated_by_gate` is its own disposition, and it is not a generic abort.** The rebase rewrote HEAD, so the HEAD this force-push would ship is by construction not the one the pre-push quality gate stamped; the verb refuses rather than ship it. The refusal travels as `error_type: head_not_validated_by_gate` on THIS verb (the `push` and `commit --push` verbs report the same code under `error`) — match whichever key the verb you called emits. The remedy is a plan re-entry, never a retry of the push: record the `branch-cleanup` step as a loop-back to `6-finalize` with `--display-detail "rebase produced an ungated head: {recorded_head} -> {head}"`, release or dequeue the merge admission exactly as the abort branch above does, and return control to the dispatcher. The re-entry re-fires `pre-push-quality-gate` against the rebased tree (its `head_at_completion` re-entry row is what re-arms it), and the next pass force-pushes a HEAD the gate has actually seen.
 
@@ -506,7 +506,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   - **Non-`success` `status`** (including the exit-0 `status: error` return, which carries no `overall_status` at all): the § "Exit-code convention for every script call" middle clause governs, and the error TOON carries that return's stdout error envelope as emitted — every diagnostic field it holds, not a fixed subset.
   - **`status: success` with an `overall_status` that is absent or outside the vocabulary**: the middle clause does NOT reach this shape — its predicate is a `status` other than `success`, which this return does not satisfy. This step synthesizes its own shape error instead (`error: malformed_ci_snapshot`), naming the offending `overall_status` value or its absence.
 
-  Do NOT fall through a missing `overall_status` into the enqueue: "no `overall_status`" is an unread gate, not a not-obviously-red one.
+  Do NOT fall through a missing `overall_status` into the enqueue: "no `overall_status`" is an unread gate, not a not-obviously-red one. On either shape, give up the merge admission per § "Merge-Mutex Hold Window" invariant 4. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
   **Provenance of that vocabulary — mirrored, and parity-guarded rather than trusted.** The four values are not authored here. They are the closed return set of `_derive_overall_status` — which is **not a single definition**: it is defined once per provider (today in `workflow-integration-github/scripts/_github_checks.py` and `workflow-integration-gitlab/scripts/gitlab_ops.py`), so the four values mirror a definition that itself has no cross-provider parity guard of its own. A hand-copied population standing in for an authoritative definition goes stale silently in both directions at once — a handler that gains a value makes this gate reject a valid snapshot, and one that loses a value makes it admit an unsupported one — and this gate exists precisely to STOP on a shape it cannot vouch for, so a stale list here is a false verdict either way. The list is therefore covered by a derivation guard: `test/plan-marshall/phase-6-finalize/test_branch_cleanup_merge_queue_routing.py` parses the values out of the sentence above, discovers every `_derive_overall_status` definition by scanning the bundle tree (so a provider added later joins the check on arrival rather than drifting outside a hand-written pair), derives each one's returned-literal set from its executable code via `ast` rather than from its prose, and asserts every derived set equals the documented one — so a handler change fails the build here instead of silently invalidating this gate, and a provider drifting away from its sibling fails too. Do NOT edit the list above without changing the handlers; the guard will reject it.
 
@@ -532,7 +532,7 @@ The disposition of a red gate depends on WHICH path produced it — the two path
 
 - **Immediate-merge path (`use_merge_queue == false`, default)** — the `pr safe-merge` below has NO queue re-test, so this `checks wait --adaptive` IS the authoritative CI gate. A failing (or `timed_out`) wait means a KNOWN-RED PR, and warn-and-proceed here would merge it whenever branch protection does not itself enforce the check. Do NOT proceed. Parse the wait's terminal status (`final_status`) from the returned TOON; when it is not green, **ABORT or ESCALATE** — never warn-and-continue:
 
-  - **Abort (default, fail-loud)**: give up the merge admission — release when this run holds the lock, `merge_lock dequeue` otherwise (§ "Merge-Mutex Hold Window" invariant 4 — the plan no longer intends to merge), decision-log the abort naming the red checks, and return control to the dispatcher WITHOUT calling `pr safe-merge`. Re-entering finalize after CI goes green is the recovery path.
+  - **Abort (default, fail-loud)**: give up the merge admission — release when this run holds the lock, `merge_lock dequeue` otherwise (§ "Merge-Mutex Hold Window" invariant 4 — the plan no longer intends to merge), decision-log the abort naming the red checks, and do NOT call `pr safe-merge`. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. Re-entering finalize after CI goes green is the recovery path.
 
     ```bash
     python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
@@ -621,7 +621,7 @@ Parse the TOON return for refreshed `classification`, `auto_reconcilable`, `conf
 
 Branch on the returned `status` **before** parsing `classification` — the wrapper prints the payload through a helper that always exits 0, so an "if the script exits non-zero" test never fires and a skipped or errored payload carries no `classification` field to parse:
 
-- **`status: error`** → STOP and return the error TOON to the dispatcher verbatim. Do NOT silently fall back to `needs_user` on classifier failure — a broken probe is a different signal than a real conflict.
+- **`status: error`** → STOP and return the error TOON to the dispatcher verbatim. Do NOT silently fall back to `needs_user` on classifier failure — a broken probe is a different signal than a real conflict. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 - **`status: skipped`** → force `{decision} = needs_user` and log the returned `reason`; a skip is the probe declining to classify, not a clean re-validation.
 - **`status: success`** → proceed to parse `classification`.
 
@@ -682,7 +682,7 @@ Parse the TOON output and branch on the `admission` discriminator:
 
   Do NOT use `merge_lock release` here. An acquire that errored took no lock, and `release` unlinks `merge.lock` whenever the recorded holder equals `{plan_id}`: a concurrent finalize session for the SAME plan shares the one FIFO entry, and if it was admitted after this refused attempt, a `release` deletes its live lock mid-merge and breaks the `k=1` merge mutex. `dequeue` leaves that lock to its holder.
 
-  Then STOP and surface the acquire's stderr verbatim per the **Exit-code convention** at the top of this document, whatever the dequeue returned — a failed dequeue is reported alongside the acquire error, never in place of it. Do NOT route a hard error to the escalation prompt — a broken lock primitive is a different signal than queue contention.
+  Then STOP and surface the acquire's stderr verbatim per the **Exit-code convention** at the top of this document, whatever the dequeue returned — a failed dequeue is reported alongside the acquire error, never in place of it. Do NOT route a hard error to the escalation prompt — a broken lock primitive is a different signal than queue contention. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 Optionally log each `admission: blocked` call for grep-ability during a run:
 
@@ -886,7 +886,7 @@ Because the participation chain calls the provider producer, and that producer F
 
 The gate cannot be skipped, because the merge is only reachable through it: § "Merge routing (`use_merge_queue`)" below dispatches `pre_merge_gate merge` and never a bare `ci pr safe-merge` / `ci pr merge-queue`. Like `findings-check`, the entry point writes NO handshake row (see [`../../plan-marshall/references/phase-handshake.md`](../../plan-marshall/references/phase-handshake.md) § `findings-check`).
 
-It re-reads the store; the provider re-fetch below re-reads the provider for comments never fetched. The two are complementary and both run before the merge — the provider re-fetch here, and the store gate at the dispatch, which re-reads the store AGAIN after its own participation chain has run the provider producer, so it remains the latest point a pending finding can still stop the merge. The gate's refusals (`blocking_findings_present`, `query_failed`, `merge_lock_not_held`, `merge_candidate_not_gated`, `merge_earlier_step_unrecorded`, `merge_participation_unproven`) and the disposition each one takes are stated where the gate fires, in § "Merge routing (`use_merge_queue`)" → "Gate result — branch on `dispatched` first".
+It re-reads the store; the provider re-fetch below re-reads the provider for comments never fetched. The two are complementary and both run before the merge — the provider re-fetch here, and the store gate at the dispatch, which re-reads the store AGAIN after its own participation chain has run the provider producer, so it remains the latest point a pending finding can still stop the merge. The gate's refusals (`blocking_findings_present`, `query_failed`, `merge_lock_not_held`, `merge_candidate_not_gated`, `merge_pr_head_mismatch`, `merge_earlier_step_unrecorded`, `merge_participation_unproven`) and the disposition each one takes are stated where the gate fires, in § "Merge routing (`use_merge_queue`)" → "Gate result — branch on `dispatched` first".
 
 This gate is the fail-closed pre-merge complement to the lifecycle completion boundary's `assert_finalize_findings_clean` state assertion (`manage-status transition --completed 6-finalize` / `archive`): the completion boundary catches a plan that reached completion with an actionable finding still pending, and this gate catches the pending findings BEFORE the merge rather than after.
 
@@ -1640,7 +1640,7 @@ Branch on the returned TOON **before** reading `duplicate_count` — a non-`succ
 
 - **Any other `status: error` (unresolvable — the corpus could not be read) or a non-zero exit / absent payload (unknown — no verdict was rendered)** → the gate established nothing, so it authorizes nothing. Take the SAME block path as the duplicate verdict above. An unread gate is not a clean gate, and no `merge-authorization` grant covers this gap — there is no grant site and no bypass, mirroring the UNKNOWN disposition's absolute refusal.
 
-Recovery on every blocked branch: resolve by hand and re-run finalize; the gate re-fires on re-entry.
+On every blocked branch: Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. Recovery is to resolve by hand and re-run finalize; the gate re-fires on re-entry.
 
 #### Merge routing (`use_merge_queue`)
 
@@ -1682,7 +1682,7 @@ Both routes below return the entry point's TOON, and it exits 0 on every outcome
   ```
 
   Then return control to the finalize dispatcher.
-- **`dispatched: false` WITH `refusal_category: invocation`, any error** → the gate refused the call's construction before it read the findings store, so no store verdict exists to act on. Branch on the category field, never on the `error` code: every invocation refusal `pre_merge_gate` emits carries it, whatever its code, so any refusal code the gate gains lands here without this step having to name it. This is a caller-construction error in this step body, not a store state: release the merge mutex if held (§ "Merge-Mutex Hold Window" invariant 4), then STOP and surface the payload verbatim per the **Exit-code convention** at the top of this document. Do NOT record a loop-back — re-triaging findings cannot repair a malformed call, so a loop-back would re-enter the same refusal — and do NOT take the UNKNOWN disposition, which describes a store that could not be evaluated rather than a call that was never valid. The same STOP applies when the call is rejected by argparse (exit code 2 with usage text on stderr and no TOON payload): no gate ran, so there is no `dispatched` to branch on.
+- **`dispatched: false` WITH `refusal_category: invocation`, any error** → the gate refused the call's construction before it read the findings store, so no store verdict exists to act on. Branch on the category field, never on the `error` code: every invocation refusal `pre_merge_gate` emits carries it, whatever its code, so any refusal code the gate gains lands here without this step having to name it. This is a caller-construction error in this step body, not a store state: release the merge mutex if held (§ "Merge-Mutex Hold Window" invariant 4), then STOP and surface the payload verbatim per the **Exit-code convention** at the top of this document. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. Do NOT record a loop-back — re-triaging findings cannot repair a malformed call, so a loop-back would re-enter the same refusal — and do NOT take the UNKNOWN disposition, which describes a store that could not be evaluated rather than a call that was never valid. The same STOP applies when the call is rejected by argparse (exit code 2 with usage text on stderr and no TOON payload): no gate ran, so there is no `dispatched` to branch on.
 - **`dispatched: false` with `error: merge_earlier_step_unrecorded`** → the mutex was proven, and the finalize manifest orders a step BELOW `branch-cleanup` that did not complete. Branch on the payload's own **`remedy`** field, never on `steps[]` emptiness: the field is the gate's classification of the two halves, and the two have DIFFERENT dispositions.
 
   **Both halves release the mutex if held** (§ "Merge-Mutex Hold Window" invariant 4):
@@ -1704,20 +1704,21 @@ Both routes below return the entry point's TOON, and it exits 0 on every outcome
     python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
       decision --plan-id {plan_id} --level WARNING --message "(plan-marshall:phase-6-finalize) Pre-merge step sequence: merge_earlier_step_unrecorded — steps {steps} (reasons in the payload); no dispatch, looping back so the dispatcher can run them in order"
     ```
-  - **`remedy: stop`** — the payload's own `remedy` field says no re-entry can clear this, so read that field rather than re-deriving it from `steps[]`. It covers an EMPTY `steps[]` with `reason: manifest_unreadable` / `manifest_steps_unreadable` / `step_identity_unreadable` / `branch_cleanup_absent_from_manifest`; a populated `steps[]` whose every row is a READ fault (`step_record_unreadable` — a silent executor, an unparseable payload, a timeout, an unresolvable plan); and the sweep's budget refusal, where the 180 s read budget was spent before every preceding step was read, so `steps[]` may mix gap rows with `step_record_unreadable` rows and the message names the steps it never reached. This is the UNKNOWN class, not a step gap. Emit the WARNING decision line naming `reason` and `detail`, then STOP and surface the payload verbatim per the **Exit-code convention**. Do NOT record a loop-back: re-entering reproduces the identical refusal. The remedy is outside this step — make the plan's `execution.toon` readable, re-compose it so `branch-cleanup` is in `phase_6.steps` again, or, for the budget refusal, make the read fit the 180 s sweep budget. Do NOT merge, and do NOT grant past it: a merge authorization covers a review or CI gap somebody can name, never a step nobody ran and never a state nobody could read.
+  - **`remedy: stop`** — the payload's own `remedy` field says no re-entry can clear this, so read that field rather than re-deriving it from `steps[]`. It covers an EMPTY `steps[]` with `reason: manifest_unreadable` / `manifest_steps_unreadable` / `step_identity_unreadable` / `branch_cleanup_absent_from_manifest`; a populated `steps[]` whose every row is a READ fault (`step_record_unreadable` — a silent executor, an unparseable payload, a timeout, an unresolvable plan); and the sweep's budget refusal, where the 180 s read budget was spent before every preceding step was read, so `steps[]` may mix gap rows with `step_record_unreadable` rows and the message names the steps it never reached. This is the UNKNOWN class, not a step gap. Emit the WARNING decision line naming `reason` and `detail`, then STOP and surface the payload verbatim per the **Exit-code convention**. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. Do NOT record a loop-back: re-entering reproduces the identical refusal. The remedy is outside this step — make the plan's `execution.toon` readable, re-compose it so `branch-cleanup` is in `phase_6.steps` again, or, for the budget refusal, make the read fit the 180 s sweep budget. Do NOT merge, and do NOT grant past it: a merge authorization covers a review or CI gap somebody can name, never a step nobody ran and never a state nobody could read.
 
     ```bash
     python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
       decision --plan-id {plan_id} --level WARNING --message "(plan-marshall:phase-6-finalize) Pre-merge step sequence: merge_earlier_step_unrecorded — remedy=stop, reason={reason}, detail={detail}; the sequence could not be verified, merge blocked, no dispatch, no loop-back"
     ```
 
-- **`dispatched: false` with `error: merge_candidate_not_gated`** → the store was clean but the merge candidate is not the HEAD the head-dependent gates validated (`steps[]` names each mismatched step with `recorded_head` and `head`). The gate honours an operator's `refire_waiver` only at the waiver's own head: a step whose `refire_waiver.head` equals the candidate is not counted, and at any other head the waiver is void and the step is judged as if it had none. `unconsulted_stamps[]` lists undeclared records that were never consulted (never a refusal), and `head_dependence_fallback[]` names any declaration the gate could not derive. Release the merge mutex if held (§ "Merge-Mutex Hold Window" invariant 4), emit the WARNING decision line naming the steps and both SHAs, then STOP and surface the payload verbatim per the **Exit-code convention**. Do NOT merge, do NOT grant past it, and do NOT re-run the gate from here: the remedy is to re-run the named steps on the current tree, then re-enter the barrier. The one alternative is the operator's: for the steps that can be waived, the payload's `message` prints three calls in order. Run `halt record`, which records the question with its one option, and ask the operator with that option. Only when the operator selects it, run `halt answer`, then `loop-back waive-refire` with the operator's reason as its `--rationale`, and re-enter the barrier. The waiver verb refuses without that recorded answer, and the waiver holds at the candidate head alone. [`manage-status` § "loop-back waive-refire"](../../manage-status/SKILL.md#loop-back-waive-refire) states the sequence, its refusals, how a declined question is closed and what to do when `halt record` answers `escalation_open`. A merge authorization does NOT cover this gap: it authorizes a review or CI gap, never a tree the gates never examined.
+- **`dispatched: false` with `error: merge_candidate_not_gated`** → the store was clean but the merge candidate is not the HEAD the head-dependent gates validated (`steps[]` names each mismatched step with `recorded_head` and `head`). The gate honours an operator's `refire_waiver` only at the waiver's own head: a step whose `refire_waiver.head` equals the candidate is not counted, and at any other head the waiver is void and the step is judged as if it had none. `unconsulted_stamps[]` lists undeclared records that were never consulted (never a refusal), and `head_dependence_fallback[]` names any declaration the gate could not derive. Release the merge mutex if held (§ "Merge-Mutex Hold Window" invariant 4), emit the WARNING decision line naming the steps and both SHAs, then STOP and surface the payload verbatim per the **Exit-code convention**. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error — unless the waiver route below is taken, whose `halt record` is that route's own record. Do NOT merge, do NOT grant past it, and do NOT re-run the gate from here: the remedy is to re-run the named steps on the current tree, then re-enter the barrier. The one alternative is the operator's, and the gate offers it only when it lets the merge through: the payload's `message` prints three waiver calls in order ONLY when every refused step can be waived — each is a completed `done` step. When at least one refused step can only be re-run, the gate names no waiver call, its `message` lists the steps that need a run, and the payload carries them as `steps_needing_run` (a list of step ids). Where the calls are named, run `halt record`, which records the question with its one option, and ask the operator with that option. Only when the operator selects it, run `halt answer`, then `loop-back waive-refire` with the operator's reason as its `--rationale`, and re-enter the barrier. The waiver verb refuses without that recorded answer, and the waiver holds at the candidate head alone. [`manage-status` § "loop-back waive-refire"](../../manage-status/SKILL.md#loop-back-waive-refire) states the sequence, its refusals, how a declined question is closed and what to do when `halt record` answers `escalation_open`. A merge authorization does NOT cover this gap: it authorizes a review or CI gap, never a tree the gates never examined.
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
     decision --plan-id {plan_id} --level WARNING --message "(plan-marshall:phase-6-finalize) Pre-merge HEAD binding: merge_candidate_not_gated — candidate {head}, ungated steps {steps} (recorded heads named in the payload); merge blocked, no dispatch"
   ```
-- **`dispatched: false` with `error: merge_lock_not_held`** → every other gate may be clean, and the merge is still refused because this plan does not provably hold the cross-plan merge mutex. The payload names what it read in `holder` — the holding plan id, `none` when no lock file exists, or `unreadable` when the lock file exists but could not be read as a holder — beside the `plan_id` it asked about and the `remedy`. All three take the same disposition: emit the WARNING decision line, then WAIT for the mutex through the canonical § "FIFO poll/backoff loop" (or, under `merge_hold_window == pre_merge_only`, acquire it at the Pre-Merge Gate), and re-enter this dispatch only on `admission: admitted`. An `unreadable` holder is a STOP — release the merge mutex if held (§ "Merge-Mutex Hold Window" invariant 4), surface the payload verbatim per the **Exit-code convention**, and let the operator make the lock file readable; no retry can clear it. ⛔ Do NOT merge, and do NOT treat the merged-in-prose acquire as optional: this refusal is the mechanical proof that the prose loop was actually followed.
+- **`dispatched: false` with `error: merge_pr_head_mismatch`** → the pull request does not carry the commit the gates judged. The gate compares the head commit of the pull request, which the provider read returns as `merge_candidate_sha`, with the local head all its other checks use, and refuses on both routes (merge queue and direct) when the two differ or when either cannot be read. `reason` is one of `local_commit_not_pushed` (way on: push, wait for the checks, call the merge again), `pr_head_not_local` (way on: pull the branch, run the finalize steps again, call the merge again), `pr_head_unreadable`, `local_head_unreadable`; the `message` names both commits. Release the merge mutex if held (§ "Merge-Mutex Hold Window" invariant 4) and emit a WARNING decision line naming `reason` and both commits. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. Do NOT merge: no merge authorization covers this refusal.
+- **`dispatched: false` with `error: merge_lock_not_held`** → every other gate may be clean, and the merge is still refused because this plan does not provably hold the cross-plan merge mutex. The payload names what it read in `holder` — the holding plan id, `none` when no lock file exists, or `unreadable` when the lock file exists but could not be read as a holder — beside the `plan_id` it asked about and the `remedy`. All three take the same disposition: emit the WARNING decision line, then WAIT for the mutex through the canonical § "FIFO poll/backoff loop" (or, under `merge_hold_window == pre_merge_only`, acquire it at the Pre-Merge Gate), and re-enter this dispatch only on `admission: admitted`. An `unreadable` holder is a STOP — release the merge mutex if held (§ "Merge-Mutex Hold Window" invariant 4), surface the payload verbatim per the **Exit-code convention**, and let the operator make the lock file readable; no retry can clear it. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. ⛔ Do NOT merge, and do NOT treat the merged-in-prose acquire as optional: this refusal is the mechanical proof that the prose loop was actually followed.
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
@@ -1725,7 +1726,7 @@ Both routes below return the entry point's TOON, and it exits 0 on every outcome
   ```
 - **`dispatched: false` with `error: merge_participation_unproven`** → the store was clean and the candidate was gated, but a REQUIRED reviewer's participation is not proven against it (`unproven_bots[]` + each bot's `bot_states` entry), or a decided answer filed for another pull request never reached it (`foreign_unanswered_finding_ids[]` + `foreign_unanswered_finding_rows[]`). Branch on the payload's own `authorizable` field, because the two halves have DIFFERENT remedies:
   - **`authorizable: true`** — the predicate REPORTED a gap, so an operator ruling can cover it. ⛔ **Separate the causes by the FIELDS, never by one field's emptiness.** When `foreign_unanswered_finding_ids[]` is non-empty that cause is answered only by the respond pass scoped to the PR each `foreign_unanswered_finding_rows` entry names — no trigger, wait or re-fire delivers it — so run that pass, re-read the predicate, and offer "Merge anyway (record reason)" only for a row it still cannot deliver. When a REQUIRED bot is in `unproven_bots[]` (intersect it with `required_bots` — the list also carries optional bots), that is the reviewer route: `{barrier_mode} == fail_into_loopback` → release the mutex, record `branch-cleanup` as `loop_back` to `6-finalize` so the review pipeline re-fires; `{barrier_mode} == ask` → offer the prompt's "Merge anyway (record reason)", and on that selection grant `barrier-ask-override` over `review-barrier-gap` at the freshly-resolved HEAD, re-acquire, and re-enter this gate. No REQUIRED bot in `unproven_bots[]` does NOT mean no other cause is present: a still-pending required finding produces this refusal with every bot proofed, and its remedy is triage — `pending_bots[]` names it and `message` states it (the payload's `reason` is the machine code, not the explanation). A payload carrying several causes gets every remedy. A required reviewer is never demoted to `optional_bots` and never dropped from the roster as a remedy.
-  - **`authorizable: false`** — the participation state could not be READ (unreadable roster, empty roster, unresolved provider, a producer that did not answer or could not resolve the candidate, a predicate that did not answer); `reason` names which. This is § "UNKNOWN disposition — blocked, and never authorizable" applied to participation: release the merge mutex if held, emit the WARNING decision line naming `reason`, and STOP. **No `merge-authorization` grant covers it** — a ruling covers a gap somebody can name, never a state nobody could read — so the remedy is to make the gate readable (roster step params, provider configuration, producer, predicate), then re-enter.
+  - **`authorizable: false`** — the participation state could not be READ (unreadable roster, empty roster, unresolved provider, a producer that did not answer or could not resolve the candidate, a predicate that did not answer); `reason` names which. This is § "UNKNOWN disposition — blocked, and never authorizable" applied to participation: release the merge mutex if held, emit the WARNING decision line naming `reason`, and STOP. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. **No `merge-authorization` grant covers it** — a ruling covers a gap somebody can name, never a state nobody could read — so the remedy is to make the gate readable (roster step params, provider configuration, producer, predicate), then re-enter.
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
@@ -1736,7 +1737,7 @@ Both routes below return the entry point's TOON, and it exits 0 on every outcome
 
 The routing itself:
 
-- **A content-conflict `queue_wait: forbidden` verdict beside a required merge queue stops the run; it never falls back to `safe-merge`.** The pre-rebase conflict gate's return is carried forward (`queue_wait`). When `queue_wait` is `forbidden` (a content conflict) and `use_merge_queue == true`, the verdict forbids a merge-queue wait while the required queue forbids the direct merge; the run selects no `--route`, stops with the reason naming that conflict, releases the merge admission (§ "Merge-Mutex Hold Window" invariant 4), and returns without calling `pre_merge_gate merge`. An unreadable `use_merge_queue` fails closed to the same stop, never a direct merge. With `queue_wait` `forbidden` and `use_merge_queue == false` the immediate `safe-merge` route is unchanged; with `queue_wait` `permitted` the route is `safe-merge` when `use_merge_queue == false` and `merge-queue` when `use_merge_queue == true` (unchanged) — that is the route a non-content `needs_user` carries beside a required queue, after its own operator question, never a direct merge.
+- **A content-conflict `queue_wait: forbidden` verdict beside a required merge queue stops the run; it never falls back to `safe-merge`.** The pre-rebase conflict gate's return is carried forward (`queue_wait`). When `queue_wait` is `forbidden` (a content conflict) and `use_merge_queue == true`, the verdict forbids a merge-queue wait while the required queue forbids the direct merge; the run selects no `--route`, stops with the reason naming that conflict, releases the merge admission (§ "Merge-Mutex Hold Window" invariant 4), and does not call `pre_merge_gate merge`. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. An unreadable `use_merge_queue` fails closed to the same stop, never a direct merge. With `queue_wait` `forbidden` and `use_merge_queue == false` the immediate `safe-merge` route is unchanged; with `queue_wait` `permitted` the route is `safe-merge` when `use_merge_queue == false` and `merge-queue` when `use_merge_queue == true` (unchanged) — that is the route a non-content `needs_user` carries beside a required queue, after its own operator question, never a direct merge.
 
   Read `use_merge_queue` off the same one-stop `step-params get` `params` object resolved in the **Conflict-Severity Classifier** section above, beside the `queue_wait` verdict the gate returned, and emit the routing line before the dispatch below (or the stop line when the outcome is the stop).
 
@@ -1758,7 +1759,7 @@ The routing itself:
     --plan-id {plan_id} --answer "{the option label the operator selected}" --action merge-queue
   ```
 
-  `authorized: true` is the only admission; a refusal is a STOP — log the refusal, release the merge admission per § "Merge-Mutex Hold Window" invariant 4, and return without enqueueing. It is never a licence to enqueue on a separate consent given at the question. On the `auto_proceed` route no question fired, so the route itself is the authorization and this check is not issued.
+  `authorized: true` is the only admission; a refusal is a STOP — log the refusal, release the merge admission per § "Merge-Mutex Hold Window" invariant 4, and do not enqueue. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. It is never a licence to enqueue on a separate consent given at the question. On the `auto_proceed` route no question fired, so the route itself is the authorization and this check is not issued.
 
   **Merge-method mismatch warn (best-effort, advisory)** — BEFORE the enqueue, probe the queue's configured merge method and warn when it disagrees with the configured `pr_merge_strategy`:
 
@@ -1798,7 +1799,7 @@ The routing itself:
       work --plan-id {plan_id} --level ERROR --message "[ERROR] (plan-marshall:phase-6-finalize) Branch cleanup: pr merge-queue enqueue failed - {error}. Remedies: (a) disable use_merge_queue to merge immediately via pr safe-merge, or (b) run /marshall-steward → Configuration → Merge Queue to provision the platform merge queue, then re-run finalize."
     ```
 
-    **Release-on-abort**: release the merge mutex if held before returning (§ "Merge-Mutex Hold Window" invariant 4).
+    **Release-on-abort**: release the merge mutex if held before returning (§ "Merge-Mutex Hold Window" invariant 4). Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
   **Unobserved enqueue** (`enqueued: indeterminate`). Log the reason at WARNING, naming what the membership read saw:
 
@@ -1887,13 +1888,13 @@ shape.
 
 Branch on `dispatched` first (§ "Gate result — branch on `dispatched` first" above). With `dispatched: true`, the payload is the `pr safe-merge` result, read as below.
 
-If `safe-merge` fails (poll timeout with the admin fallback disabled or unmet, a GitLab stuck state, or any merge error) → log error and abort:
+If `safe-merge` fails (poll timeout with the admin fallback disabled or unmet, a GitLab stuck state, or any merge error) → log the error and stop:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   work --plan-id {plan_id} --level ERROR --message "[ERROR] (plan-marshall:phase-6-finalize) Branch cleanup: PR safe-merge failed - {error}"
 ```
 
-**Release-on-abort**: before returning, release the merge mutex if held (`merge_lock release --plan-id {plan_id}`; idempotent + foreign-safe) per § "Merge-Mutex Hold Window" invariant 4 — a failed merge must never leave the critical section locked against every other plan.
+**Release-on-abort**: before returning, release the merge mutex if held (`merge_lock release --plan-id {plan_id}`; idempotent + foreign-safe) per § "Merge-Mutex Hold Window" invariant 4 — a failed merge must never leave the critical section locked against every other plan. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 On success, `pr safe-merge` returns a corroborated `merged: true` — the verb re-reads PR state after the merge and asserts the state the chosen strategy actually produces, rather than deriving the claim from the CLI exit code (see [`../../tools-integration-ci/standards/pr-operations.md`](../../tools-integration-ci/standards/pr-operations.md) § "Safe-Merge PR"). Set `{merge_mechanism} = pr_safe_merge` and `{merge_landed} = true`, then continue to **Wait for the Queue Merge to Land (bounded)** below, which short-circuits on this path because the merge has already landed.
 
@@ -2071,7 +2072,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   work --plan-id {plan_id} --level ERROR --message "[ERROR] (plan-marshall:phase-6-finalize) Branch cleanup: worktree remove timed out at {worktree_path} after {timeout_seconds}s ({measured_entries} entries, basis {budget_basis}) - git reported no verdict and the worktree is still on disk. Re-run worktree-remove or remove the directory out-of-band and run 'git worktree prune'. Do not force."
 ```
 
-Then return — do NOT proceed with branch deletion while the worktree still exists. **Release-on-abort**: the PR was already merged by this point, so the mutex was released at § "Wait for Merge CI" before the post-merge CI wait; if this run still holds it (for example the release there reported an error), release it here before returning (`merge_lock release --plan-id {plan_id}`; idempotent + foreign-safe) per § "Merge-Mutex Hold Window" invariant 4.
+Do NOT proceed with branch deletion while the worktree still exists. **Release-on-abort**: the PR was already merged by this point, so the mutex was released at § "Wait for Merge CI" before the post-merge CI wait; if this run still holds it (for example the release there reported an error), release it here before returning (`merge_lock release --plan-id {plan_id}`; idempotent + foreign-safe) per § "Merge-Mutex Hold Window" invariant 4. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 ### Switch to Base Branch, Pull, and Delete Local Branch
 
@@ -2091,16 +2092,18 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-git:git-workf
 Parse the TOON output:
 
 - `status: success` → continue to local branch deletion below.
-- `status: error, error_type: branch_not_found` → base branch not found on remote; log error and abort.
-- `status: error, error_type: merge_conflict` → checkout failed due to uncommitted changes on the main checkout; log error and abort.
-- Any other `status: error` → log error and abort.
+- `status: error, error_type: branch_not_found` → base branch not found on remote; stop.
+- `status: error, error_type: merge_conflict` → checkout failed due to uncommitted changes on the main checkout; stop.
+- Any other `status: error` → stop.
 
-**Error handling** (checkout or pull failures):
+**Error handling** (checkout or pull failures) — log the error:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   work --plan-id {plan_id} --level ERROR --message "[ERROR] (plan-marshall:phase-6-finalize) Branch cleanup: switch-and-pull failed - {error_type}: {message}"
 ```
+
+Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 #### Record the landing commit SHA (the footprint resolver's fallback seam)
 
@@ -2259,7 +2262,7 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-git:git-workf
   --plan-id {plan_id}
 ```
 
-On `status: error`, log and abort as in PR mode — including the script-enforced `error: plan_dir_not_moved_back` refusal (run `integrate_into_main` first; never retry with `--force`). Do not proceed with branch deletion while the worktree remains. On success, the consolidated verbs (`switch-and-pull`, `prune-local-and-remote-ref`) and any `ci` invocations MUST use `--project-dir {main_checkout}`.
+On `status: error`, log and abort as in PR mode — including the script-enforced `error: plan_dir_not_moved_back` refusal (run `integrate_into_main` first; never retry with `--force`). Do not proceed with branch deletion while the worktree remains. Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error. On success, the consolidated verbs (`switch-and-pull`, `prune-local-and-remote-ref`) and any `ci` invocations MUST use `--project-dir {main_checkout}`.
 
 ### Switch to Base Branch, Pull, and Clean Up
 
@@ -2273,14 +2276,16 @@ python3 .plan/execute-script.py plan-marshall:workflow-integration-git:git-workf
 Parse the TOON output:
 
 - `status: success` → continue to local branch deletion below.
-- Any `status: error` → log error and abort.
+- Any `status: error` → stop.
 
-**Error handling** (checkout or pull failures):
+**Error handling** (checkout or pull failures) — log the error:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   work --plan-id {plan_id} --level ERROR --message "[ERROR] (plan-marshall:phase-6-finalize) Branch cleanup: switch-and-pull failed - {error_type}: {message}"
 ```
+
+Record the stop (§ "Mark Step Complete", Branch G) with this reason, then return the error.
 
 Delete the local feature branch only (no remote-tracking ref deletion in local-only mode — the remote branch lifecycle is managed outside this workflow) via `prune-local-and-remote-ref` with `--mode local_only` (see `workflow-integration-git` Canonical invocations → `prune-local-and-remote-ref`):
 
@@ -2310,6 +2315,22 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 Before returning control to the finalize pipeline, record that this step ran on the live plan so the `phase_steps_complete` handshake invariant is satisfied at phase transition time. This MUST run while `status.json` is still under `.plan/local/plans/{plan_id}/` — if `default:archive-plan` appears earlier in the pipeline, ensure `mark-step-done` for `branch-cleanup` is emitted before that archive call rather than here. In the canonical order (`default:archive-plan` is last), this call runs here on the still-live plan.
 
 Pass a `--display-detail` value alongside `--outcome done` so the output-template renderer can surface the cleanup outcome. The payload differs by branch and must match the branch actually executed above.
+
+### Branch G — the step stopped
+
+A stop is every path above that ends this step with an error and without one of the records below — each site names this branch. Give up the merge admission first, exactly as the stopping site and § "Merge-Mutex Hold Window" invariant 4 prescribe; this branch adds no mutex rule of its own. Then record the step as failed:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
+  --plan-id {plan_id} --phase 6-finalize --step branch-cleanup --outcome failed \
+  --display-detail "{reason}"
+```
+
+`{reason}` is the one-line reason of the stop — the refusal code or error the site surfaced, with what it names. It follows the **Length discipline** stated below, cut to fit where a payload value would exceed the bound, and it is never a bare control token such as `failed`. A stop determined no branch state, so the record carries no fact.
+
+A `failed` record is retried on the next phase entry, and the rerun may record any outcome over it: `manage-status` admits `failed` to any outcome, and `done` to `failed`, without `--force`. The record also writes the step's halt.
+
+After the record the step returns its error and the finalize loop ends: no later step of the manifest is dispatched — in particular none that archives the plan, because the plan is not merged or its post-merge cleanup did not finish.
 
 ### Structured facts recorded here
 
