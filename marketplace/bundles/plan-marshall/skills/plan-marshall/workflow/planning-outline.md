@@ -12,6 +12,10 @@ Workflow for the `outline` action (3-Outline + 4-Plan phases).
 
 The exit-code contract for every `python3 .plan/execute-script.py` call in this document — of EVERY notation, not only `manage-*` — is stated once in [`tools-script-executor/standards/exit-code-convention.md`](../../tools-script-executor/standards/exit-code-convention.md); it is not restated here.
 
+## Free text in command arguments
+
+The command templates below that pass on free text — a user's review feedback, a list of dirty files — quote it the way [§ "Shell-safe free text in command templates"](../../phase-6-finalize/workflow/functional-review.md#shell-safe-free-text-in-command-templates) of `functional-review.md` states. The rule is stated there and not repeated here.
+
 ## Action: outline (3-Outline + 4-Plan Phases)
 
 **CRITICAL**: This action has 4 steps. Step 3 is a user review gate controlled by `plan_without_asking` config. If false (default): MANDATORY user review — do NOT skip. If true: Auto-proceed to Step 4.
@@ -239,7 +243,7 @@ Continue to the `manage-status transition --completed 3-outline` call below.
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   work --plan-id {plan_id} --level ERROR \
-  --message "[CRITICAL] (plan-marshall:plan-marshall) Outline contract violation — main checkout dirty after phase-3-outline: {file_list}"
+  --message '[CRITICAL] (plan-marshall:plan-marshall) Outline contract violation — main checkout dirty after phase-3-outline: {file_list}'
 ```
 
 Return:
@@ -270,11 +274,10 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status transi
 
 **Metrics**: After outline completes, record the `3-outline → 4-plan` boundary
 in a single fused call (forwarding the aggregated `<usage>` data from every
-dispatch spawned during this phase — the `phase-3-outline` outline envelope,
-the sibling orchestrator-level q-gate-validation dispatch above when
-`qgate_validation_required` was `true`, and any LLM fallback dispatched from
-`manage-status:change-type-heuristic` when its heuristic returned
-`ambiguous`). Sum `total_tokens`, `tool_uses`, and `duration_ms` across each
+dispatch spawned during this phase — the `phase-3-outline` outline envelope
+and the sibling orchestrator-level q-gate-validation dispatch above when
+`qgate_validation_required` was `true`; the change-type fallback runs inside
+the outline envelope and is no dispatch of its own). Sum `total_tokens`, `tool_uses`, and `duration_ms` across each
 dispatch's `<usage>` tag:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-metrics:manage-metrics phase-boundary \
@@ -384,17 +387,17 @@ AskUserQuestion:
 - **If "Proceed to create tasks"**: Continue to Step 4
 - **If "Request changes"** or user provides custom feedback:
   - Capture ALL of the user's feedback points in one batch — do NOT round-trip per point. This review-gate feedback is folded into the same single batched re-dispatch cycle as the `outline_prompt` handling after Step 2, so a normal outline needs at most one feedback re-dispatch.
-  - Write each captured feedback point as a Q-Gate finding:
+  - Write each captured feedback point as a Q-Gate finding. The feedback is the user's own text, so `--title` and `--detail` are quoted per [§ "Free text in command arguments"](#free-text-in-command-arguments):
     ```bash
     python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
       qgate add --plan-id {plan_id} --phase 3-outline --source user_review \
-      --type triage --title "User: {feedback summary}" \
-      --detail "{full feedback text}"
+      --type triage --title 'User: {feedback summary}' \
+      --detail '{full feedback text}'
     ```
   - Log feedback capture:
     ```bash
     python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-      decision --plan-id {plan_id} --level INFO --message "(plan-marshall:plan-marshall) User review: {count} change requests recorded to artifacts/qgate-3-outline.jsonl"
+      decision --plan-id {plan_id} --level INFO --message '(plan-marshall:plan-marshall) User review: {count} change requests recorded to artifacts/qgate-3-outline.jsonl'
     ```
   - Re-dispatch phase-3-outline ONCE via the same Task: plan-marshall:{target} envelope used in Step 2, carrying every captured change request together (the phase reads the Q-Gate findings at Step 1)
   - **Loop back to Step 3a** to review the revised outline
@@ -535,7 +538,7 @@ Continue to the `manage-status transition --completed 4-plan` call below.
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   work --plan-id {plan_id} --level ERROR \
-  --message "[CRITICAL] (plan-marshall:plan-marshall) Plan contract violation — main checkout dirty after phase-4-plan: {file_list}"
+  --message '[CRITICAL] (plan-marshall:plan-marshall) Plan contract violation — main checkout dirty after phase-4-plan: {file_list}'
 ```
 
 Return:

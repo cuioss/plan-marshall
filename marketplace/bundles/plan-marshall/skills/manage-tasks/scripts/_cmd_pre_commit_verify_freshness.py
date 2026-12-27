@@ -177,6 +177,7 @@ from _freshness_crosscheck import (
     cross_check_candidates,
     freshness_inputs_for_composition,
     parse_row_scope,
+    quality_gate_declaration_hint,
     row_scope_remedy_hint,
 )
 from _ledger_core import (
@@ -844,7 +845,14 @@ def _verdict_for_candidates(
             # that follows the payload, and "re-run a build" would rewrite the
             # same shape. Name the remedy that actually makes the row readable;
             # only a row with no such hint falls back to the generic advice.
-            hints = [hint for hint in (row_scope_remedy_hint(entry) for _, entry in candidates) if hint]
+            # A Maven profile row that does not declare the quality gate is the
+            # same loop: only the declaration makes the re-run readable.
+            hints = [
+                hint
+                for _, entry in candidates
+                for hint in (row_scope_remedy_hint(entry), quality_gate_declaration_hint(entry))
+                if hint
+            ]
             remedy = ''.join(dict.fromkeys(hints)) or 'Re-run a build whose canonical and scope cover this change. '
         return {
             'status': 'stale',

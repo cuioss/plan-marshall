@@ -20,6 +20,7 @@ from _invariants import (
     _BLOCKING_BOUNDARIES,
     BlockingFindingsPresent,
     assert_finalize_findings_clean,
+    read_blocked_task_ids,
 )
 from _lessons_query import RESTORE_ACTIONS
 from _plan_parsing import parse_document_sections
@@ -79,8 +80,20 @@ VERIFY_REFUSAL_ERRORS = frozenset(
         'execute_commits_unrecorded',
         'branch_range_unresolvable',
         'phase_boundary_unstamped',
+        'blocked_tasks_hold_phase',
+        'blocked_tasks_unreadable',
     }
 )
+
+#: Refusal code of the 5-execute boundary while a task is ``blocked``: its
+#: verification rounds have ended and the operator decides. The payload names
+#: the tasks in ``blocked_ids``.
+BLOCKED_TASKS_HOLD_PHASE = 'blocked_tasks_hold_phase'
+
+#: Refusal code when the task store could not be read for blocked tasks. A PAIR
+#: with the code above over one question: read-and-blocked against never-read.
+#: The payload carries NO ``blocked_ids`` key, because nothing was enumerated.
+BLOCKED_TASKS_UNREADABLE = 'blocked_tasks_unreadable'
 
 #: Refusal code when the 5-execute end-marker store (the change-ledger's
 #: ``kind=change`` rows) could not be read while branch commits exist. Fail-closed:
@@ -1227,6 +1240,59 @@ def verify_blocks_transition(verify_result: dict[str, Any]) -> bool:
     return verify_result.get('error') in VERIFY_REFUSAL_ERRORS
 
 
+def _blocked_tasks_refusal(plan_id: str) -> dict[str, Any] | None:
+    """Refuse leaving ``5-execute`` while a task is ``blocked``, or ``None`` when none is.
+
+    A blocked task is one whose verification rounds have ended; how the work
+    goes on is the operator's decision, recorded on the task. Until then the
+    phase does not end. A task store that could not be read refuses under its
+    own code and names no task: nothing was enumerated.
+    """
+    blocked = read_blocked_task_ids(plan_id)
+    if blocked is None:
+        log_entry(
+            'decision',
+            plan_id,
+            'ERROR',
+            '(plan-marshall:manage-status) Transition refused at 5-execute: the task store could not be read '
+            'for blocked tasks, so the phase cannot be shown free of one',
+        )
+        return {
+            'status': 'error',
+            'plan_id': plan_id,
+            'error': BLOCKED_TASKS_UNREADABLE,
+            'phase': '5-execute',
+            'message': (
+                'Refusing to leave 5-execute: neither manage-tasks loop-exit-guard nor '
+                'manage-tasks list --status blocked answered, so it is not known whether a task is blocked. '
+                'Nothing was written. Make the task store readable, then retry.'
+            ),
+        }
+    if not blocked:
+        return None
+    names = ', '.join(f'TASK-{number}' for number in blocked)
+    log_entry(
+        'decision',
+        plan_id,
+        'ERROR',
+        f'(plan-marshall:manage-status) Transition refused at 5-execute: blocked task(s) hold the phase ({names})',
+    )
+    return {
+        'status': 'error',
+        'plan_id': plan_id,
+        'error': BLOCKED_TASKS_HOLD_PHASE,
+        'phase': '5-execute',
+        'blocked_count': len(blocked),
+        'blocked_ids': blocked,
+        'message': (
+            f'Refusing to leave 5-execute: {names} blocked — the verification rounds have ended and the '
+            'operator decides. Nothing was written. Run the task again with manage-tasks update '
+            '--status pending, or record that the work goes on without it with manage-tasks update '
+            '--status infeasible, then retry.'
+        ),
+    }
+
+
 def _outline_snapshot_refusal(plan_id: str, status: dict[str, Any]) -> dict[str, Any] | None:
     """Refuse leaving ``3-outline`` for ``4-plan`` without a frozen snapshot.
 
@@ -1743,6 +1809,15 @@ def cmd_transition(args: argparse.Namespace) -> dict[str, Any] | None:
     # phase. Non-guarded transitions are unaffected — they keep today's
     # behaviour with no verify invoked.
     if next_phase in _BLOCKING_BOUNDARIES:
+        # Blocked-task hold (5-execute only), asked before anything is verified:
+        # it reads the task store's state, not a captured row, so no recapture
+        # and no loop-back marker passes it. Only the operator's call on the
+        # task does.
+        if args.completed == '5-execute':
+            blocked_refusal = _blocked_tasks_refusal(args.plan_id)
+            if blocked_refusal is not None:
+                return blocked_refusal
+
         verify_args = argparse.Namespace(
             plan_id=args.plan_id,
             phase=args.completed,

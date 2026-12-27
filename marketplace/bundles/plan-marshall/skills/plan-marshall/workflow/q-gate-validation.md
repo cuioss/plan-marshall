@@ -38,6 +38,10 @@ Skills the caller MUST forward in `skills[]`: `plan-marshall:manage-solution-out
 
 **Worktree binding**: every content sweep, file-existence check, Read/Write/Edit, and shell command issued below MUST resolve against the `WORKTREE` value provided by the orchestrator, never the main checkout. Do NOT re-resolve via `manage-status get-worktree-path` — the orchestrator did that once before dispatch.
 
+## Free text in command arguments
+
+The command templates below that pass on free text — a finding's title and detail, a log message built from the outline — quote it the way [§ "Shell-safe free text in command templates"](../../phase-6-finalize/workflow/functional-review.md#shell-safe-free-text-in-command-templates) of `functional-review.md` states. The rule is stated there and not repeated here.
+
 ## Workflow
 
 ### Step 2: Log Start
@@ -104,7 +108,7 @@ python3 .plan/execute-script.py plan-marshall:manage-plan-documents:manage-plan-
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(execution-context.q-gate-validation) Starting verification: {deliverable_count} deliverables, {assessment_store_count} assessments ({certain_include_count} CERTAIN_INCLUDE)" \
+  decision --plan-id {plan_id} --level INFO --message '(execution-context.q-gate-validation) Starting verification: {deliverable_count} deliverables, {assessment_store_count} assessments ({certain_include_count} CERTAIN_INCLUDE)' \
   --audit-plan-id {plan_id}
 ```
 
@@ -195,7 +199,7 @@ gate below mistake a standing verdict for an absent one.
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO \
-  --message "(execution-context.q-gate-validation:hash-skip) Skipped re-validation of deliverable {N}: content hash unchanged and zero pending findings (not run, cached from phase {X})" \
+  --message '(execution-context.q-gate-validation:hash-skip) Skipped re-validation of deliverable {N}: content hash unchanged and zero pending findings (not run, cached from phase {X})' \
   --audit-plan-id {plan_id}
 ```
 
@@ -280,7 +284,7 @@ assert findings about files nothing examined.
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO \
-  --message "(execution-context.q-gate-validation:qgate) Assessment coverage check not run — assessment store empty (outline skill: {outline_skill})" \
+  --message '(execution-context.q-gate-validation:qgate) Assessment coverage check not run — assessment store empty (outline skill: {outline_skill})' \
   --audit-plan-id {plan_id}
 ```
 
@@ -355,7 +359,7 @@ For each deliverable:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(execution-context.q-gate-validation:qgate) Deliverable {N}: {pass|fail} - {reason}" \
+  decision --plan-id {plan_id} --level INFO --message '(execution-context.q-gate-validation:qgate) Deliverable {N}: {pass|fail} - {reason}' \
   --audit-plan-id {plan_id}
 ```
 
@@ -415,8 +419,8 @@ Only emit findings for unresolved matches.
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase 3-outline --source qgate --type triage \
-  --title "Q-Gate: Downstream consumer for deletion of {skill_dir}" \
-  --detail "{pattern_letter}-{pattern_name} match at {consumer_path}:{line} references deleted skill {skill_dir} but is not listed in any deliverable's affected files. Outline must either add {consumer_path} to the deletion deliverable's affected files or include a follow-up deliverable that removes/updates it." \
+  --title 'Q-Gate: Downstream consumer for deletion of {skill_dir}' \
+  --detail '{pattern_letter}-{pattern_name} match at {consumer_path}:{line} references deleted skill {skill_dir} but is not listed in any deliverable'\''s affected files. Outline must either add {consumer_path} to the deletion deliverable'\''s affected files or include a follow-up deliverable that removes/updates it.' \
   --file-path "{consumer_path}" \
   --audit-plan-id {plan_id}
 ```
@@ -482,8 +486,8 @@ With the owner fixed that way, same-bundle entries in `Affected files` are suffi
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase 3-outline --source qgate --type triage \
-  --title "Q-Gate: consumer_sweep_completeness — unenumerated cross-bundle consumer of {symbol} in deliverable {N}" \
-  --detail "Deliverable {N} deletes/renames {symbol} but Affected files does not include {consumer_path}:{line}. Re-run the consumer sweep documented in consumer-sweep.md and enumerate every cross-bundle consumer." \
+  --title 'Q-Gate: consumer_sweep_completeness — unenumerated cross-bundle consumer of {symbol} in deliverable {N}' \
+  --detail 'Deliverable {N} deletes/renames {symbol} but Affected files does not include {consumer_path}:{line}. Re-run the consumer sweep documented in consumer-sweep.md and enumerate every cross-bundle consumer.' \
   --file-path "{consumer_path}" \
   --audit-plan-id {plan_id}
 ```
@@ -493,8 +497,8 @@ For failure mode (a) — empty `Affected files` — emit a single finding withou
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase 3-outline --source qgate --type triage \
-  --title "Q-Gate: consumer_sweep_completeness — empty affected_files for delete/rename deliverable {N}" \
-  --detail "Deliverable {N} deletes/renames public symbol {symbol} but lists no Affected files. The consumer sweep documented in consumer-sweep.md is mandatory for delete/rename deliverables." \
+  --title 'Q-Gate: consumer_sweep_completeness — empty affected_files for delete/rename deliverable {N}' \
+  --detail 'Deliverable {N} deletes/renames public symbol {symbol} but lists no Affected files. The consumer sweep documented in consumer-sweep.md is mandatory for delete/rename deliverables.' \
   --audit-plan-id {plan_id}
 ```
 
@@ -559,8 +563,8 @@ Verify that every `python3 .plan/execute-script.py {notation} {subcommand} [args
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase 3-outline \
   --source qgate --type triage \
-  --title "Q-Gate: argparse_validator — undeclared {kind} '{token}' on {notation}" \
-  --detail "solution_outline.md cites '{notation} {subcommand} {flag}' but live --help does not declare '{token}'. Either correct the cited shape, regenerate the executor (.plan/execute-script.py) if the notation was recently added, or fall back to a different verification command." \
+  --title 'Q-Gate: argparse_validator — undeclared {kind} '\''{token}'\'' on {notation}' \
+  --detail 'solution_outline.md cites '\''{notation} {subcommand} {flag}'\'' but live --help does not declare '\''{token}'\''. Either correct the cited shape, regenerate the executor (.plan/execute-script.py) if the notation was recently added, or fall back to a different verification command.' \
   --audit-plan-id {plan_id}
 ```
 
@@ -599,8 +603,8 @@ Verify that every `module_testing` profile task's declared test file lives in th
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase 4-plan \
   --source qgate --type triage \
-  --title "Q-Gate: module_mapping_validator — test/impl module mismatch for deliverable {N}" \
-  --detail "module_testing task declares {test_file} (module: {test_module}) but sibling implementation task declares {impl_file} (module: {impl_module}). Test will pass without exercising the changed code path. Either re-target the test to the correct module's test directory, or, if the cross-module routing is intentional, document the mapping as a row in doc/developer/test-impl-mapping.adoc." \
+  --title 'Q-Gate: module_mapping_validator — test/impl module mismatch for deliverable {N}' \
+  --detail 'module_testing task declares {test_file} (module: {test_module}) but sibling implementation task declares {impl_file} (module: {impl_module}). Test will pass without exercising the changed code path. Either re-target the test to the correct module'\''s test directory, or, if the cross-module routing is intentional, document the mapping as a row in doc/developer/test-impl-mapping.adoc.' \
   --audit-plan-id {plan_id}
 ```
 
@@ -637,8 +641,8 @@ Verify that every deliverable's `success_criterion` is operationalized by a stru
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase {phase} \
   --source qgate --type triage \
-  --title "Q-Gate: scope_criterion_validator — {direction} for deliverable {N}" \
-  --detail "Success criterion '{criterion_text}' operationalized as {query_type} returns {N_results} files. Affected files lists {N_affected}. {direction_detail}: {missing_or_extra_files}. Either expand affected_files to cover the query result, narrow the success criterion to the bundle/module actually in scope, or document the deliberate exclusion." \
+  --title 'Q-Gate: scope_criterion_validator — {direction} for deliverable {N}' \
+  --detail 'Success criterion '\''{criterion_text}'\'' operationalized as {query_type} returns {N_results} files. Affected files lists {N_affected}. {direction_detail}: {missing_or_extra_files}. Either expand affected_files to cover the query result, narrow the success criterion to the bundle/module actually in scope, or document the deliberate exclusion.' \
   --audit-plan-id {plan_id}
 ```
 
@@ -672,8 +676,8 @@ Verify that any tiered or variant-based specification in `solution_outline.md` (
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase 3-outline \
   --source qgate --type triage \
-  --title "Q-Gate: tier_delta_validator — missing/incomplete delta table for tiered spec '{tier_label}'" \
-  --detail "solution_outline.md introduces tiered specs ({tier_a} vs {tier_b}) but {missing_or_incomplete}. Cross-tier rationale drift survives outline → plan → execute → tests and is only caught by reviewers reading both sections side-by-side. Add a delta table listing every field that differs across tiers along with the rationale for each delta." \
+  --title 'Q-Gate: tier_delta_validator — missing/incomplete delta table for tiered spec '\''{tier_label}'\''' \
+  --detail 'solution_outline.md introduces tiered specs ({tier_a} vs {tier_b}) but {missing_or_incomplete}. Cross-tier rationale drift survives outline → plan → execute → tests and is only caught by reviewers reading both sections side-by-side. Add a delta table listing every field that differs across tiers along with the rationale for each delta.' \
   --audit-plan-id {plan_id}
 ```
 
@@ -722,8 +726,8 @@ Verify, for lesson-derived plans, that every concrete code claim in the source l
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase 2-refine \
   --source qgate --type triage --severity {error|warning} \
-  --title "Q-Gate: narrative_vs_code_validator — {classification} claim in lesson {lesson_id}" \
-  --detail "Lesson narrative claims '{claim_text}' but current code shows '{actual_state}' at {file_path}:{line}. {classification_detail}. Discrepancies are scope-expansion signals, not blockers — surface both readings to the user and ask which represents the desired end state before treating the narrative as authoritative." \
+  --title 'Q-Gate: narrative_vs_code_validator — {classification} claim in lesson {lesson_id}' \
+  --detail 'Lesson narrative claims '\''{claim_text}'\'' but current code shows '\''{actual_state}'\'' at {file_path}:{line}. {classification_detail}. Discrepancies are scope-expansion signals, not blockers — surface both readings to the user and ask which represents the desired end state before treating the narrative as authoritative.' \
   --audit-plan-id {plan_id}
 ```
 
@@ -814,8 +818,8 @@ For each unsuppressed match across patterns WL-A, WL-B, and WL-C:
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase {phase} \
   --source qgate --type triage \
-  --title "Q-Gate: worktree_linter — {pattern_letter} violation in {affected_path}" \
-  --detail "{affected_path}:{line} contains a stale worktree-handling pattern that violates the centralized standard at marketplace/bundles/plan-marshall/skills/workflow-integration-git/standards/worktree-handling.md. {pattern_explanation}. Either rewrite the cited line per the centralized standard, or — if the pattern is genuinely required (e.g., a quoted anti-pattern in another standard) — wrap it in an explicit 'Anti-pattern' / 'Forbidden' / 'Do NOT' marker on the same line so the linter suppresses it." \
+  --title 'Q-Gate: worktree_linter — {pattern_letter} violation in {affected_path}' \
+  --detail '{affected_path}:{line} contains a stale worktree-handling pattern that violates the centralized standard at marketplace/bundles/plan-marshall/skills/workflow-integration-git/standards/worktree-handling.md. {pattern_explanation}. Either rewrite the cited line per the centralized standard, or — if the pattern is genuinely required (e.g., a quoted anti-pattern in another standard) — wrap it in an explicit '\''Anti-pattern'\'' / '\''Forbidden'\'' / '\''Do NOT'\'' marker on the same line so the linter suppresses it.' \
   --file-path "{affected_path}" \
   --audit-plan-id {plan_id}
 ```
@@ -880,8 +884,8 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate add --plan-id {plan_id} --phase 3-outline \
   --source qgate --type triage \
   --severity error \
-  --title "Q-Gate: architecture-mismatch — deliverable {N} ({title}) {missing|mismatched|generic} Design notes" \
-  --detail "Deliverable {N} touches existing skill `{bundle}:{skill}` whose documented design model is {target_model}. {Specific defect — one of: 'Design notes block is absent', 'Design notes declares {declared_model} but target is {target_model}', 'Design notes rationale is generic — no specific extension point named', 'Design notes declares Diverges from but omits the documented-going-forward half'.} Follow the procedure in phase-3-outline/standards/outline-workflow-detail.md § Step 9c — read the target skill's SKILL.md / standards/design-intent.md, classify the design model, and record a Design notes block that either extends the existing model with a specific rationale OR documents the divergence with the matching skill-design-intent update task." \
+  --title 'Q-Gate: architecture-mismatch — deliverable {N} ({title}) {missing|mismatched|generic} Design notes' \
+  --detail 'Deliverable {N} touches existing skill `{bundle}:{skill}` whose documented design model is {target_model}. {Specific defect — one of: '\''Design notes block is absent'\'', '\''Design notes declares {declared_model} but target is {target_model}'\'', '\''Design notes rationale is generic — no specific extension point named'\'', '\''Design notes declares Diverges from but omits the documented-going-forward half'\''.} Follow the procedure in phase-3-outline/standards/outline-workflow-detail.md § Step 9c — read the target skill'\''s SKILL.md / standards/design-intent.md, classify the design model, and record a Design notes block that either extends the existing model with a specific rationale OR documents the divergence with the matching skill-design-intent update task.' \
   --audit-plan-id {plan_id}
 ```
 
@@ -936,7 +940,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(execution-context.q-gate-validation:qgate) Missing coverage: {file} assessed but not in deliverables" \
+  decision --plan-id {plan_id} --level INFO --message '(execution-context.q-gate-validation:qgate) Missing coverage: {file} assessed but not in deliverables' \
   --audit-plan-id {plan_id}
 ```
 
@@ -962,8 +966,8 @@ python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   --phase {phase} \
   --source qgate \
   --type triage \
-  --title "Q-Gate: {issue_title}" \
-  --detail "{detailed_reason}"
+  --title 'Q-Gate: {issue_title}' \
+  --detail '{detailed_reason}'
 ```
 
 Optional parameters (add when applicable):
@@ -1008,7 +1012,7 @@ Extract `filtered_count` from the output — this becomes `qgate_pending_count` 
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(execution-context.q-gate-validation) Summary: {passed} passed, {flagged} flagged, {missing} missing coverage" \
+  decision --plan-id {plan_id} --level INFO --message '(execution-context.q-gate-validation) Summary: {passed} passed, {flagged} flagged, {missing} missing coverage' \
   --audit-plan-id {plan_id}
 ```
 

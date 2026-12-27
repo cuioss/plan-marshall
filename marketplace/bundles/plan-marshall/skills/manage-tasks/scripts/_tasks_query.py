@@ -392,6 +392,12 @@ def cmd_next(args) -> dict:
 def cmd_loop_exit_guard(args) -> dict:
     """Handle 'loop-exit-guard' subcommand.
 
+    A ``blocked`` task comes first: while one exists the answer is
+    ``status: blocked`` with ``blocked_count`` / ``blocked_ids``, whatever the
+    two buckets below hold. It is neither ``continue``, because a dispatch would
+    run nothing for the task, nor ``success``, because the phase must not end
+    beside it. Only the operator's call takes a task out of that status.
+
     Script-level enforcement of the phase-5-execute "unfinished > 0 → must
     continue" invariant. The predicate is the union of two unfinished
     terminal-state buckets: ``pending`` (task never started) AND
@@ -437,6 +443,11 @@ def cmd_loop_exit_guard(args) -> dict:
     in_progress_tasks = [t for _, t in all_tasks if t.get('status') == 'in_progress']
     in_progress_ids = [t['number'] for t in in_progress_tasks]
     owed_ids = [t['number'] for t in in_progress_tasks if t.get('verification_owed') is True]
+    # A blocked task holds the phase: its verification rounds have ended and the
+    # operator decides. It is not unfinished work a dispatch could run, so it
+    # is reported on its own and never folded into the two buckets above.
+    blocked_ids = [t['number'] for _, t in all_tasks if t.get('status') == 'blocked']
+    blocked_count = len(blocked_ids)
     owed_count = len(owed_ids)
     pending_count = len(pending_ids)
     in_progress_count = len(in_progress_ids)
@@ -455,10 +466,30 @@ def cmd_loop_exit_guard(args) -> dict:
         'in_progress_ids': in_progress_ids,
         'owed_count': owed_count,
         'owed_ids': owed_ids,
+        'blocked_count': blocked_count,
+        'blocked_ids': blocked_ids,
         'done_count': done_count,
     }
 
-    if pending_count > 0 or in_progress_count > 0:
+    if blocked_count > 0:
+        names = ', '.join(f'TASK-{number}' for number in blocked_ids)
+        calls = ' or '.join(
+            f'`{MANAGE_TASKS_COMMAND} update --plan-id {args.plan_id} --task-number {number} --status {status}`'
+            for number in blocked_ids
+            for status in ('pending', 'infeasible')
+        )
+        result.update(
+            {
+                'status': 'blocked',
+                'message': (
+                    f'{blocked_count} blocked task(s) hold the phase ({names}): the verification rounds have '
+                    'ended and the operator decides. A dispatch would run nothing for a blocked task, and the '
+                    'phase does not end beside one. Run it again (--status pending) or record that the work '
+                    f'goes on without it (--status infeasible): {calls}.'
+                ),
+            }
+        )
+    elif pending_count > 0 or in_progress_count > 0:
         if pending_count > 0 and in_progress_count > 0:
             message = (
                 f'{pending_count} pending and {in_progress_count} in_progress '

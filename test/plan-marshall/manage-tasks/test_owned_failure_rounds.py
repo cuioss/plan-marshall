@@ -109,16 +109,14 @@ _END_ELEMENTS = {
     'names the fixes left over': 'fix tasks that are still `pending`',
     'does not dispatch': 'Do not dispatch phase-5-execute',
     'does not advance the phase': 'do not transition to `6-finalize`',
-    'denies a clean exit': 'does not count a `blocked`, `failed` or `infeasible` task',
+    'denies a clean exit': 'its `status: success` is no clean exit while a pending finding is owned',
     'names the way back': 'without `--count-verification-round`',
     'names the way on without the task': 'To go on without the task',
     'leaves a line to find the task by': 'Verification rounds ended for TASK-{N}',
-    'holds for an owner of a pending finding': 'A pending finding is owned by such a task',
-    'holds for a task whose findings are resolved': (
-        'A task that a `Verification rounds ended` line in the work log names is still `blocked`'
-    ),
-    'ends with the decision of the operator': 'no later decision-log line records',
-    'makes the conditions deny it': 'is no clean exit while one of these holds',
+    'holds for an owner of a pending finding': 'read the pending findings and their owners',
+    'holds for a task whose findings are resolved': '`loop-exit-guard` answers `status: blocked`',
+    'ends with the decision of the operator': 'record the decision on the task',
+    'makes the boundary deny it': 'refuses with `blocked_tasks_hold_phase`',
     'frees the dependants': 'out of the `depends_on` of every task that names it',
     'gives blocked one meaning': 'the rounds of the task have ended and the operator decides',
     'resets the other owed owners': 'still owed are reset with the counted call before the next dispatch',
@@ -138,7 +136,7 @@ _NOT_AN_INSTRUCTION_RE = re.compile(
 
 #: What the queue peek before a dispatch must say about an empty queue.
 _PEEK_ELEMENTS = {
-    'knows the exception': 'while a condition in step 3',
+    'knows the exception': 'while a pending finding is owned by a `failed` or `infeasible` task',
     'denies a clean exit': 'this is no clean exit',
     'names the end of the rounds': _END_TITLE,
 }
@@ -148,7 +146,7 @@ _FENCE_ELEMENTS = {'knows the exception': 'outside the exception the pre-dispatc
 
 #: What the transition guard of the dispatched phase must say.
 _GUARD_ELEMENTS = {
-    'knows the exception': 'While a condition in step 3',
+    'knows the exception': 'when it answers `status: blocked`',
     'names the end of the rounds': _END_TITLE,
     'does not advance the phase': 'do NOT call `manage-status transition`, whatever the two gates say',
 }

@@ -42,7 +42,7 @@ A foundational skill that cannot be loaded **aborts this phase** with a structur
 
 ## Dispatched workflows vs inline steps
 
-This phase dispatches under one role key: **`phase-3-outline`** (resolves through `phase-3-outline.default`; `track={simple|complex}` is a runtime input — both tracks share the envelope and resolver lookup). The Complex Track bundles Steps 9c (per-deliverable design-intent classification) and 10 (the heavyweight design body) into one `phase-3-outline` envelope — the per-deliverable loop iterates *inside* the dispatch. Mechanical sub-procedures stay inline: Step 4 detect-change-type uses `manage-status:change-type-heuristic` (heuristic-first, dispatches via `effort read --default` when ambiguous); Simple Track Step 6 target validation is a Bash one-liner; Complex Track Step 9 domain-resolution and Step 10 consumer-sweep run as scripts. Step 11 Q-Gate validation activation is *signaled* by setting `qgate_validation_required: true` in the phase return TOON; the orchestrator (`plan-marshall:plan-marshall/workflow/planning-outline.md`) reads that flag and issues q-gate-validation as a sibling top-level `Task: plan-marshall:{target}` dispatch — the phase body does not spawn it directly; a top-level dispatch belongs to the orchestrator. The flag is set to `false` (no orchestrator dispatch) when the operator's `plan.phase-3-outline.q_gate_validation` knob resolves to `off`, or when the surgical-bypass predicate holds (`scope_estimate == surgical` AND `change_type ∈ {bug_fix, tech_debt, verification}` AND `deliverable_count == 1`). For the rationale see [dispatch-granularity.md](../extension-api/standards/dispatch-granularity.md) § 3–4 (bundle when steps share context; per-iteration only when models differ or parallel).
+This phase dispatches under one role key: **`phase-3-outline`** (resolves through `phase-3-outline.default`; `track={simple|complex}` is a runtime input — both tracks share the envelope and resolver lookup). The Complex Track bundles Steps 9c (per-deliverable design-intent classification) and 10 (the heavyweight design body) into one `phase-3-outline` envelope — the per-deliverable loop iterates *inside* the dispatch. Mechanical sub-procedures stay inline: Step 4 detect-change-type uses `manage-status:change-type-heuristic` (heuristic-first; when ambiguous the leaf follows [`workflow/detect-change-type.md`](workflow/detect-change-type.md) itself); Simple Track Step 6 target validation is a Bash one-liner; Complex Track Step 9 domain-resolution and Step 10 consumer-sweep run as scripts. Step 11 Q-Gate validation activation is *signaled* by setting `qgate_validation_required: true` in the phase return TOON; the orchestrator (`plan-marshall:plan-marshall/workflow/planning-outline.md`) reads that flag and issues q-gate-validation as a sibling top-level `Task: plan-marshall:{target}` dispatch — the phase body does not spawn it directly; a top-level dispatch belongs to the orchestrator. The flag is set to `false` (no orchestrator dispatch) when the operator's `plan.phase-3-outline.q_gate_validation` knob resolves to `off`, or when the surgical-bypass predicate holds (`scope_estimate == surgical` AND `change_type ∈ {bug_fix, tech_debt, verification}` AND `deliverable_count == 1`). For the rationale see [dispatch-granularity.md](../extension-api/standards/dispatch-granularity.md) § 3–4 (bundle when steps share context; per-iteration only when models differ or parallel).
 
 ### Loop-invariant inputs (cached at phase entry)
 
@@ -88,6 +88,8 @@ Every `manage-*` script call documented below carries the following exit-code co
 Step-level exceptions to this default — calls whose non-zero exit is itself the signal (e.g., `manage-files exists` returning `exists: false`, or `manage-status get-worktree-path` returning an empty `worktree_path`) — are documented inline in the step that issues them. Treat the absence of an inline exception as the default "hard-stop" behaviour above.
 
 **Operation-failure carve-out (`manage-*` read verbs):** Because operation failures exit `0`, a step that reads a `manage-*` read verb (`get`, `read`, `get-context`, `set-list`, and the like) to discover whether a field/plan/file is present MUST detect the not-found / validation outcome by inspecting the TOON `status` (`status: error` plus the precise `error` code) — NOT by testing `exit_code != 0`. Reserving `exit_code != 0` for crash/argparse detection and reading the TOON for operation-failure detection are two distinct branches; conflating them (treating any non-zero exit as "field absent") regresses the contract and is forbidden.
+
+**Free text in command arguments**: a command template below that passes on free text — a script's error message, a value read from the request — quotes it the way [§ "Shell-safe free text in command templates"](../phase-6-finalize/workflow/functional-review.md#shell-safe-free-text-in-command-templates) of `functional-review.md` states. The rule is stated there and not repeated here.
 
 ---
 
@@ -223,7 +225,7 @@ Store as `simplicity` and derive `simplicity_description` from the value:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  work --plan-id {plan_id} --level INFO --message "[STATUS] (plan-marshall:phase-3-outline) Starting outline: track={track}, domains={domains}, compatibility={compatibility}"
+  work --plan-id {plan_id} --level INFO --message '[STATUS] (plan-marshall:phase-3-outline) Starting outline: track={track}, domains={domains}, compatibility={compatibility}'
 ```
 
 ---
@@ -244,7 +246,7 @@ For detailed procedures (metadata reads, recipe resolution, skill loading), see 
 
 **Purpose**: Determine the change type for agent routing.
 
-Run the deterministic classifier first; only dispatch the LLM workflow on the ambiguous branch.
+Run the deterministic classifier first; follow the LLM workflow only on the ambiguous branch.
 
 **Step 4a — Heuristic classifier (deterministic, no envelope):**
 
@@ -260,9 +262,9 @@ The script reads `clarified_request` (falling back to `original_input`) from `re
 
 **Step 4b — LLM fallback (only when `ambiguous=true`):**
 
-Dispatch the `detect-change-type` workflow (`plan-marshall:phase-3-outline/workflow/detect-change-type.md` via `execution-context-{level}` resolved from `effort`). The workflow persists `change_type` to status.json metadata itself. Skip this dispatch when Step 4a resolved without ambiguity — the heuristic already wrote the value.
+Follow the `detect-change-type` workflow ([`workflow/detect-change-type.md`](workflow/detect-change-type.md)) yourself, in this context: read it and run its steps with this plan's `plan_id`. This phase runs as a dispatched leaf, and a leaf cannot dispatch (see [`ref-workflow-architecture/standards/agents.md`](../ref-workflow-architecture/standards/agents.md)), so the workflow is never handed to another agent. The workflow persists `change_type` to status.json metadata itself. Skip the workflow when Step 4a resolved without ambiguity — the heuristic already wrote the value.
 
-For detailed procedures (agent spawning, metadata read, post-check override logic), see [`standards/outline-workflow-detail.md`](standards/outline-workflow-detail.md#step-4-detect-change-type-detail).
+For detailed procedures (following the workflow, metadata read, post-check override logic), see [`standards/outline-workflow-detail.md`](standards/outline-workflow-detail.md#step-4-detect-change-type-detail).
 
 ---
 
@@ -335,7 +337,7 @@ When bypass fires, log the decision and skip directly to Step 12:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline:qgate-bypass) Q-Gate skipped — scope_estimate=surgical, change_type={change_type}, 1 deliverable"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline:qgate-bypass) Q-Gate skipped — scope_estimate=surgical, change_type={change_type}, 1 deliverable'
 ```
 
 Otherwise, run the Simple Q-Gate checks documented in the detail standards. After Step 8, proceed to Step 12.
@@ -379,7 +381,7 @@ When bypass fires, log the decision, set `qgate_validation_required: false` in t
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline:qgate-bypass) Q-Gate skipped — scope_estimate=surgical, change_type={change_type}, 1 deliverable"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline:qgate-bypass) Q-Gate skipped — scope_estimate=surgical, change_type={change_type}, 1 deliverable'
 ```
 
 Otherwise, set `qgate_validation_required: true` in the return TOON. The orchestrator (`plan-marshall:plan-marshall/workflow/planning-outline.md`) reads that flag after the phase returns and dispatches `plan-marshall:plan-marshall/workflow/q-gate-validation.md` as a sibling top-level Task. The orchestrator aggregates the validator's `qgate_pending_count` into the phase's running count before re-evaluating the existing 3-iteration auto-loop predicate.
@@ -577,7 +579,7 @@ This is the one point in the lifecycle where narrowing is both possible and safe
    ```bash
    python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
      decision --plan-id {plan_id} --level WARNING \
-     --message "(plan-marshall:phase-3-outline) Domain narrowing could not start — sync-affected-files returned {error}: {message}. No domains or domains_provenance write was made."
+     --message '(plan-marshall:phase-3-outline) Domain narrowing could not start — sync-affected-files returned {error}: {message}. No domains or domains_provenance write was made.'
    ```
 
    Leaving both keys unwritten is correct here for the same reason it is correct in step 2: an absent `domains_provenance` means "never examined", which is exactly what happened.
@@ -598,7 +600,7 @@ This is the one point in the lifecycle where narrowing is both possible and safe
      ```bash
      python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
        decision --plan-id {plan_id} --level WARNING \
-       --message "(plan-marshall:phase-3-outline) Domain narrowing could not evaluate — domain-narrow returned {error}: {message}. No domains or domains_provenance write was made."
+       --message '(plan-marshall:phase-3-outline) Domain narrowing could not evaluate — domain-narrow returned {error}: {message}. No domains or domains_provenance write was made.'
      ```
 
      Improvising past this branch is the prohibited move: a fabricated `domains_provenance` value, an invented empty `report`, or a `set-list` call with no values would each render a verb that could not look as one that looked and found nothing — the exact collapse the verb's three-outcome contract exists to prevent. Leaving both keys unwritten is correct here: an absent `domains_provenance` means "never examined", which is precisely what happened.
@@ -609,7 +611,7 @@ This is the one point in the lifecycle where narrowing is both possible and safe
 
    Confirm that every domain name in `{retained_csv}` (step 3), in `{provenance_rendering}` (step 3b), **and in `{report}` (step 4)** matches the domain alphabet `^[a-z][a-z0-9-]*$`.
 
-   **The report is in scope, and naming it explicitly is the point.** `_compose_report` renders `domain-narrow: {N} domain(s) -> {M} retained; dropped {names}` — it EMBEDS the dropped domain names, which are the very names this gate rejects, taken from the same repository-controlled `references.domains`. Step 4 then interpolates `{report}` into a `manage-logging decision --message "..."` command line. The report is therefore a **third interpolation of the same text**, not a derived summary that launders it. A gate scoped to the two writes alone would refuse them, log a refusal, and then hand the same tainted text to a third shell sink one step later — a third-of-three guard that reads like a whole one.
+   **The report is in scope, and naming it explicitly is the point.** `_compose_report` renders `domain-narrow: {N} domain(s) -> {M} retained; dropped {names}` — it EMBEDS the dropped domain names, which are the very names this gate rejects, taken from the same repository-controlled `references.domains`. Step 4 then interpolates `{report}` into a `manage-logging decision --message '...'` command line. The report is therefore a **third interpolation of the same text**, not a derived summary that launders it. A gate scoped to the two writes alone would refuse them, log a refusal, and then hand the same tainted text to a third shell sink one step later — a third-of-three guard that reads like a whole one.
 
    **On a violation the refusal is TERMINAL for the whole narrowing step.** Make no write, do NOT run steps 3, 3b or 4, and do NOT emit the report to the decision log. The refusal entry below is the ONLY output of this branch, and it MUST stay a fixed string carrying no interpolated value of any kind — quoting the offending name into it would reopen the sink the gate just closed:
 
@@ -627,21 +629,21 @@ This is the one point in the lifecycle where narrowing is both possible and safe
 
    ```bash
    python3 .plan/execute-script.py plan-marshall:manage-references:manage-references set-list \
-     --plan-id {plan_id} --field domains --values "{retained_csv}"
+     --plan-id {plan_id} --field domains --values '{retained_csv}'
    ```
 
-   The placeholder is double-quoted because `retained_csv` is legitimately empty when every domain was dropped — `narrowed` is `true` whenever anything was dropped, so an all-dropped run reaches this call with nothing to interpolate. (An all-USER-dropped run never reaches this call: the verb's `would_empty` guard returns `status: error` first.) `--values` is REQUIRED and takes no default, so an unquoted empty interpolation renders a bare `--values` and argparse rejects the call; quoted, it passes the empty string, which `set-list` accepts as "clear the list" — the correct outcome for that state.
+   The placeholder is quoted because `retained_csv` is legitimately empty when every domain was dropped — `narrowed` is `true` whenever anything was dropped, so an all-dropped run reaches this call with nothing to interpolate. (An all-USER-dropped run never reaches this call: the verb's `would_empty` guard returns `status: error` first.) `--values` is REQUIRED and takes no default, so an unquoted empty interpolation renders a bare `--values` and argparse rejects the call; quoted, it passes the empty string, which `set-list` accepts as "clear the list" — the correct outcome for that state.
 
 3b. **On BOTH outcomes**, persist the provenance — the write is NOT gated on `narrowed`:
 
    ```bash
    python3 .plan/execute-script.py plan-marshall:manage-references:manage-references set \
-     --plan-id {plan_id} --field domains_provenance --value "{provenance_rendering}"
+     --plan-id {plan_id} --field domains_provenance --value '{provenance_rendering}'
    ```
 
    `{provenance_rendering}` is the compact one-line `{domain}={legs}` form described in [`manage-references` § Schema Fields](../manage-references/SKILL.md) — `none` where no leg claimed the domain. It is written alongside the `domains` key, never instead of it.
 
-   **The quotes are not the injection defence.** This call and step 3's both interpolate domain names, taken from `references.domains`, into a shell command line. Quoting the placeholder does fix one real failure: the rendering separates domains with `;`, a shell command separator, so an unquoted interpolation truncates the write at the first domain and runs every remaining `{domain}={legs}` word as its own command, persisting a silently-truncated provenance. But quoting does **not** neutralize `$(...)`, backticks, or backslashes, so it is not what makes either write safe. What makes them safe is the domain-alphabet gate at step 2b, which has already run by the time this call is reached and refuses the whole step — both writes and the report — when any domain name falls outside the alphabet.
+   **The quotes are not the only injection defence.** This call and step 3's both interpolate domain names, taken from `references.domains`, into a shell command line. Quoting the placeholder fixes one real failure: the rendering separates domains with `;`, a shell command separator, so an unquoted interpolation truncates the write at the first domain and runs every remaining `{domain}={legs}` word as its own command, persisting a silently-truncated provenance. The single quotes keep the shell from reading `$(...)`, backticks, or backslashes, but only while the text carries no single quote of its own, so the writes do not rest on the quoting alone. What they rest on is the domain-alphabet gate at step 2b, which has already run by the time this call is reached and refuses the whole step — both writes and the report — when any domain name falls outside the alphabet.
 
    **Why this write is unconditional.** The key's stated purpose is to make a narrowed set distinguishable from an over-provisioned one after the fact. Gating it on `narrowed: true` defeats exactly that: the key would then be equally absent for a plan the narrowing pass EXAMINED and found nothing droppable in, and for a plan the pass never ran on — collapsing "looked and found nothing" into "never looked", which is the failure mode this plan exists to remove. A `narrowed: false` run has a full provenance record (every domain claimed by some leg); writing it is what proves the pass ran.
 
@@ -650,7 +652,7 @@ This is the one point in the lifecycle where narrowing is both possible and safe
    ```bash
    python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
      decision --plan-id {plan_id} --level INFO \
-     --message "(plan-marshall:phase-3-outline) {report}"
+     --message '(plan-marshall:phase-3-outline) {report}'
    ```
 
    Second, the phase return TOON's `domain_narrow_report` field (see § Return Results), which carries the report **verbatim** off this phase without the 80-ASCII-character cap `display_detail` is bound by. `display_detail` is deliberately NOT a sink for it: its shape is fixed by the output contract, so it cannot carry the report verbatim and does not claim to.
@@ -686,12 +688,12 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline) Complete: {N} deliverables, Q-Gate: {pass/fail}"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline) Complete: {N} deliverables, Q-Gate: {pass/fail}'
 ```
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  work --plan-id {plan_id} --level INFO --message "[STATUS] (plan-marshall:phase-3-outline) Outline phase complete - {N} deliverables, Q-Gate: {pass/fail}"
+  work --plan-id {plan_id} --level INFO --message '[STATUS] (plan-marshall:phase-3-outline) Outline phase complete - {N} deliverables, Q-Gate: {pass/fail}'
 ```
 
 **Add visual separator** after END log:

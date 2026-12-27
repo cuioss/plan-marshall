@@ -112,8 +112,10 @@ For each decision-shape signal that is NOT already covered by the existing corpu
 
    ```bash
    python3 .plan/execute-script.py plan-marshall:manage-adr:manage-adr create \
-     --title "{confirmed_title}" --status Proposed
+     --title '{confirmed_title}' --status Proposed
    ```
+
+   `{confirmed_title}` is free text the user confirmed, so it is quoted the way [§ "Shell-safe free text in command templates"](functional-review.md#shell-safe-free-text-in-command-templates) of `functional-review.md` states; the rule is not repeated here and governs every free-text argument of this document.
 
 4. Parse the created `path` from the TOON output and write the ADR body via the Write tool, filling the metadata block (`summary`, `tags`, `affects`, `supersedes`) and the decision sections (Context, Decision, Consequences, Alternatives Considered, References) per the `manage-adr` Authoring Discipline. The body MUST follow the durable-decision-record shape — no PR numbers, commit SHAs, lesson IDs, dates, or incident narrative.
 
@@ -132,7 +134,7 @@ Both branches pass `--force`. The dispatcher's Signal Gate records this step `sk
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
   --plan-id {plan_id} --phase 6-finalize --step adr-propose --outcome done --force \
-  --display-detail "{N} ADR(s) proposed ({adr_numbers})"
+  --display-detail '{N} ADR(s) proposed ({adr_numbers})'
 ```
 
 **Branch B — no ADRs proposed** (advisory step; decision-shape signals were present but already covered, or the user declined every proposal):

@@ -8,6 +8,8 @@ For the high-level overview, input/output contract, and track routing logic, see
 
 The exit-code contract for every `python3 .plan/execute-script.py` call in this document — of EVERY notation, not only `manage-*` — is stated once in [`tools-script-executor/standards/exit-code-convention.md`](../../tools-script-executor/standards/exit-code-convention.md); it is not restated here.
 
+**Free text in command arguments**: a command template below that passes on free text — what was done about a finding, a value read from the request — quotes it the way [§ "Shell-safe free text in command templates"](../../phase-6-finalize/workflow/functional-review.md#shell-safe-free-text-in-command-templates) of `functional-review.md` states. The rule is stated there and not repeated here.
+
 ---
 
 ## Step 1: Check for Unresolved Q-Gate Findings (Detail)
@@ -59,12 +61,12 @@ For each pending finding:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-findings:manage-findings \
   qgate resolve --plan-id {plan_id} --hash-id {hash_id} --resolution taken_into_account --phase 3-outline \
-  --detail "{what was done to address this finding}"
+  --detail '{what was done to address this finding}'
 ```
 8. Log resolution:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline:qgate) Finding {hash_id} [{source}]: taken_into_account — {resolution_detail}"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline:qgate) Finding {hash_id} [{source}]: taken_into_account — {resolution_detail}'
 ```
 
 Then continue with normal Steps 2..12 (phase re-runs with corrections applied).
@@ -152,7 +154,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status metada
 4. Log decision:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline) Recipe plan — using recipe skill {recipe_skill} with change_type={default_change_type}"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline) Recipe plan — using recipe skill {recipe_skill} with change_type={default_change_type}'
 ```
 
 5. Load the recipe skill directly, passing the input field set that matches the recipe kind:
@@ -193,38 +195,13 @@ The recipe skill handles: discovery, deliverable creation, and solution outline 
 
 **Purpose**: Determine the change type for agent routing.
 
-### Spawn Detection Agent
+### Follow the Detection Workflow
 
-Resolve the dispatch target via the resolver — no dedicated role key (the LLM path rarely fires); level is sourced from `effort`:
+This section applies only when the Step 4a heuristic returned `ambiguous=true`. Read [`../workflow/detect-change-type.md`](../workflow/detect-change-type.md) and run its steps yourself, in this context, with this plan's `plan_id`. The outline phase runs as a dispatched leaf, and a leaf cannot dispatch (see [`agents.md`](../../ref-workflow-architecture/standards/agents.md)): no target is resolved and no `Task` is issued for the detection.
 
-```bash
-python3 .plan/execute-script.py plan-marshall:manage-config:manage-config \
-  effort resolve-target --default \
-  --workflow plan-marshall:phase-3-outline/workflow/detect-change-type.md --plan-id {plan_id} \
-  --caller plan-marshall:phase-3-outline
-```
+The workflow ends with the change type persisted and with these values in hand:
 
-The resolve carries the dispatch context (`--workflow`/`--plan-id`/`--caller`), so the seam emits the standardized `[DISPATCH]` work-log line and its paired decision-log record itself — see [`dispatch-logging.md`](../../ref-workflow-architecture/standards/dispatch-logging.md) § Emission contract. Do NOT hand-write a separate `[DISPATCH]` line; every firing re-runs the resolve, so the record is re-emitted per firing. With neither `--role` nor `--phase` passed the seam falls back to the literal `default`, so the emitted `role=default` is byte-identical to the hand-written line this replaced — no explicit `--role` is needed to preserve it.
-
-Extract the `level` and `target` fields from the TOON output. Use those values as `{level}` and `{target}` in the dispatch below. The resolver returns `target: execution-context` when `level` is `inherit` or empty, and `target: execution-context-{level}` otherwise — the mapping is centralized in the resolver, callers do not branch on level.
-
-Dispatch:
-
-```text
-Task: plan-marshall:{target}
-  prompt: |
-    name: detect-change-type
-    plan_id: {plan_id}
-    skills[1]:
-    - plan-marshall:manage-status
-    workflow: plan-marshall:phase-3-outline/workflow/detect-change-type.md
-    WORKTREE: {worktree_path}
-```
-
-**Agent Output** (TOON):
 ```toon
-status: success
-plan_id: {plan_id}
 change_type: enhancement
 confidence: 90
 reasoning: "Request describes improving existing functionality"
@@ -232,7 +209,7 @@ reasoning: "Request describes improving existing functionality"
 
 ### Read Detected Change Type
 
-The agent persists change_type to status.json metadata. Read it:
+The workflow persists change_type to status.json metadata. Read it:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status metadata \
@@ -243,7 +220,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status metada
 
 ### Post-Check: Override `analysis` When Request Includes Actions
 
-If the agent returned `analysis`, verify this is correct by checking the request text (already loaded in Step 2).
+If the detected change type is `analysis`, verify this is correct by checking the request text (already loaded in Step 2).
 
 **IF `change_type == analysis`**: Scan the request (clarified_request + clarifications) for action words: `fix`, `implement`, `improve`, `update`, `create`, `refactor`, `migrate`, `remove`, `restructure`.
 
@@ -260,7 +237,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status metada
 - Log the override:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline) Post-check override: analysis → {corrected_change_type} (request contains action word: {word})"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline) Post-check override: analysis → {corrected_change_type} (request contains action word: {word})'
 ```
 
 **IF no action word found**: Keep `analysis` as-is.
@@ -269,7 +246,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline) Change type: {change_type} (confidence: {confidence})"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline) Change type: {change_type} (confidence: {confidence})'
 ```
 
 ---
@@ -348,7 +325,7 @@ If target doesn't exist, ERROR: "Target not found: {target}"
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline) Validated {N} targets in {domain}"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline) Validated {N} targets in {domain}'
 ```
 
 ### Step 7: Create Deliverables
@@ -449,7 +426,7 @@ Use the returned `executable` value as the Verification Command. Both Command an
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline) Created deliverable for {target}"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline) Created deliverable for {target}'
 ```
 
 ### Step 8: Simple Q-Gate
@@ -463,14 +440,14 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 Bypass the Simple Q-Gate when ALL of the following predicates hold:
 
 1. `scope_estimate == surgical` (read from references.json — phase-2-refine sets it in Step 13; phase-3-outline MAY refine it in Step 6 after deliverables crystalize).
-2. `change_type ∈ {bug_fix, tech_debt, verification}` (read from status.json metadata — set in Step 4 by `manage-status:change-type-heuristic`, with LLM fallback via `effort` when the heuristic is ambiguous).
+2. `change_type ∈ {bug_fix, tech_debt, verification}` (read from status.json metadata — set in Step 4 by `manage-status:change-type-heuristic`, or by the detection workflow the leaf follows when the heuristic is ambiguous).
 3. `deliverable_count == 1` (exactly one deliverable was created in Step 7).
 
 When all three predicates hold, emit the bypass decision log entry and skip directly to Step 12 (do NOT execute the per-deliverable checks):
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline:qgate-bypass) Q-Gate skipped — scope_estimate=surgical, change_type={change_type}, 1 deliverable"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline:qgate-bypass) Q-Gate skipped — scope_estimate=surgical, change_type={change_type}, 1 deliverable'
 ```
 
 Where `{change_type}` is the literal value (`bug_fix`, `tech_debt`, or `verification`).
@@ -512,7 +489,7 @@ For each deliverable:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline:qgate) Simple: Deliverable {N}: pass"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline:qgate) Simple: Deliverable {N}: pass'
 ```
 
 After Simple Q-Gate, proceed to Step 12.
@@ -591,7 +568,7 @@ The two branches below are unchanged by the roster widening: the `source == doma
 2. Log the loaded skill:
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  work --plan-id {plan_id} --level INFO --message "[SKILL] (plan-marshall:phase-3-outline) Loaded domain skill: {resolved_skill}"
+  work --plan-id {plan_id} --level INFO --message '[SKILL] (plan-marshall:phase-3-outline) Loaded domain skill: {resolved_skill}'
 ```
 3. Read the domain-specific change-type instructions from the skill's standards directory. The file path is: `marketplace/bundles/{bundle}/skills/{skill_name}/standards/change-{change_type}.md`
 4. Follow the instructions from that file for discovery, analysis, and deliverable creation
@@ -785,7 +762,7 @@ python3 .plan/execute-script.py plan-marshall:manage-solution-outline:manage-sol
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline) Change-type workflow complete: {N} deliverables ({change_type})"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline) Change-type workflow complete: {N} deliverables ({change_type})'
 ```
 
 **If workflow fails**: HALT and return error. Do NOT fall back to grep/search.
@@ -1079,7 +1056,7 @@ When all three predicates hold, emit the bypass decision log entry, set `qgate_v
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline:qgate-bypass) Q-Gate skipped — scope_estimate=surgical, change_type={change_type}, 1 deliverable"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline:qgate-bypass) Q-Gate skipped — scope_estimate=surgical, change_type={change_type}, 1 deliverable'
 ```
 
 The worked-examples table in Step 8 (above) applies verbatim to Step 11 — the rule, predicates, and log message are identical across both tracks. Recipe plans never reach Step 11 (Step 3 short-circuits them).
@@ -1139,7 +1116,7 @@ flagged: {count}
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-3-outline:qgate) Full: {passed} passed, {flagged} flagged"
+  decision --plan-id {plan_id} --level INFO --message '(plan-marshall:phase-3-outline:qgate) Full: {passed} passed, {flagged} flagged'
 ```
 
 #### Handle Q-Gate Findings

@@ -388,6 +388,16 @@ LEGACY_ROW_SCOPE_REMEDY = (
     'records the payload as its own field. '
 )
 
+#: The remedy sentence a refusal carries when a Maven row activates a profile
+#: without declaring the quality gate, so the profile cannot be read. Prose for
+#: the gate's ``message``, like :data:`LEGACY_ROW_SCOPE_REMEDY`.
+QUALITY_GATE_DECLARATION_REMEDY = (
+    'This Maven row activates a profile without declaring the quality gate, so its '
+    'scope cannot be read: declaring the gate makes it readable. Dispatch the gate '
+    'as the architecture resolves it, with --canonical quality-gate on the run call, '
+    'and re-run. '
+)
+
 #: The executor flag that introduces the canonical command and its scope in a
 #: ``kind=build`` row's ``args``. Copied verbatim from the shared ``run``
 #: subparser declaration (``_build_cli.add_run_subparser``), which is why this
@@ -1102,6 +1112,39 @@ def row_scope_remedy_hint(entry: dict[str, Any]) -> str | None:
     if parse_row_scope({**entry, 'command_args': ' '.join(stripped)}) is None:
         return None
     return LEGACY_ROW_SCOPE_REMEDY
+
+
+def quality_gate_declaration_hint(entry: dict[str, Any]) -> str | None:
+    """Name the declaration that makes ``entry`` readable, when it is the one thing missing.
+
+    A Maven row that activates a profile is read only when its ``args`` declare
+    the quality gate (:func:`_declares_quality_gate`). Re-running the same build
+    writes the same unreadable row, so the refusal names the declaration instead.
+
+    The hint applies only where the declaration is the actual cause: the row is
+    a Maven one, it cannot be read as recorded, and the same payload beside the
+    declaration can. A row made unreadable by any other flag gets no hint,
+    because the declaration would not make it readable.
+
+    Args:
+        entry: A ``kind=build`` ledger row.
+
+    Returns:
+        :data:`QUALITY_GATE_DECLARATION_REMEDY` for that shape, otherwise ``None``.
+    """
+    if entry.get('notation') != _MAVEN_NOTATION or parse_row_scope(entry) is not None:
+        return None
+    tokens = _row_payload_tokens(entry)
+    if not tokens:
+        return None
+    declared = {
+        **entry,
+        'command_args': ' '.join(tokens),
+        'args': f'{_CANONICAL_FLAG} {_QUALITY_GATE_CANONICAL}',
+    }
+    if parse_row_scope(declared) is None:
+        return None
+    return QUALITY_GATE_DECLARATION_REMEDY
 
 
 def _measured_zero_tests(entry: dict[str, Any]) -> bool:

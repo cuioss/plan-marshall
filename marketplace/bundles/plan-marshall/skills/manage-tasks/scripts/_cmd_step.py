@@ -21,6 +21,7 @@ from _task_artifacts import (
     emit_artifact_lines,
     is_object_id,
     plan_branch_start,
+    recorded_baseline,
 )
 from _tasks_core import (
     MANAGE_TASKS_COMMAND,
@@ -105,6 +106,33 @@ ERROR_REVERSAL_UNTRUSTED = 'reversal_verdict_untrusted'
 ERROR_REVERSAL_DECISION_OMITTED = 'reversal_decision_omitted'
 ERROR_REVERSAL_DECISION_MISMATCH = 'reversal_decision_mismatch'
 
+#: Refusal code of a call that would close a verification-owed task as done
+#: without ``--verification-complete``.
+ERROR_OWED_CLOSE_REQUIRES_COMPLETE = 'verification_owed_close_requires_complete'
+
+
+def _refuse_owed_close(plan_id: str, task_number: int, step: int, outcome: str, *, hold_available: bool) -> dict:
+    """Build the refusal for a close that would drop the owed hold; the caller writes nothing.
+
+    ``hold_available`` is false for a task whose ``owed_rung`` is ``deferred``:
+    ``--verification-owed`` is ignored there, so the message does not offer it.
+    """
+    call = (
+        f'{MANAGE_TASKS_COMMAND} finalize-step --plan-id {plan_id} --task-number {task_number} '
+        f'--step {step} --outcome {outcome}'
+    )
+    hold = (
+        '; the same call with --verification-owed in place of --verification-complete keeps the hold'
+        if hold_available
+        else ''
+    )
+    return output_error(
+        f'TASK-{task_number} is verification-owed: it waits for an orchestrator-tier build, and this call would '
+        'close it as done before that build has reported. Nothing was written. Once the build has reported and '
+        f'admits the close, `{call} --verification-complete --reversal-verdict-file PATH` closes the task{hold}',
+        ERROR_OWED_CLOSE_REQUIRES_COMPLETE,
+    )
+
 
 def _split_ids(raw: object) -> list[str]:
     """Split a comma-separated decision-id flag into a list of ids."""
@@ -183,21 +211,71 @@ def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
 
 
-def _missing_baseline_message(plan_id: str, task: dict, task_number: int | None = None) -> str:
-    """The actionable refusal sentence for a task that carries no readable baseline."""
-    raw_number = task.get('number', task_number)
-    label = f'TASK-{raw_number:03d}' if isinstance(raw_number, int) else 'the task'
-    number_arg = raw_number if isinstance(raw_number, int) else task_number
+def baseline_recovery_call(plan_id: str, task_number: object) -> str:
+    """Name the ``update --task-start-sha`` call that records the start of the plan's branch.
+
+    The commit is the merge base when it can be read; otherwise a placeholder
+    stands in and the sentence says where the commit comes from and why it could
+    not be read here.
+    """
     try:
         start, source = plan_branch_start(plan_id), "the merge base of HEAD and the plan's base branch"
     except BaselineRefused as refused:
         start = '<start-commit-sha>'
         source = f"`git merge-base HEAD origin/<base-branch>` prints it once the plan's base branch is known; {refused}"
     return (
-        f'{label} carries no readable {TASK_START_SHA_FIELD} baseline, '
+        f'`{MANAGE_TASKS_COMMAND} update --plan-id {plan_id} --task-number {task_number} '
+        f'--task-start-sha {start}` ({source})'
+    )
+
+
+def _baseline_is_missing(task: dict) -> bool:
+    """Report whether ``task`` carries no baseline: none, a malformed one, or one whose commit is gone.
+
+    A repository that cannot be read shows none of the three, so it is not
+    reported as a missing baseline.
+    """
+    try:
+        return recorded_baseline(task) is None
+    except BaselineRefused:
+        return False
+
+
+def _task_label_and_number(task: dict, task_number: int | None) -> tuple[str, object]:
+    raw_number = task.get('number', task_number)
+    label = f'TASK-{raw_number:03d}' if isinstance(raw_number, int) else 'the task'
+    return label, raw_number if isinstance(raw_number, int) else task_number
+
+
+def _missing_baseline_message(plan_id: str, task: dict, task_number: int | None = None) -> str:
+    """The actionable refusal sentence for a task that carries no readable baseline."""
+    label, number_arg = _task_label_and_number(task, task_number)
+    stored = task.get(TASK_START_SHA_FIELD)
+    if isinstance(stored, str) and is_object_id(stored):
+        state = f'records the {TASK_START_SHA_FIELD} baseline {stored}, which names no commit of this repository'
+    else:
+        state = f'carries no readable {TASK_START_SHA_FIELD} baseline'
+    return (
+        f'{label} {state}, '
         "so the worktree state cannot be observed against the task start; record the start of the plan's branch "
-        f'with `{MANAGE_TASKS_COMMAND} update --plan-id {plan_id} --task-number {number_arg} '
-        f'--task-start-sha {start}` ({source}), then re-run the reversal check and close'
+        f'with {baseline_recovery_call(plan_id, number_arg)}, then re-run the reversal check and close'
+    )
+
+
+def _unobserved_baseline_message(plan_id: str, task: dict, task_number: int | None, unobserved: str) -> str:
+    """Complete the refusal ``unobserved`` states with the call that helps.
+
+    A baseline whose commit is gone gets the recovery of a missing one. Any
+    other state that could not be observed is sent to the reset, which reports
+    why the repository cannot be read.
+    """
+    if _baseline_is_missing(task):
+        return _missing_baseline_message(plan_id, task, task_number)
+    _label, number_arg = _task_label_and_number(task, task_number)
+    return (
+        f'{unobserved}; `{MANAGE_TASKS_COMMAND} update --plan-id {plan_id} --task-number {number_arg} '
+        '--status pending` reports as task_start_state_unreadable why the repository cannot be read, and '
+        'otherwise reopens the last step for a repeated run and reversal check'
     )
 
 
@@ -336,7 +414,9 @@ def _check_decisions_authority(
             return (
                 {
                     'error': ERROR_REVERSAL_UNOBSERVED,
-                    'message': 'the live worktree diff against the task baseline could not be observed',
+                    'message': _unobserved_baseline_message(
+                        plan_id, task, None, 'the live worktree diff against the task baseline could not be observed'
+                    ),
                 },
                 None,
                 None,
@@ -550,6 +630,15 @@ def cmd_finalize_step(args) -> dict:
     owed_open = all_terminal and not has_failed and verification_owed_call
     owed_still_open = owed_open and not verification_complete_call
 
+    # A task that already carries the marker waits for a build. A call that would
+    # close it as done without --verification-complete would drop the hold before
+    # that build has reported, so it is refused before anything is written.
+    closes_as_done = all_terminal and not has_failed and not owed_still_open
+    if task.get('verification_owed') is True and closes_as_done and not verification_complete_call:
+        return _refuse_owed_close(
+            args.plan_id, args.task_number, args.step, args.outcome, hold_available=owed_rung != 'deferred'
+        )
+
     if all_terminal and not has_failed and not owed_still_open:
         if supplied_verdict is not None:
             authority_error, omission_code, omission_message = _check_decisions_authority(
@@ -579,9 +668,12 @@ def cmd_finalize_step(args) -> dict:
             if not isinstance(baseline, str) or not is_object_id(baseline):
                 message = _missing_baseline_message(args.plan_id, task, args.task_number)
             else:
-                message = (
+                message = _unobserved_baseline_message(
+                    args.plan_id,
+                    task,
+                    args.task_number,
                     'the worktree state could not be observed against the task baseline, so the reversal verdict '
-                    'cannot be bound to the task last edit'
+                    'cannot be bound to the task last edit',
                 )
             return output_error(message, ERROR_REVERSAL_UNOBSERVED)
         if supplied_verdict is not None:
@@ -602,8 +694,13 @@ def cmd_finalize_step(args) -> dict:
             expected_diff = current_diff_digest(baseline) if isinstance(baseline, str) else None
             if expected_diff is None:
                 return output_error(
-                    'the live worktree diff against the task baseline could not be observed, so the '
-                    'reversal verdict cannot be bound to it',
+                    _unobserved_baseline_message(
+                        args.plan_id,
+                        task,
+                        args.task_number,
+                        'the live worktree diff against the task baseline could not be observed, so the '
+                        'reversal verdict cannot be bound to it',
+                    ),
                     ERROR_REVERSAL_UNOBSERVED,
                 )
             if supplied_verdict.get('diff_digest') != expected_diff:
@@ -661,8 +758,13 @@ def cmd_finalize_step(args) -> dict:
             existing_diff = current_diff_digest(existing_baseline) if isinstance(existing_baseline, str) else None
             if existing_diff is None:
                 return output_error(
-                    'the live worktree diff against the task baseline could not be observed, so the '
-                    'recorded reversal verdict cannot be bound to it',
+                    _unobserved_baseline_message(
+                        args.plan_id,
+                        task,
+                        args.task_number,
+                        'the live worktree diff against the task baseline could not be observed, so the '
+                        'recorded reversal verdict cannot be bound to it',
+                    ),
                     ERROR_REVERSAL_UNOBSERVED,
                 )
             if existing.get('diff_digest') != existing_diff:

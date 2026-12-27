@@ -16,6 +16,8 @@ Contract:
     axes.
   - pending == 0 AND in_progress == 0 → status: success, all four count/id
     fields present with zero values.
+  - a blocked task → status: blocked, whatever the two buckets hold
+    (test_blocked_task_holds_phase.py).
 
 Behaviour parity is checked against `cmd_list --status pending` over the
 same fixtures (both reads target the same on-disk machinery via
@@ -103,8 +105,8 @@ def test_loop_exit_guard_success_when_only_done_tasks_remain(plan_context):
     assert result['in_progress_ids'] == []
 
 
-def test_loop_exit_guard_ignores_blocked_and_failed_status(plan_context):
-    """`blocked`/`failed` are terminal non-unfinished states — they do not block clean exit."""
+def test_loop_exit_guard_does_not_count_a_failed_task(plan_context):
+    """A `failed` task is in neither unfinished bucket; only the pending one is counted."""
     add_basic_task(
         plan_id='guard-mixed',
         title='Pending one',

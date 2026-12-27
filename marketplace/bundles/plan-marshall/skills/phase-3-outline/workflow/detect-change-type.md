@@ -4,16 +4,18 @@ implements: plan-marshall:extension-api/standards/ext-point-execution-context-wo
 
 # Detect Change-Type Workflow
 
-LLM-judgement workflow that analyses a plan's clarified request and detects its change type (`feature`, `bug_fix`, `tech_debt`, `enhancement`, `verification`, `analysis`). Used as the LLM-fallback path when the `manage-status:change-type-heuristic` deterministic classifier returns `ambiguous`. No dedicated role key — the LLM call rarely fires and the level is resolved from `effort`.
+LLM-judgement workflow that analyses a plan's clarified request and detects its change type (`feature`, `bug_fix`, `tech_debt`, `enhancement`, `verification`, `analysis`). Used as the LLM-fallback path when the `manage-status:change-type-heuristic` deterministic classifier returns `ambiguous`. The phase-3-outline leaf follows it itself, in its own context; it has no dispatch and no role key of its own.
 
 ## Inputs
 
-| Prompt-body field | Required | Description |
-|-------------------|:--------:|-------------|
+| Input | Required | Description |
+|-------|:--------:|-------------|
 | `plan_id` | Yes | Plan identifier. |
 | `WORKTREE` | Yes | Repo-relative working directory (`.` for main checkout). |
 
-Skills the caller MUST forward in `skills[]`: `plan-marshall:manage-plan-documents` (request read), `plan-marshall:manage-status` (metadata persist), `plan-marshall:manage-logging` (decision + work entries).
+Scripts the steps call: `plan-marshall:manage-plan-documents` (request read), `plan-marshall:manage-status` (metadata persist), `plan-marshall:manage-logging` (decision + work entries).
+
+A command argument below that carries interpolated text is quoted the way [§ "Shell-safe free text in command templates"](../../phase-6-finalize/workflow/functional-review.md#shell-safe-free-text-in-command-templates) of `functional-review.md` states; the rule is not repeated here.
 
 ## Exit-code convention for `manage-*` script calls
 
@@ -120,7 +122,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status metada
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO \
-  --message "(execution-context.detect-change-type) Detected: {change_type} (confidence: {confidence})"
+  --message '(execution-context.detect-change-type) Detected: {change_type} (confidence: {confidence})'
 ```
 
 ### Step 7: Log completion
