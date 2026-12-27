@@ -141,9 +141,13 @@ class _GitSpy:
     def __init__(self, checkout_answers: list[tuple[int, str, str]], pull_answers: list[tuple[int, str, str]]):
         self._answers = {'checkout': list(checkout_answers), 'pull': list(pull_answers)}
         self.counts = {'checkout': 0, 'pull': 0}
+        #: Whether the tree holds uncommitted changes when the call starts.
+        self.tree_changed = False
 
     def __call__(self, argv: list[str]) -> tuple[int, str, str]:
         verb = argv[2]
+        if verb == 'diff-index':
+            return (1 if self.tree_changed else 0), '', ''
         if verb in self._answers:
             self.counts[verb] += 1
             answers = self._answers[verb]
@@ -194,6 +198,42 @@ def test_a_pull_that_met_another_git_process_is_repeated_from_the_checkout(monke
     assert spy.counts == {'checkout': 2, 'pull': 2}
 
 
+_UNSTAGED = 'error: cannot pull with rebase: You have unstaged changes.\nerror: Please commit or stash them.'
+
+
+@pytest.mark.parametrize(
+    ('changed_at_the_start', 'pulls', 'status'),
+    [(False, 2, 'success'), (True, 1, 'error')],
+    ids=['clean-at-the-start', 'changed-at-the-start'],
+)
+def test_a_pull_stopped_by_changes_is_repeated_only_when_the_tree_was_clean_at_the_start(
+    monkeypatch, no_pause, changed_at_the_start, pulls, status
+):
+    """Changes that appear in a tree that was clean are the other git process writing its files.
+
+    The only variable is the state of the tree before the first attempt.
+    """
+    spy = _spied(monkeypatch, [_OK], [(1, '', _UNSTAGED), _OK])
+    spy.tree_changed = changed_at_the_start
+
+    result = _call(Path('/repo'))
+
+    assert result['status'] == status, result
+    assert spy.counts['pull'] == pulls
+    assert len(no_pause) == pulls - 1
+
+
+def test_a_pull_whose_fetched_ref_another_git_process_replaced_is_repeated(monkeypatch, no_pause):
+    """A pull that finds no ref to rebase onto met a second fetch; the diverged pull is its control."""
+    message = 'There is no candidate for rebasing against among the refs that you just fetched.'
+    spy = _spied(monkeypatch, [_OK], [(1, '', message), _OK])
+
+    result = _call(Path('/repo'))
+
+    assert result['status'] == 'success', result
+    assert spy.counts == {'checkout': 2, 'pull': 2}
+
+
 def test_the_repeat_ends_at_its_limit_and_reports_the_last_message(monkeypatch, no_pause):
     """A lock that never goes away is reported after the bounded number of attempts."""
     spy = _spied(monkeypatch, [(128, '', _LOCK_MESSAGE)], [_OK])
@@ -230,7 +270,11 @@ def test_the_repeat_ends_at_its_limit_and_reports_the_last_message(monkeypatch, 
 def test_a_failure_that_is_no_other_git_process_is_reported_at_once(
     monkeypatch, no_pause, checkout_answer, pull_answer, error_type
 ):
-    """Matched control: without a lock message the command runs once and is not waited for."""
+    """A failure whose message names no other git process is reported after one run, with no wait.
+
+    Uncommitted changes are classified as ``merge_conflict`` from the checkout message; the
+    other two keep ``pull_failed``.
+    """
     spy = _spied(monkeypatch, [checkout_answer], [pull_answer])
 
     result = _call(Path('/repo'))
@@ -261,6 +305,44 @@ def test_uncommitted_changes_on_a_real_checkout_are_reported_at_once_and_kept(ch
     assert waited == []
     assert (work / 'file-0.txt').read_text(encoding='utf-8') == 'not committed\n'
     assert _git(work, 'rev-parse', '--abbrev-ref', 'HEAD') == 'feature/x'
+
+
+@pytest.mark.parametrize(
+    ('uncommitted', 'status'),
+    [('not committed\n', 'error'), (None, 'success')],
+    ids=['changed-file-the-pull-would-overwrite', 'clean-tree'],
+)
+def test_uncommitted_changes_that_stop_the_pull_are_reported_after_one_attempt_and_kept(
+    checkout, monkeypatch, uncommitted, status
+):
+    """On the base branch the checkout passes, so a changed file stops the pull: one attempt, file kept.
+
+    The only variable is the uncommitted change to a file the pull would overwrite.
+    """
+    work, old_head, _remote_head = checkout
+    if uncommitted is not None:
+        (work / 'file-0.txt').write_text(uncommitted, encoding='utf-8')
+    waited: list[int] = []
+    monkeypatch.setattr(_mod, '_pause', waited.append, raising=False)
+    real_run_git = _mod.run_git
+    verbs: list[str] = []
+
+    def _counting(argv: list[str]) -> tuple[int, str, str]:
+        verbs.append(argv[2])
+        return real_run_git(argv)
+
+    monkeypatch.setattr(_mod, 'run_git', _counting)
+
+    result = _call(work)
+
+    assert result['status'] == status, result
+    assert (verbs.count('checkout'), verbs.count('pull')) == (1, 1), verbs
+    assert waited == []
+    assert 'attempts' not in result
+    if uncommitted is not None:
+        assert result['error_type'] == 'pull_failed', result
+        assert (work / 'file-0.txt').read_text(encoding='utf-8') == uncommitted
+        assert _git(work, 'rev-parse', 'HEAD') == old_head
 
 
 def test_a_missing_base_branch_is_reported_at_once_and_nothing_is_checked_out(checkout, monkeypatch):
