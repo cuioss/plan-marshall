@@ -58,8 +58,19 @@ _OTHER_GIT_PROCESS_MARKERS = (
     'unable to update local ref',
     'incorrect old value provided',
     'cannot rebase onto multiple branches',
+    'no candidate for rebasing',
     'unable to create',
     '.lock',
+)
+
+#: Parts of a pull failure message that name uncommitted changes in the tree. While a
+#: second git process writes the files of its own pull, a tree that was clean reads as
+#: changed, so the message alone does not say whose changes they are.
+_UNCOMMITTED_CHANGES_MARKERS = (
+    'unstaged changes',
+    'uncommitted changes',
+    'would be overwritten',
+    'commit or stash',
 )
 
 # ---------------------------------------------------------------------------
@@ -162,17 +173,32 @@ def _met_other_git_process(stderr: str) -> bool:
     return any(marker in lowered for marker in _OTHER_GIT_PROCESS_MARKERS)
 
 
+def _names_uncommitted_changes(stderr: str) -> bool:
+    """Whether a pull failure message says the tree holds uncommitted changes."""
+    lowered = stderr.lower()
+    return any(marker in lowered for marker in _UNCOMMITTED_CHANGES_MARKERS)
+
+
 def _head(project_path: Path) -> str:
     rc, out, _err = run_git(['-C', str(project_path), 'rev-parse', 'HEAD'])
     return out.strip() if rc == 0 else ''
 
 
-def _checkout_and_pull(project_path: Path, base_branch: str) -> dict:
+def _tree_changed(project_path: Path) -> bool:
+    """Whether a tracked file differs from HEAD. A read that takes no lock on the index."""
+    rc, _out, _err = run_git(['-C', str(project_path), 'diff-index', '--quiet', 'HEAD', '--'])
+    return rc != 0
+
+
+def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: bool) -> dict:
     """Run one checkout and one pull; return ``{}`` on success, else the failure fields.
 
     The failure carries ``other_git_process``: true when the message names a lock or a
-    ref another git process changed, or when HEAD moved under a failing pull. Only that
-    case is worth another attempt. Uncommitted changes and every other failure are final.
+    ref another git process changed, when HEAD moved under a failing pull, or when the
+    pull names uncommitted changes in a tree that was clean before the first attempt
+    (``changed_at_start`` false) — those are the files of the other process's own pull.
+    Only that case is worth another attempt. Changes the tree held at the start and every
+    other failure are final.
     """
     rc, _out, err = run_git(['-C', str(project_path), 'checkout', base_branch])
     if rc != 0:
@@ -202,7 +228,11 @@ def _checkout_and_pull(project_path: Path, base_branch: str) -> dict:
         return {
             'error_type': 'pull_failed',
             'message': f'git pull origin {base_branch} failed: {pull_err.strip() or "non-zero exit"}',
-            'other_git_process': _met_other_git_process(pull_err) or _head(project_path) != head_before,
+            'other_git_process': (
+                _met_other_git_process(pull_err)
+                or _head(project_path) != head_before
+                or (not changed_at_start and _names_uncommitted_changes(pull_err))
+            ),
         }
     return {}
 
@@ -223,7 +253,8 @@ def cmd_switch_and_pull(args) -> dict:
 
     Steps 3 and 4 run as a pair up to ``MAX_ATTEMPTS`` times when another git process
     on the same checkout was in the way; the error then carries ``attempts``.
-    Uncommitted changes and a missing base branch are reported at once.
+    Uncommitted changes the tree held before the first attempt and a missing base
+    branch are reported at once.
     """
     plan_id: str | None = getattr(args, 'plan_id', None)
     project_dir_arg: str | None = getattr(args, 'project_dir', None)
@@ -274,10 +305,13 @@ def cmd_switch_and_pull(args) -> dict:
         }
     pre_sha = pre_sha_out.strip()
 
-    # Checkout and pull, repeated as a pair while another git process is in the way.
+    # Checkout and pull, repeated as a pair while another git process is in the way. The
+    # state of the tree is read once, before the first attempt: changes it holds now are
+    # the caller's own, and changes a later pull reports in a clean tree are not.
+    changed_at_start = _tree_changed(project_path)
     failure: dict = {}
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        failure = _checkout_and_pull(project_path, base_branch)
+        failure = _checkout_and_pull(project_path, base_branch, changed_at_start)
         if not failure:
             break
         if not failure.pop('other_git_process') or attempt == MAX_ATTEMPTS:
