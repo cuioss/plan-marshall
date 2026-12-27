@@ -291,8 +291,16 @@ any word: inside its clause — which only a sentence mark or a line break opens
 not after a line that ends with a colon, a comma, a semicolon or a dash — an acknowledgement is
 read only when every token that leads up to it is a plain word or a check mark
 (`this was fixed in …`), so `cannot be considered fixed in …`, `no part of it was fixed in …`,
-`no part of the following was done: fixed in …` and `0% addressed in …` discharge nothing; both
-are read
+`no part of the following was done: fixed in …` and `0% addressed in …` discharge nothing. What
+follows the acknowledgement is read up to the next sentence mark (`.`, `!`, `?`; a line break does
+not end it): it may hold only punctuation, a check mark and the words `thanks`, `thank`, `you`,
+`now`, `done`, `resolved`, `verified` and `confirmed`, so `addressed in … cannot be confirmed` and
+`fixed in … only partially` discharge nothing; an acknowledgement whose sentence ends in a question
+mark (`has this been addressed in …?`) and one that is struck through (`~~fixed in …~~`, `<del>`,
+`<s>`, `<strike>`) discharge nothing either. The lead is not read across a plain line break: a
+negating phrase that a hard wrap puts on the line above the acknowledgement (`No part of it was` /
+`fixed in …`) is not seen unless it holds `not`, `never` or a word ending in `n't`, and that
+acknowledgement discharges. Marker and acknowledgement are both read
 from the bot's own words only, so a Markdown block quote and a closed learnings section are left
 out, while a section that never closes is read as the bot's own text;
 a disposition line names no real evidence

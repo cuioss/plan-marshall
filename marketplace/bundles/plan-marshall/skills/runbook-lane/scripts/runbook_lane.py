@@ -3234,6 +3234,14 @@ _ACK_LEAD_EDGES = ',;:()[]"*_~#-\u2013\u2014\ufe0f'
 #: An HTML comment or tag, which is markup around a statement and no word of it.
 _MARKUP_RE = re.compile(r'<!--.*?-->|<[^<>]*>', re.DOTALL)
 
+#: The words that may follow an acknowledgement inside its sentence without changing what it
+#: says ("fixed in … now, thanks"). The set is closed on purpose, like the lead words: a word
+#: outside it ("cannot be confirmed", "only partially") leaves the acknowledgement unread.
+_ACK_TAIL_WORDS = frozenset('thanks thank you now done resolved verified confirmed'.split())
+
+#: A mark that opens or closes struck-through text: the Markdown one, or an HTML tag.
+_STRIKE_RE = re.compile(r'~~|<(?P<close>/?)(?:del|s|strike)\b[^<>]*>', re.IGNORECASE)
+
 #: The normalised titles of the collapsed section in which a reviewer repeats stored
 #: learnings, OBSERVED in thread replies on ``cuioss/plan-marshall#2163``.
 _LEARNINGS_TITLES = ('learnings used', 'learnings added')
@@ -5150,6 +5158,40 @@ def _leads_up_to_an_acknowledgement(lead: str) -> bool:
     return True
 
 
+def _closes_an_acknowledgement(tail: str) -> bool:
+    """Whether every token of ``tail`` is one a plain acknowledgement may be followed by.
+
+    ``tail`` is the text between the acknowledgement and the mark that ends its sentence. A
+    word outside :data:`_ACK_TAIL_WORDS` may take the acknowledgement back ("cannot be
+    confirmed", "only partially"), so any such word leaves the acknowledgement unread; a
+    check mark and punctuation say nothing.
+    """
+    text = _MARKUP_RE.sub(' ', tail).lower()
+    for token in text.split():
+        word = token.strip(_ACK_LEAD_EDGES)
+        if word and word not in _ACK_TAIL_WORDS and word not in _ACK_LEAD_MARKS:
+            return False
+    return True
+
+
+def _is_struck_through(body: str, at: int) -> bool:
+    """Whether offset ``at`` of ``body`` lies in struck-through text.
+
+    A reviewer strikes a statement through to withdraw it. A Markdown mark toggles, an HTML
+    tag opens or closes; text after a mark that nothing closes counts as struck through.
+    """
+    markdown_open = False
+    html_depth = 0
+    for mark in _STRIKE_RE.finditer(body, 0, at):
+        if mark.group(0) == '~~':
+            markdown_open = not markdown_open
+        elif mark.group('close'):
+            html_depth = max(0, html_depth - 1)
+        else:
+            html_depth += 1
+    return markdown_open or html_depth > 0
+
+
 def _clause_start(lined: str, at: int) -> int:
     """The offset at which the clause that holds offset ``at`` of ``lined`` starts.
 
@@ -5204,6 +5246,13 @@ def _acknowledgement_end(body: str) -> int | None:
     (:func:`_leads_up_to_an_acknowledgement`). ``body`` is the reviewer's words
     with line breaks kept (:func:`_own_lines`); where the clause starts is
     :func:`_clause_start`'s reading of it.
+
+    Three more shapes state no acknowledgement and are skipped: one whose sentence
+    ends in a question mark ("has this been addressed in …?"), one followed inside
+    its sentence by anything but plain closing tokens ("addressed in … cannot be
+    confirmed", :func:`_closes_an_acknowledgement`), and one that is struck through
+    (:func:`_is_struck_through`). The sentence ends at the next sentence mark, not
+    at a line break, so text on the following line counts as following it.
     """
     end: int | None = None
     lined, body = body, body.replace('\n', ' ')
@@ -5215,6 +5264,10 @@ def _acknowledgement_end(body: str) -> int | None:
         if _has_negation(statement):
             continue
         if not _leads_up_to_an_acknowledgement(lined[_clause_start(lined, match.start()) : match.start()]):
+            continue
+        if body[stop : stop + 1] == '?' or not _closes_an_acknowledgement(body[match.end() : stop]):
+            continue
+        if _is_struck_through(body, match.start()):
             continue
         end = match.end()
     if end is None:
