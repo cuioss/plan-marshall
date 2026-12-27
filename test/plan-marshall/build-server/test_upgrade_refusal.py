@@ -45,6 +45,7 @@ class Machine:
         exits: bool = True,
         silent: bool = False,
         dies: bool = True,
+        given_away: bool = False,
     ):
         self.alive: int | None = _OLD
         self.signals: list[int] = []
@@ -52,11 +53,15 @@ class Machine:
         self.exits, self.silent, self.counts = exits, silent, {'in_flight': in_flight, 'queued': queued}
         #: Whether SIGKILL ends the server; ``exits`` says the same of SIGTERM.
         self.dies = dies
+        #: Whether the server exits on SIGTERM and another program gets its pid at once.
+        self.given_away = given_away
+        #: The pid that now belongs to a program that is not a build server.
+        self.foreign: int | None = None
         control.marshalld.ensure_daemon_dir()
         control.marshalld.pidfile_path().write_text(f'{_OLD}\n', encoding='utf-8')
         control.marshalld.socket_path().touch()
         monkeypatch.setattr(control, '_running_pid', lambda: self.alive)
-        monkeypatch.setattr(control, '_is_foreign_pid', lambda pid: False)
+        monkeypatch.setattr(control, '_is_foreign_pid', lambda pid: pid == self.foreign)
         monkeypatch.setattr(control, '_signal', self._signal)
         monkeypatch.setattr(control, '_wait_for_exit', lambda pid, grace: self.alive != pid)
         monkeypatch.setattr(control, '_spawn_detached', self._spawn)
@@ -65,6 +70,10 @@ class Machine:
 
     def _signal(self, pid: int, signum: int) -> None:
         self.signals.append(signum)
+        if self.given_away and signum == signal.SIGTERM:
+            # The pid stays alive, but it is another program's now, and that one answers nothing.
+            self.foreign, self.silent = pid, True
+            return
         if self.exits or (signum == signal.SIGKILL and self.dies):
             self.alive = None
 
@@ -191,6 +200,25 @@ def test_a_server_that_was_told_to_stop_is_never_the_one_that_serves(
     assert machine.spawned == spawned
     assert not (machine.signals and result['serving'] == 'old')
     assert result['pid'] == {'new': _NEW, 'old': _OLD, 'none': None}[serving]
+
+
+@pytest.mark.parametrize(
+    ('state', 'signals', 'killed'),
+    [
+        ({'given_away': True}, [signal.SIGTERM], False),
+        ({'exits': False}, [signal.SIGTERM, signal.SIGKILL], True),
+    ],
+    ids=['the-pid-was-given-to-another-program-during-the-drain', 'control-the-pid-is-still-the-server'],
+)
+def test_an_upgrade_kills_only_a_pid_that_still_is_the_server(home, monkeypatch, state, signals, killed):
+    """A pid another program got during the drain gets no kill: the old server is gone, and the new one starts."""
+    machine = Machine(monkeypatch, **state)
+
+    result = _upgrade()
+
+    assert machine.signals == signals
+    assert (result['old_daemon_killed'], result['drain_exited']) == (killed, not killed)
+    assert (machine.spawned, result['serving'], result['status'], result['pid']) == (1, 'new', 'success', _NEW)
 
 
 @pytest.mark.parametrize('submitted', [True, False], ids=['a-build-submitted-after-the-check', 'control-none'])
