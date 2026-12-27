@@ -152,6 +152,9 @@ _KEPT_RESULTS_MAX = 200
 
 The oldest is dropped first, and the daemon log names it."""
 
+_RECORD_RETENTION_INTERVAL_SECONDS: float = 24 * 3600
+"""How long the daemon waits between two passes that remove the records of long-ended jobs."""
+
 _LOG_MAX_BYTES = 8 * 1024 * 1024
 _DIR_MODE = 0o700
 _SOCKET_MODE = 0o600
@@ -544,6 +547,8 @@ class Daemon:
         self._retention_task: asyncio.Task[None] | None = None
         # The same for the task that fills the duration history.
         self._history_task: asyncio.Task[None] | None = None
+        # For the one that removes the records of long-ended jobs.
+        self._record_retention_task: asyncio.Task[None] | None = None
         # And for the one that keeps admitting while jobs are queued.
         self._admission_task: asyncio.Task[None] | None = None
         # Whether a job was added, admitted or finished since the queue file was
@@ -1604,6 +1609,7 @@ class Daemon:
         # bind never waits on it and a readiness ping is answered meanwhile.
         self._schedule_retention()
         self._history_task = asyncio.create_task(self._fill_history(before=time.time()))
+        self._record_retention_task = asyncio.create_task(self._keep_removing_old_records(self._history_task))
         try:
             async with server:
                 if installed_signals:
@@ -1620,8 +1626,9 @@ class Daemon:
         file that cannot be written keeps the records, and they count for nothing once
         this process is gone.
         """
-        if self._admission_task is not None:
-            self._admission_task.cancel()
+        for task in (self._admission_task, self._record_retention_task):
+            if task is not None:
+                task.cancel()
         with contextlib.suppress(Exception):
             exchange_server_jobs(lambda _builds: [])
 
@@ -1666,6 +1673,30 @@ class Daemon:
             self._history.merge_records(found, before)
         except Exception:  # the history is a convenience; never abort serving
             pass
+
+    async def _keep_removing_old_records(self, history_filled: asyncio.Task[None]) -> None:
+        """Remove the records of long-ended jobs once the history is filled, then once a day.
+
+        The first pass waits for the history: the durations are taken from the
+        records, so a record must not go before its duration is kept. Each pass
+        reads every record of the journal in a worker thread, so requests are
+        answered meanwhile.
+
+        Args:
+            history_filled: The task that fills the history from the records.
+        """
+        await asyncio.gather(history_filled, return_exceptions=True)
+        while True:
+            await self._remove_old_records()
+            await asyncio.sleep(_RECORD_RETENTION_INTERVAL_SECONDS)
+
+    async def _remove_old_records(self) -> None:
+        """Run one pass of :meth:`Journal.gc`; a history that is not filled removes nothing."""
+        try:
+            if self._history.records_merged:
+                await asyncio.to_thread(self._journal.gc)
+        except Exception as exc:  # retention is best-effort; never abort serving
+            write_daemon_log('record_retention_failed', error=f'{type(exc).__name__}: {exc}')
 
     async def _run_retention(self) -> None:
         """Run :meth:`InteractionAudit.gc` in a worker thread, swallowing failures."""

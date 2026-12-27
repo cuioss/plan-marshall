@@ -115,7 +115,7 @@ All daemon state lives under the machine-global home root
 | `lifecycle-audit.log` | Append-only start/stop/drain/install/upgrade audit, plus the daemon's own `daemon_exit` / `daemon_uncaught_exception` / `daemon_start_refused` lines and the control verbs' `stale_state_cleaned` lines |
 | `interaction-audit.log` | Append-only per-request interaction audit (`0600`); bounded at runtime — rotated to `interaction-audit.log.1` past an 8 MiB cap and pruned by the seven-day retention pass |
 | `interaction-audit.log.1` | The single retained rotated interaction-audit generation (`0600`) |
-| `journal/` | Durable job specs and results, one file per job |
+| `journal/` | Durable job specs and results, one file per job. The record of an ended job is removed seven days after the job ended; a queued or running job keeps its record |
 | `build-history.json` | Durations of recent successful builds (`0600`), which the estimates of the queue view rest on; filled once from the journal when it is first created, and bounded in builds and in runs per build |
 
 Per-job build logs are **not** machine-global: each routed job's log is written
@@ -151,11 +151,10 @@ substantiate is recorded and rendered as `unknown`, never a terminal value and
 never `queued`.
 
 The fate is emitted into this log rather than resolved by a read-time join
-against the journal because the two stores have deliberately different retention:
-terminal journal entries are GC'd after an hour, while audit records are kept for
-up to seven days (the 8 MiB size rotation can retire older records sooner). A
-join could therefore answer the fate question only for the first hour of a
-record's life. No record of either kind ever carries a secret-bearing
+against the journal, so the `logs` verb reads one file and a fate never depends
+on a job record that is still there. Both stores keep an entry for seven days:
+the record of an ended job in `journal/`, and an audit record (which the 8 MiB
+size rotation can retire sooner). No record of either kind ever carries a secret-bearing
 spec field — a fate record's attribution copies only `project_root` and `plan_id`
 out of the stored spec.
 
@@ -245,6 +244,14 @@ survive, and any job that was in flight when the daemon died is marked `killed`
 (never silently resumed). **Log rotation** is automatic — `daemon.log` rotates to
 `daemon.log.1` once it passes its 8 MiB cap, so daemon logging never grows
 unbounded.
+
+**Old job records.** The daemon removes the record of a job that ended more than
+seven days ago. The pass runs in the background, never while a request is answered:
+once after a start, when the socket is bound and the build history has taken the
+durations out of the records, and then once a day. A history that could not be
+filled keeps every record. A record that cannot be read is left alone, and a `wait`
+for a removed job answers `not_found`. The estimates of the queue view rest on
+`build-history.json`, so they do not change when a record goes.
 
 **A job record that cannot be stored.** A job leaves the running set when its build
 has ended, also when the journal, the audit or the history refuses the write (a full
