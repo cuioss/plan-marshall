@@ -149,6 +149,52 @@ def test_a_result_is_stored_once_the_fault_is_over(server, monkeypatch):
     server.run(scenario)
 
 
+@pytest.mark.parametrize('record', ['gone', 'there'], ids=['no-record', 'control-a-record'])
+def test_a_result_for_a_job_without_a_record_is_kept_and_named(server, record):
+    """A journal that holds no record of the job has stored nothing, so the result is kept for its client."""
+
+    async def scenario(server):
+        job = await server.submit('a/w1')
+        if record == 'gone':
+            (server.daemon._journal.directory / f'{job}.json').unlink()
+
+        await server.finish('a/w1')
+
+        reply = await server.status(job)
+        assert reply['status'] == 'success'
+        assert ('store_fault' in reply) is (record == 'gone')
+        assert (job in server.daemon._kept_results) is (record == 'gone')
+        lines = [line for line in daemon_log_events(server) if line['event'] == 'job_result_not_stored']
+        named = [(line['job_id'], line['reason']) for line in lines]
+        assert named == ([(job, 'no_record')] if record == 'gone' else [])
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('record', ['gone', 'there'], ids=['no-record', 'control-a-record'])
+def test_a_job_without_a_record_holds_back_no_result_that_is_stored_late(server, monkeypatch, record):
+    """The result behind it is stored when the fault is over, although its own can never be."""
+
+    async def scenario(server):
+        first = await server.submit('a/w1')
+        second = await server.submit('b/w1')
+        await server.submit('c/w1')
+        if record == 'gone':
+            (server.daemon._journal.directory / f'{first}.json').unlink()
+        await server.finish('a/w1')
+        with monkeypatch.context() as fault:
+            fault.setattr(server.daemon._journal, 'record_result', refuse)
+            await server.finish('b/w1')
+            assert server.daemon._journal.get(second)['status'] == 'running'
+
+        await server.finish('c/w1')
+
+        assert server.daemon._journal.get(second)['status'] == 'success'
+        assert list(server.daemon._kept_results) == ([first] if record == 'gone' else [])
+
+    server.run(scenario)
+
+
 @pytest.mark.parametrize('refused', [True, False], ids=['one-refused', 'control-all-stored'])
 def test_every_job_admitted_in_one_pass_starts_when_one_start_cannot_be_stored(server, monkeypatch, refused):
     async def scenario(server):
