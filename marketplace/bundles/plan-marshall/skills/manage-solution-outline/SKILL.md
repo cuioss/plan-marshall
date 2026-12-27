@@ -316,7 +316,7 @@ The fallback exists because a plan declaring `use_worktree=true` has no material
 | `file_not_found` | solution_outline.md doesn't exist |
 | `document_not_found` | Same as file_not_found (used by `update` command) |
 | `parse_error` | Failed to parse document structure |
-| `validation_failed` | Missing required sections (Solution Metadata, Summary, Overview, or Deliverables), missing `scope_estimate`, invalid `scope_estimate` enum value, or deliverable numbering not sequential |
+| `validation_failed` | Missing required sections (Solution Metadata, Summary, Overview, or Deliverables), missing `scope_estimate`, invalid `scope_estimate` enum value, deliverable numbering not sequential, or a bullet of a deliverable's metadata, profiles or file list that cannot be read |
 | `field_not_found` | `get-field` requested a field that is not persisted (e.g., `scope_estimate` absent) |
 | `unknown_field` | `get-field` requested an unsupported field name |
 | `deliverable_not_found` | Requested deliverable number doesn't exist (read with `--deliverable-number`) |
@@ -475,7 +475,22 @@ deliverable:
     - src/test/java/de/cuioss/jwt/JwtValidationServiceTest.java
   survey_scope: []
   mutation_scope: []
+  unparsed_bullets: []
 ```
+
+**How the bullet lists are read.** The `**Metadata:**`, `**Profiles:**`,
+`**Affected files:**`, `**Files to survey:**`, `**Files expected to mutate:**` and
+`**Verification:**` lists each run from their label to the next label, heading or
+paragraph. A blank line between two bullets does not end a list, and an indented
+line belongs to the bullet above it: it completes a wrapped metadata or
+verification value, and is commentary under a file bullet. `unparsed_bullets` is
+present on EVERY record and names each bullet of the metadata, profiles and file
+lists that could not be read, as `{field, text}` — a file bullet carrying anything
+beyond its path and `(intent)` marker, a metadata bullet that is not
+`field: value`, a profile bullet that does not open with the profile name, or an
+item written with a `*` or `+` marker. Such a bullet is in no parsed list, and
+`validate` / `write` / `update` refuse the outline with a `validation_failed`
+issue quoting it.
 
 `survey_scope` and `mutation_scope` are present on EVERY record, empty for a
 deliverable using the flat `**Affected files:**` form. They carry the

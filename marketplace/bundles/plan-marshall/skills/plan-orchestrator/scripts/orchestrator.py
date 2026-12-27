@@ -5650,7 +5650,8 @@ def cmd_corpus_dependencies(args: argparse.Namespace) -> dict[str, Any]:
     - ``blocked`` when a dependency's row exists at any other status, with a
       reason naming that plan;
     - ``indeterminate`` when the declaration could not be read, a declared
-      dependency has no row, or the archive could not be listed.
+      dependency has no row, or the archive could not be listed. An unread
+      declaration's reason names the spec and the line the reader refused.
 
     Read-only. Every count rides with the population it was computed over.
     """
@@ -5699,6 +5700,10 @@ def cmd_corpus_dependencies(args: argparse.Namespace) -> dict[str, Any]:
         if facts.dependency_status == DEPENDENCY_UNREADABLE:
             admission = DEPENDENCY_INDETERMINATE
             reason = f'dependency declaration unreadable in {spec.name}'
+            if facts.dependency_refusal:
+                # The reader names the line it refused and why; the reason
+                # carries it so the author is pointed at the line to correct.
+                reason = f'{reason} — {facts.dependency_refusal}'
         elif indeterminate:
             missing = [entry['plan_id'] for entry in dependencies if entry['state'] == DEPENDENCY_STATE_NO_ROW]
             if missing:

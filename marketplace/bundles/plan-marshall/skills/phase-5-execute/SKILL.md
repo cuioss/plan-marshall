@@ -735,11 +735,11 @@ git -C {worktree_path} diff --name-only HEAD
 ```
 
 If the diff output is empty (no files changed) for an `implementation` or `module_testing` task:
-- Mark task `blocked` with reason `no_changes_detected`
+- Leave the task unfinished with reason `no_changes_detected`: do not close it, and do not set it `blocked`, which only the counted reset does (see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds")
 - Log:
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-    work --plan-id {plan_id} --level WARNING --message "[VERIFY] (plan-marshall:phase-5-execute) No file-system changes detected for {task_id} — marking blocked"
+    work --plan-id {plan_id} --level WARNING --message "[VERIFY] (plan-marshall:phase-5-execute) No file-system changes detected for {task_id} — task left unfinished"
   ```
 - Skip Steps 9b and 9c, proceed to Step 11 (Triage)
 
@@ -763,11 +763,11 @@ If any obfuscation pattern is found:
 ```
 
 If the agent reported `verification.passed: true` but the independent run returns a non-zero exit code:
-- Mark task `blocked` with reason `verification_mismatch`
+- Leave the task unfinished with reason `verification_mismatch`, as 9a does for its reason
 - Log:
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-    work --plan-id {plan_id} --level WARNING --message "[VERIFY] (plan-marshall:phase-5-execute) Verification mismatch for {task_id}: agent reported pass but independent run failed — marking blocked"
+    work --plan-id {plan_id} --level WARNING --message "[VERIFY] (plan-marshall:phase-5-execute) Verification mismatch for {task_id}: agent reported pass but independent run failed — task left unfinished"
   ```
 - Proceed to Step 11 (Triage)
 
@@ -881,7 +881,7 @@ The mid-execute per-deliverable build is **focused** by design: it runs the `per
 
 **Applies when**:
 - A `profile=verification` task completes with `verification.passed: false` / `next_action: requires_triage`, OR
-- Step 9 marked a task `blocked` with reason `no_changes_detected` or `verification_mismatch`, OR
+- Step 9 left a task unfinished with reason `no_changes_detected` or `verification_mismatch`, OR
 - A task was marked `infeasible` per Step 6 ("Infeasible deliverable — report, never silently substitute") — the leaf returned `status: infeasible` with an `infeasibility_reason`; this routes to the dedicated "For infeasible blocks" sub-section below, NOT the `verification-feedback` code-fix loop, OR
 - The in-context `execute-task` load returned `escalate_ask: true` with `prompt_options[]` — a scope-deviation and/or `smart_and_ask` gate fired and the task is left not-done; this routes to the dedicated "Scope-deviation / `smart_and_ask` escalation yield" sub-section below, NOT the `verification-feedback` code-fix loop
 
@@ -939,15 +939,13 @@ The payload is emitted through the canonical `serialize_toon`, so both path list
 
 #### Planned-failure exception (breaking-refactor task split)
 
-**Applies before** the standard triage branches below. When a task with `profile: implementation` produces a verification failure and a downstream task with `profile: module_testing` and explicit `depends_on: [TASK-{current_task_number}]` exists, the dispatcher MAY proceed to the dependent task without flagging the failure as an error — this is the only case where "tests fail" is the planned outcome of the implementation step.
+**Applies before** the standard triage branches below, to a build the leaf ran itself. When a task with `profile: implementation` produces a verification failure that its downstream test-contract task is scoped to fix, the leaf MAY proceed to that task without flagging the failure as an error — this is the only case where "tests fail" is the planned outcome of the implementation step.
 
-**Boundary conditions** (ALL must hold; if any fails, fall through to the standard triage branches below):
+The exception, its boundary conditions and who evaluates them belong to [`../phase-4-plan/standards/breaking-refactor-task-split.md`](../phase-4-plan/standards/breaking-refactor-task-split.md) § "(c) The phase-5-execute planned-failure exception" and are not restated here. Evaluate every condition of that section against the build's raw log. The same conditions decide a red narrow unit the leaf runs in the breakable-test gate of `execute-task`.
 
-1. The downstream task's `profile` is `module_testing` AND its `deliverable` matches the current task's `deliverable` AND its description enumerates the pre-existing tests being rewritten.
-2. The downstream task has explicit `depends_on: [TASK-{current_task_number}]` linkage declared at planning time. A downstream task that happens to run later without a `depends_on` edge does NOT qualify. A replacement batch created by the `partial_envelope` recovery ([`standards/recovery.md`](standards/recovery.md)) satisfies this condition when its edge, and the test-contract task's direct edge to it, are persisted to the task ledger before any replacement batch runs.
-3. The set of failing tests reported by the implementation task's verification command is a subset of the tests enumerated in the downstream task's description. New failures (tests not on the list) are real regressions and MUST fall through to standard triage.
+When any condition does not hold, fall through to the standard triage branches below. When the result is complete and holds planned failures beside the others, name them in the `triage_required` return as `planned_tests[]`, one entry for each failing test (`{test_file}::{test_name}`) and, for a failure that names no test, one for its test file: the orchestrator passes the list to the triage, which creates no fix task for them (see [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Verification-feedback triage").
 
-When all three boundary conditions hold, log the planned-failure decision, mark the implementation task as `done` (not `blocked`) with the closing `finalize-step`, and proceed to the next task in the queue (which will be the test-contract task by `depends_on` ordering):
+When all conditions hold, log the planned-failure decision, mark the implementation task as `done` with the closing `finalize-step`, and proceed to the next task in the queue (which will be the test-contract task by `depends_on` ordering):
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
@@ -956,8 +954,6 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 ```
 
 After the test-contract task completes, the standard verification path resumes — the test-contract task itself MUST produce a green test run; if it does not, that is a real failure and goes through standard triage.
-
-**Rationale and boundary documentation**: see [`../phase-4-plan/standards/breaking-refactor-task-split.md`](../phase-4-plan/standards/breaking-refactor-task-split.md) for the full contract spanning phase-4-plan task allocation and this phase-5-execute exception.
 
 **For infeasible blocks**: The leaf returned `status: infeasible` with an `infeasibility_reason` — the declared deliverable cannot be built as scoped. This is a **planning decision, NOT a fixable code failure**: it is explicitly NOT routed through `verification-feedback` (there is no test/lint/build finding to FIX, SUPPRESS, or ACCEPT). The orchestrator's handling:
 
@@ -1053,11 +1049,11 @@ The infeasible task itself stays `infeasible`. It is terminal and is never reset
 
 **Acting on (c).** The run stops with no further task write at all — no dependant is re-pointed and none is cleared, because the plan is going back for re-planning rather than continuing over the remaining queue.
 
-**For `no_changes_detected` blocks**: The implementation task produced no file changes. Triage options:
-- **RETRY** → reset the task with `manage-tasks update --status pending`, which reopens its last step when it has no open one (see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Task State Machine")
+**For `no_changes_detected`**: The implementation task produced no file changes. Triage options:
+- **RETRY** → reset the task with `manage-tasks update --status pending`, which reopens every failed step, and its last step when it has no open one (see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Task State Machine")
 - **FAIL** → mark task `failed` with outcome `no_changes_detected`, log, continue
 
-**For `verification_mismatch` blocks**: The agent claimed verification passed but independent re-run failed. Triage options:
+**For `verification_mismatch`**: The agent claimed verification passed but independent re-run failed. Triage options:
 - **FIX** → create fix task to address the actual verification failure
 - **RETRY** → reset the task with `manage-tasks update --status pending`, as for `no_changes_detected`
 - **FAIL** → mark task `failed` with outcome `verification_mismatch`, log, continue
@@ -1118,7 +1114,7 @@ plan_id: {plan_id}
 pending_verify_steps[0]:
 ```
 
-(`finding_type: lint-issue` for the Step 11b sweep path.) `pending_verify_steps` is empty on this return — it hands back triage, not a build. The findings are already in the per-plan store — the orchestrator's `verification-feedback` dispatch queries them by reference; the leaf does not embed the findings in its return.
+(`finding_type: lint-issue` for the Step 11b sweep path.) `pending_verify_steps` is empty on this return — it hands back triage, not a build. The return also carries `planned_tests[]` when the planned-failure passage above named planned failures. The findings are already in the per-plan store — the orchestrator's `verification-feedback` dispatch queries them by reference; the leaf does not embed the findings in its return.
 
 **Leaf `running` hand-back (Steps 11 and 11b).** A daemon-routed build that outlives the wrapper bound returns `status: running` with the daemon `job_id` instead of a terminal verdict — on EVERY tier, including a `per_task` leaf run. A leaf that observes `running` MUST NOT background a wait, poll, or re-attach in-leaf, and MUST NOT route it through `verification-feedback` triage (a hand-back carries no findings). It treats the hand-back exactly like an `orchestrator`-tier yield for that step: it leaves the verification uncut, carries the step id in `pending_verify_steps[]`, sets `verification_handback: true`, and returns the orchestrator-tier yield signal (`status: blocked`, `voluntary_checkpoint`) so the orchestrator re-attaches with a bounded `wait` on the handed-back id (see `plan-marshall/workflow/execution.md` § "Orchestrator-tier phase-5 verification", `running` row, and `standards/canonical_verify.md` § "Leaf contract for a `running` hand-back"). The task stays `in_progress` WITHOUT `verification_owed`, because an in-flight step cannot be closed with the hold; the B7 predicate credits that one task to this return's own marker when no owed task is in flight, so a prescribed `running` hand-back is never reclassified as a stall (see `plan-marshall/workflow/execution.md` § "B7").
 
@@ -1126,7 +1122,7 @@ The orchestrator-side handling — resolving the `verification-feedback` target 
 
 **11e** (orchestrator-owned): The orchestrator inspects the `verification-feedback` return per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md):
 
-- If `fix_tasks_created > 0` → reset the verification task with `manage-tasks update --status pending --count-verification-round`, which counts the round and reopens the last step of a task that has no open one (a verification-owed task) — see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds". On `limit_spent: true` the task is `blocked` and the run stops per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task"; otherwise continue the execution loop (fix tasks execute before the re-queued verification task via the fix-task-first `next` ordering).
+- If `fix_tasks_created > 0` → reset the verification task with `manage-tasks update --status pending --count-verification-round`, which counts the round, reopens every failed step, and reopens the last step of a task that has no open one (a verification-owed task) — see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds". A call that returns `status: error` stops the run, and on `limit_spent: true` the task is `blocked` and the run stops, both per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task"; otherwise continue the execution loop (fix tasks execute before the re-queued verification task via the fix-task-first `next` ordering).
 - If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete: finalize every open step, the last one with the closing `finalize-step`; a verification-owed task has no open step, so repeat its last step with `--verification-complete` and `--reversal-verdict-file` naming the record of a fresh reversal check (see [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "The reversal check of an owed close") (all findings suppressed / accepted / `taken_into_account`).
 - If `overflow_deferred > 0` → leave the verification task `pending`; the orchestrator re-fires the triage dispatch on the next phase-5-execute entry (no round is counted).
 
@@ -1238,7 +1234,7 @@ This gate runs after Step 11b's quality sweep and before Step 12.
 
 Before invoking `manage-status transition --completed 5-execute` (see **Phase Transition** section below), refuse to transition when any pending tasks remain OR when the freshness gate refuses. The predicate is a disjunction — either gate refusing alone is enough to refuse the transition, which is exactly what the procedure below implements. Pending-queue emptiness is **necessary but not sufficient**: a task that was marked `done` against a prior code state still leaves the queue empty, yet the codebase the orchestrator is about to ship has never been verified end-to-end. The canonical failure mode for this gap: `loop-exit-guard` returns `pending_count: 0` while the most recent `verify` predated the last source-file mutation, and CI fails on the pushed commit. Step 12a therefore enforces two co-equal gates: (a) `manage-tasks next` only surfaces the head of the queue, so a `null` next does NOT prove the queue is empty when downstream tasks are still in `pending` — fix tasks created by Step 11 triage commonly land here, and a premature transition silently abandons them; (b) the worktree state must clear the freshness gate — either a successful `kind=build` entry exists whose `worktree_sha` matches the current working-tree currency hash (`fresh`), or the single build/no-build authority ruled that no build was owed for this footprint at all (`exempt`, returned before any ledger row is read). Both permit; they are separate status members precisely so the transition record can state which of the two authorised it.
 
-**Script-level enforcement**: the authoritative pending-count check is `python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks loop-exit-guard --plan-id {plan_id}` — see `manage-tasks/SKILL.md` § "Loop-Exit Guard". `status: continue` (with `pending_count > 0` and `pending_ids`) forces the orchestrator to re-dispatch the execution-context; `status: success` (with `pending_count: 0`) is the precondition for recording the `clean_exit_queue_empty` termination cause via the `manage-metrics record-dispatch-boundary` verb. The list-based check below remains documented for backwards compatibility with existing callers — both forms read the same on-disk state, but `loop-exit-guard` is the canonical surface and the verb the orchestrator MUST consult.
+**Script-level enforcement**: the authoritative pending-count check is `python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks loop-exit-guard --plan-id {plan_id}` — see `manage-tasks/SKILL.md` § "Loop-Exit Guard". `status: continue` (with `pending_count > 0` and `pending_ids`) forces the orchestrator to re-dispatch the execution-context; `status: blocked` (with `blocked_ids`) holds the phase without a dispatch, as step 5 below states; `status: success` (with `pending_count: 0`) is the precondition for recording the `clean_exit_queue_empty` termination cause via the `manage-metrics record-dispatch-boundary` verb. The list-based check below remains documented for backwards compatibility with existing callers — both forms read the same on-disk state, but `loop-exit-guard` is the canonical surface and the verb the orchestrator MUST consult.
 
 **Worktree-state freshness enforcement**: the authoritative freshness check is `python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks pre-commit-verify-freshness --plan-id {plan_id}` — see `manage-tasks/SKILL.md` § "Pre-Commit Verify Freshness". The script reaches its verdict by one of **two disjoint routes**, and the status member it returns names which one ran:
 
@@ -1311,7 +1307,7 @@ Both gates are **evaluated before either is acted on**. Evaluation order is fixe
 
 5. **Combine the two verdicts.** The gates are co-equal and conjunctive to permit: the transition proceeds only when the freshness gate permitted (step 3) AND the pending gate permitted (step 4). Emit the step-3 basis line for the permitting freshness member, then proceed to Phase Transition.
 
-   Neither gate sees a task whose verification rounds have ended. While a condition in step 3 of [`plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task" holds, do NOT emit a basis line and do NOT call `manage-status transition`, whatever the two gates say: return to the orchestrator, which applies that section. The way past is the operator's decision described there, not step 6.
+   Neither gate sees a task whose verification rounds have ended: such a task is `blocked`. Call `manage-tasks loop-exit-guard --plan-id {plan_id}`; when it answers `status: blocked`, or a pending finding is owned by a `failed` or `infeasible` task, do NOT emit a basis line and do NOT call `manage-status transition`, whatever the two gates say: return to the orchestrator, which applies [`plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task". The transition refuses a blocked task on its own (`blocked_tasks_hold_phase`). The way past is the operator's decision described there, not step 6.
 
    **If EITHER gate refused**, abort — the refusing gate has already logged its `[BLOCKED]` line, and both gates' verdicts are on the record either way. Do NOT emit a basis line when the transition is not going ahead: `basis=ledger-verified` / `basis=exempt-unscanned` is a record OF a transition, and emitting one for a transition that was refused would assert a phase advance that never happened. Do NOT call `manage-status transition` and do NOT auto-continue to finalize. The only route past a refusal is step 6.
 
@@ -1331,7 +1327,7 @@ Both gates are **evaluated before either is acted on**. Evaluation order is fixe
 
    Append `reason={reason}` to the message body on **both** refusing branches — `stale` and `undecidable` alike carry one — and append `observed_status={observed_status}` as well whenever the field is present. An override is precisely the moment the reason matters most: overriding a `build_killed` refusal is a materially different decision from overriding a `worktree_mutated` one, and a decision line that omits which was overridden is not an audit record. This mirrors the `--force` escape format in `phase-6-finalize/standards/push.md` § Freshness precondition.
 
-   The `--force` escape is a deliberate safety valve for triage-driven aborts (the user has already decided the pending tasks are out-of-scope, or that the stale-freshness signal is being addressed elsewhere) — never invoke it programmatically from inside the loop.
+   The `--force` escape is a deliberate safety valve for triage-driven aborts (the user has already decided the pending tasks are out-of-scope, or that the stale-freshness signal is being addressed elsewhere) — never invoke it programmatically from inside the loop. `--force` does not pass a `blocked` task: the transition refuses it whatever was logged here, and only the operator's call on the task, described in the section step 5 names, lets the phase end.
 
 ### Step 4.5: Capture Session Token (Once per phase)
 
@@ -1539,6 +1535,15 @@ Substitute `{notation}` with the failing script's `bundle:skill:script` notation
 After the emit:
 1. Capture error context (script path, exit code, stderr)
 2. Continue with normal error recovery (retry, fail task, etc.)
+
+**A script or a verb that the plan itself adds.** The executor of the worktree carries the script map and the argparse surface it was generated with, so it refuses a script or a verb that the plan itself adds in its own branch — an `Unknown notation` for a new script, an `unknown_verb` for a new verb. That refusal is no defect of the call. Refresh the executor of the worktree, then repeat the refused call:
+
+```bash
+python3 .plan/execute-script.py plan-marshall:workflow-integration-git:git-workflow worktree-executor-refresh \
+  --plan-id {plan_id}
+```
+
+Read `executor_regenerated` from the result: on `true` repeat the refused call; on `false` report the returned `executor_detail` and continue with the error recovery above. Never rebuild the executor by calling `generate_executor.py` directly. The verb's contract is stated in [`../workflow-integration-git/SKILL.md`](../workflow-integration-git/SKILL.md) § "worktree-executor-refresh" and is not restated here. A refusal of a script or a verb the plan does not add is an ordinary script failure and takes the recovery above.
 
 ### Pending-task drift (fatal)
 

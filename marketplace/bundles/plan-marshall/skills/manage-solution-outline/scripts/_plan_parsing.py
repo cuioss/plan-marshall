@@ -321,12 +321,21 @@ def extract_deliverables(deliverables_section: str) -> list[dict[str, Any]]:
         title = block['title']
         content = block['content']
 
-        # Extract structured blocks
-        metadata = _extract_metadata_block(content)
-        profiles = _extract_profiles(content)
-        affected_files = _extract_affected_files(content)
-        survey_scope = extract_survey_scope(content)
-        mutation_scope = extract_mutation_scope(content)
+        # Extract structured blocks. Each list reader returns what it read
+        # together with the bullets it could not read, so an unread bullet is
+        # recorded on the deliverable instead of being dropped.
+        unparsed: list[dict[str, str]] = []
+        metadata, unread = _read_metadata_block(content)
+        unparsed.extend({'field': 'metadata', 'text': text} for text in unread)
+        profiles, unread = _read_profiles(content)
+        unparsed.extend({'field': 'profiles', 'text': text} for text in unread)
+        scopes: dict[str, list[dict[str, Any]]] = {}
+        for field, (heading, default_intent) in _SCOPE_FIELD_HEADINGS.items():
+            scopes[field], unread = _read_scope_field(content, heading, default_intent)
+            unparsed.extend({'field': field, 'text': text} for text in unread)
+        affected_files = scopes['affected_files']
+        survey_scope = scopes['survey_scope']
+        mutation_scope = scopes['mutation_scope']
         verification = _extract_verification(content)
         has_success_criteria = bool(re.search(r'\*\*Success Criteria:\*\*', content, re.IGNORECASE))
 
@@ -344,63 +353,166 @@ def extract_deliverables(deliverables_section: str) -> list[dict[str, Any]]:
                 'declared_test_removals': extract_declared_test_removals(content),
                 'verification': verification,
                 'has_success_criteria': has_success_criteria,
+                'unparsed_bullets': unparsed,
             }
         )
 
     return sorted(deliverables, key=lambda d: d['number'])
 
 
-def _extract_metadata_block(content: str) -> dict[str, str]:
-    """Extract **Metadata:** block fields from deliverable content.
+class _ListBullet(NamedTuple):
+    """One bullet of a labelled list.
+
+    ``line`` is the bullet's own source line, marker included and stripped of
+    surrounding whitespace — the text an unread bullet is reported with.
+    ``continuation`` holds the stripped indented lines that follow it.
+    ``readable`` is False for an item written with a marker the list readers do
+    not read (``*``, ``+``, or a ``-`` with nothing after it).
+    """
+
+    line: str
+    continuation: tuple[str, ...]
+    readable: bool
+
+    @property
+    def first(self) -> str:
+        """The bullet's own text, marker removed."""
+        return self.line[1:].strip()
+
+    @property
+    def text(self) -> str:
+        """The bullet's whole text: its own line joined with its continuation lines."""
+        return ' '.join((self.first, *self.continuation))
+
+
+#: A list item at any indentation, whatever its marker.
+_LIST_ITEM_RE = re.compile(r'[-*+](?:[ \t]+|$)')
+
+
+def _labelled_bullets(content: str, heading: str, *, read_label_line: bool = True) -> list[_ListBullet]:
+    """Return the bullets of the list under the ``**{heading}:**`` label.
+
+    The list runs from the label to the next label, heading or paragraph — the
+    first non-blank line that is neither a list item at the list's own
+    indentation nor indented beneath one. A blank line never ends it, however
+    many there are and wherever they sit. A line indented deeper than the list's
+    bullets belongs to the bullet above it: a wrapped continuation, or a nested
+    item.
+
+    ``read_label_line`` decides what text after the label on its own line means.
+    When True it is read as the list's first line, so a bullet written beside the
+    label is a bullet and any other text there is a paragraph that ends the list
+    before it starts. When False that text is not list content at all — the
+    ``**Profiles:**`` line carries its bucket comment there.
+
+    A label with no bullet under it — one quoted inside a sentence, say — is
+    passed over for the next occurrence of the same label.
+
+    Returns an empty list when the label is absent or no occurrence has a bullet.
+    """
+    for label in re.finditer(rf'\*\*{re.escape(heading)}:\*\*', content, re.IGNORECASE):
+        bullets = _bullets_after(content[label.end() :], read_label_line=read_label_line)
+        if bullets:
+            return bullets
+    return []
+
+
+def _bullets_after(tail: str, *, read_label_line: bool) -> list[_ListBullet]:
+    """Walk the lines after one label occurrence; see :func:`_labelled_bullets`."""
+    rest, _, following = tail.partition('\n')
+    lines = following.split('\n')
+    if read_label_line and rest.strip():
+        lines.insert(0, rest.strip())
+
+    bullets: list[_ListBullet] = []
+    indent: int | None = None
+    for line in lines:
+        body = line.lstrip(' \t')
+        if not body:
+            continue
+        lead = len(line) - len(body)
+        is_item = _LIST_ITEM_RE.match(body) is not None
+        if indent is None:
+            if not is_item:
+                break
+            indent = lead
+        elif lead > indent:
+            last = bullets[-1]
+            bullets[-1] = last._replace(continuation=(*last.continuation, body.rstrip()))
+            continue
+        elif not is_item:
+            break
+        text = body.rstrip()
+        bullets.append(_ListBullet(text, (), text.startswith('- ')))
+    return bullets
+
+
+_METADATA_FIELD_RE = re.compile(r'\*{0,2}(\w+)\*{0,2}:\*{0,2}\s*(.+)')
+
+
+def _read_metadata_block(content: str) -> tuple[dict[str, str], list[str]]:
+    """Read the ``**Metadata:**`` fields; return them with the bullets left unread.
 
     The field label tolerates optional ``**`` emphasis — a ``- **Domain:** x``
     rendering parses exactly like the canonical ``- domain: x`` — while the
     value is kept raw (no comment or markup stripping), so every consumer
-    normalizes it for its own purpose.
+    normalizes it for its own purpose. A value wrapped onto indented lines is
+    read whole.
+
+    A bullet that is not ``field: value`` is returned as unread.
     """
     metadata: dict[str, str] = {}
+    unread: list[str] = []
+    for bullet in _labelled_bullets(content, 'Metadata'):
+        match = _METADATA_FIELD_RE.match(bullet.text) if bullet.readable else None
+        if match is None:
+            unread.append(bullet.line)
+            continue
+        metadata[match.group(1).strip()] = match.group(2).strip()
+    return metadata, unread
 
-    metadata_match = re.search(r'\*\*Metadata:\*\*\s*((?:- [^\n]+\n?)+)', content, re.IGNORECASE)
-    if not metadata_match:
-        return metadata
 
-    metadata_text = metadata_match.group(1)
-    field_pattern = re.compile(r'-\s*\*{0,2}(\w+)\*{0,2}:\*{0,2}\s*(.+)')
-    for match in field_pattern.finditer(metadata_text):
-        field_name = match.group(1).strip()
-        field_value = match.group(2).strip()
-        metadata[field_name] = field_value
+def _extract_metadata_block(content: str) -> dict[str, str]:
+    """Extract **Metadata:** block fields from deliverable content.
 
-    return metadata
+    The fields alone; :func:`_read_metadata_block` also names the unread bullets.
+    """
+    return _read_metadata_block(content)[0]
+
+
+_PROFILE_RE = re.compile(r'\w+')
+
+
+def _read_profiles(content: str) -> tuple[list[str], list[str]]:
+    """Read the ``**Profiles:**`` list; return it with the bullets left unread.
+
+    The ``**Profiles:**`` line MAY carry a trailing same-line HTML comment
+    recording the file-type bucket — the documented canonical form is
+    ``**Profiles:** <!-- bucket: documentation_only -->`` followed by the
+    ``- `` bullet list on subsequent lines. Whatever follows the label on its own
+    line is therefore not list content, and a profile is read only from a bullet,
+    so the comment text is never mis-read as a profile.
+
+    A profile is the word a bullet opens with; a bullet that opens with anything
+    else is returned as unread.
+    """
+    profiles: list[str] = []
+    unread: list[str] = []
+    for bullet in _labelled_bullets(content, 'Profiles', read_label_line=False):
+        match = _PROFILE_RE.match(bullet.first) if bullet.readable else None
+        if match is None:
+            unread.append(bullet.line)
+            continue
+        profiles.append(match.group(0))
+    return profiles, unread
 
 
 def _extract_profiles(content: str) -> list[str]:
     """Extract **Profiles:** list from deliverable content.
 
-    The ``**Profiles:**`` line MAY carry a trailing same-line HTML comment
-    recording the file-type bucket — the documented canonical form is
-    ``**Profiles:** <!-- bucket: documentation_only -->`` followed by the
-    ``- `` bullet list on subsequent lines. The widened lead-in
-    ``\\*\\*Profiles:\\*\\*[^\\n]*\\n\\s*`` tolerates any non-newline trailing
-    content (the bucket comment, or nothing) on the ``**Profiles:**`` line
-    before consuming the line break and any leading whitespace ahead of the
-    first bullet. Profiles are still extracted only from the ``- `` bullets,
-    so the comment text is never mis-read as a profile.
+    The profiles alone; :func:`_read_profiles` also names the unread bullets.
     """
-    profiles: list[str] = []
-
-    profiles_match = re.search(r'\*\*Profiles:\*\*[^\n]*\n\s*((?:- [^\n]+\n?)+)', content, re.IGNORECASE)
-    if not profiles_match:
-        return profiles
-
-    profiles_text = profiles_match.group(1)
-    profile_pattern = re.compile(r'-\s*(\w+)')
-    for match in profile_pattern.finditer(profiles_text):
-        profile = match.group(1).strip()
-        if profile:
-            profiles.append(profile)
-
-    return profiles
+    return _read_profiles(content)[0]
 
 
 #: The three declaration headings a deliverable may use to name its file
@@ -482,14 +594,35 @@ DECLARATION_FIELDS: tuple[str, ...] = ('affected_files', 'mutation_scope', 'surv
 INTENT_UNANNOTATED = 'unannotated'
 
 
-def _extract_scope_field(content: str, heading: str, default_intent: str | None = None) -> list[dict[str, Any]]:
-    """Extract one ``**{heading}:**`` bullet list as ``{'path', 'intent'}`` entries.
+#: The three declaration record keys paired with their heading text and default
+#: intent — :data:`DECLARATION_FIELDS` and :data:`_DECLARATION_HEADINGS` zipped,
+#: so the pairing has no third statement that could drift from those two.
+_SCOPE_FIELD_HEADINGS: dict[str, tuple[str, str | None]] = dict(
+    zip(DECLARATION_FIELDS, _DECLARATION_HEADINGS, strict=True)
+)
+
+#: One file bullet, whole: the backticked (or bare) path, then an optional
+#: ``(intent)`` marker and nothing after it. The intent group is left unvalidated
+#: here — the validator enum-checks it against VALID_STEP_INTENTS.
+_SCOPE_ENTRY_RE = re.compile(r'-\s*`?([^`\n(]+?)`?\s*(?:\(([a-z-]+)\))?\s*')
+
+
+def _read_scope_field(
+    content: str, heading: str, default_intent: str | None = None
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Read one ``**{heading}:**`` bullet list; return its entries with the bullets left unread.
 
     Shared by the three declaration headings. An entry's own parenthesized
     ``(intent)`` marker always wins; ``default_intent`` supplies the intent only
     when the bullet carries none, which is the documented form for the survey
     pair (neither ``Files to survey`` nor ``Files expected to mutate`` bullets
     carry markers in the standard's worked example).
+
+    An entry is read from the bullet's own line, which must be a path and an
+    optional marker and nothing else; indented lines beneath it are the bullet's
+    commentary and name no path. A bullet whose own line is anything else is
+    returned as unread — never matched in part, which would declare a path the
+    author did not write.
 
     Args:
         content: The deliverable block body.
@@ -498,26 +631,27 @@ def _extract_scope_field(content: str, heading: str, default_intent: str | None 
             leave it unset so the validator reports the missing marker itself.
 
     Returns:
-        The declared entries in document order; empty when the heading is absent.
+        The declared entries in document order (empty when the heading is
+        absent), and the source line of every bullet that could not be read.
     """
     files: list[dict[str, Any]] = []
+    unread: list[str] = []
+    for bullet in _labelled_bullets(content, heading):
+        match = _SCOPE_ENTRY_RE.fullmatch(bullet.line) if bullet.readable else None
+        file_path = match.group(1).strip() if match else ''
+        if match is None or not file_path:
+            unread.append(bullet.line)
+            continue
+        files.append({'path': file_path, 'intent': match.group(2) or default_intent})
+    return files, unread
 
-    files_match = re.search(rf'\*\*{re.escape(heading)}:\*\*\s*((?:- [^\n]+\n?)+)', content, re.IGNORECASE)
-    if not files_match:
-        return files
 
-    files_text = files_match.group(1)
-    # Capture the backticked (or bare) path, then an optional trailing
-    # ``(intent)`` marker. The intent group is left unvalidated here — the
-    # validator enum-checks it against VALID_STEP_INTENTS.
-    file_pattern = re.compile(r'-\s*`?([^`\n(]+?)`?\s*(?:\(([a-z-]+)\))?\s*$', re.MULTILINE)
-    for match in file_pattern.finditer(files_text):
-        file_path = match.group(1).strip()
-        intent = match.group(2) or default_intent
-        if file_path:
-            files.append({'path': file_path, 'intent': intent})
+def _extract_scope_field(content: str, heading: str, default_intent: str | None = None) -> list[dict[str, Any]]:
+    """Extract one ``**{heading}:**`` bullet list as ``{'path', 'intent'}`` entries.
 
-    return files
+    The entries alone; :func:`_read_scope_field` also names the unread bullets.
+    """
+    return _read_scope_field(content, heading, default_intent)[0]
 
 
 def extract_survey_scope(content: str) -> list[dict[str, Any]]:
@@ -925,21 +1059,20 @@ def extract_declared_bucket(content: str) -> str | None:
 
 
 def _extract_verification(content: str) -> dict[str, str]:
-    """Extract **Verification:** section from deliverable content."""
+    """Extract **Verification:** section from deliverable content.
+
+    Reads the ``Command:`` and ``Criteria:`` bullets of the list, the first of
+    each. The list is walked by :func:`_labelled_bullets`, so a blank line
+    between the two does not hide the second, and a value wrapped onto indented
+    lines is read whole. Any other bullet of the list is not a verification
+    field and is left alone.
+    """
     verification: dict[str, str] = {}
-
-    verif_match = re.search(r'\*\*Verification:\*\*\s*\n?((?:- [^\n]+\n?)+)', content, re.IGNORECASE)
-    if not verif_match:
-        return verification
-
-    verif_text = verif_match.group(1)
-
-    cmd_match = re.search(r'-\s*Command:\s*(.+)', verif_text)
-    if cmd_match:
-        verification['command'] = cmd_match.group(1).strip()
-
-    criteria_match = re.search(r'-\s*Criteria:\s*(.+)', verif_text)
-    if criteria_match:
-        verification['criteria'] = criteria_match.group(1).strip()
-
+    for bullet in _labelled_bullets(content, 'Verification'):
+        match = _VERIFICATION_FIELD_RE.match(bullet.text) if bullet.readable else None
+        if match is not None:
+            verification.setdefault(match.group(1).lower(), match.group(2).strip())
     return verification
+
+
+_VERIFICATION_FIELD_RE = re.compile(r'(Command|Criteria):\s*(.+)')

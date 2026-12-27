@@ -1005,3 +1005,48 @@ def test_cli_get_deliverable_matches_read_deliverable_number_document_not_found(
     read_data = parse_toon(read_result.stdout)
     assert get_data['error'] == 'document_not_found'
     assert get_data == read_data
+
+
+# =============================================================================
+# Tier 2: a bullet the list readers cannot read
+# =============================================================================
+
+_PROPERTIES_BULLET = '- `src/main/resources/application.properties` (write-replace)'
+_UNREADABLE_PROPERTIES_BULLET = f'{_PROPERTIES_BULLET} and its siblings'
+
+
+def test_validate_refuses_an_unread_bullet_and_leaves_the_outline_untouched(plan_context):
+    """An outline with a bullet the file-list rule cannot read is refused, naming it.
+
+    The matched control is ``test_validate_success``: the same outline with the
+    one bullet written in its readable form.
+    """
+    outline = plan_context.plan_dir_for('solution-unread-bullet') / 'solution_outline.md'
+    outline.write_text(VALID_SOLUTION.replace(_PROPERTIES_BULLET, _UNREADABLE_PROPERTIES_BULLET))
+    before = outline.read_bytes()
+
+    result = cmd_validate(_validate_ns(plan_id='solution-unread-bullet'))
+
+    assert result['status'] == 'error'
+    assert result['error'] == 'validation_failed'
+    unread = [issue for issue in result['issues'] if 'cannot be read' in issue]
+    assert len(unread) == 1
+    assert unread[0].startswith('D2: ')
+    assert 'affected_files' in unread[0]
+    assert _UNREADABLE_PROPERTIES_BULLET in unread[0]
+    assert outline.read_bytes() == before
+
+
+def test_validate_accepts_blank_lines_between_bullets(plan_context):
+    """Blank lines between the bullets of a list leave the outline valid and its lists whole."""
+    spaced = VALID_SOLUTION.replace('- implementation\n- module_testing', '- implementation\n\n- module_testing')
+    spaced = spaced.replace('- domain: java\n', '- domain: java\n\n')
+    (plan_context.plan_dir_for('solution-spaced') / 'solution_outline.md').write_text(spaced)
+
+    validated = cmd_validate(_validate_ns(plan_id='solution-spaced'))
+    listed = cmd_list_deliverables(_list_deliverables_ns(plan_id='solution-spaced'))
+
+    assert validated['status'] == 'success'
+    first = listed['deliverables'][0]
+    assert first['profiles'] == ['implementation', 'module_testing']
+    assert set(first['metadata']) == {'change_type', 'execution_mode', 'domain', 'module', 'depends'}

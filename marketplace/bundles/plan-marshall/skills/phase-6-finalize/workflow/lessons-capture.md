@@ -139,7 +139,7 @@ File the follow-up artifact through the SAME three-step path-allocate flow docum
 
 - `--component "{bundle}:{skill}"` — the component that owns the module the hint belongs to.
 - `--category improvement`.
-- `--title "Owed architecture hint: {module} — {one-line fact}"`.
+- `--title 'Owed architecture hint: {module} — {one-line fact}'`.
 
 The body MUST name, per owed hint: the target `--module`, the enrich verb the fact's shape calls for (`tip` for an implementation gotcha, `insight` for a learned observation, `best-practice` for an established convention — see `manage-architecture` SKILL.md § "enrich tip / insight / best-practice"), and the verbatim hint text, so the owed `architecture enrich` call is reconstructible without re-deriving the fact.
 
@@ -167,8 +167,10 @@ Lessons are added in **three steps** via the path-allocate flow. This is the sin
 python3 .plan/execute-script.py plan-marshall:manage-lessons:manage-lessons add \
   --component "{bundle}:{skill}" \
   --category {bug|improvement|anti-pattern} \
-  --title "{concise summary}"
+  --title '{concise summary}'
 ```
+
+The title is free text, so it is quoted the way [§ "Shell-safe free text in command templates"](functional-review.md#shell-safe-free-text-in-command-templates) of `functional-review.md` states; the rule is not repeated here and governs every free-text argument of this document.
 
 Required flags: `--component`, `--category`, `--title`. The call creates a file with the metadata header and the `# {title}` heading already in place (body is empty) and returns both the lesson `id` and absolute `path` in the TOON output.
 
@@ -215,7 +217,7 @@ Every branch passes `--force`. The dispatcher's Signal Gate records this step `s
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
   --plan-id {plan_id} --phase 6-finalize --step lessons-capture --outcome done --force \
-  --display-detail "{N} lesson(s) recorded ({lesson_ids})"
+  --display-detail '{N} lesson(s) recorded ({lesson_ids})'
 ```
 
 **Branch B — no lessons recorded** (advisory step; nothing lesson-worthy emerged from this plan):
@@ -239,7 +241,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
   --plan-id {plan_id} --phase 6-finalize --step lessons-capture --outcome done --force \
-  --display-detail "{N} owed architecture hint(s) filed"
+  --display-detail '{N} owed architecture hint(s) filed'
 ```
 
 **Branch B4 — routed to epic inbox, no global-store write**: the `orchestrated: true` branch fired; every emitted item was written as one `kind: candidate-lesson` inbox message and zero `manage-lessons add` / `architecture enrich` calls were made. `{N}` is the count of `orchestrator inbox write` calls made in this step (≥ 1 — this branch runs only when at least one signal was non-zero, so at least one candidate-lesson is emitted; the run's one `kind: landing` message is the `emit-landing` step's, not this one's).
@@ -247,7 +249,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
   --plan-id {plan_id} --phase 6-finalize --step lessons-capture --outcome done --force \
-  --display-detail "{N} inbox message(s) -> epic {epic}"
+  --display-detail '{N} inbox message(s) -> epic {epic}'
 ```
 
 **Branch C — no lesson-bearing signals (skip)**: NOT emitted by this body. The `outcome=skipped` recording is now the dispatcher's responsibility (see `phase-6-finalize/SKILL.md` Step 3 item 4b) and fires before this workflow is dispatched, at zero signals **regardless of orchestration** — the three-zero short-circuit no longer carries an orchestration carve-out (the landing an orchestrated run owes is the `emit-landing` terminal step's now, not this step's). This body therefore runs only when at least one signal was non-zero, and its `mark-step-done` calls are drawn from Branches A, B, B2, B3, and B4 above — an orchestrated run with at least one signal routes its candidate-lessons through B4.

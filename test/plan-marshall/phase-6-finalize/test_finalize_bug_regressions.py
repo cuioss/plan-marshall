@@ -43,8 +43,8 @@ class TestCreatePrTitleAndBodyGrounding:
             'create-pr.md must resolve the PR title via the canonical '
             'manage-status metadata --get --field pr_title read.'
         )
-        assert '--title "{pr_title}"' in text, (
-            'create-pr.md must pass the grounded --title "{pr_title}" to ci pr create.'
+        assert "--title '{pr_title}'" in text, (
+            "create-pr.md must pass the grounded --title '{pr_title}' to ci pr create."
         )
 
     def test_body_reads_clarified_request_not_summary(self):
@@ -137,7 +137,7 @@ class TestCreatePrTitleStalenessCheck:
 
     def test_step_3_5_persists_re_derived_title(self):
         step = self._step_3_5()
-        assert '--set --field pr_title --value "{new_title}"' in step, (
+        assert "--set --field pr_title --value '{new_title}'" in step, (
             'create-pr.md Step 3.5 must persist a re-derived title via '
             'manage-status metadata --set --field pr_title so later readers see the shipped title.'
         )
@@ -154,8 +154,8 @@ class TestCreatePrTitleStalenessCheck:
     def test_step_4_still_passes_bound_pr_title(self):
         text = _CREATE_PR_DOC.read_text(encoding='utf-8')
         step_4 = _section(text, _STEP_4_HEADING, '### Log PR creation')
-        assert '--title "{pr_title}"' in step_4, (
-            'create-pr.md Step 4 must still pass --title "{pr_title}" — the (possibly re-derived) bound title.'
+        assert "--title '{pr_title}'" in step_4, (
+            "create-pr.md Step 4 must still pass --title '{pr_title}' — the (possibly re-derived) bound title."
         )
 
 

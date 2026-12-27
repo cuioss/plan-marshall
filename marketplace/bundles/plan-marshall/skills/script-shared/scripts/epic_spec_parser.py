@@ -104,6 +104,15 @@ the canonical section read did not resolve (another heading, a subsection, a
 paragraph), is ``unreadable``, never ``absent`` / ``none`` / ``0`` (ADR-019).
 ``absent`` means no declaration exists anywhere in the spec, which is a fact
 about the spec rather than a failed read.
+
+A DECLARATION is told from a MENTION by where the ``Depends on`` label stands,
+as :func:`_is_dependency_declaration` states in full: the label followed by a
+separator, or the label opening its line and naming a plan, declares; a
+sentence that carries the words beside a plan id does not, and leaves the
+status to the spec's real declaration. The label is the same label however its
+two words are spaced or formatted. An ``unreadable`` dependency declaration
+names the source line it was refused on in
+:attr:`SpecClaim.dependency_refusal`.
 """
 
 import re
@@ -184,12 +193,29 @@ DELIVERABLES_HEADING_RE = re.compile(r'^ {0,3}##[ \t]+Deliverables(?:[ \t]+#+)?[
 #: CommonMark block-construct rule the other scanners honour.
 _NUMBERED_ITEM_RE = re.compile(r'^ {0,3}\d+[.)][ \t]+')
 
+#: The two words of the ``Depends on`` label, as every scanner below spells them.
+#: The words may be separated by any run of spaces or tabs, and either may wear
+#: emphasis markers of its own (``**Depends** on``, ``*Depends* *on*``): a label
+#: an author spaced or formatted differently is the same label, and a scanner
+#: that missed it would read the declaration as an absent one.
+#:
+#: The end of the label is a lookahead over ASCII letters and digits rather than
+#: ``\b``, because ``_`` is a word character: ``__Depends on__`` ends in an
+#: underscore, where ``\b`` finds no boundary.
+_DEPENDS_ON_WORDS = r'depends[*_]*[ \t]+[*_]*on(?![0-9A-Za-z])'
+
+#: The separator a label is followed by — the template's ``:``, plus the
+#: em-dash/dash forms the corpus writes — after any emphasis closing the label.
+_DEPENDS_ON_SEPARATOR = r'[*_ \t]*(?::|—|–|-(?=\s))'
+
 #: The ``- Depends on:`` label, after a bullet marker has been stripped. The
 #: separator is tolerant — the template's ``:``, plus the emphasis-wrapped
 #: ``**Depends on:**`` and the em-dash/dash forms the corpus writes — so a
 #: declaration an author punctuated differently is READ rather than mistaken for
 #: an absent one.
-_DEPENDS_ON_RE = re.compile(r'^[^0-9A-Za-z]*depends on[*_ \t]*(?::|—|–|-(?=\s))[*_ \t]*(?P<value>.*)$', re.IGNORECASE)
+_DEPENDS_ON_RE = re.compile(
+    rf'^[^0-9A-Za-z]*{_DEPENDS_ON_WORDS}{_DEPENDS_ON_SEPARATOR}[*_ \t]*(?P<value>.*)$', re.IGNORECASE
+)
 
 #: A bullet that ATTEMPTS a ``Depends on:`` declaration whatever its separator.
 #: A bullet matching this but not :data:`_DEPENDS_ON_RE` is an unparseable
@@ -197,7 +223,7 @@ _DEPENDS_ON_RE = re.compile(r'^[^0-9A-Za-z]*depends on[*_ \t]*(?::|—|–|-(?=\
 #: characters admits the emphasis and notice markers a corpus bullet carries
 #: (``**Depends on:**``, ``⛔ **Depends on ...**``) so a decorated declaration is
 #: still RECOGNISED as an attempt rather than silently skipped.
-_DEPENDS_ON_ATTEMPT_RE = re.compile(r'^[^0-9A-Za-z]*depends on\b', re.IGNORECASE)
+_DEPENDS_ON_ATTEMPT_RE = re.compile(rf'^[^0-9A-Za-z]*{_DEPENDS_ON_WORDS}', re.IGNORECASE)
 
 #: The explicit REJECTION of a letter-suffixed plan id, appended to both halves
 #: below so the refusal is stated once and inherited by every composer.
@@ -497,6 +523,7 @@ class SpecClaim:
     dependency_status: str = DEPENDENCY_ABSENT
     deliverable_count: int = 0
     deliverable_status: str = DELIVERABLE_ABSENT
+    dependency_refusal: str = ''
 
 
 def _fenced_mask(lines: list[str]) -> list[bool]:
@@ -605,14 +632,17 @@ def _section_span(lines: list[str], heading_re: re.Pattern[str], masked: list[bo
     return (start, len(lines))
 
 
-def _iter_bullets(lines: list[str], masked: list[bool], start: int, end: int) -> list[str]:
-    """Return each bullet in a section span as one joined logical line.
+def _iter_bullet_rows(lines: list[str], masked: list[bool], start: int, end: int) -> list[tuple[int, str]]:
+    """Return each bullet in a section span as ``(line index, joined logical line)``.
 
     A bullet runs until the next bullet, a blank line, or the section end, so a
     surface entry wrapped across source lines is parsed whole. Non-bullet
-    paragraph text is section preamble and contributes no entry.
+    paragraph text is section preamble and contributes no entry. The index is
+    that of the bullet's own marker line, so a reader that refuses a bullet can
+    name where it stands.
     """
-    bullets: list[str] = []
+    bullets: list[tuple[int, str]] = []
+    opened = -1
     current: list[str] = []
     for index in range(start, end):
         if masked[index]:
@@ -620,17 +650,23 @@ def _iter_bullets(lines: list[str], masked: list[bool], start: int, end: int) ->
         line = lines[index]
         if _BULLET_RE.match(line):
             if current:
-                bullets.append(' '.join(current))
+                bullets.append((opened, ' '.join(current)))
+            opened = index
             current = [_BULLET_RE.sub('', line).strip()]
         elif not line.strip():
             if current:
-                bullets.append(' '.join(current))
+                bullets.append((opened, ' '.join(current)))
                 current = []
         elif current:
             current.append(line.strip())
     if current:
-        bullets.append(' '.join(current))
+        bullets.append((opened, ' '.join(current)))
     return bullets
+
+
+def _iter_bullets(lines: list[str], masked: list[bool], start: int, end: int) -> list[str]:
+    """Return each bullet in a section span as one joined logical line."""
+    return [text for _, text in _iter_bullet_rows(lines, masked, start, end)]
 
 
 #: The suffixes that make a SINGLE-SEGMENT backticked span a bare FILE NAME rather
@@ -922,16 +958,22 @@ class SpecFacts:
     dependency_status: str = DEPENDENCY_ABSENT
     deliverable_count: int = 0
     deliverable_status: str = DELIVERABLE_ABSENT
+    #: Why the dependency declaration is ``unreadable``, opening with
+    #: ``line N: `` for the 1-based source line the refusal was taken on; empty
+    #: for every other status. A spec file that could not be read at all carries
+    #: a reason with no line.
+    dependency_refusal: str = ''
 
 
 def _facts_from_lines(lines: list[str], masked: list[bool]) -> SpecFacts:
-    dependencies, dependency_status = _read_dependencies(lines, masked)
+    dependencies, dependency_status, dependency_refusal = _read_dependencies(lines, masked)
     deliverable_count, deliverable_status = _read_deliverable_count(lines, masked)
     return SpecFacts(
         dependencies=dependencies,
         dependency_status=dependency_status,
         deliverable_count=deliverable_count,
         deliverable_status=deliverable_status,
+        dependency_refusal=dependency_refusal,
     )
 
 
@@ -949,6 +991,7 @@ def read_spec_facts(spec_path: Path) -> SpecFacts:
             dependency_status=DEPENDENCY_UNREADABLE,
             deliverable_count=0,
             deliverable_status=DELIVERABLE_UNREADABLE,
+            dependency_refusal='the spec file could not be read',
         )
     lines = text.splitlines()
     fenced = _fenced_mask(lines)
@@ -973,11 +1016,15 @@ _INLINE_CODE_RE = re.compile(r'(`+).*?\1')
 
 #: The bare ``Depends on`` label, used to locate the label inside inline-code
 #: spans so a quoted example is not read as a declaration.
-_DEPENDS_ON_LABEL_RE = re.compile(r'depends on\b', re.IGNORECASE)
+_DEPENDS_ON_LABEL_RE = re.compile(_DEPENDS_ON_WORDS, re.IGNORECASE)
 
 #: The ``Depends on`` label followed by a separator, wherever it appears in a
 #: line — the embedded form (``Prerequisite: Depends on: PLAN-195``) included.
-_DEPENDS_ON_SEPARATOR_RE = re.compile(r'depends on[*_ \t]*(?::|—|–|-(?=\s))', re.IGNORECASE)
+_DEPENDS_ON_SEPARATOR_RE = re.compile(_DEPENDS_ON_WORDS + _DEPENDS_ON_SEPARATOR, re.IGNORECASE)
+
+#: A token a declaration may name in place of a plan id written in full: any form
+#: of :data:`PLAN_ID_SEGMENT`, or a bare number — an id without its prefix.
+_ID_SHAPED_TOKEN_RE = re.compile(rf'(?:{PLAN_ID_SEGMENT}|\d+)')
 
 #: An inline HTML tag, stripped before a label is read so a declaration wrapped
 #: in markup (``<strong>Depends on:</strong>``) is still recognised.
@@ -1002,17 +1049,42 @@ def _strip_list_marker(line: str) -> str:
     return _strip_task_marker(_ORDERED_ITEM_RE.sub('', line, count=1))
 
 
-def _is_dependency_declaration(text: str) -> bool:
+def _names_only_ids(tail: str) -> bool:
+    """Whether ``tail`` is nothing but id-shaped tokens.
+
+    ``PLAN-195``, ``LB-195, LB-196`` and a bare ``195`` are; ``the UTF-8
+    decoder`` is not, because words stand beside its one id-shaped token.
+    """
+    tokens = [token.strip('*_') for token in re.split(r'[,;\s]+', tail.replace('`', ' ').strip().rstrip('.'))]
+    tokens = [token for token in tokens if token and token.casefold() != 'and']
+    return bool(tokens) and all(_ID_SHAPED_TOKEN_RE.fullmatch(token) for token in tokens)
+
+
+def _is_dependency_declaration(text: str, opens_block: bool = True) -> bool:
     """Whether ``text`` carries a ``Depends on`` declaration, not mere prose.
 
     A canonical bullet is authoritative: its leading ``Depends on`` is an attempt
-    whatever follows. Outside that section a line is a declaration when it names
-    a separator (``Depends on:``, ``Depends on —``), a ``PLAN-``-prefixed id
-    (``Depends on PLAN-195``), or is an incomplete label with nothing after it
-    (``Depends on`` / ``**Depends on**``). A label quoted inside inline code —
-    ``\\`Depends on: PLAN-195\\``` — is an example and is not a declaration,
-    while a real declaration whose *value* is formatted
-    (``Depends on \\`PLAN-195\\` before implementation``) still is one.
+    whatever follows. Outside those bullets a line is a declaration in two
+    shapes only:
+
+    - the label is followed by a separator (``Depends on:``, ``Depends on —``),
+      wherever in the line it stands — the embedded form included;
+    - the label OPENS the line and what follows names a plan: nothing at all
+      (``Depends on`` / ``**Depends on**``), id-shaped tokens and nothing else
+      (``Depends on PLAN-195``, ``Depends on 195``), or — when the line opens
+      its block — text carrying a ``PLAN-``-prefixed id
+      (``Depends on \\`PLAN-195\\` before implementation``).
+
+    Everything else is prose. A sentence that mentions the words beside a plan
+    id (``this plan depends on PLAN-195``) declares nothing, and neither does a
+    line opening with the label and continuing in words (``Depends on the UTF-8
+    decoder``). A label quoted inside inline code —
+    ``\\`Depends on: PLAN-195\\``` — is an example and is not a declaration.
+
+    ``opens_block`` is False for a line that continues the paragraph or bullet
+    above it. Such a line may open with the label only because a sentence was
+    wrapped there (``… this plan`` / ``depends on PLAN-195.``), so on such a
+    line only the separator shape declares.
     """
     probe = _strip_inline_html(text)
     label = _DEPENDS_ON_LABEL_RE.search(probe)
@@ -1021,57 +1093,83 @@ def _is_dependency_declaration(text: str) -> bool:
     for span in _INLINE_CODE_RE.finditer(probe):
         if span.start() <= label.start() < span.end():
             return False
-    if _DEPENDS_ON_SEPARATOR_RE.search(probe) or re.search(PLAN_ID_PREFIXED_SEGMENT, probe):
+    if _DEPENDS_ON_SEPARATOR_RE.search(probe):
         return True
     match = _DEPENDS_ON_ATTEMPT_RE.match(probe)
-    if match is None:
+    if match is None or not opens_block:
         return False
     tail = probe[match.end() :].strip().strip('*_`').strip()
-    return not tail
+    if not tail:
+        return True
+    if re.search(PLAN_ID_PREFIXED_SEGMENT, tail):
+        return True
+    return _names_only_ids(tail)
 
 
-def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: int, end: int) -> bool:
-    """Report a ``Depends on`` declaration the canonical section read did not see.
+def _opens_block(lines: list[str], masked: list[bool], index: int) -> bool:
+    """Whether the line at ``index`` starts a block rather than continuing one.
+
+    A line continues the paragraph or list item above it when that line is
+    ordinary text: not blank, not a heading, not code.
+    """
+    if index == 0:
+        return True
+    above = lines[index - 1]
+    return masked[index - 1] or not above.strip() or _HEADING_RE.match(above) is not None
+
+
+def _line_declares_dependency(lines: list[str], masked: list[bool], index: int) -> bool:
+    """Whether the source line at ``index`` is a declaration, read with its list marker off."""
+    line = lines[index]
+    if _BULLET_RE.match(line) or _ORDERED_ITEM_RE.match(line):
+        return _is_dependency_declaration(_strip_list_marker(line))
+    return _is_dependency_declaration(line.strip(), opens_block=_opens_block(lines, masked, index))
+
+
+def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: int, end: int) -> int | None:
+    """Locate a ``Depends on`` declaration the canonical section read did not see.
 
     The reader consumes one ``## Dependencies and Sequencing`` section's unordered
     bullets. A declaration written under another heading, below a ``###``
     subheading of that section, as an ordered-list item, as a soft-wrapped
-    continuation, or as a paragraph is not one the reader resolved — so it must
-    not be read as ``absent`` (ADR-019). This predicate names any such
-    declaration, whether it sits outside the canonical span or inside it as a
-    shape the unordered bullet scan cannot reach.
+    continuation carrying the label with its separator, or as a paragraph is
+    not one the reader resolved — so it must
+    not be read as ``absent`` (ADR-019). This function returns the line index of
+    the first such declaration in document order, whether it sits outside the
+    canonical span or inside it as a shape the unordered bullet scan cannot
+    reach, or ``None`` when there is none.
     """
     for index, line in enumerate(lines):
-        if masked[index] or start <= index < end:
-            continue
-        if _BULLET_RE.match(line) or _ORDERED_ITEM_RE.match(line):
-            if _is_dependency_declaration(_strip_list_marker(line)):
-                return True
-        elif _is_dependency_declaration(line.strip()):
-            return True
-    if start < 0:
-        return False
-    for index in range(start, end):
         if masked[index]:
             continue
-        line = lines[index]
-        if _BULLET_RE.match(line):
-            # Consumed by ``_iter_bullets``; its own declaration is read there.
+        if start <= index < end and _BULLET_RE.match(line):
+            # Consumed by ``_iter_bullet_rows``; its own declaration is read there.
             continue
-        if _ORDERED_ITEM_RE.match(line):
-            # The unordered bullet scan never reads an ordered item.
-            if _is_dependency_declaration(_strip_list_marker(line)):
-                return True
-            continue
-        # A paragraph or a soft-wrapped continuation the bullet scan absorbs into
-        # a neighbour or ignores: a declaration attempt here is unresolved.
-        if _is_dependency_declaration(line.strip()):
-            return True
-    return False
+        # Outside the span every line is examined; inside it, what is left is an
+        # ordered item the unordered scan never reads, or a paragraph or
+        # soft-wrapped continuation the scan absorbs into a neighbour or ignores.
+        if _line_declares_dependency(lines, masked, index):
+            return index
+    return None
 
 
-def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str, ...], str]:
-    """Resolve the ``- Depends on:`` declaration into plan ids and a status.
+#: Why a declaration was refused, one phrase per refusal the reader takes.
+_REFUSAL_EMBEDDED = 'a "Depends on" declaration follows other text in its bullet'
+_REFUSAL_STRAY = 'a "Depends on" declaration stands outside the bullets of "## Dependencies and Sequencing"'
+_REFUSAL_SEPARATOR = 'the "Depends on" label is not followed by a separator the reader knows'
+_REFUSAL_EMPTY = 'the declaration names nothing'
+_REFUSAL_NO_ID = 'the declaration names no plan id'
+_REFUSAL_PARTIAL = 'the declaration names something that is not a plan id'
+_REFUSAL_CONFLICT = 'the declaration says "none" beside a plan id'
+
+
+def _dependency_refusal(lines: list[str], index: int, reason: str) -> tuple[tuple[str, ...], str, str]:
+    """The ``unreadable`` result, naming the 1-based source line it was taken on."""
+    return (), DEPENDENCY_UNREADABLE, f'line {index + 1}: {reason}: {lines[index].strip()}'
+
+
+def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str, ...], str, str]:
+    """Resolve the ``- Depends on:`` declaration into plan ids, a status and a refusal.
 
     ``absent`` only when no declaration exists anywhere. ``none`` when every
     declaration says exactly ``none``. ``parsed`` when at least one plan id was
@@ -1080,68 +1178,77 @@ def _read_dependencies(lines: list[str], masked: list[bool]) -> tuple[tuple[str,
     whenever a declaration sits somewhere the canonical bullet scan did not
     resolve (another heading, a ``###`` subheading, a paragraph): a declaration
     the reader found is never reported as ``none`` or ``absent``.
+
+    The third element is empty unless the status is ``unreadable``, in which case
+    it names the line the refusal was taken on and why.
+
+    A canonical bullet that merely MENTIONS the words after other text
+    (``Adjacent to: PLAN-200, which depends on PLAN-195``) declares nothing; only
+    a label followed by its separator is an embedded declaration.
     """
     start, end = _section_span(lines, DEPENDENCIES_HEADING_RE, masked)
-    bullets = (
-        [_strip_inline_html(_strip_task_marker(bullet)) for bullet in _iter_bullets(lines, masked, start, end)]
+    rows = (
+        [
+            (index, _strip_inline_html(_strip_task_marker(bullet)))
+            for index, bullet in _iter_bullet_rows(lines, masked, start, end)
+        ]
         if start >= 0
         else []
     )
-    attempts: list[str] = []
-    for bullet in bullets:
+    attempts: list[tuple[int, str]] = []
+    for index, bullet in rows:
         if _DEPENDS_ON_ATTEMPT_RE.match(bullet):
-            attempts.append(bullet)
-        elif _DEPENDS_ON_LABEL_RE.search(bullet):
+            attempts.append((index, bullet))
+        elif _DEPENDS_ON_SEPARATOR_RE.search(bullet):
             # A declaration embedded after other text in the canonical bullet is
             # one the leading-label reader cannot resolve.
-            return (), DEPENDENCY_UNREADABLE
-    if _stray_dependency_declaration(lines, masked, start, end):
-        return (), DEPENDENCY_UNREADABLE
+            return _dependency_refusal(lines, index, _REFUSAL_EMBEDDED)
+    stray = _stray_dependency_declaration(lines, masked, start, end)
+    if stray is not None:
+        return _dependency_refusal(lines, stray, _REFUSAL_STRAY)
     if not attempts:
-        return (), DEPENDENCY_ABSENT
-    values: list[str] = []
-    for bullet in attempts:
-        match = _DEPENDS_ON_RE.match(bullet)
-        if match is None:
-            return (), DEPENDENCY_UNREADABLE
-        values.append(match.group('value'))
+        return (), DEPENDENCY_ABSENT, ''
     ids: list[str] = []
     saw_none = False
     saw_content = False
-    for value in values:
+    for index, bullet in attempts:
+        match = _DEPENDS_ON_RE.match(bullet)
+        if match is None:
+            return _dependency_refusal(lines, index, _REFUSAL_SEPARATOR)
         # Emphasis around the whole VALUE (``**Depends on: none**``) is
         # decoration, exactly as it is around the label; strip it before the
         # segments are read so a valid declaration is never refused over it.
-        text = value.strip().strip('*_').strip()
+        text = match.group('value').strip().strip('*_').strip()
         if not text:
-            return (), DEPENDENCY_UNREADABLE
+            return _dependency_refusal(lines, index, _REFUSAL_EMPTY)
         segments = [part.strip().strip('*_').strip() for part in re.split(r'[,;]', text) if part.strip()]
         segments = [part for part in segments if part]
         none_segments = [part for part in segments if part.casefold().rstrip('.') == 'none']
         if none_segments:
             saw_none = True
             segments = [part for part in segments if part.casefold().rstrip('.') != 'none']
-            if not segments:
-                continue
             text = ', '.join(segments)
-        saw_content = True
+        if segments:
+            saw_content = True
+        if saw_none and saw_content:
+            return _dependency_refusal(lines, index, _REFUSAL_CONFLICT)
+        if not segments:
+            continue
         found = [match.group(0) for match in re.finditer(PLAN_ID_SEGMENT, text)]
         if not found:
-            return (), DEPENDENCY_UNREADABLE
+            return _dependency_refusal(lines, index, _REFUSAL_NO_ID)
         # Reject a declaration that only parses IN PART: every dependency token
         # must be a plan id, so removing the ids must leave only separators.
         remainder = text
         for identifier in found:
             remainder = remainder.replace(identifier, ' ', 1)
         if re.sub(r'[,;\s]+', '', remainder):
-            return (), DEPENDENCY_UNREADABLE
+            return _dependency_refusal(lines, index, _REFUSAL_PARTIAL)
         ids.extend(found)
-    if saw_none and saw_content:
-        return (), DEPENDENCY_UNREADABLE
     if saw_none:
-        return (), DEPENDENCY_NONE
+        return (), DEPENDENCY_NONE, ''
     # Preserve declaration order, drop repeats.
-    return tuple(dict.fromkeys(ids)), DEPENDENCY_PARSED
+    return tuple(dict.fromkeys(ids)), DEPENDENCY_PARSED, ''
 
 
 def resolves_as_surface_entry(span: str, repo_root: Path) -> bool:
@@ -1309,6 +1416,7 @@ def classify_spec(spec_path: Path, repo_root: Path) -> SpecClaim:
         dependency_status=facts.dependency_status,
         deliverable_count=facts.deliverable_count,
         deliverable_status=facts.deliverable_status,
+        dependency_refusal=facts.dependency_refusal,
     )
 
 

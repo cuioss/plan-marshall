@@ -67,7 +67,7 @@ Script: `plan-marshall:manage-tasks:manage-tasks`
 | `prepare-add` | `--plan-id [--slot]` | Allocate a scratch path under `<plan>/work/pending-tasks/` (Step 1 of add flow) |
 | `commit-add` | `--plan-id [--slot]` | Read the prepared TOON file, validate, create TASK-NNN.json, delete scratch (Step 3 of add flow) |
 | `batch-add` | `--plan-id (--tasks-file PATH \| --tasks-json JSON \| stdin)` | Atomically create N tasks from a JSON array. Preferred form is `--tasks-file PATH` pointing at a staged plan-relative file (e.g. `work/tasks-batch.json`); `--tasks-json` and stdin remain available for trivial payloads. The two flags are mutually exclusive. All-or-nothing semantics: if any entry fails validation, no `TASK-NNN.json` is written. |
-| `update` | `--plan-id --task-number [--title] [--description] [--depends-on] [--status] [--count-verification-round] [--domain] [--profile] [--skills] [--deliverable] [--task-start-sha] [--cost-size] [--predicted-cost-tokens] [--envelope-id]` | Update task metadata. `--status done` is refused with `task_close_requires_finalize_step` and nothing is written, the call's other fields included: only the closing `finalize-step` closes a task, because it carries the verification-owed hold and the reversal-verdict gate — see "Finalize-step verification-owed flag contract" below. `--status pending` on a task with no open step reopens its last step and returns it as `reopened_step` — see [`standards/task-contract.md`](standards/task-contract.md) § "Task State Machine". `--count-verification-round` makes that reset count a verification round, and sets the task `blocked` instead when its rounds are spent — see [`standards/task-contract.md`](standards/task-contract.md) § "Verification Rounds". `--status pending`, `in_progress` or `blocked` on a task that has run before and carries no baseline records the start of the plan's branch as well, and is refused with `task_start_state_unreadable` when that cannot be read. `--task-start-sha <start-commit-sha>` is the recovery of an already-opened task that carries no baseline: it records the start of the plan's branch, `git merge-base HEAD origin/{base_branch}`, and stores the full commit id. It never overwrites a well-formed baseline, and it refuses a commit that does not exist, is not an ancestor of `HEAD` or is later than the branch start, and a repository state it cannot read — each with its own code (§ "Error Responses"), the call's other fields included. The procedure is [`phase-5-execute/standards/workflow.md`](../phase-5-execute/standards/workflow.md) § "Reversal Check" → "Baseline-less rollout". The three cost-field flags are the refresh path for the T-shirt cost mechanism — they persist `cost_size` (`XS`/`S`/`M`/`L`/`XL`/`XXL`), `predicted_cost_tokens` (non-negative int), and `envelope_id` (1-based positive int) onto the task record, mirroring the read shape surfaced by `next` and `get`. The `derive-cost-size` / `pack-envelopes` compute verbs stay pure; this verb is where their output lands on disk. `commit-add` stamps the same three fields at creation. |
+| `update` | `--plan-id --task-number [--title] [--description] [--depends-on] [--status] [--count-verification-round] [--domain] [--profile] [--skills] [--deliverable] [--task-start-sha] [--cost-size] [--predicted-cost-tokens] [--envelope-id]` | Update task metadata. `--status done` is refused with `task_close_requires_finalize_step` and nothing is written, the call's other fields included: only the closing `finalize-step` closes a task, because it carries the verification-owed hold and the reversal-verdict gate — see "Finalize-step verification-owed flag contract" below. `--status pending` reopens every failed step, and the last step of a task with no open one, and returns them as `reopened_steps` (the last of them also as `reopened_step`) — see [`standards/task-contract.md`](standards/task-contract.md) § "Task State Machine". `--count-verification-round` makes that reset count a verification round, and sets the task `blocked` instead when its rounds are spent — see [`standards/task-contract.md`](standards/task-contract.md) § "Verification Rounds". `--status pending`, `in_progress` or `blocked` on a task that has run before and carries no baseline records the start of the plan's branch as well, and is refused with `task_start_state_unreadable` when that cannot be read. `--task-start-sha <start-commit-sha>` is the recovery of an already-opened task that carries no baseline: it records the start of the plan's branch, `git merge-base HEAD origin/{base_branch}`, and stores the full commit id. It never overwrites a well-formed baseline whose commit exists — one that names no commit of the repository counts as missing, for this call and for the status changes above — and it refuses a commit that does not exist, is not an ancestor of `HEAD` or is later than the branch start, and a repository state it cannot read — each with its own code (§ "Error Responses"), the call's other fields included. The procedure is [`phase-5-execute/standards/workflow.md`](../phase-5-execute/standards/workflow.md) § "Reversal Check" → "Baseline-less rollout". The three cost-field flags are the refresh path for the T-shirt cost mechanism — they persist `cost_size` (`XS`/`S`/`M`/`L`/`XL`/`XXL`), `predicted_cost_tokens` (non-negative int), and `envelope_id` (1-based positive int) onto the task record, mirroring the read shape surfaced by `next` and `get`. The `derive-cost-size` / `pack-envelopes` compute verbs stay pure; this verb is where their output lands on disk. `commit-add` stamps the same three fields at creation. An `--envelope-id` above the manifest's `phase_5.envelope_count` raises that number to the id — the one-line rewrite `commit-add` uses for a trailing envelope, with no other change to the manifest — and the result carries `envelope_assignment` (`envelope_id`, `manifest_updated`, `manifest_reason`, and on a raise `previous_envelope_count` and `envelope_count`); the task keeps its id when the number could not be raised. |
 | `remove` | `--plan-id --task-number` | Remove a task |
 | `list` | `--plan-id [--status] [--deliverable] [--ready] [--domain] [--profile]` | List all tasks; `--domain` / `--profile` filter the result set |
 | `read` | `--plan-id --task-number` | Read single task details |
@@ -80,7 +80,7 @@ Script: `plan-marshall:manage-tasks:manage-tasks`
 | `remove-step` | `--plan-id --task-number --step` | Remove step from task |
 | `rename-path` | `--plan-id --old-path --new-path [--include-completed]` | Record path rename and rewrite step targets. By default only unfinished work is rewritten — a `done` task is skipped whole, and elsewhere only `pending` steps are touched — so a finished task's record stays a faithful account of the paths it edited. `--include-completed` lifts both guards, for the case that default cannot serve: an upstream rename landing mid-plan, where the path a completed step names no longer exists, so leaving it alone strands the task on a dead path that `declared_set_closure` then flags with no sanctioned way to correct it. Returns `rewritten_completed_count` and, per entry, BOTH the `step_status` and the `task_status` the record carried BEFORE the rewrite, so an edit to finished work is visible in the result rather than merely inferable from the flag. Both statuses are reported, and the count treats an entry as finished work when EITHER is finished, because either guard alone can be the one lifted — a done task whose step rows still read `pending` is finished work just as much as a done step is |
 | `qgate-mechanical-checks` | `--plan-id [--no-emit]` | Run the deterministic Q-Gate checks for phase-4-plan Step 8: coverage, skill-resolution, acyclic, files-exist, keyword-drift, structural-token-drift, plus the two CLOSURE checks — declared-set-closure and declared-scope-reconciliation. The first six ask whether each declared thing is well-formed and resolves; the closure pair asks whether the declared SET is complete, which none of the others can see. Pure regex + graph + filesystem; no LLM dispatch. Each failure becomes a Q-Gate finding under `--source qgate` so phase-4-plan's existing aggregate consumes it. Returns `total_failed`, per-check counts, a `population` block reporting what each population-publishing check actually scanned (with `population_complete`), and an `ambiguous` flag the caller uses to decide whether the LLM q-gate-validation dispatch still needs to fire — `ambiguous` flips on an unparseable outline OR an incomplete population, since a zero over an unscanned set is not a verdict. The block covers **three** checks, not only the two closure ones: `acyclic` publishes alongside them because it also loses records before it measures — a task number it cannot use is dropped from the graph, and two records claiming one number collapse to a single node — so its `duplicate_task_numbers` / `unusable_task_numbers` / `nodes_indexed` are what keep a "no cycle" from being a verdict over a shortened node set. Also returns `qgate_persist_failed` (bool) and `qgate_persist_failures` (list of `{title, message}`) — a persist the Q-Gate primitive rejected means the check failed but its finding never reached the store, so the caller MUST fail loudly on `qgate_persist_failed: true` rather than trusting `total_failed` alone. Alongside `findings_emitted` (newly appended records only) returns `reobserved_count` — how many persists re-detected an already-resolved finding and kept its recorded resolution (the primitive's `kept` outcome) — and `still_detected_but_fixed_count` — how many of those kept records carry the `fixed` resolution. An unchanged-plan re-run therefore reports `findings_emitted` zero with the re-observed counts stating what it re-saw, instead of a bare zero that reads as "nothing detected"; the kept resolutions are untouched. |
-| `loop-exit-guard` | `--plan-id [--consumed-tokens N] [--completed-tasks-delta N] [--pending-verify-steps "ids"] [--verification-handback] [--operator-escalation] [--operator-escalation-questions N] [--provisional-cause CAUSE]` | Script-level enforcement of the phase-5-execute "unfinished > 0 → must continue" invariant. The predicate is the union of `pending` AND `in_progress` tasks. Emits `status: continue` (with `pending_count`, `pending_ids`, `in_progress_count`, `in_progress_ids`, `owed_count`, `owed_ids`, `done_count`) when EITHER bucket is non-empty — the non-success status forces the orchestrator to re-dispatch the execution-context. Emits `status: success` (with `pending_count`, `in_progress_count` and `owed_count` zero; `done_count` carries the completed total) only when BOTH unfinished counts are zero. `owed_count`/`owed_ids` name the `in_progress` tasks held open by `verification_owed: true`; they still block the clean exit. `done_count` is the delta's source: the orchestrator subtracts the previous iteration's figure. Supplying any predicate input switches the verb into the deterministic B7 no-progress evaluation and adds `predicate_*`, `verification_handback_valid`, `verification_handback_unknown_steps`, `operator_escalation_valid`, `classification` and `classification_reason`; the evaluation needs BOTH measurements, and one without the other returns `status: error, error: no_progress_not_decidable`. See "Loop-Exit Guard" below for both contracts. |
+| `loop-exit-guard` | `--plan-id [--consumed-tokens N] [--completed-tasks-delta N] [--pending-verify-steps "ids"] [--verification-handback] [--operator-escalation] [--operator-escalation-questions N] [--provisional-cause CAUSE]` | Script-level enforcement of the phase-5-execute "unfinished > 0 → must continue" invariant. The predicate is the union of `pending` AND `in_progress` tasks. Emits `status: continue` (with `pending_count`, `pending_ids`, `in_progress_count`, `in_progress_ids`, `owed_count`, `owed_ids`, `done_count`) when EITHER bucket is non-empty — the non-success status forces the orchestrator to re-dispatch the execution-context. Emits `status: blocked` (with `blocked_count`, `blocked_ids` beside the other fields) while a task is `blocked`, whatever the two buckets hold: the phase is held and nothing is dispatched. Emits `status: success` (with `pending_count`, `in_progress_count` and `owed_count` zero; `done_count` carries the completed total) only when BOTH unfinished counts are zero. `owed_count`/`owed_ids` name the `in_progress` tasks held open by `verification_owed: true`; they still block the clean exit. `done_count` is the delta's source: the orchestrator subtracts the previous iteration's figure. Supplying any predicate input switches the verb into the deterministic B7 no-progress evaluation and adds `predicate_*`, `verification_handback_valid`, `verification_handback_unknown_steps`, `operator_escalation_valid`, `classification` and `classification_reason`; the evaluation needs BOTH measurements, and one without the other returns `status: error, error: no_progress_not_decidable`. See "Loop-Exit Guard" below for both contracts. |
 | `pre-commit-verify-freshness` | `--plan-id` | Script-level enforcement that the current working-tree state has been observed by a successful build before any pre-commit transition — but only where a build was necessary at all. Consults the command-free `build-decision` verdict first, then queries the unified change-ledger for a `kind=build` entry with `status == success` whose `worktree_sha` matches the recomputed working-tree currency hash, and finally cross-checks the matching rows on two dimensions — their notations against the build notations this project's architecture resolves, and the canonical + scope they recorded against the blast radius of the change. Emits `status: exempt` (verdict `not_necessary` — no build was owed, so the gate returns BEFORE the ledger scan with the verdict's own `reason` forwarded verbatim; nothing about the tree was examined), `status: fresh` (one or more matching successful build entries citable on BOTH dimensions and covering the change, alone or between them — `notation_cross_check` and `scope_cross_check` say whether each was audited or merely undetermined, and the record names every row the verdict rests on and every candidate's recorded scope), `status: stale` (no successful build matches the current working-tree sha, or every one that does names a build this project never runs, or the ones that do fall short of the change alone and combined — carrying a `reason` that names WHICH route: `worktree_mutated`, `build_tree_unrecorded`, `build_error`, `build_timeout`, `build_killed`, `build_indeterminate`, `worktree_root_mismatch`, `worktree_rewritten_by_build`, `worktree_root_unreadable`, `worktree_dispatch_hash_unreadable`, `notation_unrelated`, `notation_absent`, `build_scope_narrow`, `build_scope_unreadable_for_whole_tree_change`, or `no_row_both_attributable_and_adequate`, since the routes need different remedies and a `killed` build must never be blind-retried), or `status: undecidable` (no positive proof — `no_registry` when the ledger is absent/empty, `head_unresolvable` when the working-tree sha cannot be computed). Fail-closed contract: exactly `exempt` and `fresh` permit transition, and they permit on different bases — read the member, never the absence of a refusal. See "Pre-Commit Verify Freshness" below for the contract. |
 
 ### Loop-Exit Guard (`loop-exit-guard`)
@@ -104,19 +104,20 @@ not in skill prose.
 | `in_progress` | Yes — task started but not finalized (mid-flight) |
 | `done` | No — terminal success |
 | `failed` | No — terminal failure |
-| `blocked` | No — explicit triage outcome, or spent verification rounds |
+| `blocked` | Yes, under its own answer — the verification rounds have ended and the operator decides |
 | `infeasible` | No — terminal explicit-triage outcome (deliverable cannot be built as scoped) |
 
 Both `pending` and `in_progress` are unfinished terminal states by the
-broadened predicate. Either non-empty bucket forces `status: continue`.
+broadened predicate. Either non-empty bucket forces `status: continue`,
+unless a task is `blocked`: that answer comes first.
 
 **TOON return contract:**
 
-Both `continue` and `success` branches emit every count/id field so callers can
-read either axis without conditional presence checks:
+Every branch emits every count/id field so callers can
+read each axis without conditional presence checks:
 
 ```toon
-status: continue | success
+status: continue | blocked | success
 plan_id: {plan_id}
 pending_count: N
 pending_ids[N]: [task_numbers]
@@ -124,6 +125,8 @@ in_progress_count: M
 in_progress_ids[M]: [task_numbers]
 owed_count: K
 owed_ids[K]: [task_numbers]
+blocked_count: B
+blocked_ids[B]: [task_numbers]
 done_count: D
 message: "..."
 ```
@@ -133,12 +136,19 @@ message: "..."
   the execution-context and MUST NOT classify the return as
   `clean_exit_queue_empty`. The `message` field names which axis was
   non-empty so the orchestrator's log surfaces the reason.
-- `status: success` with `pending_count: 0` AND `in_progress_count: 0` —
-  queue empty by the broadened predicate, clean exit permitted unless a
-  `blocked`, `failed` or `infeasible` task still holds the phase
-  ([`execution.md`](../plan-marshall/workflow/execution.md) § "Ending the
-  rounds of a task"). The boundary-call fence there may then
-  record `termination-cause == clean_exit_queue_empty`.
+- `status: blocked` with `blocked_count > 0` — a task named in `blocked_ids`
+  is `blocked`, whatever the two buckets hold. It is not `continue`, because
+  a dispatch would run nothing for the task, and it is not `success`,
+  because the phase does not end beside it. The orchestrator applies
+  [`execution.md`](../plan-marshall/workflow/execution.md) § "Ending the
+  rounds of a task": the operator runs the task again
+  (`update --status pending`) or records that the work goes on without it
+  (`update --status infeasible`), and either call ends the answer.
+- `status: success` with `pending_count: 0`, `in_progress_count: 0` AND
+  `blocked_count: 0` — queue empty by the broadened predicate, clean exit
+  permitted unless a pending finding is still owned by a `failed` or
+  `infeasible` task (the same section). The boundary-call fence there may
+  then record `termination-cause == clean_exit_queue_empty`.
 - `owed_count` / `owed_ids` — the subset of the `in_progress` bucket held
   open by `verification_owed: true` (waiting on an orchestrator-tier build).
   They are reported separately, but they are NOT removed from the blocking
@@ -161,7 +171,7 @@ after a dispatch returns and before `record-dispatch-boundary`. The evaluation
 needs BOTH `--consumed-tokens` and `--completed-tasks-delta`; a call that
 supplies one without the other returns `status: error` with
 `error: no_progress_not_decidable` and no classification, and carries the queue
-verdict separately as `queue_status` (`continue` | `success`) — `status: error`
+verdict separately as `queue_status` (`continue` | `blocked` | `success`) — `status: error`
 in that result never means the queue is empty. The result
 then also carries:
 
@@ -232,6 +242,12 @@ never triggers it, and the script never resolves tiers itself:
   `verification_owed: true`. Without `--verification-owed` the same close
   reads `done`, whatever the task profile, once the reversal-verdict gate
   admits it.
+- A task that already carries the marker closes as `done` only through
+  `--verification-complete`. A call that would close it as `done` without
+  that flag is refused with `verification_owed_close_requires_complete`,
+  writes nothing and names the call that closes it. Repeating the call with
+  `--verification-owed` keeps the hold, and `--outcome failed` still records
+  a failed step.
 - A failed step closes `failed` as before — the failure path is unchanged,
   and triage owns the task from there.
 - The orchestrator closes each owed task after its orchestrator-tier build
@@ -245,9 +261,9 @@ never triggers it, and the script never resolves tiers itself:
   § "Closing an owed task on a planned failure").
 - Reopening an owed task for new work is `add-step` (a new actionable step
   makes `next` select it again). Repeating its verification after a fix is
-  `update --status pending`, which reopens its last step (see
-  [`standards/task-contract.md`](standards/task-contract.md) § "Task State
-  Machine"); a reset that starts a verification round (§ "Verification Rounds"
+  `update --status pending`, which reopens its last step and every failed
+  one (see [`standards/task-contract.md`](standards/task-contract.md) § "Task
+  State Machine"); a reset that starts a verification round (§ "Verification Rounds"
   there) adds `--count-verification-round`. A bare `update --status in_progress` on an all-terminal owed task
   changes nothing actionable.
 - **A task stamped `verification.owed_rung: deferred` closes WITHOUT
@@ -697,7 +713,7 @@ on observed evidence.
   | `notation_absent` | Successful rows carry this sha, but **none** carries a usable `notation` — the key is missing, empty, or not a string | `build_record` always emits a non-empty `notation` for a dispatched build, so no such row came from the dispatch boundary. Something other than a build of this project is writing to the ledger; find it. |
   | `build_scope_narrow` | Successful, attributable rows carry this sha, but alone and combined they leave a required analysis uncovered — no row performed it, the rows that did were scoped too narrowly for the change, or the only test row measured zero tests or is a Maven profile row whose test count is unmeasured | Run the missing analysis — `missing_analyses` names it — at a scope adequate for this change. Do not re-run `verify` by reflex: an analysis a row already covers needs no second run. `row_scopes` names what each row actually ran. |
   | `no_row_both_attributable_and_adequate` | Neither dimension refused, yet the citable rows do not cover the change — the attributable rows fall short AND every row that would close the gap was unattributable | Both remedies at once: run the analyses `missing_analyses` names, AND establish where the unattributable row came from. |
-  | `build_scope_unreadable_for_whole_tree_change` | The change needs whole-tree coverage and at least one candidate row's scope could not be read — a trailing flag puts the row's blast radius inside or outside the command's lost quoting, and nobody can say which | Dispatch a build whose recorded argv carries no flag after the canonical command (or only a known scope-bearing one), so the row's scope is readable. A row written by an executor that records `command_args` is readable this way already; for an older row whose unreadability comes from one of the executor's own flags, put that flag before `--command-args` (or drop it) and re-run so the row records the payload as its own field. The message names that remedy only when such a flag is actually present — a row broken by the build tool's own flag (`-k foo`) gets the generic re-run advice instead, because it has no executor flag to move. `row_scopes` shows the rows as `unreadable`. |
+  | `build_scope_unreadable_for_whole_tree_change` | The change needs whole-tree coverage and at least one candidate row's scope could not be read — a trailing flag puts the row's blast radius inside or outside the command's lost quoting, and nobody can say which | Dispatch a build whose recorded argv carries no flag after the canonical command (or only a known scope-bearing one), so the row's scope is readable. A row written by an executor that records `command_args` is readable this way already; for an older row whose unreadability comes from one of the executor's own flags, put that flag before `--command-args` (or drop it) and re-run so the row records the payload as its own field. The message names that remedy only when such a flag is actually present — a row broken by the build tool's own flag (`-k foo`) gets the generic re-run advice instead, because it has no executor flag to move. A Maven row that activates a profile without declaring the quality gate is readable once the gate is declared: the message says so, and the remedy is to dispatch the gate as the architecture resolves it, with `--canonical quality-gate` on the `run` call. `row_scopes` shows the rows as `unreadable`. |
 
   The two `notation_*` routes are mutually exclusive and `notation_unrelated`
   wins a mixed set: a candidate list holding one notation-less row and one
@@ -1606,12 +1622,13 @@ Deterministically packs the plan's tasks (number order) into budget-bounded exec
 | `missing_required` | Required field missing (title, deliverable, domain, profile, skills, steps) |
 | `circular_dependency` | Task dependency creates a cycle (detected during `next`) |
 | `invalid_outcome` | Step outcome not `done`, `skipped`, or `failed` |
-| `task_close_requires_finalize_step` | `update` was asked to set a task `done`; only the closing `finalize-step` does |
+| `task_close_requires_finalize_step` | `update` was asked to set a task `done`; only the closing `finalize-step` does. The message names the call for each open step, or the reset when a step failed |
+| `verification_owed_close_requires_complete` | `finalize-step` would close a verification-owed task as `done` without `--verification-complete` |
 | `task_infeasible_is_terminal` | `update --status` with another status, or `finalize-step`, on an `infeasible` task; a replacement task carries the work |
 | `task_start_sha_not_found` | `--task-start-sha` names no commit in the repository |
 | `task_start_sha_not_ancestor` | `--task-start-sha` names a commit that is not an ancestor of `HEAD` |
 | `task_start_sha_after_branch_start` | `--task-start-sha` names a commit later than the start of the plan's branch, so the reversal check would miss what was committed in between |
-| `task_start_state_unreadable` | `--task-start-sha`, or `--status` on a task that has run before and carries no baseline, and the start of the plan's branch cannot be read: `references.json` or its `base_branch`, the base branch itself, or the repository |
+| `task_start_state_unreadable` | `--task-start-sha`, or `--status` on a task that has run before, and the state its baseline is read from cannot be read: `references.json` or its `base_branch`, the base branch itself, or the repository, which is also what tells whether a stored baseline's commit exists |
 | `verification_round_requires_reset`, `verification_rounds_unreadable`, `verification_round_limit_unreadable` | `--count-verification-round` cannot count a round; the causes are in [`standards/task-contract.md`](standards/task-contract.md) § "Verification Rounds" |
 | `plan_dir_not_found` | Plan directory doesn't exist |
 

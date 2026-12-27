@@ -2522,6 +2522,71 @@ def _materialize_declared_plan_dirs(request):
         (plans_root / plan_id).mkdir(parents=True, exist_ok=True)
 
 
+#: Test directories, relative to ``test/``, whose tests close tasks. A closing
+#: ``finalize-step`` binds its verdict to a digest of the checkout
+#: ``_task_artifacts`` resolves, so these tests get a checkout of their own.
+_TASK_CHECKOUT_REPOSITORY_DIRS = ('plan-marshall/execute-task', 'plan-marshall/manage-tasks')
+
+
+def _init_task_checkout_repository(root: Path) -> Path:
+    """Create a git repository with one commit under *root* and return it."""
+    import subprocess
+
+    identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false']
+    for argv in (['init', '-q'], [*identity, 'commit', '-q', '--allow-empty', '-m', 'seed']):
+        subprocess.run(['git', '-C', str(root), *argv], check=True, capture_output=True, text=True, timeout=30)
+    return root
+
+
+#: The manage-tasks script that closes a step; it reads the checkout root itself.
+_STEP_CLOSING_SCRIPT = '_cmd_step.py'
+
+
+@pytest.fixture(autouse=True)
+def _task_checkout_repository(request, monkeypatch, tmp_path_factory):
+    """Give the task tests a repository of their own to take checkout digests from.
+
+    WHY THIS EXISTS. The task-closing call and the verdict a test hands it both
+    hash the checkout ``_task_artifacts`` resolves from the working directory —
+    under pytest, the checkout the suite runs in. Any edit of that checkout
+    between the two reads (an editor, a second worker, a tool rewriting a
+    tracked file) makes them differ and fails the close as stale, for a reason
+    no test stated. Redirected here, both reads see a repository only the test
+    writes to.
+
+    Scoped BY LOCATION to :data:`_TASK_CHECKOUT_REPOSITORY_DIRS`, and lazy: the
+    repository is created at the first digest or baseline read, so a test that
+    takes none pays nothing. A test that brings its own repository patches the
+    same name later and wins.
+    """
+    module_path = Path(str(request.node.path)).resolve()
+    if not any(module_path.is_relative_to(TEST_ROOT.resolve() / name) for name in _TASK_CHECKOUT_REPOSITORY_DIRS):
+        return
+
+    import _task_artifacts
+
+    created: list[Path] = []
+
+    def checkout_root() -> str:
+        if not created:
+            created.append(_init_task_checkout_repository(tmp_path_factory.mktemp('task-checkout')))
+        return str(created[0])
+
+    # The step-closing script binds the same function under its own name and
+    # hands its answer to the authority-decision read, so it is redirected with
+    # it. Nothing else is: ``file_ops``, which defines the function, and a test
+    # module's own binding stay as they are — they are how a test names the
+    # live checkout to compare against.
+    original = _task_artifacts.cwd_checkout_root
+    monkeypatch.setattr(_task_artifacts, 'cwd_checkout_root', checkout_root)
+    for module in list(sys.modules.values()):
+        namespace = getattr(module, '__dict__', None)
+        if not isinstance(namespace, dict) or namespace.get('cwd_checkout_root') is not original:
+            continue
+        if Path(str(namespace.get('__file__') or '')).name == _STEP_CLOSING_SCRIPT:
+            monkeypatch.setattr(module, 'cwd_checkout_root', checkout_root)
+
+
 @pytest.fixture
 def outside_repo_dir():
     """Yield a directory guaranteed to live OUTSIDE the repository worktree.

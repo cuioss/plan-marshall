@@ -399,6 +399,7 @@ def validate_deliverable_contract(deliverable: dict[str, Any]) -> tuple[list[str
       the survey-scope pair **Files to survey:** + **Files expected to mutate:**
     - Verification section
     - Success criteria
+    - No unread bullet in the metadata, profiles or file lists
     """
     errors: list[str] = []
     warnings: list[str] = []
@@ -582,6 +583,15 @@ def validate_deliverable_contract(deliverable: dict[str, Any]) -> tuple[list[str
     # Check 5: Success criteria
     if not deliverable.get('has_success_criteria'):
         warnings.append(f'D{num}: Missing **Success Criteria:** section')
+
+    # Check 6: every bullet of a structured list was read. A bullet the list's
+    # rule cannot read is not part of the parsed record, so every check above
+    # ran without it — the outline is refused rather than validated in part.
+    for unread in deliverable.get('unparsed_bullets', []) or []:
+        errors.append(
+            f'D{num}: a bullet of the {unread.get("field", "")} list cannot be read and was '
+            f'not taken into the deliverable: {unread.get("text", "")!r}'
+        )
 
     return errors, warnings
 

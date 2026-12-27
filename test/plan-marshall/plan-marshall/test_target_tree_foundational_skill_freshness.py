@@ -34,13 +34,16 @@ PARTIAL generation (only ``target/claude``, say) as a clean sweep over every
 target: the empty-population hole and the incomplete-population hole are the same
 failure, and each registered tree that is absent is named as unevaluated.
 
-**The session fixture establishes the precondition.** ``target/`` is
+**The module fixture establishes the precondition.** ``target/`` is
 gitignored build output, so a fresh clone or worktree carries none of it and
 the sweep would report every registered tree as unevaluated. The module-scoped
-``trees`` fixture therefore runs the generator once when any registered tree
-is absent, so the sweep evaluates the full registry instead of reporting it
-unevaluated. A generation that fails — or still leaves trees absent — keeps
-the unevaluated failure below; the absent case is still never a pass.
+``trees`` fixture therefore has the generator run when any registered tree is
+absent, so the sweep evaluates the full registry instead of reporting it
+unevaluated. Each test worker instantiates that fixture, so the generation is
+serialised across workers (:mod:`_target_tree_generation`): one generation per
+run, whose result or failure every worker shares. A generation that fails — or
+still leaves trees absent — keeps the unevaluated failure below; the absent
+case is still never a pass.
 
 **The boundary this module can and cannot draw.** A directory under the target
 root that carries no markdown is not a tree: the discovery filter excludes it, so
@@ -53,6 +56,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from subprocess import TimeoutExpired
 
 import pytest
 from _foundational_skills import (
@@ -60,6 +64,7 @@ from _foundational_skills import (
     extract_foundational_notations,
     resolve_notation,
 )
+from _target_tree_generation import GenerationFailed, GenerationOutcome, ensure_generated
 
 from conftest import PROJECT_ROOT
 
@@ -116,6 +121,41 @@ def stale_named_skills(tree: Path) -> dict[str, list[str]]:
 #: ceiling.
 _GENERATE_TIMEOUT_SECONDS = 1200
 
+#: The exit code recorded for a generator that was stopped at that bound; no
+#: process exit code is negative one hundred and twenty-four.
+_TIMED_OUT_EXIT_CODE = -124
+
+
+def _text(captured: str | bytes | None) -> str:
+    """Return a captured stream as text; a timed-out run may hand back bytes or nothing."""
+    if captured is None:
+        return ''
+    if isinstance(captured, bytes):
+        return captured.decode('utf-8', errors='replace')
+    return captured
+
+
+def _generate_target_trees(lock_fd: int) -> GenerationOutcome:
+    """Run the generator once (``pw generate --target all --output target``).
+
+    The command inherits *lock_fd*, the descriptor the generation lock is held
+    on, so the lock outlives a worker that dies while the generator still runs.
+    A generator that exceeds its bound is an outcome like any other failure, so
+    the workers waiting for it fail on it instead of each waiting it out again.
+    """
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(Path(PROJECT_ROOT) / 'pw'), 'generate', '--target', 'all', '--output', 'target'],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=_GENERATE_TIMEOUT_SECONDS,
+            pass_fds=(lock_fd,),
+        )
+    except TimeoutExpired as exc:
+        return GenerationOutcome(_TIMED_OUT_EXIT_CODE, f'{exc}\n{_text(exc.stdout)}\n{_text(exc.stderr)}')
+    return GenerationOutcome(completed.returncode, f'{completed.stdout}\n{completed.stderr}')
+
 
 def _ensure_target_trees() -> None:
     """Generate the registered target trees when the sweep would otherwise miss them.
@@ -126,26 +166,24 @@ def _ensure_target_trees() -> None:
     worktrees carry none of it), failing the suite for missing build output
     would make the guard unrunnable exactly where it is needed. This helper
     therefore establishes the precondition the two coverage tests assert: when
-    any registered tree is absent, it runs the generator once
-    (``pw generate --target all --output target``) so the sweep that follows
-    evaluates every registered tree. A generation failure fails loud with the
+    any registered tree is absent, the generator runs so the sweep that follows
+    evaluates every registered tree.
+
+    Every worker of a run reaches this helper, and ``target/`` is shared by all
+    of them, so the generation goes through the one locked path of
+    :mod:`_target_tree_generation`: one worker generates and the others wait and
+    use the result. A generation failure fails every worker loud with the
     generator's output — still never a pass — and a generation that still
     leaves trees absent falls through to the existing UNEVALUATED assertions.
     """
-    if not unevaluated_targets(discover_target_trees()):
-        return
-    completed = subprocess.run(
-        [sys.executable, str(Path(PROJECT_ROOT) / 'pw'), 'generate', '--target', 'all', '--output', 'target'],
-        cwd=PROJECT_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=_GENERATE_TIMEOUT_SECONDS,
-    )
-    if completed.returncode != 0:
-        pytest.fail(
-            'target-tree precondition generation failed '
-            f'(exit {completed.returncode}):\n{completed.stdout}\n{completed.stderr}'
+    try:
+        ensure_generated(
+            TARGET_ROOT,
+            is_complete=lambda: not unevaluated_targets(discover_target_trees()),
+            generate=_generate_target_trees,
         )
+    except GenerationFailed as exc:
+        pytest.fail(f'target-tree precondition generation failed (exit {exc.returncode}):\n{exc.output}')
 
 
 @pytest.fixture(scope='module')

@@ -142,8 +142,10 @@ A command literal that invokes a BUILD in a `verification`-profile task's `steps
 against. `manage-tasks` records it: the current HEAD when a task runs for the
 first time, and the start of the plan's branch when a task that has run before
 and carries none is reset, reopened or blocked. There a malformed value counts as
-none, because no diff can be read against it, and it shows that the task has run
-before. A caller supplies it in one case
+none, and so does a well-formed one that names no commit of the repository,
+because no diff can be read against either, and each shows that the task has run
+before. A repository that cannot be read does not show that the commit is gone:
+the call is refused with `task_start_state_unreadable`. A caller supplies it in one case
 only: the recovery of an already-opened task that carries none, through
 `update --task-start-sha`, which refuses a commit later than that start — see
 [`phase-5-execute/standards/workflow.md`](../../phase-5-execute/standards/workflow.md)
@@ -158,8 +160,9 @@ only: the recovery of an already-opened task that carries none, through
 
 Two properties a reader must not assume away:
 
-- **Idempotent.** A task already carrying a well-formed value keeps it. The HEAD
-  capture never overwrites a malformed one either: it is refused at the read, and
+- **Idempotent.** A task already carrying a well-formed value whose commit exists
+  keeps it. The HEAD capture never overwrites a malformed one, or one whose commit
+  is gone, either: it is refused at the read, and
   only the start of the plan's branch replaces it, through the calls named above.
   A REOPENING is the case this governs: `done`/`failed` -> `in_progress` leaves
   the SHA already on the record, and the reopened run therefore diffs against the
@@ -197,7 +200,7 @@ Tasks use sequential numbering with zero-padded format:
 | `pending` | Task has not been started |
 | `in_progress` | Task is currently being worked on |
 | `done` | All steps completed, verification passed |
-| `blocked` | Cannot proceed due to dependency or issue (recoverable — task may resume) |
+| `blocked` | The verification rounds of the task have ended and the operator decides how the work goes on (recoverable — task may resume; see Verification Rounds below) |
 | `infeasible` | Terminal explicit-triage outcome — the declared deliverable cannot be built as scoped (required surface absent, an assumed precondition is false, or building the named artifact is structurally impossible). Resolved by a gate-level planning decision (drop / re-scope into a new task / abort), never by resuming the same task |
 
 ### Step Status
@@ -235,20 +238,24 @@ any other status and `finalize-step` refuse such a task with
 |---------------|-------------------|
 | `pending` | `in_progress`, `blocked`, `infeasible` |
 | `in_progress` | `done`, `pending` (reset), `blocked`, `infeasible` |
-| `blocked` | `pending`, `in_progress` |
+| `blocked` | `pending`, `in_progress`, `infeasible` (the operator's recorded decision to go on without the task) |
 | `done` | `pending` (reset), `blocked` (counted reset at the limit, see Verification Rounds below); otherwise terminal |
 | `infeasible` | (terminal) |
 
 **Reset.** `update --status pending` makes a task runnable again: a task whose
-build was red, or one that closed on a verification that did not hold. When the
-task has steps and none of them is `pending` or `in_progress`, the same write
-reopens the LAST step, points `current_step` at it, and drops the
-`verification_owed` marker and the stored `reversal_verdict`; the result names the
-step in `reopened_step`. Every other step and a well-formed `task_start_sha` stay,
-and a task that carries no baseline gets the
+build was red, or one that closed on a verification that did not hold. The same
+write reopens every `failed` step, because a failed step keeps the task from
+closing as `done` however green the repeated run is, and, when the task has steps
+and none of them is `pending` or `in_progress`, the LAST step as well. When a step
+is reopened, `current_step` points at the first open step and the
+`verification_owed` marker and the stored `reversal_verdict` are dropped; the
+result names each reopened step in `reopened_steps`, in step order, and the last
+of them in `reopened_step`. Every other step stays, and so does a `task_start_sha`
+whose commit exists; a task that carries no such baseline gets the
 start of the plan's branch (see Artifact-Baseline Field above), so the reversal
 check of the repeated run still covers everything the task changed. A task with an
-open step is runnable as it is: no step is reopened, and marker and verdict stay.
+open step and no failed one is runnable as it is: no step is reopened, and marker
+and verdict stay.
 
 ### Verification Rounds
 
@@ -259,7 +266,8 @@ triage (leaf returned triage_required)"). The reset for such a round adds
 `--count-verification-round` to `update --status pending`. The call counts the
 round in the task's `verification_rounds` field and holds the task to the limit
 `plan.phase-5-execute.max_iterations`; no caller keeps the counter. It belongs to
-the task, and no reset clears it.
+the task, no reset clears it, and `read` shows it as `verification_rounds` (`0`
+for a task that has had none).
 
 | Rounds counted before the call | What the call does | `limit_spent` |
 |--------------------------------|--------------------|---------------|
@@ -285,7 +293,7 @@ The call is refused, and nothing is written, the call's other fields included:
 ### Step State Machine
 
 ```text
-   ┌───── task reset, last step ─┐
+   ┌───────── task reset ────────┐
    ▼                             │
 pending ──► in_progress ──► done ┤
    │                             │
@@ -296,7 +304,8 @@ pending ──► in_progress ──► done ┤
 |---------------|-------------------|
 | `pending` | `in_progress`, `done`, `skipped`, `failed` |
 | `in_progress` | `done`, `skipped`, `failed` |
-| `done`, `skipped`, `failed` | `pending` — only for the task's last step, and only through the task reset above |
+| `done`, `skipped` | `pending` — only for the task's last step, and only through the task reset above |
+| `failed` | `pending` — for every failed step, and only through the task reset above |
 
 ## Numbering Rules
 

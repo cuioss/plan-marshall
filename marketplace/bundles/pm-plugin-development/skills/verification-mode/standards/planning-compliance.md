@@ -209,7 +209,7 @@ After each planning command/skill execution, verify:
 
 When `/plan-marshall` runs phases 1-4, verify after each action: `1-init` emits an `artifact` work-log entry and sets `phases[1-init]=in_progress`; configuration completion emits a `progress` entry and sets `phases[1-init]=done`, `current_phase=3-outline`; `3-outline` emits `artifact` entries per deliverable with progress updates; outline completion emits an `outcome` entry and sets `phases[3-outline]=done`, `current_phase=4-plan`.
 
-When `/plan-marshall` runs phases 5-7, verify after each task: task started → `progress` entry, task status `in_progress`; step completed → `progress` entry, step marked complete; task completed → `outcome` entry, task status `done`; build verified → `outcome` entry; error → `error` entry with detail (may set blocked state); all tasks done → `progress` entry, `current_phase=6-finalize`.
+When `/plan-marshall` runs phases 5-7, verify after each task: task started → `progress` entry, task status `in_progress`; step completed → `progress` entry, step marked complete; task completed → `outcome` entry, task status `done`; build verified → `outcome` entry; error → `error` entry with detail, the task left unfinished; all tasks done → `progress` entry, `current_phase=6-finalize`.
 
 ## Common Violations
 

@@ -125,6 +125,10 @@ python3 .plan/execute-script.py plan-marshall:manage-architecture:architecture \
 | `per_task` for every build | Runs inline | After the green run, without `--verification-owed` |
 | `orchestrator` for a build | Handed back to the orchestrator; every `per_task` build still runs inline first and must be green | On the hand-back, with `--verification-owed` |
 | `orchestrator`, and the task is stamped `verification.owed_rung: deferred` | Not handed back; the chain-tail task owes the build | After the inline runs are green, without `--verification-owed` |
+| None — the task has no build: its verification names no command, and its changed paths belong to no buildable module | Nothing runs and nothing is handed back; no `resolve` is issued | After the work of the last step, without `--verification-owed` |
+| Not read — a `resolve` returns `status: error` | Not run inline and not handed back: no tier was read, so neither route is chosen. Report the returned error (`status: error`, `next_action: requires_attention`) | None — the last step is not finalized and the task stays open |
+
+The last row covers the builds the verification names. A step that states its own rule for a command that does not resolve — the `module-tests` runs of Step 5 (b) in the implementation profile — follows that rule instead.
 
 Two closes stand on a red run, and neither is decided here. Each uses the same closing `finalize-step`, after every other open step is finalized:
 
@@ -190,7 +194,7 @@ python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
 
 The helper whitelists the eight Bucket B notations from `plan-marshall:tools-script-executor/standards/cwd-policy.md`; Bucket A `manage-*` notations and unknown notations pass through unchanged. The helper skips injection when the command already supplies `--plan-id` (no double injection) and when it already supplies an explicit `--project-dir` (a legacy override is respected untouched). See `scripts/inject_project_dir.py` for the authoritative whitelist.
 
-**Safety net** (should not trigger in normal operation): If verification commands are missing, log a WARNING and resolve from architecture:
+**Safety net** (should not trigger in normal operation): If verification commands are missing on a task that has a build, log a WARNING and resolve from architecture. A task without a build takes its own row in Step: Resolve the Execution Tier and resolves nothing:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
@@ -215,7 +219,7 @@ Where `{resolve_command}` depends on profile: `implementation` → `quality-gate
 3. Re-run verification
 4. Iterate until pass (max `max_iterations` from config, default 5)
 
-If still failing after max iterations: mark task as `blocked` and record details in work.log.
+If still failing after max iterations: record the details in work.log, report the findings (`status: error`, `next_action: requires_attention`) and leave the task open. The leaf does not set a task `blocked`: that status means the verification rounds have ended, and only the counted reset sets it (see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds").
 
 #### Scope-Deviation Escalation (per-task guard)
 
@@ -355,7 +359,7 @@ Apply throughout all subsequent steps:
 
          ⛔ The module here is `narrow_unit_module`, never `recommended_target`. The two are different fields with different null rules: `narrow_unit_module` is non-null exactly when `narrow_units` is non-empty, while `recommended_target` is null whenever the wider run is the whole tree (`divergence_possible: true`) — a case in which narrow units are still listed. Interpolating `recommended_target` there would resolve `--module None`.
 
-         Read `execution_tier` from each result. Run every unit whose `execution_tier` is `per_task` inline (synchronously, `timeout: bash_timeout_seconds * 1000`) and read the result TOON `status` / `errors[]` — the wrapper exits 0 even on failure. A red narrow unit is a failure of this gate: fix it before going further. An `indeterminate` unit is neither red nor green — the run finished but produced no verdict, and the wrapper names why (`test_run_executed_nothing` when the log carried no test summary and no Surefire/Failsafe report this run wrote showed an executed test, `test_log_unreadable` when the log could not be read). Do not mark the task done on it: re-run the unit with readable output (drop `-q`, leave Surefire's summary on) and read its verdict. A unit whose `execution_tier` is `orchestrator`, or whose resolve returns `status: error`, is not run inline; it stays covered by the wider run below. An empty `narrow_units` list skips this part.
+         Read `execution_tier` from each result. Run every unit whose `execution_tier` is `per_task` inline (synchronously, `timeout: bash_timeout_seconds * 1000`) and read the result TOON `status` / `errors[]` — the wrapper exits 0 even on failure. A red narrow unit is a failure of this gate: fix it before going further, unless it fails only as planned. The boundary conditions of [`breaking-refactor-task-split.md`](../phase-4-plan/standards/breaking-refactor-task-split.md) § "(c) The phase-5-execute planned-failure exception" decide that for a narrow unit as they do for a build, read against the unit's raw log. When all of them hold, do not repair it: the tests belong to the test-contract task, and the gate goes on to the wider run. A unit that is red on a planned and another test is a failure of this gate. An `indeterminate` unit is neither red nor green — the run finished but produced no verdict, and the wrapper names why (`test_run_executed_nothing` when the log carried no test summary and no Surefire/Failsafe report this run wrote showed an executed test, `test_log_unreadable` when the log could not be read). Do not mark the task done on it: re-run the unit with readable output (drop `-q`, leave Surefire's summary on) and read its verdict. A unit whose `execution_tier` is `orchestrator`, or whose resolve returns `status: error`, is not run inline; it stays covered by the wider run below. An empty `narrow_units` list skips this part.
       3. **Hand back only the wider run, and only when its tier is `orchestrator` — and only when this task's recorded rung is not `deferred`.** The wider run is the module-wide `module-tests` of `recommended_target` when it is non-null, or the whole-tree `module-tests` when `divergence_possible: true` (a multi-module or shared-infra change, a change with a path no registered target owns, a change in a test tree that is no bundle or in source reached through the declared source-to-test mapping, or a change that adds or edits a test FILE — `root_guards_required`, because the root-level `test/*.py` guards sit outside every module and no scoped run executes them; each is a change whose scoped run could diverge from a whole-tree run). Never pass an entry of `scoped_modules` or `named_only_modules` as `--module` in place of a null `recommended_target`: a named-only module is not one the architecture resolves. Resolve it through the architecture-resolved envelope and read its `execution_tier`: run a `per_task` build inline exactly as a narrow unit is run; hand an `orchestrator`-tier build back to the orchestrator's `await-long-running` seam (the same leaf-no-background-build invariant). The hand-back names the narrow units that already ran green, so the orchestrator knows which part of the wider run has been observed and which has not. Which task carries the deliverable's owed rung — and what the unmeasured arm places where — is defined once in `manage-execution-manifest/SKILL.md` § "Deliverable chain-tail rung deferral"; this step reads that stamp, it does not derive it.
 
          **Honour the recorded rung decision.** Compose records, per task, `verification.owed_rung` (`manage-execution-manifest/SKILL.md` § "Deliverable chain-tail rung deferral"): `chain_tail` on the last task of that `(deliverable, rung command)` group's chain, `deferred` on every task before it, absent when no measured over-ceiling rung was found. The leaf honours the recorded decision WITHOUT re-deriving it: on `deferred` it runs the narrow units inline, does NOT hand the wider run back and closes WITHOUT `--verification-owed`, because that group's single build belongs to its chain tail; on `chain_tail` (or absent) it branches on the live tier exactly as above. The stamp is advisory in one direction only — a live `per_task` resolve still runs inline — so a run that later measures below the limit is not forced to defer.
@@ -367,7 +371,7 @@ Apply throughout all subsequent steps:
       *Worked case — the module-wide `module-tests` resolves `execution_tier: orchestrator` and the resolver lists one narrow unit:* run the narrow unit inline, then hand back the module-wide run, naming the narrow unit as already green.
 
    **Seam reconciliation** (supersedes the prior "per-task gate resolves `quality-gate` — **not** `module-tests` — by design" narrative for the breakable-test scope): the per-task gate now runs BOTH static analysis AND the task-scoped breakable-test slice — the narrow slice of tests the task's own change could break, kept lean by scoping to the changed files only. This is **complementary** to, not a replacement for, the per-deliverable Step 10b `module-tests` chain-tail in `phase-5-execute`: the per-task gate is the *breakable slice* (caught at the leaf, immediately, per task), while Step 10b is the *deliverable backstop* (module-scoped over the changed module once all the deliverable's tasks settle, correctly resolved after the D1 `which-module` containment fix). The two seams read as a narrow-then-wider ladder, not as duplicate or contradictory gates.
-6. **Handle Verification Results** — fix scope: production code (a static-analysis or breakable-test failure is a real regression the task must fix before it is marked `done`)
+6. **Handle Verification Results** — fix scope: production code (a static-analysis or breakable-test failure is a real regression the task must fix before it is marked `done`; a narrow unit that Step 5 left unrepaired as a planned failure is not one)
 7. **Record Lessons**, **Return Results**
 
 ### Error Handling
@@ -470,7 +474,7 @@ Note: `parametrized_match_count` is how many identifiers matched only via a per-
 
 | Failure | Action |
 |---------|--------|
-| Implementation not found | Check if implementation task is in dependencies. If yes → mark task as blocked. If no → note in lessons learned |
+| Implementation not found | Check if implementation task is in dependencies. If yes → report it (`status: error`, `next_action: requires_attention`, naming the dependency) and leave the task open. If no → note in lessons learned |
 
 ---
 
@@ -515,7 +519,7 @@ Run verification commands without modifying files.
    Check exit code and output of the executed command. This step mirrors the Common Workflow → Step: Run Verification sub-step; see that section for the authoritative whitelist of `Bucket B` notations, the no-inject pass-through rule for `Bucket A` `manage-*` notations, and the rationale for skipping injection when the command already supplies `--plan-id` or an explicit `--project-dir`.
 
 3. **Mark Step Complete** (common step) — the steps are the verification here, so a step whose command ran inline is finalized once that command reported green. When Step 2b handed commands off to the orchestrator, finalize every other step first, the other handed-off ones included, then the last open step with `--verification-owed`: the hold opens only once every step is terminal
-4. **Handle Failures**: This is a verification task — do NOT modify source files. Report failures with structured output for triage. If verification fails, mark task as `blocked`.
+4. **Handle Failures**: This is a verification task — do NOT modify source files. Report failures with structured output for triage. If verification fails, report the findings and leave the task open, as Step: Handle Verification Results states.
 5. **Record Lessons** (on unexpected failures or environment issues), **Return Results**
 
 No domain skills are needed for this profile.

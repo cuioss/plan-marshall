@@ -8313,6 +8313,116 @@ class TestCorpusDependencies:
         assert row['admission'] == _orch.DEPENDENCY_INDETERMINATE
 
 
+def _epic_tree_bytes(plan_context) -> dict[str, bytes]:
+    root = _epic_dir(plan_context)
+    return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob('*')) if path.is_file()}
+
+
+#: The 1-based line of the canonical bullet in :func:`_dependency_spec`, and of a
+#: line appended under a ``## Notes`` heading by :func:`_spec_with_note`.
+_DEPENDENCY_BULLET_LINE = 13
+_NOTE_LINE = 17
+
+
+def _spec_with_note(depends_on: str, note: str) -> str:
+    return f'{_dependency_spec(depends_on)}\n## Notes\n\n{note}\n'
+
+
+class TestCorpusDependenciesReadsDeclarationsNotMentions:
+    """A sentence naming a plan is admitted; a malformed declaration is refused with its line."""
+
+    @pytest.mark.parametrize(
+        'note',
+        ['The gate depends on PLAN-02 for its reader.', '- OBSERVED: this reader depends on PLAN-02'],
+        ids=['sentence', 'bullet'],
+    )
+    def test_a_sentence_mentioning_a_dependency_is_admitted(self, plan_context, note):
+        _write_status(plan_context, [_row('PLAN-01'), _row('PLAN-02', status='staged')])
+        _write_spec_body(plan_context, 'PLAN-01-own.md', _spec_with_note('none', note))
+
+        result = _orch.cmd_corpus_dependencies(_DEPENDENCIES_ARGS)
+
+        row = _dependency_row(result, 'PLAN-01-own.md')
+        assert row['dependency_status'] == 'none'
+        assert row['admission'] == _orch.DEPENDENCY_ADMITTED
+        assert row['reason'] == ''
+
+    def test_the_same_words_as_a_declaration_are_not_admitted(self, plan_context):
+        # Control: the sentence row with the label moved to the head of its line.
+        _write_status(plan_context, [_row('PLAN-01'), _row('PLAN-02', status='staged')])
+        _write_spec_body(plan_context, 'PLAN-01-own.md', _spec_with_note('none', 'Depends on PLAN-02 for its reader.'))
+
+        result = _orch.cmd_corpus_dependencies(_DEPENDENCIES_ARGS)
+
+        row = _dependency_row(result, 'PLAN-01-own.md')
+        assert row['dependency_status'] == _orch.DEPENDENCY_UNREADABLE
+        assert row['admission'] == _orch.DEPENDENCY_INDETERMINATE
+
+    @pytest.mark.parametrize(
+        'bullet',
+        ['Depends  on: PLAN-02', '**Depends** on: PLAN-02', '__Depends on__: PLAN-02'],
+        ids=['two-spaces', 'bold-first-word', 'underscore-bold'],
+    )
+    def test_a_spaced_or_formatted_declaration_blocks_on_its_dependency(self, plan_context, bullet):
+        # The single-space twin is `test_a_dependency_on_a_staged_plan_blocks_and_names_it`.
+        _write_status(plan_context, [_row('PLAN-01'), _row('PLAN-02', status='staged')])
+        body = _dependency_spec('PLAN-02').replace('- Depends on: PLAN-02', f'- {bullet}')
+        _write_spec_body(plan_context, 'PLAN-01-own.md', body)
+
+        result = _orch.cmd_corpus_dependencies(_DEPENDENCIES_ARGS)
+
+        row = _dependency_row(result, 'PLAN-01-own.md')
+        assert row['dependency_status'] == 'parsed'
+        assert row['admission'] == _orch.DEPENDENCY_BLOCKED
+        assert 'PLAN-02' in row['reason']
+
+    @pytest.mark.parametrize(
+        ('depends_on', 'note', 'line'),
+        [
+            ('02', '', _DEPENDENCY_BULLET_LINE),
+            ('version two please', '', _DEPENDENCY_BULLET_LINE),
+            ('none', '- Depends  on: PLAN-02', _NOTE_LINE),
+            ('none', '- **Depends** on: PLAN-02', _NOTE_LINE),
+            ('none', '- Depends on 02', _NOTE_LINE),
+            ('none', '- Depends on: PLAN-02', _NOTE_LINE),
+        ],
+        ids=[
+            'id-without-prefix',
+            'no-plan-id',
+            'two-spaces-other-heading',
+            'formatted-label-other-heading',
+            'id-without-prefix-other-heading',
+            'other-heading',
+        ],
+    )
+    def test_a_malformed_declaration_is_refused_with_its_line_and_writes_nothing(
+        self, plan_context, depends_on, note, line
+    ):
+        _write_status(plan_context, [_row('PLAN-01'), _row('PLAN-02', status='staged')])
+        body = _spec_with_note(depends_on, note) if note else _dependency_spec(depends_on)
+        _write_spec_body(plan_context, 'PLAN-01-own.md', body)
+        before = _epic_tree_bytes(plan_context)
+
+        result = _orch.cmd_corpus_dependencies(_DEPENDENCIES_ARGS)
+
+        row = _dependency_row(result, 'PLAN-01-own.md')
+        assert row['dependency_status'] == _orch.DEPENDENCY_UNREADABLE
+        assert row['dependencies'] == []
+        assert row['admission'] == _orch.DEPENDENCY_INDETERMINATE
+        assert 'PLAN-01-own.md' in row['reason']
+        assert f'line {line}: ' in row['reason']
+        assert _epic_tree_bytes(plan_context) == before
+
+    def test_an_admitted_read_writes_nothing(self, plan_context):
+        _write_status(plan_context, [_row('PLAN-01')])
+        _write_spec_body(plan_context, 'PLAN-01-own.md', _dependency_spec('none'))
+        before = _epic_tree_bytes(plan_context)
+
+        _orch.cmd_corpus_dependencies(_DEPENDENCIES_ARGS)
+
+        assert _epic_tree_bytes(plan_context) == before
+
+
 class TestStepFourConsumesTheDependencyGate:
     def test_step_four_names_the_dependency_test(self):
         step = _step_4_section()

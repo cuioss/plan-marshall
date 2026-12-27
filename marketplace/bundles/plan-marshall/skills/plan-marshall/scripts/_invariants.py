@@ -1265,6 +1265,63 @@ def _capture_unfinished_tasks_count(plan_id: str, _metadata: dict[str, Any], _ph
     return total
 
 
+def _task_numbers(values: Any) -> list[int] | None:
+    """Return ``values`` as task numbers, or ``None`` when it is not a list of them."""
+    if not isinstance(values, list):
+        return None
+    numbers: list[int] = []
+    for value in values:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            numbers.append(value)
+        elif isinstance(value, str) and value.isdigit():
+            numbers.append(int(value))
+        else:
+            return None
+    return numbers
+
+
+def read_blocked_task_ids(plan_id: str) -> list[int] | None:
+    """Return the numbers of the plan's ``blocked`` tasks, or ``None`` when they cannot be read.
+
+    A blocked task holds the execute phase: its verification rounds have ended
+    and the operator decides. The ``5-execute`` boundary asks this before it
+    lets the phase end. The read is ``manage-tasks loop-exit-guard``, the same
+    answer the dispatch loop branches on; when that call cannot be made, or
+    answers without ``blocked_ids``, the read falls back to
+    ``list --status blocked``.
+
+    ``None`` means neither call answered. It is not an empty list: a task store
+    nobody read is not a store without a blocked task.
+    """
+    notation = 'plan-marshall:manage-tasks:manage-tasks'
+    stdout = _run_script([notation, 'loop-exit-guard', '--plan-id', plan_id])
+    if stdout is not None:
+        try:
+            parsed = parse_toon(stdout)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, dict) and 'blocked_ids' in parsed:
+            numbers = _task_numbers(parsed.get('blocked_ids'))
+            if numbers is not None:
+                return numbers
+
+    listing = _run_script([notation, 'list', '--status', 'blocked', '--plan-id', plan_id])
+    if listing is None:
+        return None
+    try:
+        listed = parse_toon(listing)
+    except Exception:
+        return None
+    if not isinstance(listed, dict) or listed.get('status') != 'success':
+        return None
+    rows = listed.get('tasks_table', [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return None
+    return _task_numbers([row.get('number') for row in rows])
+
+
 def _capture_qgate_open_count(plan_id: str, _metadata: dict[str, Any], phase: str) -> Any:
     if phase == '1-init':
         # Q-Gate findings are scoped to phases 2-refine onward; manage-findings
