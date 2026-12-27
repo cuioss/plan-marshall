@@ -228,6 +228,28 @@ def test_no_waiver_is_offered_beside_a_step_that_can_only_be_re_run(plan_context
     assert _status_core.read_status(_PLAN_ID) == before
 
 
+def test_a_waiver_of_the_completed_step_alone_records_that_step_and_leaves_the_other_refused(
+    plan_context, repo, monkeypatch
+):
+    """The calls for the completed step alone record only it, and the merge stays refused.
+
+    This is what the gate declines to offer beside a step that can only be re-run.
+    """
+    reviewed = _commit(repo, 'reviewed')
+    candidate = _commit(repo, 'candidate')
+    _make_plan({'code-review': 'loop_back', 'functional-review': 'done'}, reviewed)
+    calls_for_the_completed_step = {'message': gate._waiver_remedy(_PLAN_ID, ['functional-review'], candidate)}
+
+    waived = _run_named_calls(calls_for_the_completed_step, repo, monkeypatch)
+
+    assert waived['status'] == 'success', waived
+    assert waived['waived_steps'] == ['functional-review']
+    still_refused = _merge(repo)
+    assert still_refused['error'] == gate.MERGE_HEAD_NOT_GATED
+    assert {item['step'] for item in still_refused['steps']} == {'code-review'}
+    assert still_refused['steps_needing_run'] == ['code-review']
+
+
 def test_a_waiver_is_offered_when_every_refused_step_is_completed(plan_context, repo):
     """Matched control: the same plan with both steps completed is offered the waiver calls."""
     reviewed = _commit(repo, 'reviewed')

@@ -10,6 +10,7 @@ the two differ or when either cannot be read.
 from __future__ import annotations
 
 import subprocess
+from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
@@ -235,6 +236,80 @@ def test_the_real_checkout_at_the_pull_request_head_is_merged(repo):
     local = _commit(repo, 'reviewed here')
 
     result, dispatched = _merge_in(repo, local)
+
+    assert result['dispatched'] is True, result
+    assert len(dispatched) == 1
+
+
+# ---------------------------------------------------------------------------
+# The refusal writes nothing to the plan's own status
+# ---------------------------------------------------------------------------
+
+_lifecycle = load_script_module('plan-marshall', 'manage-status', '_cmd_lifecycle.py', '_pr_head_lifecycle')
+_status_core = load_script_module('plan-marshall', 'manage-status', '_status_core.py', '_pr_head_status_core')
+
+
+def _plan_files(head: str) -> dict[str, bytes]:
+    """Create the plan with both review steps completed at ``head``; return its files' bytes."""
+    _lifecycle.cmd_create(
+        Namespace(
+            plan_id=_PLAN_ID,
+            title='Pull Request Head Test',
+            phases='1-init,2-refine,3-outline,4-plan,5-execute,6-finalize',
+            force=False,
+        )
+    )
+    status = _status_core.read_status(_PLAN_ID)
+    status.setdefault('metadata', {})['phase_steps'] = {
+        '6-finalize': {
+            step: {'outcome': 'done', 'display_detail': 'recorded', 'head_at_completion': head}
+            for step in ('code-review', 'functional-review')
+        }
+    }
+    _status_core.write_status(_PLAN_ID, status)
+    return _read_plan_files()
+
+
+def _read_plan_files() -> dict[str, bytes]:
+    plan_dir = _status_core.get_status_path(_PLAN_ID).parent
+    return {path.name: path.read_bytes() for path in sorted(plan_dir.iterdir()) if path.is_file()}
+
+
+@pytest.mark.parametrize('route', _ROUTES)
+def test_the_refusal_leaves_every_file_of_the_plan_as_it_was(plan_context, repo, route):
+    """Read through the real status store: the plan's files hold the same bytes afterwards."""
+    local = _commit(repo, 'reviewed here')
+    before = _plan_files(local)
+    assert _status_core.get_status_path(_PLAN_ID).name in before
+
+    result, dispatched = _merge(
+        route,
+        _participation(merge_candidate_sha=_OTHER_HEAD),
+        project_dir=str(repo),
+        head_reader=None,
+        status_reader=None,
+    )
+
+    assert result['error'] == gate.MERGE_PR_HEAD_MISMATCH
+    assert dispatched == []
+    assert _read_plan_files() == before
+    assert _git(repo, 'rev-parse', 'HEAD') == local
+    assert _git(repo, 'status', '--porcelain') == ''
+
+
+@pytest.mark.parametrize('route', _ROUTES)
+def test_the_same_plan_at_the_pull_request_head_is_merged(plan_context, repo, route):
+    """Matched control: the same stored plan with the pull request at the local head is dispatched."""
+    local = _commit(repo, 'reviewed here')
+    _plan_files(local)
+
+    result, dispatched = _merge(
+        route,
+        _participation(merge_candidate_sha=local),
+        project_dir=str(repo),
+        head_reader=None,
+        status_reader=None,
+    )
 
     assert result['dispatched'] is True, result
     assert len(dispatched) == 1
