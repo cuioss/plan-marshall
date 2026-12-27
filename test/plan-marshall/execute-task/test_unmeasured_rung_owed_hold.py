@@ -102,8 +102,11 @@ def _close_diff_digest() -> str | None:
     return artifacts.current_diff_digest(base) if isinstance(base, str) else None
 
 
-def _close(plan_id: str, number: int, *, owed: bool) -> dict:
-    """Close one task's last step, optionally asking for the owed hold."""
+def _close(plan_id: str, number: int, *, owed: bool, verdict_file: str | None = None) -> dict:
+    """Close one task's last step, optionally asking for the owed hold.
+
+    The verdict is taken at the close unless the caller took one earlier.
+    """
     return _step.cmd_finalize_step(
         Namespace(
             plan_id=plan_id,
@@ -113,7 +116,7 @@ def _close(plan_id: str, number: int, *, owed: bool) -> dict:
             reason=None,
             verification_owed=owed,
             verification_complete=False,
-            reversal_verdict_file=_verdict_record_file(plan_id),
+            reversal_verdict_file=verdict_file or _verdict_record_file(plan_id),
         )
     )
 
@@ -167,6 +170,65 @@ class TestTheMeasuredOverCeilingArmDefersToTheChainTail:
 
         assert held['verification_owed'] is True
         assert _persisted(plan_dir, 3)['status'] == 'in_progress'
+
+
+class TestTheCloseReadsARepositoryOfItsOwn:
+    """The digests are taken from a repository of the test, never from the checkout the suite runs in."""
+
+    def test_no_digest_is_taken_from_the_live_checkout(self, plan_context, monkeypatch):
+        import _task_artifacts as artifacts
+
+        roots: list[Path] = []
+        resolve = artifacts._checkout_root
+
+        def recording() -> Path:
+            roots.append(resolve().resolve())
+            return roots[-1]
+
+        monkeypatch.setattr(artifacts, '_checkout_root', recording)
+        _write_task(plan_context.plan_dir_for('own-repository'), 1)
+
+        result = _close('own-repository', 1, owed=True)
+
+        assert result['status'] == 'success'
+        assert roots, 'the close took no digest at all'
+        assert _live_checkout() not in roots
+
+    def test_an_edit_of_that_repository_after_the_verdict_is_refused_as_stale(self, plan_context):
+        """The gate still reads the tree: only which tree it reads is the test's own.
+
+        The task is a ``deferred`` one, because only a close that completes the
+        task reads the verdict; an owed hold leaves it unread.
+        """
+        import _task_artifacts as artifacts
+
+        root = artifacts._checkout_root().resolve()
+        assert root != _live_checkout(), 'refusing to write into the checkout the suite runs in'
+        _write_task(plan_context.plan_dir_for('own-repository-edited'), 1, owed_rung='deferred')
+        verdict_file = _verdict_record_file('own-repository-edited')
+        (root / 'written-after-the-verdict.txt').write_text('late\n', encoding='utf-8')
+
+        result = _close('own-repository-edited', 1, owed=True, verdict_file=verdict_file)
+
+        assert result['status'] == 'error'
+        assert result['error'] == 'reversal_verdict_stale'
+
+    def test_an_unedited_repository_closes_on_the_same_verdict(self, plan_context):
+        """Matched control: the same early verdict, with nothing written after it."""
+        _write_task(plan_context.plan_dir_for('own-repository-unedited'), 1, owed_rung='deferred')
+        verdict_file = _verdict_record_file('own-repository-unedited')
+
+        result = _close('own-repository-unedited', 1, owed=True, verdict_file=verdict_file)
+
+        assert result['status'] == 'success'
+        assert result['task_complete'] is True
+
+
+def _live_checkout() -> Path:
+    """The checkout the suite itself runs in, as the production resolver names it."""
+    from file_ops import cwd_checkout_root
+
+    return Path(cwd_checkout_root()).resolve()
 
 
 class TestTheContractIsDefinedOnceAndTheLeafPointsAtIt:

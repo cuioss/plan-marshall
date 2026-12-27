@@ -9,11 +9,15 @@ updates:
       - "github-actions"
     # Only `default-days`: the `semver-*-days` keys are rejected for the
     # github-actions ecosystem, and one rejected key invalidates the whole file,
-    # which disables version updates for the entire repo. They stay on `pip`
+    # which disables version updates for the entire repo. They stay on `uv`
     # below, which does support them.
     cooldown:
       default-days: 3
-  - package-ecosystem: "pip"
+  # `uv`, not `pip`: the `uv` ecosystem updates `uv.lock` together with
+  # `pyproject.toml`, while `pip` rewrites `pyproject.toml` alone and leaves the
+  # lock behind it. test/test_uv_lock_matches_pyproject.py fails a pull request
+  # that changes one without the other.
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
