@@ -1,4 +1,4 @@
-# PLAN-LB-231: Every repeated round counts, a blocked task holds the phase, and a build the server cannot record holds up no other
+# PLAN-LB-231: Every repeated round counts, a blocked task holds the phase, and nothing written for a plan gets lost
 
 epic: live-blockers
 workstream: WS-01
@@ -15,10 +15,10 @@ landings that touch the same documents and scripts and lead to a stall, to a tas
 a phase left with work undone. It also removes the two environment faults that keep turning full test runs of a fresh
 worktree red or its tree dirty.
 
-It also carries what the landing of PLAN-LB-229 left open in the build server. A build can now run alone on the machine, so
-a job that the server never lets go of holds up every build and not only its own directory: one failed write of a job
-record is enough. Beside it, the estimate mixes two builds that differ only in their working directory, some promises of
-the queue view have no test, and nothing removes old job records.
+Beside them it carries the older leftovers of planning and execution that a check of all open points against the code
+confirmed: a recovery step that rewrites the whole step list of a plan, two readers that drop a part of a written document
+without a word, and commands that lose or run a part of the text they pass on. The build server and the last steps of a
+plan are PLAN-LB-232.
 
 ## Deliverables
 
@@ -52,9 +52,13 @@ the queue view have no test, and nothing removes old job records.
    modules after the first failure, a test run ended by a failure limit). A triage that runs while planned failures are
    among the findings is told which tests are planned, also when only one task is owed; it creates no fix task for them and
    leaves their findings pending. A narrow unit that the leaf runs itself and that fails only on planned tests is not
-   repaired by the leaf: the same conditions decide it. The conditions stay in `breaking-refactor-task-split.md` § (c), and
+   repaired by the leaf: the same conditions decide it. A failure that names no test, a compile error or an import error
+   while tests are collected, counts as planned when every file it names is a test file that the test task lists; one that
+   names another file, or none, goes to triage as today. The conditions stay in `breaking-refactor-task-split.md` § (c), and
    the other documents refer to them. The edges are one owed task with planned failures plus a regression, a skipped
-   module, a narrow unit red on planned tests only, and a narrow unit red on a planned and another test.
+   module, a narrow unit red on planned tests only, a narrow unit red on a planned and another test, a compile error in a
+   planned test file only, and one in a planned test file and a production file. The tests of these rules check the
+   documents and not only their own helper.
    - Skills: plan-marshall:ref-code-quality, pm-documents:ref-documentation, pm-plugin-development:plugin-architecture
    - Persona: implementer
 4. Close an owed task only through its build, and give two stuck records a way out. `finalize-step` on a task that is
@@ -63,49 +67,52 @@ the queue view have no test, and nothing removes old job records.
    records a failed step stays possible. A stored baseline that names no commit of the repository counts as missing: a reset
    and `update --task-start-sha` replace it like a malformed one, while a repository that cannot be read is still refused. A
    reset reopens every failed step as well as the last one, so a task whose earlier step failed can close as done after a
-   green run; the result names each reopened step. The edges are an owed task closed with neither flag, a baseline whose
+   green run; the result names each reopened step. Every refusal of a close or a baseline names the call that helps, also
+   with several open steps, with a failed one, and with a baseline that cannot be read; the remedy for a build whose scope
+   cannot be read says that declaring the quality gate makes it readable. The edges are an owed task closed with neither flag, a baseline whose
    commit was pruned, a failed step before a finished last step, and a failed step beside an open one.
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing, pm-plugin-development:plugin-script-architecture
    - Persona: implementer
 5. Make a full test run of a fresh worktree reliable and leave its tree clean. Parallel test workers no longer start the
    target-tree generation at the same time: one worker generates, the others wait and use the result, and a failed
    generation still fails each of them with its output. The tests in `test_unmeasured_rung_owed_hold.py` no longer read the
-   live worktree, so an edit during the run does not fail them. `test_two_plan_less_builds_of_one_directory_do_not_overlap`
-   no longer fails now and then, and it still fails when the two builds overlap or the wait is not reported. `uv.lock` matches `pyproject.toml`, a check fails when the
+   live worktree, so an edit during the run does not fail them. The fixture of the
+   task tests that hashes the live checkout uses a repository of its own. `uv.lock` matches `pyproject.toml`, a check fails when the
    two differ, and the dependency updates that change one also change the other. The edges are a worker that arrives while
    the generation runs, one that arrives after it finished, a generation that fails, and a worker that dies while it
    generates.
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing
    - Persona: implementer
-6. Let a build that the server cannot record hold up no other. A job leaves the running set when its build has ended, also
-   when its result, its fate record or its duration cannot be stored. A client that waits for such a job gets an end state
-   with the reason and never an endless `running`. An admitted job whose start cannot be stored is either started or ended,
-   and the other jobs admitted in the same pass start in any case. The daemon log names each such fault. When the fault is
-   over, builds go on without a restart of the daemon. The edges are a job that runs alone, a job that does not with a
-   flagged one behind it, several jobs admitted in one pass of which one cannot be stored, a fault that ends while jobs
-   wait, and a daemon start after a lost result. Two safeguards of the run-alone rule get the test they lack: the child of a
-   server job passes over builds that only wait, and a daemon start drops the job records of the previous daemon.
+6. Let the recovery of an overfull task change only what it has to. `manage-tasks update --envelope-id` raises the number of
+   envelopes in the manifest when the id is higher, with the function that a new task already uses, and says so in its
+   result. `recovery.md` no longer runs `compose` for it: that call is refused as printed, and with the missing arguments it
+   rewrites the manifest, loses the record of the steps that already ran and brings `push` back into a plan that must not
+   push. The edges are an id that the number already covers, a gap in the ids, a manifest that is missing or has no number,
+   and a plan with `commit_and_push: false`, whose list of steps and records stays byte for byte the same.
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing, pm-plugin-development:plugin-script-architecture
    - Persona: implementer
-7. Remove old job records. The daemon removes the record of an ended job after seven days, the window that its request audit
-   already has, and the documents state that window in place of the hour that nothing keeps today. The pass runs outside the
-   request path, at the start of the daemon after the history has been filled from the records, and again while the daemon
-   runs for longer than a day. A `wait` for a removed job answers `not_found` as documented. The edges are the first pass
-   over more than twenty thousand records (requests are answered meanwhile), a history that is not filled yet or whose fill
-   failed (nothing is removed), a queued or running job of any age (kept), a job that ends while the pass runs, and a record
-   that cannot be read (left alone, the pass goes on).
+7. Read a written document completely or say what was not read. In the outline a blank line between two bullets of the
+   profiles, the metadata or the affected files no longer ends the list; the list ends at the next label, heading or
+   paragraph, and a bullet that cannot be read is reported and not skipped. In a staged plan a sentence that only mentions
+   "depends on" beside a plan id does not make the plan unreadable, while a declaration with two spaces, with a formatted
+   label or with an id without its prefix is read or refused and never taken as "no dependency"; a refusal names the line.
+   The edges are a blank line before the first bullet, two blank lines, a bullet with a continuation line, a list followed by
+   a second list under another label, a dependency declared under another heading (refused as today), and an outline without
+   a blank line, whose result does not change.
    - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing, pm-plugin-development:plugin-script-architecture
    - Persona: implementer
-8. Give an estimate to exactly one build, and the promises of the queue view a test. `--working-dir` and `--env` become part
-   of the history key, so the same script in two packages of one repository has two estimates; the environment enters the
-   key as a digest, because its values can be secret. A build without these flags keeps its key and its history. Tests
-   cover what no test catches today: the order of the list when it is not the first project's turn, compared with the real
-   scheduler; the local clock time, compared with the seconds; `status` saying that the in-process part is unknown; and a
-   fault of the view that fails neither `submit` nor `wait`. The docstring in `_marshalld_audit.py` names `queue`.
-   - Skills: plan-marshall:ref-code-quality, pm-dev-python:python-core, pm-dev-python:pytest-testing, pm-plugin-development:plugin-script-architecture
+8. Pass free text on unchanged, and tell a leaf only what it can do. The commands in the workflow documents that carry text
+   from a person, a build, a reviewer or a plan title quote it the way § "Shell-safe free text in command templates" of
+   `functional-review.md` states; the documents refer to that rule and do not repeat it. A test finds a command template
+   that puts such a text in double quotes, or literal backticks inside double quotes, in the documents this plan lists. The
+   step that settles an unclear change type tells the leaf to follow `detect-change-type.md` itself, because a leaf cannot
+   dispatch. The table that chooses how a task is verified has a row for a task without a build and for a `resolve` that
+   fails. The execute document names `worktree-executor-refresh` for a script or verb that the plan itself adds and the
+   executor refuses. The edges are a title with backticks, with `$` and with a single quote.
+   - Skills: plan-marshall:ref-code-quality, pm-documents:ref-documentation, pm-dev-python:pytest-testing, pm-plugin-development:plugin-architecture
    - Persona: implementer
 
-Done when: a test in which a fix task's build is handed back as running and is red each time sees the task `blocked` after exactly `max_iterations` rounds, and the same test without the counted call sees no counter; a test shows that a `pending` owner is not counted; with a blocked task the guard does not permit a clean exit and the boundary refuses, and after the operator's recorded decision both let the phase end; no document tells the leaf to set a task `blocked` on a failed verification; a build with a skipped module does not close an owed task as a planned failure; a triage over planned failures and one regression creates one fix task, for the regression; an owed task cannot be closed as done without `--verification-complete`; a task with a missing-commit baseline and a task with an earlier failed step each close as done after a reset and a green run; several workers that need the target trees at once start one generation; a full test run in a fresh worktree leaves `git status` clean; each command line the changed documents print is parsed by the real parser in a test; with a store that refuses the result of a job that runs alone, and with one that refuses the status of one of several admitted jobs, later builds on both routes start without a daemon restart and the waiting client gets an end state; an ended job's record is gone after seven days and the estimates are unchanged, while an unfilled history keeps every record; two packages with the same script have separate estimates; each of the behaviours that deliverables 6 and 8 name as untested has a test that fails when the behaviour is switched off; turning round the order of the "All owned" steps, dropping the stop at the limit and dropping the stop on a refused call each make a test fail; every refusal named above has a test that also shows nothing was written; each test of a changed behaviour fails without the change and has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too).
+Done when: a test in which a fix task's build is handed back as running and is red each time sees the task `blocked` after exactly `max_iterations` rounds, and the same test without the counted call sees no counter; a test shows that a `pending` owner is not counted; with a blocked task the guard does not permit a clean exit and the boundary refuses, and after the operator's recorded decision both let the phase end; no document tells the leaf to set a task `blocked` on a failed verification; a build with a skipped module does not close an owed task as a planned failure; a triage over planned failures and one regression creates one fix task, for the regression; an owed task cannot be closed as done without `--verification-complete`; a task with a missing-commit baseline and a task with an earlier failed step each close as done after a reset and a green run; several workers that need the target trees at once start one generation; a full test run in a fresh worktree leaves `git status` clean; each command line the changed documents print is parsed by the real parser in a test; a compile error in a planned test file closes the owed task as planned, and one that also names a production file goes to triage; the documented recovery of an overfull task on a plan that must not push leaves every step and every record as they were and only raises the number of envelopes; an outline with blank lines between its bullets gives the same deliverables as the one without; a plan whose text mentions "depends on PLAN-…" in a sentence is admitted, and one with a malformed declaration is refused with its line; the template of `pr create` passes a title with backticks, `$` and a single quote unchanged through a real shell; turning round the order of the "All owned" steps, dropping the stop at the limit and dropping the stop on a refused call each make a test fail; every refusal named above has a test that also shows nothing was written; each test of a changed behaviour fails without the change and has a matched control that differs in the one variable (a control and a pin of unchanged behaviour pass before the change too, and a control for a new option or field is exempt).
 
 ## Standing Constraints
 
@@ -123,9 +130,9 @@ Done when: a test in which a fix task's build is handed back as running and is r
 - `next` keeps passing over a verification-owed task without an open step: such a task normally waits for a build.
 - `update --status done` stays refused, and a reset keeps a baseline whose commit exists.
 - The finalize phase has its own round budgets; they do not change.
-- The order in which builds are admitted does not change, with and without a flagged build.
-- Tests use their own home directory and never the running daemon, its socket or its files.
-- The removal of job records touches the journal directory only, never a log file.
+- `compose` keeps its behaviour; only the recovery stops calling it.
+- `phase-6-finalize/SKILL.md`, `branch-cleanup.md` and everything of the build server belong to PLAN-LB-232 and are not
+  edited here.
 - Documentation follows the repository standards: current state only, no duplication, cross-reference instead of restating.
 
 ## Claim Labels
@@ -173,25 +180,26 @@ Done when: a test in which a fix task's build is handed back as running and is r
   `>=6.0.12.20261220`; the dependency updates run under the `pip` ecosystem — read at both files and at
   `.github/dependabot.yml`.
   - verdict: corroborated | checked_at: 4675fd4f38c53da9207f973f2bc3d31a36afe184 | by: live-blockers/cleanup | rescoped: n/a | evidence: uv.lock:380-381 against pyproject.toml:38; .github/dependabot.yml:16 pip ecosystem
-- OBSERVED: the daemon stores a job's result before it frees the job, outside any guard, and it stores the status of an
-  admitted job inside the loop over all admitted ones — read at
-  `marketplace/bundles/plan-marshall/skills/manage-build-server/scripts/marshalld.py` (`:1432`, `:1435`, `:1153`). With a
-  simulated full disk every later build waited until a restart (`landings/PLAN-LB-229.md` L3-1).
-  - verdict: corroborated | checked_at: 4675fd4f38c53da9207f973f2bc3d31a36afe184 | by: live-blockers/cleanup | rescoped: n/a | evidence: marshalld.py:1432 before :1435 outside the try block, :1153 inside the loop over the admitted jobs
-- OBSERVED: `Journal.gc` has no caller outside the tests, its window is one hour, and the replay at the start reads every
-  record before the socket is bound — read at `_marshalld_journal.py` (`:55`, `:218`) and `marshalld.py` (`:1491`). This
-  machine holds 22,765 records.
-  - verdict: corroborated | checked_at: 4675fd4f38c53da9207f973f2bc3d31a36afe184 | by: live-blockers/cleanup | rescoped: n/a | evidence: _marshalld_journal.py:55, :218; no caller of Journal.gc in the scripts; marshalld.py:1491 replay before the bind
-- OBSERVED: the history key takes the value of `--command-args` and drops every other flag when that one is present — read at
-  `marketplace/bundles/plan-marshall/skills/script-shared/scripts/build/_build_server_protocol.py` § `describe_command`.
-  - verdict: corroborated | checked_at: 4675fd4f38c53da9207f973f2bc3d31a36afe184 | by: live-blockers/cleanup | rescoped: n/a | evidence: _build_server_protocol.py:858-875 returns the command-args value alone when the flag is present
-- OBSERVED: the flaky lock test fails in about 3 percent of runs, before and after PLAN-LB-229 — 9 of 300 and 8 of 300 runs in
-  a scratch clone (`landings/PLAN-LB-229.md` L3-5).
-  - verdict: corroborated | checked_at: 4675fd4f38c53da9207f973f2bc3d31a36afe184 | by: live-blockers/cleanup | rescoped: n/a | evidence: run by the landing review in a scratch clone at this commit: 9 of 300 runs failed, 8 of 300 at the parent
-- HYPOTHESIS: the flaky lock test fails because the second thread sometimes arrives after the first has finished, so there is
-  no wait to report — confirm/refute at the test (verify-at-outline). If the lock itself loses the wait, the lock is fixed.
-- HYPOTHESIS: no reader needs a job record that is older than seven days, once the history is filled — confirm/refute at the
-  callers of `Journal.get` and `samples_from_records` (verify-at-outline).
+- OBSERVED: `recovery.md` raises the number of envelopes by running `manage-execution-manifest compose --envelope-count {N}`
+  again — read at `marketplace/bundles/plan-marshall/skills/phase-5-execute/standards/recovery.md` (`:63`). A missing
+  `--commit-and-push` means true, and the manifest is written anew — read at
+  `marketplace/bundles/plan-marshall/skills/manage-execution-manifest/scripts/manage-execution-manifest.py` (`:2874`,
+  `:3570`). Run in a scratch clone with the three required arguments added: all step records were gone, `push` and both
+  reviews were back in the list of a plan with `commit_and_push: false`. A new task raises the number with
+  `_bump_manifest_envelope_count` — read at `_tasks_crud.py` (`:227`, `:395`).
+- OBSERVED: a failure without a test identity always goes to triage — read at `execution.md` (`:477`). That a duplicate fix
+  task follows was inferred, not run.
+- OBSERVED: the lists of a deliverable are matched as bullets without a line between them, so a blank line ends them — read at
+  `marketplace/bundles/plan-marshall/skills/manage-solution-outline/scripts/_plan_parsing.py` § `_extract_metadata_block`,
+  `_extract_profiles`. Run on seven shapes: a second profile and later files vanished without an error.
+- OBSERVED: any line outside the dependency bullets that holds "depends on" and a plan id makes a plan `unreadable` — read at
+  `marketplace/bundles/plan-marshall/skills/script-shared/scripts/epic_spec_parser.py` § `_is_dependency_declaration`,
+  `_stray_dependency_declaration`. Run: a declaration with two spaces, a formatted label or an id without its prefix read
+  `absent`.
+- OBSERVED: `create-pr.md` passes `--title "{pr_title}"`, `planning-outline.md` passes a person's feedback in double quotes, and
+  `q-gate-validation.md` holds literal backticks inside double quotes — read at those files (`:349`, `:392`, `:884`).
+- OBSERVED: `phase-3-outline/SKILL.md` (`:263`) and `outline-workflow-detail.md` § "Spawn Detection Agent" tell the running leaf
+  to dispatch another agent, which it cannot.
 - HYPOTHESIS: `infeasible`, which is terminal and already means that a task is dropped, can record the operator's decision to
   go on without a blocked task — confirm/refute at its readers in `manage-tasks` and `phase-5-execute` (verify-at-outline).
   If it cannot, the call sets a field of its own.
@@ -203,7 +211,7 @@ Done when: a test in which a fix task's build is handed back as running and is r
   use — confirm/refute at its documentation (verify-at-outline). One rejected key disables all updates of the repository, as
   the comment in the file says.
 - Verify-first clause: reproduce the uncounted rounds, the false clean exit, the owed close without a build, the parallel
-  generation and the job that is never let go with failing tests before changing code.
+  generation, the lost profile and the rewritten manifest with failing tests before changing code.
 
 ## Expected Surface
 
@@ -231,33 +239,31 @@ Done when: a test in which a fix task's build is handed back as running and is r
 - OBSERVED: `test/plan-marshall/plan-marshall/test_invariants.py`
 - OBSERVED: `test/plan-marshall/execute-task/test_unmeasured_rung_owed_hold.py`
 - OBSERVED: `test/plan-marshall/plan-marshall/test_target_tree_foundational_skill_freshness.py`
-- OBSERVED: `test/plan-marshall/script-shared/test_build_queue_slot.py`
 - OBSERVED: `uv.lock`
 - OBSERVED: `.github/dependabot.yml`
-- OBSERVED: `marketplace/bundles/plan-marshall/skills/manage-build-server/scripts/marshalld.py`
-- OBSERVED: `marketplace/bundles/plan-marshall/skills/manage-build-server/scripts/_marshalld_journal.py`
-- OBSERVED: `marketplace/bundles/plan-marshall/skills/manage-build-server/scripts/_marshalld_history.py`
-- OBSERVED: `marketplace/bundles/plan-marshall/skills/manage-build-server/scripts/_marshalld_audit.py`
-- OBSERVED: `marketplace/bundles/plan-marshall/skills/manage-build-server/SKILL.md`
-- OBSERVED: `marketplace/bundles/plan-marshall/skills/script-shared/scripts/build/_build_server_protocol.py`
-- OBSERVED: `doc/developer/build-architecture.adoc`
-- OBSERVED: `test/plan-marshall/build-server/test_run_alone_admission.py`
-- OBSERVED: `test/plan-marshall/build-server/test_job_fate_reporting.py`
-- OBSERVED: `test/plan-marshall/build-server/test_marshalld_journal.py`
-- OBSERVED: `test/plan-marshall/build-server/test_marshalld_history.py`
-- OBSERVED: `test/plan-marshall/build-server/test_build_estimates.py`
-- OBSERVED: `test/plan-marshall/build-server/test_queue_view.py`
-- OBSERVED: `test/plan-marshall/build-server/test_queue_view_replies.py`
-- OBSERVED: `test/plan-marshall/build-server/test_manage_build_server.py`
-- OBSERVED: `test/plan-marshall/manage-locks/test_run_alone_acquire.py`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/phase-5-execute/standards/recovery.md`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/manage-solution-outline/scripts/_plan_parsing.py`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/script-shared/scripts/epic_spec_parser.py`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/plan-orchestrator/scripts/orchestrator.py`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/plan-orchestrator/templates/plan-spec.md`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/phase-3-outline/SKILL.md`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/phase-3-outline/standards/outline-workflow-detail.md`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/planning-outline.md`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/plan-marshall/workflow/q-gate-validation.md`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/phase-6-finalize/workflow/create-pr.md`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/phase-6-finalize/workflow/adr-propose.md`
+- OBSERVED: `marketplace/bundles/plan-marshall/skills/phase-6-finalize/workflow/lessons-capture.md`
+- OBSERVED: `test/plan-marshall/manage-tasks/_manage_tasks_fixtures.py`
+- OBSERVED: `test/plan-marshall/manage-solution-outline/test_plan_parsing.py`
+- OBSERVED: `test/plan-marshall/script-shared/test_epic_spec_parser.py`
+- OBSERVED: `test/plan-marshall/plan-orchestrator/test_orchestrator_corpus.py`
 
 ## Dependencies and Sequencing
 
 - Depends on: PLAN-LB-229
-- Overlaps with: none in flight.
-- Order: deliverable 1 before 2 and 6 before 7; the others are independent.
-- Eight deliverables are the operator's upper limit for a leftover plan. Deliverables 1 to 5 and 6 to 8 share no file, so
-  the run can take them as two blocks.
+- Overlaps with: none. PLAN-LB-232 shares no file with this plan, so both can run at the same time.
+- Order: deliverable 1 before 2, and 4 before 6; the others are independent.
+- Eight deliverables are the operator's upper limit for a leftover plan.
 
 ## Hand-Off Command
 
