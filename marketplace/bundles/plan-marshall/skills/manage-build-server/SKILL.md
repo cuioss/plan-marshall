@@ -190,6 +190,11 @@ happened".
   daemon to exit on its own, never escalating to `SIGKILL`. Prefer `drain` for
   planned restarts. What the daemon does with its builds on either verb is in
   **A server that stops** below.
+
+  Both verbs signal only a build server. A pidfile whose pid is alive but belongs to
+  another program (the `stale_pid` state of `status`) gets no signal: the verb
+  removes the stale socket and pidfile and answers `was_running: false` with
+  `reason: stale_pid` and the `pid` it found.
 - **status** — ping the daemon over its socket and report the running version, the
   daemon's in-flight / queued job counts — reported as `unknown` when the daemon
   did not send them (a daemon pinned to a copy predating the counts extension
@@ -306,8 +311,10 @@ such line.
 
 Admission has three rules, and they answer different questions:
 
-- **The machine-global slot cap** (below) — how many builds may run on this host
-  at all. One budget, every registered project.
+- **The machine-global slot cap** (below) — how many jobs the daemon runs at once,
+  over every registered project. The cap is one value for the whole machine; the
+  daemon and the builds that run in process each count their own builds against it
+  (see **One cap, two counts** below).
 - **The per-directory rule** — at most one job per project DIRECTORY. Two builds
   of one worktree write the same `target/`, so running them together produces
   false failures from the shared output tree; the scheduler therefore skips a
@@ -335,10 +342,29 @@ directory block each other too.
 `build.queue.max_slots` has exactly one home: the machine-global
 `machine-config.json` in the daemon state dir, beside `registry.json`. Both
 consumers that must agree resolve it through one shared, **cwd-independent**
-function — the daemon's scheduler and the in-process fallback admission
-(`plan-marshall:manage-locks:build_queue`) — because both admit against the ONE
-machine-global `build-queue.json`. A cap read per caller from that caller's own
-repository is a cap two callers can disagree on while contending for the same slots.
+function — the daemon's scheduler and the in-process admission
+(`plan-marshall:manage-locks:build_queue`) — because both apply it to builds of
+every repository on the machine. A cap read per caller from that caller's own
+repository is a cap two callers can disagree on.
+
+**One cap, two counts.** The cap is one value, and two counters apply it, each to
+its own builds:
+
+- The **daemon's scheduler** counts the jobs it has admitted, in memory, and admits
+  no more than `max_slots` of them. It does not read the slot entries of
+  `build-queue.json`.
+- The **slot entries** of `build-queue.json` (`active` / `waiting`) count the builds
+  that run in process for a real plan, and admit no more than `max_slots` of them.
+  A plan-less build (`NO_PLAN`) takes no slot entry. The child of a daemon job runs
+  the in-process leg, so a job for a real plan holds a slot entry as well as its
+  place in the scheduler; a plan-less job holds only the latter.
+
+Neither counter sees the other's builds. With the daemon serving and other builds
+running in process beside it, more than `max_slots` builds can therefore run on the
+machine: up to `max_slots` jobs of the daemon, up to `max_slots` in-process builds
+of plans, and any number of plan-less in-process builds of different directories.
+What the two routes do share through `build-queue.json` is the per-directory lock and
+the run-alone rule.
 
 Cwd independence is the point, not a side effect: the daemon double-forks and
 `chdir('/')`, so a cwd-relative walk-up finds no repository at all, and a per-repo
@@ -550,5 +576,5 @@ discipline as `log_absent` / `log_unreadable`.
 ## Related
 
 - `build-server-client` — the build-consumption surface (submit/wait/queue/ping/preflight); this skill never submits work.
-- `manage-locks` — the machine-global build-queue slot substrate the daemon's scheduler coordinates against.
+- `manage-locks` — the machine-global build-queue file: the per-directory lock and the run-alone rule the daemon shares with the builds that run in process, and the slot entries of those builds.
 - `marshall-steward` — carries a read-only daemon-status pointer into this skill; no daemon logic lives there.

@@ -1055,18 +1055,32 @@ def run_install(_args: Namespace) -> dict[str, Any]:
     return result
 
 
+def _stale_pid_result(action: str, pid: int) -> dict[str, Any]:
+    """Clean the state of a server whose pid another program has, and say so.
+
+    The pidfile's pid is alive but positively not a build server, so the server is
+    gone and its pid was given away. That program gets no signal.
+    """
+    _cleanup_stale_state()
+    return {'status': 'success', 'action': action, 'was_running': False, 'reason': 'stale_pid', 'pid': pid}
+
+
 def run_stop(_args: Namespace) -> dict[str, Any]:
     """Force-stop the daemon: ``SIGTERM`` then ``SIGKILL`` after a grace window.
 
     Sends ``SIGTERM``; if the daemon has not exited within
     :data:`_STOP_GRACE_SECONDS`, escalates to ``SIGKILL``. Cleans the socket and
     pidfile afterwards and audits the stop. Stopping an already-down daemon is an
-    idempotent no-op success (``was_running: false``).
+    idempotent no-op success (``was_running: false``), and so is a pidfile whose
+    pid belongs to another program: nothing is signalled, the stale socket and
+    pidfile are removed, and the result carries ``reason: stale_pid``.
     """
     pid = _running_pid()
     if pid is None:
         _cleanup_stale_state()
         return {'status': 'success', 'action': 'stop', 'was_running': False}
+    if _is_foreign_pid(pid):
+        return _stale_pid_result('stop', pid)
 
     _signal(pid, signal.SIGTERM)
     forced = False
@@ -1093,12 +1107,15 @@ def run_drain(_args: Namespace) -> dict[str, Any]:
     for the daemon to exit on its own, never escalating to ``SIGKILL``. The daemon
     ends its running and its queued jobs itself and records each as ``killed``
     before it exits. Draining an already-down daemon is an
-    idempotent no-op success (``was_running: false``).
+    idempotent no-op success (``was_running: false``); a pidfile whose pid belongs
+    to another program is handled as :func:`run_stop` handles it.
     """
     pid = _running_pid()
     if pid is None:
         _cleanup_stale_state()
         return {'status': 'success', 'action': 'drain', 'was_running': False}
+    if _is_foreign_pid(pid):
+        return _stale_pid_result('drain', pid)
 
     _signal(pid, signal.SIGTERM)
     exited = _wait_for_exit(pid, _DRAIN_GRACE_SECONDS)
