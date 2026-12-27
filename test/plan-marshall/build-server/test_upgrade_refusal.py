@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""What ``upgrade`` and ``stop`` report and write, with the server stood in for.
+
+No server is started here: the process id, the signal, the spawn and the socket are
+stand-ins, and the files are those of the test's own home.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import signal
+from typing import Any
+
+import pytest
+
+from conftest import load_script_module, parse_ns
+
+control = load_script_module('plan-marshall', 'manage-build-server', 'manage_build_server.py', register=False)
+
+_UPGRADE_ARGS = parse_ns('plan-marshall', 'manage-build-server', 'manage_build_server.py', 'upgrade', register=False)
+_STOP_ARGS = parse_ns('plan-marshall', 'manage-build-server', 'manage_build_server.py', 'stop', register=False)
+
+_OLD, _NEW = 888, 999
+_ROW = {'job_id': 'j1', 'state': 'running', 'route': 'server', 'repository': '/r', 'worktree': '/r/w', 'command': 'verify'}
+
+
+class Machine:
+    """A server stood in for: what it answers, and what the control script did to it."""
+
+    def __init__(self, monkeypatch, *, in_flight: int = 0, queued: int = 0, exits: bool = True, silent: bool = False):
+        self.alive: int | None = _OLD
+        self.signals: list[int] = []
+        self.spawned = 0
+        self.exits, self.silent, self.counts = exits, silent, {'in_flight': in_flight, 'queued': queued}
+        control.marshalld.ensure_daemon_dir()
+        control.marshalld.pidfile_path().write_text(f'{_OLD}\n', encoding='utf-8')
+        control.marshalld.socket_path().touch()
+        monkeypatch.setattr(control, '_running_pid', lambda: self.alive)
+        monkeypatch.setattr(control, '_is_foreign_pid', lambda pid: False)
+        monkeypatch.setattr(control, '_signal', self._signal)
+        monkeypatch.setattr(control, '_wait_for_exit', lambda pid, grace: self.alive != pid)
+        monkeypatch.setattr(control, '_spawn_detached', self._spawn)
+        monkeypatch.setattr(control, '_ask', self._ask)
+        monkeypatch.setattr(control, '_wait_for_ready', lambda *_a, **_k: (True, self._ask('ping'), 0.01))
+
+    def _signal(self, pid: int, signum: int) -> None:
+        self.signals.append(signum)
+        if self.exits or signum == signal.SIGKILL:
+            self.alive = None
+
+    def _spawn(self, _command: list[str], _env: dict[str, str]) -> None:
+        self.spawned += 1
+        self.alive, self.silent, self.counts = _NEW, False, {'in_flight': 0, 'queued': 0}
+
+    def _ask(self, op: str, **_kwargs: Any) -> dict[str, Any] | None:
+        if self.alive is None or self.silent:
+            return None
+        if op == 'queue':
+            return {'status': 'ok', 'in_process': 'listed', 'builds': [_ROW] if any(self.counts.values()) else []}
+        return {'status': 'ok', 'pid': self.alive, 'version': control.marshalld.VERSION, **self.counts}
+
+    def files(self) -> dict[str, bytes]:
+        directory = control.marshalld.daemon_dir()
+        return {path.name: path.read_bytes() for path in sorted(directory.iterdir()) if path.is_file()}
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
+    return tmp_path
+
+
+def _upgrade(force: bool = False) -> dict[str, Any]:
+    args = copy.copy(_UPGRADE_ARGS)
+    args.force = force
+    result: dict[str, Any] = control.run_upgrade(args)
+    return result
+
+
+def _actions() -> list[str]:
+    path = control.marshalld.daemon_dir() / control.marshalld.LIFECYCLE_AUDIT_FILENAME
+    lines = path.read_text(encoding='utf-8').splitlines() if path.exists() else []
+    return [json.loads(line)['action'] for line in lines if line]
+
+
+@pytest.mark.parametrize(
+    ('counts', 'refused'),
+    [({'in_flight': 1}, True), ({'queued': 1}, True), ({}, False)],
+    ids=['a-running-build', 'a-queued-build', 'control-an-idle-server'],
+)
+def test_a_refused_upgrade_sends_no_signal_and_writes_nothing(home, monkeypatch, counts, refused):
+    """An upgrade that finds builds names them and the way on, and touches neither the server nor a file."""
+    machine = Machine(monkeypatch, **counts)
+    before = machine.files()
+
+    result = _upgrade()
+
+    assert (machine.signals, machine.spawned) == (([], 0) if refused else ([signal.SIGTERM], 1))
+    assert result['status'] == ('error' if refused else 'success')
+    if refused:
+        assert (result['reason'], result['error'], result['serving']) == ('builds_in_flight', 'builds_in_flight', 'old')
+        assert result['builds'] == [{name: _ROW[name] for name in ('job_id', 'state', 'repository', 'worktree', 'command')}]
+        assert '--force' in result['message']
+        assert (result['in_flight'], result['queued']) == (counts.get('in_flight', 0), counts.get('queued', 0))
+        assert machine.files() == before
+
+
+@pytest.mark.parametrize(('flags', 'force'), [(('--force',), True), ((), False)], ids=['--force', 'control-no-flag'])
+def test_upgrade_takes_the_flag_that_forces_it(flags, force):
+    """``upgrade --force`` is part of the command line, and an upgrade without it is not forced."""
+    args = parse_ns('plan-marshall', 'manage-build-server', 'manage_build_server.py', 'upgrade', *flags, register=False)
+
+    assert getattr(args, 'force', False) is force
+
+
+@pytest.mark.parametrize('force', [True, False], ids=['forced', 'not-forced'])
+def test_a_forced_upgrade_replaces_a_busy_server(home, monkeypatch, force):
+    """``--force`` is the one thing that lets an upgrade end the builds of a busy server."""
+    machine = Machine(monkeypatch, in_flight=1)
+
+    result = _upgrade(force=force)
+
+    assert (machine.signals, machine.spawned) == (([signal.SIGTERM], 1) if force else ([], 0))
+    assert (result['status'], result['serving']) == (('success', 'new') if force else ('error', 'old'))
+
+
+@pytest.mark.parametrize(
+    ('state', 'serving', 'status', 'signals'),
+    [
+        ({}, 'new', 'success', [signal.SIGTERM]),
+        ({'exits': False}, 'old', 'error', [signal.SIGTERM]),
+        ({'exits': False, 'silent': True}, 'new', 'success', [signal.SIGTERM, signal.SIGKILL]),
+    ],
+    ids=['the-old-server-exits', 'the-old-server-stays-and-answers', 'the-old-server-stays-and-is-silent'],
+)
+def test_an_upgrade_says_which_server_serves_and_leaves_one(home, monkeypatch, state, serving, status, signals):
+    """After an upgrade the new server or the old one answers, and ``serving`` says which."""
+    machine = Machine(monkeypatch, **state)
+
+    result = _upgrade()
+
+    assert (result['serving'], result['status'], machine.signals) == (serving, status, signals)
+    assert machine._ask('ping') is not None
+    assert result['pid'] == (_NEW if serving == 'new' else _OLD)
+
+
+@pytest.mark.parametrize('submitted', [True, False], ids=['a-build-submitted-after-the-check', 'control-none'])
+def test_an_upgrade_names_the_build_its_signal_ended(home, monkeypatch, submitted):
+    """A build that arrives between the check and the signal is ended by the server and named in the result."""
+    machine = Machine(monkeypatch)
+    journal = control.marshalld.Journal()
+    sent = machine._signal
+
+    def signal_after_a_submit(pid: int, signum: int) -> None:
+        if submitted:
+            journal.record_spec('late', {'command': ['python3', 'x', 'n:s:c', 'run'], 'project_path': '/r/w'})
+            journal.record_result('late', {'status': 'killed', 'reason': 'daemon_shutdown'})
+        sent(pid, signum)
+
+    monkeypatch.setattr(control, '_signal', signal_after_a_submit)
+
+    result = _upgrade()
+
+    assert result['status'] == 'success'
+    assert (result.get('ended_builds') or []) == (['late'] if submitted else [])
+
+
+@pytest.mark.parametrize('ended_by', ['the-stop', 'something-else'], ids=['a-forced-stop', 'control-found-dead'])
+def test_a_forced_stop_is_not_recorded_as_an_unrecorded_death(home, monkeypatch, ended_by):
+    """A server the stop itself had to kill has its record in the ``stop`` line and in no other."""
+    machine = Machine(monkeypatch, exits=False)
+    if ended_by != 'the-stop':
+        machine.alive = None
+
+    result = control.run_stop(_STOP_ARGS)
+
+    assert not control.marshalld.pidfile_path().exists()
+    if ended_by == 'the-stop':
+        assert (result['forced'], machine.signals) == (True, [signal.SIGTERM, signal.SIGKILL])
+        assert _actions() == ['stop']
+    else:
+        assert (result['was_running'], machine.signals) == (False, [])
+        assert _actions() == ['stale_state_cleaned']
