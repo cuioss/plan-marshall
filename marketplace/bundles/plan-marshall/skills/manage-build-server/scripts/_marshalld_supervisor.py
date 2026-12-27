@@ -154,13 +154,25 @@ _IS_WINDOWS = os.name == 'nt'
 # before its forwarded stop completed, leaving the build group running.
 _JOB_KILL_GRACE_SECONDS = 10
 
+STOP_WINDOW_SECONDS: float = 10.0
+"""Seconds ``manage_build_server stop`` waits for a daemon it told to stop before it kills it.
+
+The daemon's own shutdown is derived from this window, so the two cannot drift apart."""
+
+SHUTDOWN_RESERVE_SECONDS: float = 4.0
+"""Seconds of the stop window that the grace of the jobs leaves free.
+
+Half of it is what a shutdown takes after that grace — the waits for the jobs, for the
+cancelled ones, for the answers and for the connections that are closed. The other half
+is the margin by which the longest shutdown ends before the window closes."""
+
 # Seconds between the group SIGTERM and the group SIGKILL when the daemon stops and
 # ends its jobs. It lies between two other bounds, and both orders are load-bearing:
 # above the wrapper's own grace (``_build_execute._GROUP_KILL_GRACE_SECONDS``), so the
-# wrapper has ended a build that ignores SIGTERM before it is killed itself, and far
-# enough below the window ``manage_build_server stop`` waits for
-# (``_STOP_GRACE_SECONDS``) that the daemon has recorded its jobs and exited by then.
-_SHUTDOWN_KILL_GRACE_SECONDS: float = 7
+# wrapper has ended a build that ignores SIGTERM before it is killed itself, and below
+# the stop window by the reserve above, so the daemon has recorded its jobs, answered
+# its clients and exited before ``stop`` would kill it.
+_SHUTDOWN_KILL_GRACE_SECONDS: float = STOP_WINDOW_SECONDS - SHUTDOWN_RESERVE_SECONDS
 
 REASON_DAEMON_SHUTDOWN = 'daemon_shutdown'
 """``reason`` of the ``killed`` result of a job that the stopping daemon ended."""

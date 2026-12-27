@@ -128,6 +128,7 @@ from _marshalld_audit import (
     KIND_JOB_FATE,
     InteractionAudit,
 )
+from _marshalld_supervisor import STOP_WINDOW_SECONDS
 from file_ops import get_marshal_path, now_utc_iso
 from marketplace_paths import main_checkout_root
 from triage_helpers import ErrorCode, make_error, print_toon, safe_main
@@ -137,7 +138,12 @@ _FILE_MODE = 0o600
 _DAEMON_LOG_TAIL_BYTES = 64 * 1024
 """Bound on the ``daemon.log`` tail read when checking for a recorded exit."""
 
-_STOP_GRACE_SECONDS = 10.0
+_STOP_GRACE_SECONDS = STOP_WINDOW_SECONDS
+"""Seconds ``stop`` waits for the daemon before it kills it.
+
+The daemon derives the length of its own shutdown from the same value, and ends it
+before this window closes."""
+
 _DRAIN_GRACE_SECONDS = 30.0
 _POLL_INTERVAL_SECONDS = 0.2
 _PING_TIMEOUT_SECONDS = 5.0

@@ -268,10 +268,14 @@ happened".
 with the reason `daemon_shutdown`, in its record and in the answer to each client
 that waits for it. A queued job gets it at once. A running job gets it when its
 build has ended: the whole process group of the build receives `SIGTERM` and, when
-it is not empty after seven seconds, `SIGKILL`. That is longer than the build
-wrapper gives its own build and shorter than the ten seconds `stop` waits, so the
-daemon has recorded its jobs and exited before `stop` would kill it, and no build
-runs on without a server.
+it is not empty after six seconds, `SIGKILL`. A job that has still not ended half a
+second later is cancelled, which kills its process group at once, and it is recorded
+as `killed` all the same. Six seconds is longer than the five the build wrapper gives
+its own build. After them the daemon needs at most two seconds more — for the jobs,
+for the cancelled ones, for the answers and for the connections it then closes — so
+its longest shutdown takes eight seconds and ends two seconds before the ten that
+`stop` waits. The daemon has therefore recorded its jobs, answered its clients and
+exited before `stop` would kill it, and no build runs on without a server.
 
 **Crash recovery.** A crashed daemon leaves a stale socket and pidfile; the next
 `start` liveness-probes the recorded pid and, finding it dead, cleans the stale

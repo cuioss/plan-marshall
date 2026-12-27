@@ -167,13 +167,19 @@ _SHUTDOWN_POLL_SECONDS = 0.02
 """Interval at which a stopping daemon looks whether a job has its result and a client its answer."""
 
 _SHUTDOWN_REAP_SECONDS = 0.5
-"""How long a stopping daemon waits for its jobs beyond the grace their process groups get."""
+"""How long a stopping daemon waits for its jobs beyond the grace their process groups get.
 
-_SHUTDOWN_ANSWER_SECONDS = 1.0
+It waits that long twice: once for the jobs that end on the stop, and once more for
+those it then has to cancel."""
+
+_SHUTDOWN_ANSWER_SECONDS = 0.5
 """How long a stopping daemon keeps its connections open for the answers still to be sent.
 
-Together with the grace of the jobs and the wait above it stays below the window that
-``manage_build_server stop`` waits for, so a stop needs no ``SIGKILL``."""
+It waits that long twice: once for the answers, and once more for the connections it then
+closes. The two waits above and these two are what a shutdown takes after the grace of the
+jobs, and together they are half of ``SHUTDOWN_RESERVE_SECONDS`` of the supervisor. The
+longest shutdown therefore ends that far before the window of ``manage_build_server stop``
+(``STOP_WINDOW_SECONDS``) closes, so a stop needs no ``SIGKILL``."""
 
 _KEPT_RESULTS_MAX = 200
 """How many results that could not be stored the daemon keeps in memory for waiting clients.
