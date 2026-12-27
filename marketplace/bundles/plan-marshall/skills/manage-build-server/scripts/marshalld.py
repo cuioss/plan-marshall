@@ -180,6 +180,13 @@ _KEPT_RESULTS_MAX = 200
 
 The oldest is dropped first, and the daemon log names it."""
 
+_STORE_FAULT_WRITE = 'write_failed'
+_STORE_FAULT_NO_RECORD = 'no_record'
+"""The two values of ``reason`` in a ``job_result_not_stored`` line of the daemon log."""
+
+_NO_RECORD_FAULT = 'the journal holds no readable record of the job'
+"""``store_fault`` of a kept result whose job has no record the result could be written to."""
+
 _RECORD_RETENTION_INTERVAL_SECONDS: float = 24 * 3600
 """How long the daemon waits between two passes that remove the records of long-ended jobs."""
 
@@ -1535,38 +1542,44 @@ class Daemon:
         A result that cannot be stored (a full disk, an I/O error) is kept for the
         clients that wait for it, with the fault named in ``store_fault``, and the
         daemon log names the job. The journal still says ``running`` for it, which a
-        daemon start turns into ``killed``.
+        daemon start turns into ``killed``. A journal that holds no readable record of
+        the job has stored nothing either, and its result is kept in the same way.
 
         Returns:
             Whether the result was stored.
         """
         try:
-            self._journal.record_result(job_id, payload)
+            stored = self._journal.record_result(job_id, payload)
+            fault, reason = ('', '') if stored is not None else (_NO_RECORD_FAULT, _STORE_FAULT_NO_RECORD)
         except Exception as exc:  # the store must not decide whether the job ends
-            fault = f'{type(exc).__name__}: {exc}'
-            if job_id not in self._kept_results:
-                write_daemon_log('job_result_not_stored', job_id=job_id, error=fault)
+            fault, reason = f'{type(exc).__name__}: {exc}', _STORE_FAULT_WRITE
+        if not fault:
             self._kept_results.pop(job_id, None)
-            self._kept_results[job_id] = {**payload, 'store_fault': fault}
-            while len(self._kept_results) > _KEPT_RESULTS_MAX:
-                dropped = next(iter(self._kept_results))
-                del self._kept_results[dropped]
-                write_daemon_log('job_result_dropped', job_id=dropped)
-            return False
+            return True
+        if job_id not in self._kept_results:
+            write_daemon_log('job_result_not_stored', job_id=job_id, reason=reason, error=fault)
         self._kept_results.pop(job_id, None)
-        return True
+        self._kept_results[job_id] = {**payload, 'store_fault': fault}
+        while len(self._kept_results) > _KEPT_RESULTS_MAX:
+            dropped = next(iter(self._kept_results))
+            del self._kept_results[dropped]
+            write_daemon_log('job_result_dropped', job_id=dropped)
+        return False
 
     def _store_kept_results(self, but: str = '') -> None:
         """Try again to store the results that could not be stored, oldest first.
 
-        Stops at the first one that fails again: the fault is not over, and the next
-        job that ends tries again.
+        Stops at the first write that fails again: the fault is not over, and the next
+        job that ends tries again. A job without a record is passed over, because that
+        fault is its own and says nothing about the others.
         """
         for job_id, kept in list(self._kept_results.items()):
             if job_id == but:
                 continue
             result = {name: value for name, value in kept.items() if name != 'store_fault'}
-            if not self._store_result(job_id, result):
+            if self._store_result(job_id, result):
+                continue
+            if self._kept_results.get(job_id, {}).get('store_fault') != _NO_RECORD_FAULT:
                 break
 
     # -- shutdown ----------------------------------------------------------
@@ -1598,11 +1611,11 @@ class Daemon:
                 write_daemon_log('job_fate_not_stored', job_id=entry.job_id, error=f'{type(exc).__name__}: {exc}')
         self._jobs_changed = True
         self._stop_jobs.set()
-        running = list(self._tasks.values())
+        running = dict(self._tasks)
         if not running:
             return
         bound = _marshalld_supervisor._SHUTDOWN_KILL_GRACE_SECONDS + _SHUTDOWN_REAP_SECONDS
-        _done, late = await asyncio.wait(running, timeout=bound)
+        _done, late = await asyncio.wait(running.values(), timeout=bound)
         if not late:
             return
         for task in late:

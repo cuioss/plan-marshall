@@ -290,7 +290,10 @@ the machine. `daemon.log` names the job and the fault as `job_result_not_stored`
 `job_fate_not_stored` or `job_duration_not_stored`. A result that could not be stored
 is kept in memory: a `wait` for the job answers its end state with the fault in
 `store_fault`, and the daemon stores it when a later job ends and the write works
-again. A daemon that restarts before that reads the job as `killed`. A job whose
+again. A daemon that restarts before that reads the job as `killed`. A journal that
+holds no readable record of the job has stored nothing either: the result is kept
+in the same way, and the `job_result_not_stored` line carries `reason: no_record`
+where a refused write carries `reason: write_failed`. A job whose
 start could not be stored (`job_start_not_stored`) starts all the same, as do the
 other jobs admitted with it.
 
