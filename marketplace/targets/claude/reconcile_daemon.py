@@ -380,7 +380,9 @@ def _reconcile_failure(action: str, result: dict) -> str | None:
       status said the daemon was **down**. Either way the world disagrees with
       the decision that was made, so the reconcile is not confirmed.
     * ``drain_exited`` (``upgrade`` only) — the old daemon never exited, so the
-      process the upgrade meant to replace is still running.
+      process the upgrade meant to replace is still running. An old daemon that
+      the verb reports as ended by force (``old_daemon_killed``) is gone as well,
+      so that drain is no failure.
     * ``running`` (both verbs) — the start half's readiness verdict. A verb that
       spawned a daemon but did not get a ping answer within its bound reports
       ``running: false`` (``readiness: starting``); the daemon is NOT up, so the
@@ -424,7 +426,7 @@ def _reconcile_failure(action: str, result: dict) -> str | None:
         drain_exited = _as_bool(result.get('drain_exited'))
         if drain_exited is None:
             return 'drain_exited_absent'
-        if not drain_exited:
+        if not drain_exited and not _as_bool(result.get('old_daemon_killed')):
             return 'drain_did_not_exit'
     return None
 
