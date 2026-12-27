@@ -496,14 +496,16 @@ def test_a_negated_acknowledgement_does_not_discharge_a_concern() -> None:
     """Fail closed: "not addressed in <sha>" names the opposite of a discharge.
 
     The control differs only by the negation word: unnegated, the same
-    acknowledgement after the marker discharges.
+    acknowledgement after the marker discharges. The marker closes its own
+    sentence: a marker that leads into the acknowledgement through a colon is
+    part of its clause, and no word of that clause may be other than plain.
     """
     control = _verdict(
         _read(
             _inline(
                 thread_id='T1',
                 resolved=True,
-                body='This still applies: addressed in `abc1234def`.',
+                body='This still applies. Addressed in `abc1234def`.',
                 author='coderabbitai',
             )
         )
@@ -514,7 +516,7 @@ def test_a_negated_acknowledgement_does_not_discharge_a_concern() -> None:
         _inline(
             thread_id='T1',
             resolved=True,
-            body='This still applies: not addressed in `abc1234def`.',
+            body='This still applies. Not addressed in `abc1234def`.',
             author='coderabbitai',
         ),
     )
