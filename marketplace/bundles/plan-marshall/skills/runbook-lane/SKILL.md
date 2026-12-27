@@ -261,10 +261,13 @@ the thread already counts it; an architecture entry that only refers to a thread
 name the parser does not know contributes as `unclassified`, with no entry left out. Three things
 stop the gate as `undecidable_read` instead of being read as fewer: a layout group that never
 closes, holds content before its title or states a number that is not a readable count; a layout
-body with a findings group or an architecture row outside everything that was read, or with a
+body with a findings group or an architecture row outside everything that was read, with a
 findings marker that stands in no `<summary>`-titled section or outnumbers the findings its sections
-yielded; and any body that yields no finding while it carries a findings marker. A marker that a
-thread in the read carries, or that is quoted as a code span, is no such marker.
+yielded, or with an inline entry outside every group whose thread is not in the read; and any body
+that yields no finding while it carries a findings marker. A marker that a
+thread in the read carries, or that is quoted as a code span, is no such marker. A `<details>` tag
+that is the whole content of a code span is a mention of the element and no structure; a code span
+that holds the tag beside other text is still read as structure.
 
 Each `--disposition` is one progress-file line, repeated once per finding. The lifecycle producer passes `--plan-id` instead, which reads the plan's `pr-comment` findings store as the review-bot handling record: each parsed finding maps to its source review-body comment's recorded disposition (`fixed` requires a stamped fix commit; every other terminal resolution requires a stated reason; the live comment's body-version edit term and stored raw-body digest must match; a pending, missing or version-mismatched record handles none). The verdict reports `review_body_findings_handled_complete` — `true` when every parsed finding is disposed (or the total is zero) — so a producer can tell a measured handled count from an incomplete one; a missing or unreadable store leaves it incomplete.
 
@@ -283,7 +286,11 @@ the finding's, so a lane or human reply below it never discharges the concern, a
 a lane reply can itself contain the vocabulary); an acknowledgement the bot appends by editing
 its original comment in place discharges only the markers BEFORE it — a marker written after the
 last unnegated acknowledgement (`Addressed in \`<sha>\``, `fixed in …`) remains a concern, and a
-negated acknowledgement (`not addressed in …`) does not discharge a concern marker; both are read
+negated acknowledgement (`not addressed in …`) does not discharge a concern marker. A negation is
+any word: inside its clause — which a line break, a sentence mark, a colon, a semicolon or a dash
+opens — an acknowledgement is read only when every word that leads up to it is a plain one
+(`this was fixed in …`), so `cannot be considered fixed in …` and `no part of it was fixed in …`
+discharge nothing; both are read
 from the bot's own words only, so a Markdown block quote and a closed learnings section are left
 out, while a section that never closes is read as the bot's own text;
 a disposition line names no real evidence

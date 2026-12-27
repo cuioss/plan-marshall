@@ -3203,6 +3203,24 @@ _CONCERN_DISCHARGE_RE = re.compile(
 #: this tuple, not by an entry of their own.
 _ACK_NEGATIONS = ('not', 'never')
 
+#: What ends a clause before an acknowledgement, besides the end of a line. A comma does
+#: not: "no part of it, as far as I can see, was fixed in …" is one statement.
+_CLAUSE_BOUNDARIES = ('.', '!', '?', ':', ';', '\n', '\u2014', '\u2013')
+
+#: The words that may lead up to an acknowledgement inside its clause without changing what
+#: it says ("this was addressed in …", "thanks, it has now been fixed in …"). The set is
+#: closed on purpose: a word outside it leaves the acknowledgement unread, so the concern
+#: marker it would have discharged stands.
+_ACK_LEAD_WORDS = frozenset(
+    (
+        'this that it the issue concern finding comment problem point is was has have been got now '
+        'already also indeed and as confirmed verified thanks thank you update all fully'
+    ).split()
+)
+
+#: An HTML comment or tag, which is markup around a statement and no word of it.
+_MARKUP_RE = re.compile(r'<!--.*?-->|<[^<>]*>', re.DOTALL)
+
 #: The normalised titles of the collapsed section in which a reviewer repeats stored
 #: learnings, OBSERVED in thread replies on ``cuioss/plan-marshall#2163``.
 _LEARNINGS_TITLES = ('learnings used', 'learnings added')
@@ -3249,6 +3267,7 @@ _LAYOUT_MARKER_RE = re.compile(r'<!--\s*actionable-findings-layout:', re.IGNOREC
 #: ``major`` and ``minor`` are the severity word that opens one finding's row.
 _BADGE_SECTIONS = {
     'outside diff': 'outside-diff',
+    'critical': 'critical',
     'major': 'major',
     'minor': 'minor',
     'nitpick': 'nitpick',
@@ -3291,6 +3310,9 @@ _UNREAD_GROUP_RE = re.compile(
 #: A ``<details>`` open or close tag, used to find the container a ``<summary>``
 #: sits in.
 _DETAILS_TOKEN_RE = re.compile(r'</?details\b[^>]*>', re.IGNORECASE)
+
+#: The tag as the WHOLE content of a code span: a mention of the element, not structure.
+_QUOTED_DETAILS_TAG_RE = re.compile(r'\s*</?details\b[^<>]*>\s*', re.IGNORECASE)
 
 #: The section an unrecognised COUNTED title's findings are minted under. A title this
 #: parser cannot place is not a stop: a block the reviewer filled and counted holds
@@ -4718,7 +4740,8 @@ def _unread_findings_reason(body: str, thread_finding_ids: frozenset[str], secti
 
     ``body`` has the layout groups blanked, and ``section_findings`` is what its other
     sections yielded: a row marker with no thread in the read is a finding nobody read when
-    the markers outnumber those findings or when it stands outside every section. In a
+    the markers outnumber those findings or when it stands outside every section, and so is
+    an inline entry whose thread is not in the read (:func:`_unread_inline_entries`). In a
     layout body so is a counted group in a shape no reader knows and an architecture row
     outside every group, however many findings were read beside it.
     """
@@ -4727,6 +4750,12 @@ def _unread_findings_reason(body: str, thread_finding_ids: frozenset[str], secti
         return (
             f'a review body carries {len(unread)} cr-comment finding marker(s) that the '
             f'{section_findings} finding(s) read from its sections do not account for'
+        )
+    entries = _unread_inline_entries(body, thread_finding_ids)
+    if entries and (len(unread) + len(entries) > section_findings or _outside_every_section(body, entries)):
+        return (
+            f'a review body carries {len(entries)} inline finding entry(ies) outside every findings '
+            'group whose thread is not in the read'
         )
     if _LAYOUT_MARKER_RE.search(body) is None:
         return None
@@ -4740,6 +4769,36 @@ def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
     for start, end in spans:
         text = text[:start] + ' ' * (end - start) + text[end:]
     return text
+
+
+def _mask_quoted_details_tags(body: str) -> str:
+    """Return ``body`` with every ``<details>`` tag that is a whole code span blanked.
+
+    A reviewer that names the element in prose (`` `<details>` ``) states no structure, and
+    reading the mention as a tag leaves the block it stands in without a close. Only a tag
+    that is the WHOLE content of a code span is a mention: a span that holds a tag beside
+    other text may be a stray backtick pair around real structure, which stays structure.
+    """
+    quoted = [
+        (start, end)
+        for start, end in _code_span_contents(body)
+        if _QUOTED_DETAILS_TAG_RE.fullmatch(body[start:end]) is not None
+    ]
+    return _blank_spans(body, quoted)
+
+
+def _unread_inline_entries(body: str, thread_finding_ids: frozenset[str]) -> list[int]:
+    """Return the offsets of the inline entries in ``body`` whose thread is not in the read.
+
+    An inline entry states a finding that only its thread carries. An entry whose link names
+    no finding, or names one no thread in the read carries, is a finding nobody read.
+    """
+    unread: list[int] = []
+    for entry in _INLINE_ENTRY_RE.finditer(body):
+        link = _FINDING_LINK_RE.search(entry.group('tag'))
+        if link is None or link.group(1).lower() not in thread_finding_ids:
+            unread.append(entry.start())
+    return unread
 
 
 def _body_findings(
@@ -4806,8 +4865,8 @@ def _body_findings(
     # any structural read, so an example can neither mint findings nor stop the gate.
     # The UNMASKED body is kept: a section whose only content was masked is content,
     # and reading it as an empty block is the under-count this gate forbids.
-    source_body = body
-    body = _mask_fenced_code(body, raw_body)
+    source_body = _mask_quoted_details_tags(body)
+    body = _mask_quoted_details_tags(_mask_fenced_code(body, raw_body))
     layout_groups, layout_spans, stop = _read_layout_groups(body, thread_finding_ids)
     if stop is not None:
         return [], stop
@@ -5044,7 +5103,29 @@ def _own_words(body: str) -> str:
     negation in it counts. The raw body is needed because a block quote is a property of
     lines, which the display form no longer has.
     """
-    return ' '.join(_without_block_quotes(_without_learnings(body)).split())
+    return _own_lines(body).replace('\n', ' ')
+
+
+def _own_lines(body: str) -> str:
+    """Return :func:`_own_words` with every run of whitespace that held a line break as ``\\n``.
+
+    Offsets are the same in both forms. The line break is kept because it ends a clause: an
+    acknowledgement on its own line is not led up to by the line above it.
+    """
+    own = _without_block_quotes(_without_learnings(body)).strip()
+    return re.sub(r'\s+', lambda run: '\n' if '\n' in run.group(0) else ' ', own)
+
+
+def _leads_up_to_an_acknowledgement(lead: str) -> bool:
+    """Whether every word of ``lead`` is one a plain acknowledgement is led up to by.
+
+    ``lead`` is the text between the start of the acknowledgement's clause and the
+    acknowledgement. A word outside :data:`_ACK_LEAD_WORDS` may turn the statement into its
+    opposite ("cannot be considered", "no part of it was", "only partly"), and the ways to
+    say so are not enumerable, so any such word leaves the acknowledgement unread.
+    """
+    text = _MARKUP_RE.sub(' ', lead).lower().replace('\u2019', "'").replace('\u2018', "'")
+    return all(word in _ACK_LEAD_WORDS for word in re.findall(r"[a-z']+", text))
 
 
 def _has_negation(text: str) -> bool:
@@ -5079,14 +5160,25 @@ def _acknowledgement_end(body: str) -> int | None:
     acknowledgement must not govern a body that itself says it no longer
     stands, and a comment whose later text the gate cannot place as a clean
     discharge fails closed, so the concern marker it answered stands.
+
+    A negation is not always one of the listed words ("cannot be considered fixed
+    in …", "no part of it was fixed in …"), so the words that lead up to the
+    acknowledgement inside its clause must all be plain ones
+    (:func:`_leads_up_to_an_acknowledgement`). ``body`` is the reviewer's words
+    with line breaks kept (:func:`_own_lines`): a line break ends a clause, as do
+    the marks of :data:`_CLAUSE_BOUNDARIES`.
     """
     end: int | None = None
+    lined, body = body, body.replace('\n', ' ')
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
         boundary = max(body.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
         stops = [body.find(mark, match.end()) for mark in ('.', '!', '?')]
         stop = min((pos for pos in stops if pos != -1), default=len(body))
         statement = body[boundary + 1 : stop]
         if _has_negation(statement):
+            continue
+        clause = max(lined.rfind(mark, 0, match.start()) for mark in _CLAUSE_BOUNDARIES)
+        if not _leads_up_to_an_acknowledgement(lined[clause + 1 : match.start()]):
             continue
         end = match.end()
     if end is None:
@@ -5120,8 +5212,9 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     last = next((comment for comment in reversed(thread) if _bot_of(comment)), None)
     if last is None:
         return False
-    body = _own_words(str(last.get('body') or ''))
-    ack_end = _acknowledgement_end(body)
+    lined = _own_lines(str(last.get('body') or ''))
+    body = lined.replace('\n', ' ')
+    ack_end = _acknowledgement_end(lined)
     if ack_end is not None:
         body = body[ack_end:].lower()
     else:
