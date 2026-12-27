@@ -36,11 +36,22 @@ _ROW = {
 class Machine:
     """A server stood in for: what it answers, and what the control script did to it."""
 
-    def __init__(self, monkeypatch, *, in_flight: int = 0, queued: int = 0, exits: bool = True, silent: bool = False):
+    def __init__(
+        self,
+        monkeypatch,
+        *,
+        in_flight: int = 0,
+        queued: int = 0,
+        exits: bool = True,
+        silent: bool = False,
+        dies: bool = True,
+    ):
         self.alive: int | None = _OLD
         self.signals: list[int] = []
         self.spawned = 0
         self.exits, self.silent, self.counts = exits, silent, {'in_flight': in_flight, 'queued': queued}
+        #: Whether SIGKILL ends the server; ``exits`` says the same of SIGTERM.
+        self.dies = dies
         control.marshalld.ensure_daemon_dir()
         control.marshalld.pidfile_path().write_text(f'{_OLD}\n', encoding='utf-8')
         control.marshalld.socket_path().touch()
@@ -54,7 +65,7 @@ class Machine:
 
     def _signal(self, pid: int, signum: int) -> None:
         self.signals.append(signum)
-        if self.exits or signum == signal.SIGKILL:
+        if self.exits or (signum == signal.SIGKILL and self.dies):
             self.alive = None
 
     def _spawn(self, _command: list[str], _env: dict[str, str]) -> None:
@@ -139,13 +150,13 @@ def test_a_forced_upgrade_replaces_a_busy_server(home, monkeypatch, force):
     ('state', 'serving', 'status', 'signals'),
     [
         ({}, 'new', 'success', [signal.SIGTERM]),
-        ({'exits': False}, 'old', 'error', [signal.SIGTERM]),
+        ({'exits': False}, 'new', 'success', [signal.SIGTERM, signal.SIGKILL]),
         ({'exits': False, 'silent': True}, 'new', 'success', [signal.SIGTERM, signal.SIGKILL]),
     ],
     ids=['the-old-server-exits', 'the-old-server-stays-and-answers', 'the-old-server-stays-and-is-silent'],
 )
 def test_an_upgrade_says_which_server_serves_and_leaves_one(home, monkeypatch, state, serving, status, signals):
-    """After an upgrade the new server or the old one answers, and ``serving`` says which."""
+    """A server that was told to stop is replaced, whether it exits, answers on or is silent."""
     machine = Machine(monkeypatch, **state)
 
     result = _upgrade()
@@ -153,6 +164,33 @@ def test_an_upgrade_says_which_server_serves_and_leaves_one(home, monkeypatch, s
     assert (result['serving'], result['status'], machine.signals) == (serving, status, signals)
     assert machine._ask('ping') is not None
     assert result['pid'] == (_NEW if serving == 'new' else _OLD)
+
+
+@pytest.mark.parametrize(
+    ('state', 'force', 'serving', 'status', 'reason', 'spawned'),
+    [
+        ({'in_flight': 1, 'exits': False}, True, 'new', 'success', None, 1),
+        ({'in_flight': 1, 'exits': False, 'dies': False}, True, 'none', 'error', 'drain_did_not_exit', 0),
+        ({'in_flight': 1}, False, 'old', 'error', 'builds_in_flight', 0),
+    ],
+    ids=[
+        'forced-and-the-old-server-answers-on',
+        'forced-and-the-old-server-cannot-be-ended',
+        'control-not-forced-and-nothing-signalled',
+    ],
+)
+def test_a_server_that_was_told_to_stop_is_never_the_one_that_serves(
+    home, monkeypatch, state, force, serving, status, reason, spawned
+):
+    """A stopping server refuses every build and exits soon, so ``serving: old`` is only for one left alone."""
+    machine = Machine(monkeypatch, **state)
+
+    result = _upgrade(force=force)
+
+    assert (result['serving'], result['status'], result.get('reason')) == (serving, status, reason)
+    assert machine.spawned == spawned
+    assert not (machine.signals and result['serving'] == 'old')
+    assert result['pid'] == {'new': _NEW, 'old': _OLD, 'none': None}[serving]
 
 
 @pytest.mark.parametrize('submitted', [True, False], ids=['a-build-submitted-after-the-check', 'control-none'])
