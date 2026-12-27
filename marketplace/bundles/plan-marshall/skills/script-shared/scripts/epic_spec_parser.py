@@ -1083,8 +1083,8 @@ def _is_dependency_declaration(text: str, opens_block: bool = True) -> bool:
 
     ``opens_block`` is False for a line that continues the paragraph or bullet
     above it. Such a line may open with the label only because a sentence was
-    wrapped there, so the ``PLAN-``-prefixed id alone does not make it a
-    declaration; the separator and the ids-only shapes still do.
+    wrapped there (``… this plan`` / ``depends on PLAN-195.``), so on such a
+    line only the separator shape declares.
     """
     probe = _strip_inline_html(text)
     label = _DEPENDS_ON_LABEL_RE.search(probe)
@@ -1096,12 +1096,12 @@ def _is_dependency_declaration(text: str, opens_block: bool = True) -> bool:
     if _DEPENDS_ON_SEPARATOR_RE.search(probe):
         return True
     match = _DEPENDS_ON_ATTEMPT_RE.match(probe)
-    if match is None:
+    if match is None or not opens_block:
         return False
     tail = probe[match.end() :].strip().strip('*_`').strip()
     if not tail:
         return True
-    if opens_block and re.search(PLAN_ID_PREFIXED_SEGMENT, tail):
+    if re.search(PLAN_ID_PREFIXED_SEGMENT, tail):
         return True
     return _names_only_ids(tail)
 

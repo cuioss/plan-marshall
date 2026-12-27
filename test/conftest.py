@@ -2568,7 +2568,19 @@ def _task_checkout_repository(request, monkeypatch, tmp_path_factory):
             created.append(_init_task_checkout_repository(tmp_path_factory.mktemp('task-checkout')))
         return str(created[0])
 
-    monkeypatch.setattr(_task_artifacts, 'cwd_checkout_root', checkout_root)
+    # Every loaded PRODUCTION module that bound the same function by name reads
+    # the same repository: a ``from _task_artifacts import cwd_checkout_root``
+    # holds its own reference, which a patch of the defining module alone does
+    # not reach. A test module's own binding is left alone — it is how a test
+    # names the live checkout to compare against.
+    original = _task_artifacts.cwd_checkout_root
+    production_root = str(MARKETPLACE_ROOT.resolve())
+    for module in list(sys.modules.values()):
+        namespace = getattr(module, '__dict__', None)
+        if not isinstance(namespace, dict) or namespace.get('cwd_checkout_root') is not original:
+            continue
+        if str(namespace.get('__file__') or '').startswith(production_root):
+            monkeypatch.setattr(module, 'cwd_checkout_root', checkout_root)
 
 
 @pytest.fixture

@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from argparse import Namespace
 
+import _invariants
 import pytest
 from _manage_tasks_fixtures import (
     _finalize_step_ns,
@@ -28,6 +29,7 @@ from _manage_tasks_fixtures import (
     cmd_loop_exit_guard,
     cmd_update,
 )
+from toon_parser import serialize_toon
 
 from conftest import MARKETPLACE_ROOT, parse_ns
 
@@ -142,6 +144,36 @@ def test_the_message_of_the_blocked_answer_names_calls_the_parser_takes(plan_con
     for call in named:
         parsed = parse_ns('plan-marshall', 'manage-tasks', 'manage-tasks.py', *call.split(), register=False)
         assert (parsed.plan_id, parsed.task_number) == (_PLAN_ID, 1)
+
+
+# --- the guard's answer, as the phase boundary reads it ------------------------
+
+
+def test_the_boundary_read_takes_the_blocked_tasks_from_the_real_guard_answer(plan_context, monkeypatch):
+    """The read the 5-execute boundary makes is fed what the real guard prints.
+
+    Only the process hop is replaced: the guard runs in-process over the real
+    task store and its result is serialized as the script prints it. The
+    control is the same store after the operator's recorded decision.
+    """
+    _add('Blocked')
+    _add('Done')
+    cmd_finalize_step(_finalize_step_ns(plan_id=_PLAN_ID, task=2, step=1, outcome='done'))
+    _set(1, 'blocked')
+
+    def _run(args: list[str]) -> str | None:
+        if args[1] != 'loop-exit-guard':
+            return None
+        printed: str = serialize_toon(cmd_loop_exit_guard(Namespace(plan_id=args[args.index('--plan-id') + 1])))
+        return printed
+
+    monkeypatch.setattr(_invariants, '_run_script', _run)
+
+    assert _invariants.read_blocked_task_ids(_PLAN_ID) == [1]
+
+    _set(1, 'infeasible')
+
+    assert _invariants.read_blocked_task_ids(_PLAN_ID) == []
 
 
 # --- the documents that route on the guard ------------------------------------

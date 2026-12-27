@@ -891,7 +891,7 @@ def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_bef
 
 
 def _refuse_unsettled_baseline(
-    plan_id: str, task_number: int, task: dict, status: str, refused: BaselineRefused
+    plan_id: str, task_number: int, task: dict, status: str, refused: BaselineRefused, counted: bool = False
 ) -> dict:
     """Build the refusal of a status change whose baseline cannot be settled; the caller writes nothing.
 
@@ -904,7 +904,8 @@ def _refuse_unsettled_baseline(
         return output_error(
             f'TASK-{task_number} records the baseline {stored}, and whether that commit exists cannot be told: '
             f'{refused}. Nothing was written. Repeat `{MANAGE_TASKS_COMMAND} update --plan-id {plan_id} '
-            f'--task-number {task_number} --status {status}` from a checkout git can read',
+            f'--task-number {task_number} --status {status}{" --count-verification-round" if counted else ""}` '
+            'from a checkout git can read',
             refused.code,
         )
     return output_error(
@@ -981,7 +982,14 @@ def cmd_update(args) -> dict:
             try:
                 _settle_baseline(args.plan_id, task, prior_task_status, ran_before)
             except BaselineRefused as refused:
-                return _refuse_unsettled_baseline(args.plan_id, args.task_number, task, args.status, refused)
+                return _refuse_unsettled_baseline(
+                    args.plan_id,
+                    args.task_number,
+                    task,
+                    args.status,
+                    refused,
+                    counted=verification_round is not None,
+                )
 
     # Handle new fields
     if getattr(args, 'domain', None):
@@ -1081,7 +1089,9 @@ def cmd_update(args) -> dict:
         if manifest_bump['updated']:
             assignment['previous_envelope_count'] = manifest_bump['previous']
             assignment['envelope_count'] = manifest_bump['envelope_count']
-        elif manifest_bump.get('reason') != 'already_covers':
+        elif manifest_bump.get('reason') not in ('already_covers', 'manifest_missing'):
+            # A missing manifest is the ordinary state while the plan phase writes
+            # the ids back before the manifest is composed; the result still says so.
             log_entry(
                 'work',
                 args.plan_id,

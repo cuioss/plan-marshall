@@ -63,8 +63,16 @@ _MENTIONS = [
     '- OBSERVED: the reader depends on PLAN-195 and its parser',
     'The earlier wording said the plan\ndepends on PLAN-195 landing first, which no longer holds.',
     '1. the second step depends on PLAN-195',
+    'The earlier wording said that this plan\ndepends on PLAN-195.',
 ]
-_MENTION_IDS = ['sentence', 'sentence-with-comma', 'bullet', 'wrapped-sentence', 'ordered-item']
+_MENTION_IDS = [
+    'sentence',
+    'sentence-with-comma',
+    'bullet',
+    'wrapped-sentence',
+    'ordered-item',
+    'wrapped-sentence-ending-at-the-id',
+]
 
 
 @pytest.mark.parametrize('mention', _MENTIONS, ids=_MENTION_IDS)

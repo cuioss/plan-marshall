@@ -54,6 +54,15 @@ _COMMAND_DOCS = {
     **_FREE_TEXT_DOCS,
     'phase-5-execute': _PHASE_5,
     'execute-task': _SKILLS / 'execute-task' / 'SKILL.md',
+    'execution': _SKILLS / 'plan-marshall' / 'workflow' / 'execution.md',
+    'triage': _SKILLS / 'plan-marshall' / 'workflow' / 'triage.md',
+    'verification-feedback': _SKILLS / 'plan-marshall' / 'workflow' / 'verification-feedback.md',
+    'phase-5-workflow': _SKILLS / 'phase-5-execute' / 'standards' / 'workflow.md',
+    'manage-tasks': _SKILLS / 'manage-tasks' / 'SKILL.md',
+    'task-contract': _SKILLS / 'manage-tasks' / 'standards' / 'task-contract.md',
+    'manage-solution-outline': _SKILLS / 'manage-solution-outline' / 'SKILL.md',
+    'plan-orchestrator': _SKILLS / 'plan-orchestrator' / 'SKILL.md',
+    'orchestrate': _SKILLS / 'plan-orchestrator' / 'workflow' / 'orchestrate.md',
 }
 
 assert all(path.is_file() for path in _COMMAND_DOCS.values()), 'a listed document is missing'
@@ -320,7 +329,22 @@ _FLAG_SAMPLE = {
     '--domain': 'sample',
     '--phase': '3-outline',
     '--severity': 'error',
+    '--plan-id': _PLAN_ID,
+    '--intent': 'read',
 }
+#: A metavar of a usage synopsis (``--plan-id PLAN_ID``, ``--task-number N``): a
+#: placeholder written without braces, filled like one. A token is one when it is
+#: its flag's own name in capitals, or one of these generic stand-ins; a real
+#: value in capitals (``--level INFO``) is neither.
+_GENERIC_METAVARS = frozenset({'N', 'M', 'TEXT', 'NAME', 'SHA', 'PRODUCER', 'PLAN-NN', 'FILE', 'PATH'})
+
+
+def _is_metavar(flag: str, token: str) -> bool:
+    return token in _GENERIC_METAVARS or token == flag.lstrip('-').replace('-', '_').upper()
+
+
+#: A synopsis group of alternatives, ``(--a X | --b)``; the first member is taken.
+_ALTERNATIVES_RE = re.compile(r'\((--[^|()]*)\|[^()]*\)')
 #: Scripts ``parse_ns`` finds no parser seam in: their ``main`` hands the parsed
 #: arguments on in a way the seam does not intercept, so their printed calls are
 #: not read by this check. The set is closed — a script outside it is read.
@@ -360,12 +384,18 @@ def _executor_calls(text: str) -> list[tuple[str, list[str]]]:
         rest = command.split(_EXECUTOR, 1)[1].strip()
         if not rest or '{' in rest.split()[0]:
             continue
-        tokens = shlex.split(_fill(re.sub(r'\[--[^\]]*\]', '', rest)))
+        rest = _ALTERNATIVES_RE.sub(r'\1', re.sub(r'\[--[^\]]*\]', '', rest))
+        tokens = [token for token in shlex.split(_fill(rest)) if token not in ('[', ']')]
         if '|' in tokens:
             tokens = tokens[: tokens.index('|')]
         for at in range(1, len(tokens)):
+            if tokens[at - 1].startswith('--') and _is_metavar(tokens[at - 1], tokens[at]):
+                tokens[at] = _FILLER
             if tokens[at] == _FILLER and tokens[at - 1] in _FLAG_SAMPLE:
                 tokens[at] = _FLAG_SAMPLE[tokens[at - 1]]
+            elif tokens[at - 1] == '--type' and tokens[at].startswith(_FILLER):
+                # A finding type built from a placeholder: the one type with a suffixed twin.
+                tokens[at] = 'pr-comment' + tokens[at][len(_FILLER) :]
         while '--audit-plan-id' in tokens:
             at = tokens.index('--audit-plan-id')
             del tokens[at : at + 2]

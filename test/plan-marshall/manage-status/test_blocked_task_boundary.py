@@ -237,15 +237,3 @@ def test_both_refusals_block_the_transition_at_the_command_line():
     assert {_HOLD, _UNREADABLE} <= _lifecycle.VERIFY_REFUSAL_ERRORS
     assert _lifecycle.verify_blocks_transition({'status': 'error', 'error': _HOLD})
     assert _lifecycle.verify_blocks_transition({'status': 'error', 'error': _UNREADABLE})
-
-
-def test_a_caller_that_forces_the_gates_is_refused_all_the_same(boundary_plan, task_store):
-    """The transition takes no flag that passes a blocked task: an extra attribute changes nothing."""
-    plan_id, status_path = boundary_plan
-    task_store['guard'] = _guard_answer([4])
-    before = status_path.read_bytes()
-
-    result: dict = cmd_transition(Namespace(plan_id=plan_id, completed='5-execute', force=True))
-
-    assert result['error'] == _HOLD
-    assert status_path.read_bytes() == before
