@@ -63,6 +63,12 @@ _COMMAND_DOCS = {
     'manage-solution-outline': _SKILLS / 'manage-solution-outline' / 'SKILL.md',
     'plan-orchestrator': _SKILLS / 'plan-orchestrator' / 'SKILL.md',
     'orchestrate': _SKILLS / 'plan-orchestrator' / 'workflow' / 'orchestrate.md',
+    'planning-compliance': MARKETPLACE_ROOT
+    / 'pm-plugin-development'
+    / 'skills'
+    / 'verification-mode'
+    / 'standards'
+    / 'planning-compliance.md',
 }
 
 assert all(path.is_file() for path in _COMMAND_DOCS.values()), 'a listed document is missing'

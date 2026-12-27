@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import _task_artifacts as _artifacts
 import pytest
-from _manage_tasks_fixtures import _finalize_step_ns, cmd_finalize_step
+from _manage_tasks_fixtures import _finalize_step_ns, cmd_finalize_step, cmd_update
 from test_manage_tasks_baseline_recovery import (
     _PLAN,
     _close_refusal,
@@ -72,6 +72,24 @@ def test_a_reset_in_a_checkout_git_cannot_read_is_refused(plan_repo, monkeypatch
     result = _update(*_RESET)
 
     assert (result['status'], result['error']) == ('error', _UNREADABLE)
+    assert plan_repo.task_file.read_bytes() == before
+
+
+@pytest.mark.parametrize('counted', [True, False], ids=['counted', 'uncounted'])
+def test_the_refused_reset_names_the_call_as_it_was_made(plan_repo, monkeypatch, counted):
+    """The call to repeat counts the round exactly when the refused one did."""
+    _opened_with(plan_repo, 'first')
+    _lose_the_checkout(plan_repo, monkeypatch)
+    # Patched in the namespace the reset itself runs in, whichever copy of the script that is.
+    monkeypatch.setitem(
+        cmd_update.__globals__, 'count_round', lambda _task: {'count': 1, 'limit': 5, 'limit_spent': False}
+    )
+    before = plan_repo.task_file.read_bytes()
+
+    result = _update(*_RESET, *(['--count-verification-round'] if counted else []))
+
+    assert result['error'] == _UNREADABLE
+    assert ('--count-verification-round`' in result['message']) is counted
     assert plan_repo.task_file.read_bytes() == before
 
 

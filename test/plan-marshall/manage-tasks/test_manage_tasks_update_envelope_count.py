@@ -131,6 +131,28 @@ def test_a_manifest_without_a_number_is_reported_and_not_rewritten(plan_context)
     assert _manifest_path().read_text(encoding='utf-8') == without
 
 
+@pytest.mark.parametrize(
+    ('manifest', 'warned'),
+    [(None, False), (_MANIFEST.replace('  envelope_count: 2\n', ''), True)],
+    ids=['missing-manifest-is-ordinary', 'manifest-without-a-number-is-logged'],
+)
+def test_only_a_manifest_that_exists_and_was_not_raised_is_logged_as_a_warning(
+    plan_context, monkeypatch, manifest, warned
+):
+    """A missing manifest is the plan phase's ordinary state; one that could not be raised is not."""
+    _add_task()
+    if manifest is not None:
+        _write_manifest(manifest)
+    logged: list[tuple] = []
+    # Patched in the namespace the call itself runs in, whichever copy of the script that is.
+    monkeypatch.setitem(cmd_update.__globals__, 'log_entry', lambda *entry: logged.append(entry))
+
+    _assign(3)
+
+    warnings = [entry for entry in logged if 'WARNING' in entry]
+    assert bool(warnings) is warned, logged
+
+
 def test_an_update_without_an_id_reports_no_assignment(plan_context):
     """Pin: a call that sets no envelope id does not touch or report the manifest."""
     _add_task()

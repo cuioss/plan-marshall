@@ -1132,7 +1132,8 @@ def _stray_dependency_declaration(lines: list[str], masked: list[bool], start: i
     The reader consumes one ``## Dependencies and Sequencing`` section's unordered
     bullets. A declaration written under another heading, below a ``###``
     subheading of that section, as an ordered-list item, as a soft-wrapped
-    continuation, or as a paragraph is not one the reader resolved — so it must
+    continuation carrying the label with its separator, or as a paragraph is
+    not one the reader resolved — so it must
     not be read as ``absent`` (ADR-019). This function returns the line index of
     the first such declaration in document order, whether it sits outside the
     canonical span or inside it as a shape the unordered bullet scan cannot

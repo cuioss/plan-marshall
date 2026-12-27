@@ -182,8 +182,8 @@ cannot read or whose dependency has no queue row. Write `none` when there is no 
 an absent bullet and `none` both admit.
 
 Write each dependency as its full plan id, in this bullet and nowhere else. A line that opens
-with `Depends on` and names a plan, or carries `Depends on:` anywhere, is read as a declaration
-wherever it stands — under another heading or as a paragraph it is refused as unreadable, and
+its paragraph or list item with `Depends on` and names a plan, or any line that carries
+`Depends on:`, is read as a declaration wherever it stands — under another heading or as a paragraph it is refused as unreadable, and
 `corpus dependencies` names its line. A sentence that only mentions the words beside a plan id
 ("this plan depends on PLAN-NN for its reader") is prose and declares nothing.}
 

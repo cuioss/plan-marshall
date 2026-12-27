@@ -108,8 +108,15 @@ def test_a_mention_inside_a_canonical_bullet_keeps_the_declared_status(tmp_path:
         '- Depends on PLAN-195 and its parser',
         'This plan depends on: PLAN-195',
         '1. Depends on PLAN-195',
+        'The earlier wording said that this plan\nDepends on: PLAN-195',
     ],
-    ids=['leading-label-paragraph', 'leading-label-bullet', 'label-with-separator', 'leading-label-ordered'],
+    ids=[
+        'leading-label-paragraph',
+        'leading-label-bullet',
+        'label-with-separator',
+        'leading-label-ordered',
+        'continuation-line-with-separator',
+    ],
 )
 def test_a_declaration_outside_the_canonical_bullets_is_refused(tmp_path: Path, declaration: str) -> None:
     """Control, and the pin of the refusal under another heading.
