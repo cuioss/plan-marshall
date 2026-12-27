@@ -2875,8 +2875,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             'Evaluate the blocking-findings, merge-mutex ownership, finalize-step-sequence, '
-            'head-binding and required-bot participation invariants and, only when all five are '
-            'proven, issue the routed merge verb (ci pr safe-merge or ci pr merge-queue). Also '
+            'head-binding, pull-request-head and required-bot participation invariants and, only when '
+            'every one is proven, issue the routed merge verb (ci pr safe-merge or ci pr merge-queue). Also '
             'renders and writes the merge path wording the pre-merge questions and the '
             'step record carry.'
         ),
@@ -2887,7 +2887,7 @@ def build_parser() -> argparse.ArgumentParser:
         'merge',
         help=(
             'Gate the merge dispatch on a held mutex, a complete step sequence, a clean store, '
-            'a gated head and proven participation'
+            'a gated head, a pull request at that head and proven participation'
         ),
         allow_abbrev=False,
     )
