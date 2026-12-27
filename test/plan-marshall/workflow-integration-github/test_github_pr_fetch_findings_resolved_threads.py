@@ -78,7 +78,7 @@ def test_a_bot_reply_in_a_resolved_thread_is_one_pending_finding_unless_it_only_
     ids=['resolution-time-unknown', 'posted-after-the-resolution', 'posted-before-the-resolution'],
 )
 def test_a_bot_reply_is_left_out_only_when_it_is_shown_to_precede_the_resolution(
-    plan_context, monkeypatch, request, stamps: dict[str, str], filed: int
+    plan_context, monkeypatch, request, stamps: dict[str, Any], filed: int
 ) -> None:
     """The only variable is what the record says about when the thread was resolved."""
     plan_id = f'gh-pr-resolved-stamps-{request.node.callspec.id}'
@@ -105,7 +105,7 @@ def test_an_edited_opening_comment_in_a_resolved_thread_rewrites_its_own_finding
 ) -> None:
     """The only variable is what the bot's opening comment says after the thread was resolved."""
     plan_id = f'gh-pr-resolved-opening-{request.node.callspec.id}'
-    stamp = {'created_at': '2026-08-25T10:00:00Z', 'updated_at': '2026-08-25T10:00:00Z'}
+    stamp: dict[str, Any] = {'created_at': '2026-08-25T10:00:00Z', 'updated_at': '2026-08-25T10:00:00Z'}
     _patch_provider(monkeypatch, [_comment('o1', _BOT, _OPENING, resolved=False, **stamp)])
     filed = _run_fetch(203, plan_id)
     if edited_body != _OPENING:

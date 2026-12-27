@@ -329,7 +329,8 @@ def test_uncommitted_changes_that_stop_the_pull_are_reported_after_one_attempt_a
 
     def _counting(argv: list[str]) -> tuple[int, str, str]:
         verbs.append(argv[2])
-        return real_run_git(argv)
+        answer: tuple[int, str, str] = real_run_git(argv)
+        return answer
 
     monkeypatch.setattr(_mod, 'run_git', _counting)
 
@@ -378,7 +379,8 @@ def _counted(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[int]]:
 
     def _counting(argv: list[str]) -> tuple[int, str, str]:
         verbs.append(argv[2])
-        return real_run_git(argv)
+        answer: tuple[int, str, str] = real_run_git(argv)
+        return answer
 
     monkeypatch.setattr(_mod, 'run_git', _counting)
     return verbs, waited
