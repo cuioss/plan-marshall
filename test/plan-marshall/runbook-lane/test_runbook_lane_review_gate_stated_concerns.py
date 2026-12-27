@@ -98,6 +98,8 @@ def test_an_acknowledgement_discharges_a_concern_only_when_no_word_negates_it(
         (f'Fixed in {_SHA} only partially \u2014 the null case is still open.', 'thread_concern_remains'),
         (f'~~Outdated.~~ Fixed in {_SHA}.', 'all_handled'),
         (f'~~Fixed in {_SHA}~~ Reopened.', 'thread_concern_remains'),
+        (f'~~Fixed in {_SHA}.~~', 'thread_concern_remains'),
+        (f'<del>Fixed in {_SHA}.</del>', 'thread_concern_remains'),
     ],
     ids=[
         'plain',
@@ -109,6 +111,8 @@ def test_an_acknowledgement_discharges_a_concern_only_when_no_word_negates_it(
         'only-partially-after-it',
         'plain-after-a-struck-through-sentence',
         'struck-through',
+        'struck-through-and-nothing-else',
+        'struck-through-with-a-tag',
     ],
 )
 def test_an_acknowledgement_discharges_a_concern_only_when_nothing_after_it_takes_it_back(
