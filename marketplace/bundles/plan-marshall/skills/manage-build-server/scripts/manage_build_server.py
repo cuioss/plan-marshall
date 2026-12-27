@@ -1236,8 +1236,11 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     signal. An old server that was told to stop and has not exited within the drain
     window is killed, whether it still answers or not: it takes no build and would
     exit later, leaving no server, so the new one is started in its place
-    (``old_daemon_killed``). When it cannot be ended, no server is started and the
-    verb answers ``serving: none`` with the reason ``drain_did_not_exit``.
+    (``old_daemon_killed``). The kill goes only to a pid that still is the build
+    server: one that another program has by then gets no signal, the old server
+    counts as exited, and the new one is started. When the old server cannot be
+    ended, no server is started and the verb answers ``serving: none`` with the
+    reason ``drain_did_not_exit``.
 
     Reports two fields that can carry a FAILED upgrade, so a caller never has to
     infer success from the word ``success`` alone:
@@ -1278,6 +1281,11 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     old_pid = drain_result.get('pid')
     signalled = isinstance(old_pid, int) and bool(drain_result.get('was_running'))
     old_daemon_killed = False
+    if not drain_exited and isinstance(old_pid, int) and _is_foreign_pid(old_pid):
+        # The pid was the server's when the drain signalled it and is another program's
+        # now: the server exited and its pid was given away. That program gets no signal.
+        _cleanup_stale_state()
+        drain_exited = True
     if not drain_exited and isinstance(old_pid, int):
         # It was told to stop: whether it still answers or not, it takes no build and
         # exits at a moment of its own, and until then it keeps the new server from

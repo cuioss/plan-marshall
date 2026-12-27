@@ -237,7 +237,10 @@ happened".
   that got no signal. An old server that was told to stop and outlives the drain
   window is killed, whether it still answers or not (`old_daemon_killed: true`):
   it takes no build and would exit later, so the new one is started in its place
-  and the result is `serving: new`. When it cannot be ended, no server is started
+  and the result is `serving: new`. The kill goes only to a pid that still is the
+  build server: when another program has the pid by then, it gets no signal, the
+  old server counts as exited (`drain_exited: true`, `old_daemon_killed: false`)
+  and the new one is started. When it cannot be ended, no server is started
   (`readiness: not_started`) and the result is `serving: none`.
   Reports the two fields that can carry a **failed** upgrade: `drain_exited`
   (whether the old daemon actually exited within the drain grace window — an
