@@ -116,7 +116,7 @@ All daemon state lives under the machine-global home root
 | `interaction-audit.log` | Append-only per-request interaction audit (`0600`); bounded at runtime — rotated to `interaction-audit.log.1` past an 8 MiB cap and pruned by the seven-day retention pass |
 | `interaction-audit.log.1` | The single retained rotated interaction-audit generation (`0600`) |
 | `journal/` | Durable job specs and results, one file per job. The record of an ended job is removed seven days after the job ended; a queued or running job keeps its record |
-| `build-history.json` | Durations of recent successful builds (`0600`), which the estimates of the queue view rest on; filled once from the journal when it is first created, and bounded in builds and in runs per build |
+| `build-history.json` | Durations of recent successful builds (`0600`), which the estimates of the queue view rest on; filled once from the journal when it is first created, and bounded in builds and in runs per build. A build that names a working directory or an environment has runs of its own, and of the environment only a digest is kept |
 
 Per-job build logs are **not** machine-global: each routed job's log is written
 inside the submitting project's own tree, at

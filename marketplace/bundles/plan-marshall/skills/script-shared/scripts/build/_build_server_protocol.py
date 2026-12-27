@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import socket
 import struct
@@ -821,6 +822,12 @@ COMMAND_ARGS_FLAG = '--command-args'
 NO_PARALLEL_FLAG = '--no-parallel'
 """The ``run`` flag that asks for the build to run alone on the machine."""
 
+WORKING_DIR_FLAG = '--working-dir'
+"""The ``run`` flag that names the directory below the project the build tool runs in."""
+
+ENV_FLAG = '--env'
+"""The ``run`` flag whose value is the ``NAME=VALUE`` pairs the build tool runs under."""
+
 _NOT_THE_BUILD_FLAGS = frozenset({'--plan-id', '--project-dir', '--resolved-project-dir', '--timeout'})
 """Flags with a value that say who builds, where and how long, not what is built."""
 
@@ -834,20 +841,48 @@ class CommandDescription:
         arguments: The command arguments: the value of :data:`COMMAND_ARGS_FLAG`,
             or the remaining arguments of a command that carries no such flag.
         no_parallel: Whether the command carries :data:`NO_PARALLEL_FLAG`.
+        variant: What tells this build from another one with the same arguments:
+            its working directory and a digest of its environment (see
+            :func:`_variant`). Empty for a command that names neither.
     """
 
     notation: str
     arguments: str
     no_parallel: bool
+    variant: str = ''
+
+
+def _variant(working_dir: str | None, env: list[str]) -> str:
+    """Return the working directory and the environment of a build as one text.
+
+    The environment enters as a SHA-256 digest, because its values can be secret and
+    the text is stored. The pairs are read as the build wrapper reads them (split at
+    whitespace, a later name wins, a token without ``=`` counts for nothing) and
+    sorted, so the order in which they are named makes no second build. A flag that
+    is absent leaves its part out, and a command with neither flag has no variant.
+    """
+    parts: list[str] = []
+    if working_dir is not None:
+        parts.append(f'working-dir={os.path.normpath(working_dir)}')
+    if env:
+        pairs: dict[str, str] = {}
+        for pair in ' '.join(env).split():
+            name, separator, value = pair.partition('=')
+            if separator:
+                pairs[name] = value
+        canonical = json.dumps(sorted(pairs.items()), ensure_ascii=False)
+        parts.append(f'env=sha256:{sha256(canonical.encode("utf-8")).hexdigest()}')
+    return ' '.join(parts)
 
 
 def describe_command(command: Any) -> CommandDescription:
-    """Read notation, command arguments and the run-alone flag from a command.
+    """Read notation, command arguments, run-alone flag and variant from a command.
 
     The plan id, the project directory, the timeout and the run-alone flag never
     enter ``arguments``, so two submissions of one build describe the same build.
-    A value that merely looks like the flag, as the value of another flag, is not
-    the flag.
+    The working directory and the environment do not enter it either: they are the
+    ``variant``. A value that merely looks like a flag, as the value of another flag,
+    is not the flag.
 
     Args:
         command: ``['python3', '{tree}/.plan/execute-script.py', notation, ...]``.
@@ -858,6 +893,8 @@ def describe_command(command: Any) -> CommandDescription:
     tokens = [str(token) for token in command] if isinstance(command, list) else []
     notation = tokens[2] if len(tokens) >= 3 else ''
     command_args: str | None = None
+    working_dir: str | None = None
+    env: list[str] = []
     rest: list[str] = []
     no_parallel = False
     tail = iter(tokens[3:])
@@ -865,6 +902,10 @@ def describe_command(command: Any) -> CommandDescription:
         name, separator, value = token.partition('=')
         if name == COMMAND_ARGS_FLAG:
             command_args = value if separator else next(tail, '')
+        elif name == WORKING_DIR_FLAG:
+            working_dir = value if separator else next(tail, '')
+        elif name == ENV_FLAG:
+            env.append(value if separator else next(tail, ''))
         elif name in _NOT_THE_BUILD_FLAGS:
             if not separator:
                 next(tail, None)
@@ -872,7 +913,8 @@ def describe_command(command: Any) -> CommandDescription:
             no_parallel = True
         else:
             rest.append(token)
-    return CommandDescription(notation, command_args if command_args is not None else ' '.join(rest), no_parallel)
+    arguments = command_args if command_args is not None else ' '.join(rest)
+    return CommandDescription(notation, arguments, no_parallel, _variant(working_dir, env))
 
 
 # =============================================================================

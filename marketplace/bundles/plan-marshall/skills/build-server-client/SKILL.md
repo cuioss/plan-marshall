@@ -160,7 +160,9 @@ restarts nothing.
 
 The estimate of a build is the median duration of its most recent successful runs: the
 same command arguments, with the same build tool, in the same repository, over all of
-its worktrees. A run counts with what the build itself took; where its result does not
+its worktrees. A job submitted with `--working-dir` or `--env` counts only with the runs
+that named the same working directory and the same variables with the same values, in
+any order, so the same script in two packages has two estimates. A run counts with what the build itself took; where its result does not
 state that, the whole job counts, the waits after its admission included. Only the runs of the build server count: an in-process build gets an
 estimate from them and adds none. A failed run does not count, and `--no-parallel` makes
 no difference to the estimate. The expected start and end of a waiting build follow from

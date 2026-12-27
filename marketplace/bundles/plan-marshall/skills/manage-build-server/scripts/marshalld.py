@@ -988,14 +988,14 @@ class Daemon:
         if entry is None:
             return None
         build = describe_command(entry.spec.get('command'))
-        return self._estimate_of(build.notation, entry.project_root, build.arguments)
+        return self._estimate_of(build.notation, entry.project_root, build.arguments, build.variant)
 
-    def _estimate_of(self, notation: str, repository: str, arguments: str) -> Estimate | None:
+    def _estimate_of(self, notation: str, repository: str, arguments: str, variant: str = '') -> Estimate | None:
         """Return the expected duration of a build, or ``None`` when there is none."""
         if not notation:
             return None
         try:
-            return self._history.estimate(notation, repository, arguments)
+            return self._history.estimate(notation, repository, arguments, variant)
         except Exception:  # an estimate is a convenience, never a reason to fail
             return None
 
@@ -1008,7 +1008,7 @@ class Daemon:
             if entry is not None:
                 build = describe_command(entry.spec.get('command'))
                 recorded = self._history.record(
-                    build.notation, entry.project_root, build.arguments, seconds_built(payload)
+                    build.notation, entry.project_root, build.arguments, seconds_built(payload), build.variant
                 )
                 if recorded and self._history.save_error:
                     write_daemon_log('job_duration_not_stored', job_id=job_id, error=self._history.save_error)

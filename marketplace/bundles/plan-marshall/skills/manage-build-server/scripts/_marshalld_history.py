@@ -5,8 +5,11 @@
 One file, ``~/.plan-marshall/marshalld/build-history.json``, holds the durations
 of successful builds. A build is identified by its build tool's notation, the
 canonical root of its repository and its command arguments, so every worktree of
-one repository shares one history. The estimate is the median of the recent
-samples, which one unusually slow run does not move.
+one repository shares one history. A build that names a working directory or an
+environment is a build of its own: the directory and a digest of the environment
+are a fourth part of its key, so the same script in two packages has two
+histories and no value of a variable is stored. The estimate is the median of the
+recent samples, which one unusually slow run does not move.
 
 The file is separate from the job records of :mod:`_marshalld_journal`, so
 removing old records does not remove the history. It is bounded in keys and in
@@ -88,9 +91,14 @@ def seconds_built(result: dict[str, Any]) -> Any:
     return max(measured, 1) if isinstance(measured, int) else result.get('duration_seconds')
 
 
-def _key(notation: str, canonical_root: str, arguments: str) -> str:
-    """Return the history key; a JSON list, so no part can run into the next one."""
-    return json.dumps([notation, canonical_root, arguments], ensure_ascii=False)
+def _key(notation: str, canonical_root: str, arguments: str, variant: str = '') -> str:
+    """Return the history key; a JSON list, so no part can run into the next one.
+
+    The variant (:attr:`CommandDescription.variant`) is a fourth part of the list,
+    and a build without one has the list of three parts.
+    """
+    parts = [notation, canonical_root, arguments, *([variant] if variant else [])]
+    return json.dumps(parts, ensure_ascii=False)
 
 
 class BuildHistory:
@@ -130,20 +138,21 @@ class BuildHistory:
         self._load()
         return self._records_merged
 
-    def estimate(self, notation: str, canonical_root: str, arguments: str) -> Estimate | None:
+    def estimate(self, notation: str, canonical_root: str, arguments: str, variant: str = '') -> Estimate | None:
         """Return the expected duration of a build, or ``None`` without a sample.
 
         Args:
             notation: The executor notation of the build tool.
             canonical_root: The canonical root of the repository.
             arguments: The command arguments of the build.
+            variant: The working directory and environment digest of the build.
         """
-        samples = self._load().get(_key(notation, canonical_root, arguments))
+        samples = self._load().get(_key(notation, canonical_root, arguments, variant))
         if not samples:
             return None
         return Estimate(seconds=statistics.median(seconds for _, seconds in samples), samples=len(samples))
 
-    def record(self, notation: str, canonical_root: str, arguments: str, seconds: Any) -> bool:
+    def record(self, notation: str, canonical_root: str, arguments: str, seconds: Any, variant: str = '') -> bool:
         """Add the duration of one successful run.
 
         Args:
@@ -152,6 +161,7 @@ class BuildHistory:
             arguments: The command arguments of the build.
             seconds: The duration. Anything but a positive number is no measurement
                 and is not recorded.
+            variant: The working directory and environment digest of the build.
 
         Returns:
             Whether the duration was recorded.
@@ -160,7 +170,7 @@ class BuildHistory:
         if duration is None:
             return False
         builds = self._load()
-        builds.setdefault(_key(notation, canonical_root, arguments), []).append((time.time(), duration))
+        builds.setdefault(_key(notation, canonical_root, arguments, variant), []).append((time.time(), duration))
         self._save()
         return True
 
@@ -261,5 +271,6 @@ def samples_from_records(
             roots[project_path] = canonical_root_of(project_path)
         if roots[project_path]:
             build = describe_command(spec.get('command'))
-            found.setdefault(_key(build.notation, roots[project_path], build.arguments), []).append((finished, seconds))
+            key = _key(build.notation, roots[project_path], build.arguments, build.variant)
+            found.setdefault(key, []).append((finished, seconds))
     return found
