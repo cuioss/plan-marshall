@@ -312,18 +312,20 @@ def test_cmd_run_forwards_the_explicit_timeout_to_the_submit(monkeypatch):
     assert client.submit_calls[0].timeout == REQUESTED_TIMEOUT
 
 
-def test_cmd_run_without_the_flag_submits_no_bound(monkeypatch):
-    """The matched negative: an unsupplied flag stays unsupplied on the wire.
-
-    Without it, a forward hard-coding any value would satisfy the test above
-    while destroying the "no bound stated, use the daemon default" case.
-    """
+@pytest.mark.parametrize(
+    ('flag', 'submitted'),
+    [(None, 777), (REQUESTED_TIMEOUT, REQUESTED_TIMEOUT)],
+    ids=['no-flag-states-the-limit-the-build-resolves', 'control-the-flag-is-stated-as-given'],
+)
+def test_cmd_run_states_the_limit_of_the_build_to_the_server(monkeypatch, flag, submitted):
+    """A routed build states the limit it runs under itself, so the server's limit lies above it."""
+    monkeypatch.setattr(factory, 'resolve_build_timeout', lambda *resolved: (resolved[3] or 777, ''))
     client = _RecordingClient()
     cmd_run = _routing_cmd_run(monkeypatch, client)
 
-    assert cmd_run(_run_args(timeout=None)) == 0
+    assert cmd_run(_run_args(timeout=flag)) == 0
 
-    assert client.submit_calls[0].timeout is None
+    assert client.submit_calls[0].timeout == submitted
 
 
 # =============================================================================
