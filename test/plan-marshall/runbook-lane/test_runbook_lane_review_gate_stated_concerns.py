@@ -86,6 +86,42 @@ def test_an_acknowledgement_discharges_a_concern_only_when_no_word_negates_it(
     assert verdict['reason'] == reason, verdict
 
 
+@pytest.mark.parametrize(
+    ('acknowledgement', 'reason'),
+    [
+        (f'Fixed in {_SHA}.', 'all_handled'),
+        (f'Addressed in {_SHA} \u2705', 'all_handled'),
+        (f'Fixed in {_SHA}, thanks.', 'all_handled'),
+        (f'Has this been addressed in {_SHA}?', 'thread_concern_remains'),
+        (f'Fixed in {_SHA}? No.', 'thread_concern_remains'),
+        (f'Addressed in {_SHA} cannot be confirmed.', 'thread_concern_remains'),
+        (f'Fixed in {_SHA} only partially \u2014 the null case is still open.', 'thread_concern_remains'),
+        (f'~~Outdated.~~ Fixed in {_SHA}.', 'all_handled'),
+        (f'~~Fixed in {_SHA}~~ Reopened.', 'thread_concern_remains'),
+    ],
+    ids=[
+        'plain',
+        'plain-with-a-check-mark-after-it',
+        'plain-with-thanks-after-it',
+        'a-question',
+        'a-question-answered-with-no',
+        'cannot-be-confirmed-after-it',
+        'only-partially-after-it',
+        'plain-after-a-struck-through-sentence',
+        'struck-through',
+    ],
+)
+def test_an_acknowledgement_discharges_a_concern_only_when_nothing_after_it_takes_it_back(
+    acknowledgement: str, reason: str
+) -> None:
+    """The only variable is what the acknowledgement's sentence holds beside it, and how it ends."""
+    thread = _resolved_thread(f'The guard still applies to the retry path.\n\n{acknowledgement}')
+
+    verdict = _verdict('', thread)
+
+    assert verdict['reason'] == reason, verdict
+
+
 def test_an_acknowledgement_on_its_own_line_is_read_apart_from_the_text_above_it() -> None:
     """The only variable is the line break between the defect text and the acknowledgement."""
     defect = 'There is no guard here and the concern still applies'
