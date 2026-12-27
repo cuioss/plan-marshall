@@ -11,10 +11,19 @@ so none archives a plan that is not merged. Every stop site in the document
 points at that branch instead of restating the command.
 
 The stop-site population is DERIVED from the document: every paragraph or list
-item carrying one of the stop phrases is a site. The population is published
-and asserted non-empty, so a reader that matched nothing can never read as a
-clean pass, and the detector is pinned against a synthetic document whose stop
-site names no branch.
+item that carries one of the wordings a stop is written in is a site, and the
+site itself must name its record — a pointer in a neighbouring paragraph does
+not count, because nothing ties it to the site. The wordings are the document's
+own, each with a synthetic control: a stop in capitals (``STOP``, ``ABORT``,
+``BLOCK``), an imperative at the end of a clause (``→ stop``, ``; stop``,
+``and abort``), a statement that the run stops, and the two forms an operator's
+decline is written in (``ends the run``, ``Done, return``). A stop names the
+stop branch; a decline names the stop branch, the declined branch or the
+enqueued branch. The population is published and asserted against a floor, so a
+reader that matched nothing can never read as a clean pass.
+
+The contract is the document's: finalize is a workflow an agent reads and
+follows, so the document is the behaviour this test can hold.
 
 The section reader is controlled the other way round too: the labelled branches
 of the same section keep their own ``done`` / ``loop_back`` blocks, so a reader
@@ -25,15 +34,30 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from conftest import get_skill_dir
 
 _BRANCH_CLEANUP = get_skill_dir('plan-marshall', 'phase-6-finalize') / 'standards' / 'branch-cleanup.md'
 
 _STOP_BRANCH = 'Branch G'
 
-#: The phrases that mark a stop site: the two bare forms a stop is written in,
-#: plus the uniform pointer sentence every stop site carries.
-_STOP_PHRASE = re.compile(r'log error and abort|stop and return the error|record the stop \(', re.IGNORECASE)
+#: The records a decline may name: the stop, the operator's decline, the enqueued merge.
+_DECLINE_RECORDS = re.compile(r'Branch [GCF]\b|\bF[123]\b')
+
+#: The wordings a stop is written in. A site that carries one names the stop branch.
+_STOP_WORDING = re.compile(
+    r'\bSTOPS?\b|\bABORT\b|\bAbort\b|\bBLOCK\b'
+    r'|(?:→|;|\band|\bthen) (?:stop|abort)\b'
+    r'|\bstops? the run\b|\b(?:run|step) stops\b'
+    r'|\bterminal stop\b|\bstop outcome\b'
+    r'|[Ll]og error and abort|[Ss]top and return the error|[Rr]ecord the stop \('
+)
+
+#: The wordings an operator's decline is written in. A site that carries one names a record.
+_DECLINE_WORDING = re.compile(r'\b[Ee]nds the run\b|\bDone, return\b')
+
+_FRONTMATTER = re.compile(r'\A---\n.*?\n---\n', re.DOTALL)
 
 _MARK_STEP_SECTION = re.compile(r'^## Mark Step Complete$(.*?)(?=^## |\Z)', re.MULTILINE | re.DOTALL)
 _STOP_BRANCH_SEGMENT = re.compile(r'^### Branch G — [^\n]*$(.*?)(?=^### |\Z)', re.MULTILINE | re.DOTALL)
@@ -45,7 +69,8 @@ _LIST_ITEM = re.compile(r'^\s*(?:[-*]|\d+\.)\s')
 
 
 def _doc() -> str:
-    return _BRANCH_CLEANUP.read_text(encoding='utf-8')
+    """The document without its frontmatter, whose parameter descriptions are no step body."""
+    return _FRONTMATTER.sub('', _BRANCH_CLEANUP.read_text(encoding='utf-8'), count=1)
 
 
 def _mark_step_section(text: str) -> str:
@@ -113,13 +138,33 @@ def _units(text: str) -> list[str]:
 
 
 def stop_sites(text: str) -> list[str]:
-    """The paragraphs and list items that carry a stop phrase."""
-    return [unit for unit in _units(text) if _STOP_PHRASE.search(unit)]
+    """The paragraphs and list items that carry a stop wording or a decline wording."""
+    return [unit for unit in _units(text) if _STOP_WORDING.search(unit) or _DECLINE_WORDING.search(unit)]
+
+
+def decline_sites(text: str) -> list[str]:
+    """The paragraphs and list items that carry a decline wording."""
+    return [unit for unit in _units(text) if _DECLINE_WORDING.search(unit)]
 
 
 def stop_sites_without_branch(text: str) -> list[str]:
-    """The stop sites that do not name the stop branch."""
-    return [site for site in stop_sites(text) if _STOP_BRANCH not in site]
+    """The sites that do not name their record.
+
+    A site with a stop wording names the stop branch. A site with a decline wording names
+    the stop branch, the declined branch or the enqueued branch. A site with both owes both.
+    """
+    offenders: list[str] = []
+    for site in stop_sites(text):
+        stop_unnamed = _STOP_WORDING.search(site) is not None and _STOP_BRANCH not in site
+        decline_unnamed = _DECLINE_WORDING.search(site) is not None and _DECLINE_RECORDS.search(site) is None
+        if stop_unnamed or decline_unnamed:
+            offenders.append(site)
+    return offenders
+
+
+def _listed(sites: list[str]) -> str:
+    """One line per site, cut to its opening words, for an assertion message."""
+    return '\n'.join(' '.join(site.split())[:160] for site in sites)
 
 
 _SYNTHETIC_DOC = """\
@@ -223,12 +268,84 @@ def test_the_other_branches_keep_their_own_records():
 # --------------------------------------------------------------------------- #
 
 
+#: The stop sites the document held when this floor was set. A reader that loses most of
+#: them is reported here instead of passing on the few it still sees.
+_STOP_SITE_FLOOR = 30
+
+
 def test_every_stop_site_names_the_stop_branch():
     text = _doc()
     sites = stop_sites(text)
+    offenders = stop_sites_without_branch(text)
 
-    assert len(sites) >= 3, f'parsed {len(sites)} stop site(s), so the assertion below would pass vacuously'
-    assert stop_sites_without_branch(text) == []
+    assert len(sites) >= _STOP_SITE_FLOOR, f'parsed {len(sites)} stop site(s), fewer than the document holds'
+    assert len(decline_sites(text)) >= 2, 'parsed fewer decline sites than the two modes hold'
+    assert offenders == [], f'{len(offenders)} stop site(s) name no record:\n{_listed(offenders)}'
+
+
+@pytest.mark.parametrize(
+    'site',
+    [
+        '`authorized: true` is the only admission; a refusal is a STOP.',
+        'Every other shape STOPS this step with an error.',
+        '- `status: conflict` → ABORT cleanup with a fatal error.',
+        '→ Abort cleanup on either trigger.',
+        '**BLOCK**: log, release the lock and return WITHOUT merging.',
+        '- Any `status: error` → stop.',
+        '- `status: error` → the base branch is not on the remote; stop.',
+        'If the merge fails → log the error and stop:',
+        'On `status: error`, log and abort as in PR mode.',
+        'A forbidden queue wait beside a required queue stops the run.',
+        'The run stops with that reason rather than dispatching.',
+        'The gate returned a terminal stop instead of a question.',
+        'Take the stop outcome stated in the section below.',
+    ],
+)
+def test_a_stop_in_each_wording_is_reported_until_it_names_the_stop_branch(site):
+    """The only variable is the name of the stop branch; the declined branch does not stand in for it."""
+    assert stop_sites_without_branch(site) == [site]
+    assert stop_sites_without_branch(f'{site} Branch C applies.') == [f'{site} Branch C applies.']
+    assert stop_sites_without_branch(f'{site} Record it (Branch G).') == []
+
+
+@pytest.mark.parametrize(
+    'site',
+    [
+        'An answer that authorizes neither action ends the run here.',
+        '→ Done, return. Nothing is rebased or merged.',
+    ],
+)
+@pytest.mark.parametrize('record', ['Branch C', 'Branch G', 'F2 of Branch F'])
+def test_a_decline_in_each_wording_is_reported_until_it_names_a_record(site, record):
+    """The only variable is the name of a record."""
+    assert stop_sites_without_branch(site) == [site]
+    assert stop_sites_without_branch(f'{site} Record it ({record}).') == []
+
+
+def test_a_sentence_without_a_stop_wording_is_no_site():
+    """Matched control: the same sentences in words that end no step are not in the population."""
+    text = 'The sweep stops reading at the entry.\n\nThe plan has stopped asking.\n\nRelease-on-abort applies here.'
+
+    assert stop_sites(text) == []
+
+
+@pytest.mark.parametrize(
+    ('needle', 'record'),
+    [
+        ('`merge_route: stop`', 'Branch G'),
+        ('"Abort merge"', 'Branch G'),
+        ('Done, return', 'Branch C'),
+        ('**`settle: dequeued`**', 'F2'),
+        ('**`settle: closed`**', 'F2'),
+    ],
+    ids=['conflict-gate-stop', 'red-ci-abort-selected', 'operator-decline', 'queue-dequeued', 'queue-closed'],
+)
+def test_the_named_ends_without_a_merge_name_their_record(needle, record):
+    """Each place that ends the step without a merge and is easy to word past names its record."""
+    sites = [unit for unit in _units(_doc()) if needle in unit and not unit.lstrip().startswith('#')]
+
+    assert sites, f'no paragraph or list item carries {needle}'
+    assert [site for site in sites if record not in site] == [], _listed(sites)
 
 
 # --------------------------------------------------------------------------- #
