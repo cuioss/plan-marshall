@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-229",
+  "slug": "build-queue-view-with-eta",
+  "workstream": "WS-02",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "rb-lb-229-build-queue-view-with-eta",
+  "pr": "2208",
+  "landing": "landings/PLAN-LB-229.md",
+  "seq": 229
+}
