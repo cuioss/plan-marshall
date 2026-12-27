@@ -360,16 +360,16 @@ _SOURCE_COMMAND_KEY = 'test:verify'
 #: and the engine's own ``min_timeout`` — because they are raised in two
 #: different places and a regression in either would be invisible to the other.
 _SOURCE_CASES = [
-    # persisted 400 * 1.25 = 500, above both floors.
-    (400, None, 60, 500, 'learned'),
+    # twice the persisted 400, above both floors.
+    (400, None, 60, 800, 'learned'),
     # an explicit bound wins over the persisted value outright.
     (400, 1800, 60, 1800, 'explicit'),
     # nothing persisted: the caller's default is the bound.
     (None, None, 60, DEFAULT_BUILD_TIMEOUT, 'default'),
     # persisted 40 * 1.25 = 50, raised by the run-config minimum of 120.
     (40, None, 60, 120, 'floor'),
-    # persisted 400 * 1.25 = 500, raised by the engine floor of 600.
-    (400, None, 600, 600, 'floor'),
+    # twice the persisted 400 is 800, raised by the engine floor of 900.
+    (400, None, 900, 900, 'floor'),
 ]
 
 _SOURCE_CASE_IDS = ['learned', 'explicit', 'default', 'floor-run-config-minimum', 'floor-engine-minimum']
@@ -466,14 +466,14 @@ def test_in_process_killed_result_carries_all_three_bound_fields(tmp_path, monke
     )
 
     assert result['status'] == 'killed'
-    assert result['timeout_used_seconds'] == 500
+    assert result['timeout_used_seconds'] == 800
     assert result['timeout_source'] == 'learned'
     assert result['command_key'] == _SOURCE_COMMAND_KEY
 
     rendered = _rendered_toon(result, capsys)
 
     assert rendered['status'] == 'killed'
-    assert rendered['timeout_used_seconds'] == 500
+    assert rendered['timeout_used_seconds'] == 800
     assert rendered['timeout_source'] == 'learned'
     assert rendered['command_key'] == _SOURCE_COMMAND_KEY
 
@@ -508,10 +508,11 @@ def test_a_finished_build_carries_no_bound_source(tmp_path, monkeypatch):
 def test_resolve_stamp_equals_the_floored_bound_the_run_measures_against(
     tool_name, skill, script_file, expected_floor, tmp_path, monkeypatch
 ):
-    """Parity: the stamp and the run are computed from ONE floored value.
+    """The stamp is computed from the floored learned value, and the run is stopped no earlier.
 
-    Defect C was exactly this divergence — the stamp omitted the
-    ``config.min_timeout`` clamp that ``execute_direct_base`` enforces.
+    Defect C was a stamp that omitted the ``config.min_timeout`` clamp that
+    ``execute_direct_base`` enforces. The run leaves twice the persisted time,
+    so its limit lies at or above the value the stamp announces.
     """
     config = _engine_config(tool_name)
     command_args = 'verify'
@@ -530,7 +531,7 @@ def test_resolve_stamp_equals_the_floored_bound_the_run_measures_against(
         f'floor={config.min_timeout})) = {get_bash_timeout(floored)}, got {stamp}'
     )
 
-    # ...and the SAME floored value is what the run measures against.
+    # ...and the run measures against that floored value or twice the persisted time.
     with tempfile.TemporaryDirectory() as tmpdir:
         with (
             patch('_build_execute.create_log_file', return_value='/tmp/regression.log'),
@@ -552,10 +553,10 @@ def test_resolve_stamp_equals_the_floored_bound_the_run_measures_against(
                 min_timeout=config.min_timeout,
             )
 
-    assert result['timeout_used_seconds'] == floored
-    assert stamp == result['timeout_used_seconds'] + OUTER_TIMEOUT_BUFFER, (
-        f'{tool_name}: the stamp must equal the run bound plus the outer '
-        'buffer — a stamp below what the run consumes is defect C'
+    assert result['timeout_used_seconds'] == max(floored, 2 * persisted)
+    assert stamp == floored + OUTER_TIMEOUT_BUFFER, (
+        f'{tool_name}: the stamp must equal the floored learned value plus the outer '
+        'buffer — a stamp that omits the floor is defect C'
     )
 
 

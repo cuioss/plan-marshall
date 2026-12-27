@@ -18,6 +18,9 @@ from _build_daemon_fixtures import NOTATION, Server, near
 BUILD = {'notation': NOTATION, 'build_timeout_seconds': 600}
 HOLDER = f'inproc-w1 (pid {os.getpid()})'
 
+#: The longest time a build waits before it builds: for its directory, and for a slot.
+WAIT_ALLOWANCE = 2405
+
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
@@ -126,9 +129,14 @@ def test_a_job_is_not_overdue_before_its_child_builds(server, asked_again):
     server.run(scenario)
 
 
-@pytest.mark.parametrize('waited', [100, 0], ids=['waited-before', 'control-built-at-once'])
-def test_the_latest_end_of_a_job_counts_what_its_child_waited(server, waited):
-    """The server ends a job when its bound has passed since the admission, whatever it did until then."""
+@pytest.mark.parametrize(
+    ('waited', 'lost'),
+    [(WAIT_ALLOWANCE + 100, 100), (100, 0), (0, 0)],
+    ids=['waited-longer-than-the-allowance', 'waited-within-the-allowance', 'control-built-at-once'],
+)
+def test_the_latest_end_of_a_job_counts_only_a_wait_beyond_the_allowance(server, waited, lost):
+    """A build has its whole limit from the moment it runs. The server ends a job when
+    its bound and the allowance for the waits have passed since the admission."""
 
     async def scenario(server):
         job = await server.submit('x/w1')
@@ -139,7 +147,7 @@ def test_the_latest_end_of_a_job_counts_what_its_child_waited(server, waited):
         row = await row_of(server, job_id=job)
 
         assert (row['state'], row['elapsed']) == ('running', near(0))
-        assert row['latest_end_seconds'] == near(server.job_timeouts[job] - waited)
+        assert row['latest_end_seconds'] == near(server.job_timeouts[job] - lost)
 
     server.run(scenario)
 

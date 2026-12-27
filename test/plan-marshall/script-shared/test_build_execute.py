@@ -699,8 +699,8 @@ class TestExplicitOverrideAgainstRealRunConfig:
 
         result = _call_execute(command_key='test:verify', default_timeout=300)
 
-        # 240 * 1.25 = 300 — the learned path is unchanged.
-        assert result['timeout_used_seconds'] == 300
+        # The learned value is 240; the build is stopped after twice that.
+        assert result['timeout_used_seconds'] == 480
 
 
 #: ``(subprocess returncode, subprocess side effect, create_log_file return,
