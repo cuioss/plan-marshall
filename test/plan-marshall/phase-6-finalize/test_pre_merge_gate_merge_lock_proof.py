@@ -116,7 +116,10 @@ def _merge(runner: _Runner, *, findings=None, findings_recorder=None, **override
         'status_reader': lambda _plan_id: None,
         'head_reader': lambda _project_dir: _HEAD,
         'step_sequence_check': lambda _plan_id: None,
-        'participation_check': lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE),
+        'participation_check': lambda _plan_id, _pr, _project_dir: {
+            **_PARTICIPATION_COMPLETE,
+            'merge_candidate_sha': _HEAD,
+        },
         'authorization_check': lambda _plan_id, _head, _required: dict(_NO_AUTHORIZATION),
     }
     kwargs.update(overrides)

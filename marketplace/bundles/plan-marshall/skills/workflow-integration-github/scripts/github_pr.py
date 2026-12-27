@@ -3103,6 +3103,10 @@ def cmd_fetch_findings(args):
         # rather than being folded into either existing one — which is what keeps the
         # unreadable case legible instead of actionable-looking.
         'merge_candidate_sha_resolved': bool(reviewed_commit_sha),
+        # The commit that read returned: the head of the pull request, or '' when
+        # it could not be read. The merge gate compares it with the local head its
+        # other checks use, so a pull request that moved is not merged unchecked.
+        'merge_candidate_sha': reviewed_commit_sha or '',
         # The THIRD, DISJOINT outcome — same record shape as the two sets above, and
         # subtracted against the proven set for the same reason. Disjointness from
         # ``stale_participation_bots`` is structural rather than enforced here: the head

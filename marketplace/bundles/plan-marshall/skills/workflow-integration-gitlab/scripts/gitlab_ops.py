@@ -180,6 +180,29 @@ def run_api(endpoint: str) -> tuple[int, list | dict | None, str]:
         return 1, None, f'Failed to parse API response: {stdout[:100]}'
 
 
+def fetch_pr_head_sha(pr_number: int) -> str:
+    """Return the head commit of merge request ``pr_number``, or ``''``.
+
+    Every failure — a failed ``glab`` call, output that is not a JSON object, an
+    object without a commit — answers the empty string, so a caller never takes
+    a guessed commit for the head.
+    """
+    returncode, stdout, _stderr = run_glab(['mr', 'view', str(pr_number), '--output', 'json'])
+    if returncode != 0:
+        return ''
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError:
+        return ''
+    if not isinstance(data, dict):
+        return ''
+    sha = data.get('sha')
+    if not sha:
+        diff_refs = data.get('diff_refs')
+        sha = diff_refs.get('head_sha') if isinstance(diff_refs, dict) else None
+    return sha.strip() if isinstance(sha, str) else ''
+
+
 # ---------------------------------------------------------------------------
 # Command handlers
 # ---------------------------------------------------------------------------
