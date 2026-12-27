@@ -59,6 +59,10 @@ _OTHER_GIT_PROCESS_MARKERS = (
     'incorrect old value provided',
     'cannot rebase onto multiple branches',
     'no candidate for rebasing',
+    # A git with no pull setting words the same collision in these two ways: the ref it
+    # fetched was replaced, or the head the other pull moved reads as a second line.
+    'no candidates for merging',
+    'divergent branches',
 )
 
 #: git's own message for a lock file it could not take: ``Unable to create
