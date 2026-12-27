@@ -752,6 +752,8 @@ def test_fetch_findings_files_a_bot_reply_in_a_resolved_thread_with_no_resolutio
     assert ['comment_id: c-reply' in finding['detail'] for finding in stored] == [True]
     # A filed reply is a survivor: the zero this pass names is not a clean zero.
     assert result['stored_zero_state'] == 'not_applicable'
+    # A filed reply is a finding and no review: it credits the bot with nothing.
+    assert 'coderabbit' not in {row['bot_kind'] for row in result['participated_bots']}
 
 
 def test_fetch_findings_keeps_a_human_reply_after_resolution_as_noise(plan_context, monkeypatch):
