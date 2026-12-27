@@ -489,6 +489,7 @@ class TestExtractDeliverables:
             'declared_test_removals',
             'verification',
             'has_success_criteria',
+            'unparsed_bullets',
         }
 
     def test_first_deliverable_carries_its_own_parsed_values(self):

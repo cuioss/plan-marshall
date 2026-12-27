@@ -29,9 +29,10 @@ import re
 import sys
 from pathlib import Path
 
-from _cmd_step import REVERSAL_VERDICT_FIELD, has_been_opened
+from _cmd_step import REVERSAL_VERDICT_FIELD, baseline_recovery_call, has_been_opened
 from _task_artifacts import (
     TASK_START_SHA_FIELD,
+    TASK_START_STATE_UNREADABLE,
     BaselineRefused,
     capture_task_start_sha,
     is_object_id,
@@ -41,6 +42,7 @@ from _task_artifacts import (
 )
 from _tasks_core import (
     DELIVERABLE_ZERO_ORIGINS,
+    MANAGE_TASKS_COMMAND,
     find_task_file,
     format_task_file,
     get_all_tasks,
@@ -773,48 +775,86 @@ def cmd_batch_add(args) -> dict:
     }
 
 
+_OPEN_STEP_STATUSES = ('pending', 'in_progress')
+
+
+def _closing_calls(plan_id: str, task_number: int, task: dict) -> str:
+    """Name the call that helps a task toward ``done``, for the shape its steps are in.
+
+    A failed step keeps every closing call from closing the task as done, so the
+    reset that reopens it comes first. Otherwise each open step gets its own
+    call, and the last of them is the one that closes. A task with neither is
+    closed by repeating the call on its last step.
+    """
+    command = f'{MANAGE_TASKS_COMMAND} finalize-step --plan-id {plan_id} --task-number {task_number}'
+    steps = task.get('steps', [])
+    failed = [step['number'] for step in steps if step.get('status') == 'failed']
+    if failed:
+        return (
+            f'step {", ".join(map(str, failed))} failed, and no closing call closes such a task as done: '
+            f'`{MANAGE_TASKS_COMMAND} update --plan-id {plan_id} --task-number {task_number} --status pending` '
+            'reopens every failed step and the last one, then each reopened step is finalized again'
+        )
+    closing_flags = '--reversal-verdict-file PATH'
+    prefix = ''
+    if task.get('verification_owed'):
+        closing_flags += ' --verification-complete'
+        prefix = 'once the owed build has reported and admits the close, '
+    numbers = [step['number'] for step in steps if step.get('status') in _OPEN_STEP_STATUSES]
+    if not numbers:
+        numbers = [steps[-1]['number']] if steps else []
+    if not numbers:
+        return f'the task has no step: `{MANAGE_TASKS_COMMAND} add-step` gives it one to finalize'
+    calls = [f'`{command} --step {number} --outcome done`' for number in numbers[:-1]]
+    calls.append(f'`{command} --step {numbers[-1]} --outcome done {closing_flags}`')
+    return prefix + ', then '.join(calls)
+
+
 def _refuse_close_through_update(plan_id: str, task_number: int, task: dict) -> dict:
     """Build the refusal ``update --status done`` returns; the caller writes nothing.
 
     A task held open by ``verification_owed`` is pointed at the owed close: a
-    plain ``finalize-step --outcome done`` would drop the hold before the build
-    it waits for has reported.
+    plain ``finalize-step --outcome done`` is refused there, because it would
+    drop the hold before the build it waits for has reported.
     """
     current_status = task.get('status')
     if current_status == 'done':
         state = f'TASK-{task_number} is already done and its record is unchanged'
     else:
         state = f'TASK-{task_number} stays {current_status} and nothing was written'
-    close = (
-        f'finalize-step --plan-id {plan_id} --task-number {task_number} --step N --outcome done '
-        f'--reversal-verdict-file PATH'
-    )
-    if task.get('verification_owed'):
-        close = f'once the owed build has reported and admits the close, {close} --verification-complete'
     return output_error(
         f'update does not set status done: {state}. '
-        f'A task closes through the closing finalize-step call on its last step: {close}',
+        'A task closes through the closing finalize-step call on its last step: '
+        f'{_closing_calls(plan_id, task_number, task)}',
         TASK_CLOSE_REQUIRES_FINALIZE_STEP,
     )
 
 
-def _reopen_last_step(task: dict) -> dict | None:
-    """Reopen the last step of a task whose steps are all finished, or return ``None``.
+def _reopen_steps(task: dict) -> list[dict]:
+    """Reopen the steps a repeated run has to finish again, and return them in step order.
 
-    The owed marker and the stored reversal verdict describe the run that is
-    being repeated, so both go with it. The earlier steps stay, and so does the
-    baseline (see :func:`_settle_baseline`). A task with an open step is runnable
-    as it is, and a task without steps has none to reopen; both are left alone.
+    Every ``failed`` step is reopened, because a failed step keeps the task from
+    closing as done however green the repeated run is. The last step is reopened
+    as well when no step is open, so the task is selectable and its close runs
+    again. The owed marker and the stored reversal verdict describe the run that
+    is being repeated, so both go whenever a step is reopened. Finished steps
+    that did not fail stay, and so does the baseline (see
+    :func:`_settle_baseline`). A task whose open step stands beside no failed
+    one is runnable as it is, and a task without steps has none to reopen; both
+    are left alone.
     """
     steps = task.get('steps', [])
-    if not steps or has_open_step(task):
-        return None
-    last = steps[-1]
-    last['status'] = 'pending'
-    task['current_step'] = last['number']
+    reopen = [step for step in steps if step.get('status') == 'failed']
+    if steps and not has_open_step(task) and steps[-1] not in reopen:
+        reopen.append(steps[-1])
+    if not reopen:
+        return []
+    for step in reopen:
+        step['status'] = 'pending'
+    task['current_step'] = next(step['number'] for step in steps if step.get('status') in _OPEN_STEP_STATUSES)
     task.pop('verification_owed', None)
     task.pop(REVERSAL_VERDICT_FIELD, None)
-    return {'number': last['number'], 'target': last['target']}
+    return [{'number': step['number'], 'target': step['target']} for step in reopen]
 
 
 def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_before: bool) -> None:
@@ -826,8 +866,9 @@ def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_bef
     it carries: diffing against its first run's base re-reports that run's files,
     while a later base would drop files the task did write. When it carries none,
     HEAD is already too late, so the start of the plan's branch is recorded. A
-    malformed baseline is replaced the same way whatever the rest of the record
-    says: a value in the field shows that the task was opened.
+    malformed baseline, and one whose commit the repository no longer holds, is
+    replaced the same way whatever the rest of the record says: a value in the
+    field shows that the task was opened.
 
     A repeated ``update --status in_progress`` is no transition and records
     nothing. Blocking a running task settles its baseline too, because a
@@ -835,7 +876,8 @@ def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_bef
 
     Raises:
         BaselineRefused: when a task that has run before carries no baseline and
-            the start of the plan's branch cannot be read.
+            the start of the plan's branch cannot be read, or when the repository
+            cannot be read to tell whether the stored commit exists.
     """
     status = task['status']
     if status not in ('pending', 'in_progress', 'blocked') or status == prior_status == 'in_progress':
@@ -848,15 +890,42 @@ def _settle_baseline(plan_id: str, task: dict, prior_status: str | None, ran_bef
         task[TASK_START_SHA_FIELD] = plan_branch_start(plan_id)
 
 
+def _refuse_unsettled_baseline(
+    plan_id: str, task_number: int, task: dict, status: str, refused: BaselineRefused, counted: bool = False
+) -> dict:
+    """Build the refusal of a status change whose baseline cannot be settled; the caller writes nothing.
+
+    A task that carries no baseline is sent to the recovery that records one. A
+    task that carries a well-formed one was refused because the repository could
+    not be read, so the call to repeat is its own.
+    """
+    stored = task.get(TASK_START_SHA_FIELD)
+    if isinstance(stored, str) and is_object_id(stored):
+        return output_error(
+            f'TASK-{task_number} records the baseline {stored}, and whether that commit exists cannot be told: '
+            f'{refused}. Nothing was written. Repeat `{MANAGE_TASKS_COMMAND} update --plan-id {plan_id} '
+            f'--task-number {task_number} --status {status}{" --count-verification-round" if counted else ""}` '
+            'from a checkout git can read',
+            refused.code,
+        )
+    return output_error(
+        f'TASK-{task_number} has run before and carries no baseline, and without one its next run '
+        f'would hide what this one committed: {refused}. Nothing was written. '
+        f'{baseline_recovery_call(plan_id, task_number)} records one',
+        refused.code,
+    )
+
+
 def cmd_update(args) -> dict:
     """Handle 'update' subcommand.
 
     ``--status done`` is refused as a whole, before any field is applied: the
     closing ``finalize-step`` is the only call that closes a task. Every status
     but ``infeasible`` itself is refused the same way on an ``infeasible`` task.
-    ``--status pending`` makes a task with no open step runnable again (see
-    :func:`_reopen_last_step`), and the result names the step in
-    ``reopened_step``. ``--count-verification-round`` counts that reset against
+    ``--status pending`` makes a task runnable again and reopens its failed
+    steps (see :func:`_reopen_steps`); the result names each reopened step in
+    ``reopened_steps`` and the last of them in ``reopened_step``.
+    ``--count-verification-round`` counts that reset against
     the round limit and reports it in ``verification_round``; when the limit is
     spent the task is set ``blocked`` instead (see :mod:`_tasks_rounds`).
     """
@@ -899,7 +968,7 @@ def cmd_update(args) -> dict:
             if dep.lower() != 'none':
                 depends_on.extend(parse_depends_on(dep))
         task['depends_on'] = depends_on
-    reopened_step = None
+    reopened_steps: list[dict] = []
     if new_status is not None:
         if new_status not in _UPDATABLE_STATUSES:
             return output_error(f'Invalid status: {new_status}. Must be one of {", ".join(_UPDATABLE_STATUSES)}')
@@ -908,15 +977,18 @@ def cmd_update(args) -> dict:
         prior_task_status, ran_before = task.get('status'), has_been_opened(task)
         task['status'] = new_status
         if new_status == 'pending':
-            reopened_step = _reopen_last_step(task)
+            reopened_steps = _reopen_steps(task)
         if not getattr(args, 'task_start_sha', None):
             try:
                 _settle_baseline(args.plan_id, task, prior_task_status, ran_before)
             except BaselineRefused as refused:
-                return output_error(
-                    f'TASK-{args.task_number} has run before and carries no baseline, and without one its next run '
-                    f'would hide what this one committed: {refused}. Nothing was written.',
-                    refused.code,
+                return _refuse_unsettled_baseline(
+                    args.plan_id,
+                    args.task_number,
+                    task,
+                    args.status,
+                    refused,
+                    counted=verification_round is not None,
                 )
 
     # Handle new fields
@@ -965,15 +1037,21 @@ def cmd_update(args) -> dict:
     if supplied_baseline is not None:
         if not isinstance(supplied_baseline, str) or not is_object_id(supplied_baseline):
             return output_error(f'task-start-sha must be a well-formed git object id, got {supplied_baseline!r}')
-        existing_baseline = recorded_baseline(task)
-        if existing_baseline is not None:
-            return output_error(
-                f'task already records task_start_sha {existing_baseline}; the baseline is never moved forward'
-            )
         try:
+            existing_baseline = recorded_baseline(task)
+            if existing_baseline is not None:
+                return output_error(
+                    f'task already records task_start_sha {existing_baseline}; the baseline is never moved forward'
+                )
             task[TASK_START_SHA_FIELD] = recovery_baseline(args.plan_id, supplied_baseline)
         except BaselineRefused as refused:
-            return output_error(f'{refused}. Nothing was written.', refused.code)
+            if refused.code == TASK_START_STATE_UNREADABLE:
+                return output_error(f'{refused}. Nothing was written.', refused.code)
+            return output_error(
+                f'{refused}. Nothing was written. '
+                f'{baseline_recovery_call(args.plan_id, args.task_number)} records the start of the plan branch',
+                refused.code,
+            )
 
     # Filename uses TASK-NNN format - doesn't change when title changes
     new_content = format_task_file(task)
@@ -996,8 +1074,35 @@ def cmd_update(args) -> dict:
             'envelope_id': task.get('envelope_id'),
         },
     }
-    if reopened_step is not None:
-        result['reopened_step'] = reopened_step
+    assigned_envelope = getattr(args, 'envelope_id', None)
+    if assigned_envelope is not None:
+        # Raised only after the task record is on disk, as at creation: the
+        # orchestrator dispatches exactly ``envelope_count`` groups, so an id
+        # above the number would never run. The raise is the scoped one-line
+        # rewrite; no other byte of the manifest changes.
+        manifest_bump = _bump_manifest_envelope_count(args.plan_id, assigned_envelope)
+        assignment: dict = {
+            'envelope_id': assigned_envelope,
+            'manifest_updated': manifest_bump['updated'],
+            'manifest_reason': manifest_bump.get('reason'),
+        }
+        if manifest_bump['updated']:
+            assignment['previous_envelope_count'] = manifest_bump['previous']
+            assignment['envelope_count'] = manifest_bump['envelope_count']
+        elif manifest_bump.get('reason') not in ('already_covers', 'manifest_missing'):
+            # A missing manifest is the ordinary state while the plan phase writes
+            # the ids back before the manifest is composed; the result still says so.
+            log_entry(
+                'work',
+                args.plan_id,
+                'WARNING',
+                f'[MANAGE-TASKS] TASK-{task["number"]:03d} was assigned envelope {assigned_envelope} '
+                f'but the manifest envelope count was not raised ({manifest_bump["reason"]})',
+            )
+        result['envelope_assignment'] = assignment
+    if reopened_steps:
+        result['reopened_steps'] = reopened_steps
+        result['reopened_step'] = reopened_steps[-1]
     if verification_round is not None:
         result['verification_round'] = verification_round
     return result

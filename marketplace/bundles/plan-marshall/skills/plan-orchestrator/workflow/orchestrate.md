@@ -180,7 +180,8 @@ Four rules govern the outcome, every one of them decided by the parser rather th
   current status — is the shortfall reason, transcribed verbatim. A row carrying
   `admission: indeterminate` is **also sequenced**, never admitted: an unreadable `- Depends on:`
   declaration, or a declared dependency with no row, is a fact this test could not establish and
-  never a satisfied one (ADR-019). The verb resolves the declaration through the same shared reader
+  never a satisfied one (ADR-019). For an unreadable declaration the `reason` names the spec and the
+  line the reader refused, which is the line to correct. The verb resolves the declaration through the same shared reader
   `corpus surfaces` uses, and resolves each dependency's state against the live queue rows, the
   queue archive, and the absence of both; a `no_such_row`, an unreadable archive, or a declared
   dependency whose **row file could not be read** is indeterminate.

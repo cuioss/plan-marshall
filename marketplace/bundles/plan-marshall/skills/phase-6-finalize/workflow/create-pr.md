@@ -25,6 +25,12 @@ Pure executor for the `create-pr` finalize step. Creates a pull request for the 
 
 The exit-code contract for every `python3 .plan/execute-script.py` call in this document — of EVERY notation, not only `manage-*` — is stated once in [`tools-script-executor/standards/exit-code-convention.md`](../../tools-script-executor/standards/exit-code-convention.md); it is not restated here.
 
+## Free text in command arguments
+
+The command templates below that pass on free text — the PR title, a renderer's reason, a PR URL — quote it the way [§ "Shell-safe free text in command templates"](functional-review.md#shell-safe-free-text-in-command-templates) of `functional-review.md` states. The rule is stated there and not repeated here.
+
+## Activation
+
 This document carries NO step-activation logic. Activation is controlled by the dispatcher in `phase-6-finalize/SKILL.md` Step 3 and is driven solely by presence of `create-pr` in `manifest.phase_6.steps`. When the dispatcher runs this step, the document executes top to bottom — there is no skip-conditional branching at this layer.
 
 ## Inputs
@@ -192,7 +198,7 @@ characters the rendered section omits). Then branch:
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
     decision --plan-id {plan_id} --level INFO \
-    --message "(plan-marshall:phase-6-finalize:create-pr) Intent section omitted — {reason}"
+    --message '(plan-marshall:phase-6-finalize:create-pr) Intent section omitted — {reason}'
   ```
 
 - **`truncated: true`** (`overflow: true`) — the draft exceeded the budget. It was cut at a sentence
@@ -205,7 +211,7 @@ characters the rendered section omits). Then branch:
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
     decision --plan-id {plan_id} --level INFO \
-    --message "(plan-marshall:phase-6-finalize:create-pr) Intent section truncated to {chars_written} of {budget} chars — {chars_not_shown} of {draft_chars} draft chars not shown; distillation ran long"
+    --message '(plan-marshall:phase-6-finalize:create-pr) Intent section truncated to {chars_written} of {budget} chars — {chars_not_shown} of {draft_chars} draft chars not shown; distillation ran long'
   ```
 
 - **`truncated: false`, `omitted: false`** — the section was rendered whole (`chars_not_shown: 0`).
@@ -294,7 +300,7 @@ The title is **stale** when any behaviour claim has no executed deliverable back
 
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-status:manage-status metadata \
-    --plan-id {plan_id} --set --field pr_title --value "{new_title}"
+    --plan-id {plan_id} --set --field pr_title --value '{new_title}'
   ```
 
   Record the rewrite, naming both titles, so the change is auditable rather than silent:
@@ -302,7 +308,7 @@ The title is **stale** when any behaviour claim has no executed deliverable back
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
     decision --plan-id {plan_id} --level INFO \
-    --message "(plan-marshall:phase-6-finalize:create-pr) Stale pr_title re-derived against executed scope — old: {pr_title} — new: {new_title}"
+    --message '(plan-marshall:phase-6-finalize:create-pr) Stale pr_title re-derived against executed scope — old: {pr_title} — new: {new_title}'
   ```
 
   Rebind `{pr_title}` ← `{new_title}`; Step 4 passes the re-derived value.
@@ -346,8 +352,10 @@ Reference the verb by its canonical invocation (see `manage-config` Canonical in
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci --project-dir {worktree_path} pr create \
-  --title "{pr_title}" --plan-id {plan_id} --base {base_branch} {label_args}
+  --title '{pr_title}' --plan-id {plan_id} --base {base_branch} {label_args}
 ```
+
+`{pr_title}` is free text a person wrote, so it is substituted into the single-quoted argument per [§ "Free text in command arguments"](#free-text-in-command-arguments).
 
 The `pr create` subcommand reads the body from the prepared scratch file, creates
 the PR, and deletes the scratch on success. `{label_args}` is either empty or the
@@ -364,7 +372,7 @@ Only once the shape holds, read `pr_number` and `pr_url` from the TOON output.
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-  work --plan-id {plan_id} --level INFO --message "[ARTIFACT] (plan-marshall:phase-6-finalize) Created PR #{pr_number}: {pr_url}"
+  work --plan-id {plan_id} --level INFO --message '[ARTIFACT] (plan-marshall:phase-6-finalize) Created PR #{pr_number}: {pr_url}'
 ```
 
 ## Persist the PR number to `references.json`
@@ -396,7 +404,7 @@ Pass a `--display-detail` value alongside `--outcome done` so the output-templat
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
   --plan-id {plan_id} --phase 6-finalize --step create-pr --outcome done \
   --fact pr_number={pr_number} \
-  --display-detail "#{pr_number}"
+  --display-detail '#{pr_number}'
 ```
 
 **Branch B — existing PR re-used** (from "Check if PR already exists"): `{pr_number}` is the PR number returned by `pr view`.
@@ -405,7 +413,7 @@ python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-s
 python3 .plan/execute-script.py plan-marshall:manage-status:manage-status mark-step-done \
   --plan-id {plan_id} --phase 6-finalize --step create-pr --outcome done \
   --fact pr_number={pr_number} \
-  --display-detail "existing PR #{pr_number}"
+  --display-detail 'existing PR #{pr_number}'
 ```
 
 Both branches record `pr_number` as a typed fact. It is declared in `records_facts` because a consumer — the terminal `default:emit-landing` step, whose `landing-facts` block carries a required `pr` key — otherwise has to re-parse it out of the `display_detail` prose, and the two branches word that prose differently (`#{pr_number}` vs `existing PR #{pr_number}`). The consumer question the key earns: *"which PR did this run open or reuse?"*

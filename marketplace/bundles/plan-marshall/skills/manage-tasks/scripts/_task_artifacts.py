@@ -178,11 +178,20 @@ def capture_task_start_sha(task: dict) -> str | None:
 def recorded_baseline(task: dict) -> str | None:
     """Return the baseline ``task`` carries, or ``None`` when it carries none a diff can be read against.
 
-    A malformed value is no baseline: every reader refuses it, so replacing it
-    with the start of the plan's branch loses nothing.
+    A malformed value is no baseline, and neither is a well-formed id that names
+    no commit of the repository (a pruned or rewritten one): no diff can be read
+    against either, so replacing it with the start of the plan's branch loses
+    nothing.
+
+    Raises:
+        BaselineRefused: when the repository cannot be read. That does not show
+            that the commit is gone, so the stored value is neither confirmed
+            nor reported as missing.
     """
     existing = task.get(TASK_START_SHA_FIELD)
-    return existing if isinstance(existing, str) and is_object_id(existing) else None
+    if not isinstance(existing, str) or not is_object_id(existing):
+        return None
+    return existing if _commit_id(existing) is not None else None
 
 
 class BaselineRefused(Exception):

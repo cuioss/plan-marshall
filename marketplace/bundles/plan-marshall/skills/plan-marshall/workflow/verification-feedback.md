@@ -34,6 +34,7 @@ The exit-code contract for every `python3 .plan/execute-script.py` call in this 
 | `pr_number` | Conditional | Required for `pr-comment` (thread replies) and for `pr-state` (CI wait + multi-source fetch). |
 | `caller_phase` | Optional | Explicit caller-phase override the main-context orchestrator passes when dispatching this phase-agnostic workflow, so the level resolver tracks the caller's phase. See `ext-point-execution-context-workflow.md` § Phase-context propagation for phase-agnostic workflows. |
 | `iteration` | No | The requesting source's own loop-back round number, forwarded by the dispatcher. It counts that source's rounds only and has no fixed upper bound. Surfaced in `display_detail` on `loop_back` outcomes. |
+| `planned_tests` | No | The planned failures among the pending findings, passed by the phase-5 orchestrator under `producer=build-runner` ([`execution.md`](execution.md) § "Verification-feedback triage"): each failing test as `{test_file}::{test_name}` and, for a failure that names no test, its test file. Forwarded unchanged to the triage, which creates no fix task for a finding the list names and leaves it pending ([`triage.md`](triage.md) § "Planned failures"). |
 
 Skills the caller MUST forward in `skills[]`:
 

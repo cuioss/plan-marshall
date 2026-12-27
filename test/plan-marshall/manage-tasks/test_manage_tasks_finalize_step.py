@@ -2074,7 +2074,7 @@ def test_a_baseline_less_task_with_approved_decisions_states_the_exact_recovery(
 
 def _head_sha() -> str:
     completed = subprocess.run(
-        ['git', '-C', os.getcwd(), 'rev-parse', 'HEAD'],
+        ['git', '-C', str(_artifacts._checkout_root()), 'rev-parse', 'HEAD'],
         check=True,
         capture_output=True,
         text=True,

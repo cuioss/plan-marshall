@@ -17,6 +17,7 @@ Canonical Steps 1-6 for the per-finding triage decision loop (FIX / SUPPRESS / A
 | `WORKTREE` | Yes | Used verbatim for `git -C {WORKTREE}` and as the root for every Edit/Write/Read. |
 | `pr_number` | Conditional | Required when `finding_type=pr-comment` (and for `sonar-issue` when triage needs thread replies on the active PR). |
 | `iteration` | No | The requesting source's own loop-back round number, forwarded by the dispatcher. It counts that source's rounds only and has no fixed upper bound. Surfaced in `display_detail` on `loop_back` outcomes. |
+| `planned_tests` | No | The planned failures among the pending findings: failing tests as `{test_file}::{test_name}`, and test files of failures that name no test. See § "Planned failures". |
 
 Skills the caller MUST forward in `skills[]`:
 - `plan-marshall:manage-findings` — store queries and disposition resolutions
@@ -83,6 +84,10 @@ This is **by-reference** — the store is the single source of truth. Loop-back 
 > **Verify pre-stage may have already closed refuted findings.** This loop sees only the confirmed survivors of any verify pre-stage — refuted false positives are already non-pending and never appear in the `--resolution pending` query above. See [`ext-point-verify.md`](../../extension-api/standards/ext-point-verify.md) for the full verify-stage contract.
 
 **If empty** — the store query returns nothing **and** the Done-When read above returned `open_count: 0` → return immediately with `status: success`, `display_detail: "0 finding(s) — nothing to triage"`, `loop_back_needed: false`. An empty store beside an open criterion is NOT this case: those rows were ingested above and are triaged like any other item.
+
+## Planned failures
+
+When the caller passes `planned_tests`, set aside every pending finding it names before Step 2: a test failure whose test is listed, and a failure that names no test whose file is listed. Such a finding is the planned outcome of a breaking refactor, and the plan's test-contract task rewrites the test; [`breaking-refactor-task-split.md`](../../phase-4-plan/standards/breaking-refactor-task-split.md) § (c) owns the conditions, and the caller has applied them. Make no decision for a finding set aside: allocate no fix task, apply no edit, and do not resolve it. It stays `pending` until the test-contract task's green run, is not counted in `findings_resolved`, and raises no `loop_back`. Every other finding is triaged as usual, so a regression beside planned failures gets its fix task and the planned failures get none. When every pending finding is set aside, return `status: success` with `fix_tasks_created: 0`.
 
 ## Step 2: Pre-group by `(domain, rule_id)`
 

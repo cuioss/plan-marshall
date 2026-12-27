@@ -370,13 +370,13 @@ class TestNonOrchestratedPathUnchanged:
         text = _read(_LESSONS_CAPTURE)
 
         for detail in (
-            '"{N} lesson(s) recorded ({lesson_ids})"',
+            "'{N} lesson(s) recorded ({lesson_ids})'",
             '"no lessons recorded"',
             '"folded into existing lesson/plan, no new lesson"',
             # Branch B3 no longer routes the fact to architecture — a
             # post-merge-ordered step cannot reach the hints store, so the hint is
             # FILED AS OWED and the detail reports what was actually done.
-            '"{N} owed architecture hint(s) filed"',
+            "'{N} owed architecture hint(s) filed'",
         ):
             assert detail in text, detail
 

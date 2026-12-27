@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 
 import _config_core
 import pytest
@@ -23,6 +24,7 @@ from _build_parse import Issue
 from _build_shared import _store_build_findings
 from _findings_core import query_findings, resolve_finding
 from _manage_tasks_fixtures import (
+    _core,
     _finalize_step_ns,
     _next_ns,
     _read_ns,
@@ -52,19 +54,35 @@ _RULE_TITLE = '§ "Verification Rounds"'
 _END_HEADING = '#### Ending the rounds of a task'
 _END_TITLE = '§ "Ending the rounds of a task"'
 
+#: The rule of the "All owned" branch that names the owners to reset.
+_RESET_AN_OWNER_THAT_RAN = 'Reset every owner that is `in_progress`'
+#: The rule it replaced, which passed over an owner with an open step.
+_RESET_AN_OWED_OWNER_ONLY = 'Reset every owner whose verification is owed and that has no open step'
+_STOP_ON_REFUSAL = 'A call that returns `status: error`'
+_STOP_AT_LIMIT = 'A call that returns `limit_spent: true`'
+
 #: What the "All owned" branch must say, keyed by the part of the contract it carries.
 _ALL_OWNED_ELEMENTS = {
     'dispatches no triage': 'SKIP the `verification-feedback` dispatch',
-    'finds the owed owners': 'owed_ids',
+    'resets every owner that has run': _RESET_AN_OWNER_THAT_RAN,
+    'whatever its steps say': 'whether one of its steps is open or not',
+    'covers a build handed back as running': 'handed back as `running`',
     'names the counted call': _COUNTED_CALL,
     'cites the rule': _RULE_TITLE,
-    'leaves a runnable owner alone': 'is not reset',
+    'leaves a pending owner alone': 'is not reset and no round is counted for it',
     'clears the way for the owner': 'when it owns none of the findings and still has an open step',
     'stops at a blocked owner': 'An owner that is `blocked`',
-    'branches on the spent limit': '`limit_spent: true`',
+    'stops on a refused call': _STOP_ON_REFUSAL,
+    'names the error to the operator': 'name the error and its task to the operator',
+    'never dispatches after a refusal': 'do not dispatch',
+    'keeps the earlier resets': 'stay reset and counted',
+    'branches on the spent limit': _STOP_AT_LIMIT,
     'names the end of the rounds': _END_TITLE,
     'keeps the empty set out': 'An empty UNION pending set never takes this branch',
 }
+
+#: The steps of the "All owned" branch, in the order the branch must state them.
+_ALL_OWNED_ORDER = ('An owner that is `blocked`', _RESET_AN_OWNER_THAT_RAN, _STOP_ON_REFUSAL, _STOP_AT_LIMIT)
 
 #: What the branch for new fix tasks must say.
 _NEW_FIX_TASK_ELEMENTS = {
@@ -72,6 +90,7 @@ _NEW_FIX_TASK_ELEMENTS = {
     'cites the rule': _RULE_TITLE,
     'branches on the spent limit': '`limit_spent: true`',
     'names the end of the rounds': _END_TITLE,
+    'stops on a refused call': _STOP_ON_REFUSAL,
 }
 
 #: What the steps of a failed verification task must say before the findings are filed.
@@ -90,22 +109,34 @@ _END_ELEMENTS = {
     'names the fixes left over': 'fix tasks that are still `pending`',
     'does not dispatch': 'Do not dispatch phase-5-execute',
     'does not advance the phase': 'do not transition to `6-finalize`',
-    'denies a clean exit': 'does not count a `blocked`, `failed` or `infeasible` task',
+    'denies a clean exit': 'its `status: success` is no clean exit while a pending finding is owned',
     'names the way back': 'without `--count-verification-round`',
     'names the way on without the task': 'To go on without the task',
     'leaves a line to find the task by': 'Verification rounds ended for TASK-{N}',
-    'holds for an owner of a pending finding': 'A pending finding is owned by such a task',
-    'holds for a task whose findings are resolved': (
-        'A task that a `Verification rounds ended` line in the work log names is still `blocked`'
-    ),
-    'ends with the decision of the operator': 'no later decision-log line records',
-    'makes the conditions deny it': 'is no clean exit while one of these holds',
+    'holds for an owner of a pending finding': 'read the pending findings and their owners',
+    'holds for a task whose findings are resolved': '`loop-exit-guard` answers `status: blocked`',
+    'ends with the decision of the operator': 'record the decision on the task',
+    'makes the boundary deny it': 'refuses with `blocked_tasks_hold_phase`',
     'frees the dependants': 'out of the `depends_on` of every task that names it',
+    'gives blocked one meaning': 'the rounds of the task have ended and the operator decides',
+    'resets the other owed owners': 'still owed are reset with the counted call before the next dispatch',
+    'warns about the plain reset': 'is `blocked` again by its next red build',
+    'names where the counter shows': '`manage-tasks read` shows it as `verification_rounds`',
 }
+
+#: A document that has its reader set a task ``blocked``.
+_SETS_BLOCKED_RE = re.compile(
+    r'\b(?:mark(?:s|ed|ing)?|set(?:s|ting)?|flag(?:s|ged|ging)?)\s+(?:(?:the|a|that|this|its?)\s+)?(?:task\s+)?(?:as\s+)?`?blocked\b',
+    re.IGNORECASE,
+)
+#: A sentence that describes the counted reset, or forbids the write, sets nothing by hand.
+_NOT_AN_INSTRUCTION_RE = re.compile(
+    r'\breset\b|\bnot\b|\bnever\b|\bneither\b|\bno longer\b|\binstead of\b', re.IGNORECASE
+)
 
 #: What the queue peek before a dispatch must say about an empty queue.
 _PEEK_ELEMENTS = {
-    'knows the exception': 'while a condition in step 3',
+    'knows the exception': 'while a pending finding is owned by a `failed` or `infeasible` task',
     'denies a clean exit': 'this is no clean exit',
     'names the end of the rounds': _END_TITLE,
 }
@@ -115,7 +146,7 @@ _FENCE_ELEMENTS = {'knows the exception': 'outside the exception the pre-dispatc
 
 #: What the transition guard of the dispatched phase must say.
 _GUARD_ELEMENTS = {
-    'knows the exception': 'While a condition in step 3',
+    'knows the exception': 'when it answers `status: blocked`',
     'names the end of the rounds': _END_TITLE,
     'does not advance the phase': 'do NOT call `manage-status transition`, whatever the two gates say',
 }
@@ -167,9 +198,9 @@ def owned_failure(plan_context, tmp_path, monkeypatch) -> str:
     return _PLAN_ID
 
 
-def _report_failure() -> None:
+def _report_failure(file: str = 'src/Main.py') -> None:
     issue = Issue(
-        file='src/Main.py',
+        file=file,
         line=10,
         message='Compile failed: missing import',
         severity='error',
@@ -272,6 +303,219 @@ def test_a_failure_that_never_goes_away_ends_with_a_blocked_owner(owned_failure)
 
     _reset()
     assert _selected() == 1, 'the operator can still run the task again'
+
+
+# --- the "All owned" branch, run as the document states it --------------------
+
+_SECOND_FILE = 'src/Other.py'
+_ENDED_STATUSES = ('blocked', 'failed', 'infeasible')
+
+#: Which owners a rule of the branch resets, keyed by the sentence that states the rule.
+_RESET_RULES = {
+    _RESET_AN_OWNER_THAT_RAN: lambda task: task['status'] == 'in_progress',
+    _RESET_AN_OWED_OWNER_ONLY: lambda task: (
+        task.get('verification_owed') is True
+        and not any(step['status'] in ('pending', 'in_progress') for step in task['steps'])
+    ),
+}
+
+
+def _record(task: int) -> dict:
+    path = _core.find_task_file(_core.get_tasks_dir(_PLAN_ID), task)
+    assert path is not None
+    record: dict = _core.parse_task_file(path.read_text(encoding='utf-8'))
+    return record
+
+
+def _record_bytes(task: int) -> bytes:
+    path = _core.find_task_file(_core.get_tasks_dir(_PLAN_ID), task)
+    assert path is not None
+    content: bytes = path.read_bytes()
+    return content
+
+
+def _set_field(task: int, **fields: object) -> None:
+    path = _core.find_task_file(_core.get_tasks_dir(_PLAN_ID), task)
+    assert path is not None
+    path.write_text(_core.format_task_file({**_record(task), **fields}).rstrip('\n') + '\n', encoding='utf-8')
+
+
+def _stated_reset_rule():
+    """Return the reset rule the shipped branch states; exactly one must be stated."""
+    passage = _passage('all-owned')
+    stated = [rule for sentence, rule in _RESET_RULES.items() if sentence in passage]
+    assert len(stated) == 1, 'the branch must state exactly one rule for the owners to reset'
+    return stated[0]
+
+
+def _all_owned_round(
+    *,
+    option: tuple[str, ...] = (_OPTION,),
+    order: tuple[str, ...] = ('ended-on-entry', 'resets'),
+    stop_at_limit: bool = True,
+    stop_on_refusal: bool = True,
+) -> str:
+    """Run the "All owned" branch once and name what follows: ``ended``, ``refused`` or ``dispatch``.
+
+    The owners are read from the pending findings, and the owners to reset are
+    chosen by the rule the shipped document states. The keyword arguments are the
+    three stops of the branch, so a test can take one away.
+    """
+    owners = sorted({int(finding['fix_task_number']) for finding in _pending()})
+    assert owners, 'an empty pending set never takes this branch'
+    resets = _stated_reset_rule()
+    for step in order:
+        if step == 'ended-on-entry':
+            if any(_record(owner)['status'] in _ENDED_STATUSES for owner in owners):
+                return 'ended'
+            continue
+        for owner in owners:
+            if not resets(_record(owner)):
+                continue
+            result = _reset(*option, task=owner)
+            if result['status'] == 'error':
+                if stop_on_refusal:
+                    return 'refused'
+                continue
+            if stop_at_limit and result.get('verification_round', {}).get('limit_spent'):
+                return 'ended'
+    return 'dispatch'
+
+
+def _open(task: int) -> None:
+    """The leaf takes the task up: it is ``in_progress`` with its step still open."""
+    assert cmd_update(_update_ns(plan_id=_PLAN_ID, number=task, status='in_progress'))['status'] == 'success'
+
+
+@pytest.fixture
+def handed_back(plan_context, tmp_path, monkeypatch) -> str:
+    """A red build whose finding a fix task owns, the task open and its build handed back as running."""
+    marshal = tmp_path / 'marshal.json'
+    marshal.write_text(json.dumps({'plan': {'phase-5-execute': {'max_iterations': _LIMIT}}}), encoding='utf-8')
+    monkeypatch.setattr(_config_core, 'MARSHAL_PATH', marshal)
+    plan_context.plan_dir_for(_PLAN_ID)
+    _own_a_failure('src/Main.py', task=1)
+    _open(1)
+    _report_failure()
+    return _PLAN_ID
+
+
+def _own_a_failure(file: str, *, task: int) -> None:
+    """Report a failure in ``file`` and hand it to a new fix task with that number."""
+    _report_failure(file)
+    add_basic_task(plan_id=_PLAN_ID, title=f'Fix {file}', deliverable=1, steps=[file], origin='fix')
+    unowned = [finding for finding in _pending() if finding.get('fix_task_number') is None]
+    assert len(unowned) == 1
+    resolved = resolve_finding(
+        _PLAN_ID,
+        str(unowned[0]['hash_id']),
+        'fixed',
+        detail=f'Will be addressed by TASK-{task}',
+        fix_task_number=task,
+    )
+    assert resolved['status'] == 'success'
+
+
+@pytest.fixture
+def two_owners(handed_back) -> str:
+    """Two red findings, each owned by an open fix task whose build was handed back."""
+    _own_a_failure(_SECOND_FILE, task=2)
+    _open(2)
+    _report_failure(_SECOND_FILE)
+    assert {finding['fix_task_number'] for finding in _pending()} == {1, 2}
+    return _PLAN_ID
+
+
+def _handed_back_and_red_again() -> None:
+    assert _selected() == 1
+    _open(1)
+    _report_failure()
+
+
+def test_a_build_handed_back_as_running_and_red_each_time_blocks_its_owner_at_the_limit(handed_back):
+    """The owner never becomes owed, and every repeated round is counted all the same."""
+    assert _record(1)['status'] == 'in_progress'
+    assert 'verification_owed' not in _record(1)
+    rounds = 0
+    while (outcome := _all_owned_round()) == 'dispatch':
+        rounds += 1
+        assert rounds <= _LIMIT, 'a round ran that the branch did not count'
+        assert _record(1)['verification_rounds'] == rounds
+        _handed_back_and_red_again()
+
+    assert (outcome, rounds) == ('ended', _LIMIT)
+    assert _record(1)['status'] == 'blocked'
+
+
+def test_the_same_rounds_without_the_counted_call_leave_no_counter(handed_back):
+    """Control: the reset without the option runs the owner again and counts nothing."""
+    for _ in range(_LIMIT + 2):
+        assert _all_owned_round(option=()) == 'dispatch'
+        _handed_back_and_red_again()
+
+    assert 'verification_rounds' not in _record(1)
+
+
+def test_a_pending_owner_is_neither_reset_nor_counted(handed_back):
+    """An owner that has not run since its reset has had no further round."""
+    assert _all_owned_round() == 'dispatch'
+    before = _record_bytes(1)
+    assert _record(1)['status'] == 'pending'
+    _report_failure()
+
+    assert _all_owned_round() == 'dispatch'
+
+    assert _record_bytes(1) == before
+
+
+def test_an_owner_blocked_on_entry_ends_the_rounds_and_nothing_is_reset(two_owners):
+    """The control is the reversed order of the steps, which counts a round beside a blocked owner."""
+    _set_field(1, status='blocked')
+    before = _record_bytes(2)
+
+    assert _all_owned_round() == 'ended'
+    assert _record_bytes(2) == before
+
+    assert _all_owned_round(order=('resets', 'ended-on-entry')) == 'ended'
+    assert _record(2)['verification_rounds'] == 1
+
+
+def test_an_owner_reaching_its_limit_in_the_round_ends_the_rounds(two_owners):
+    """The control is the branch without that stop, which dispatches beside a blocked owner."""
+    _set_field(2, verification_rounds=_LIMIT)
+
+    assert _all_owned_round() == 'ended'
+    assert _record(1)['verification_rounds'] == 1, 'the owner before it was reset and counted'
+    assert _record(2)['status'] == 'blocked'
+
+    _set_field(2, status='in_progress')
+    _open(1)
+    assert _all_owned_round(stop_at_limit=False) == 'dispatch'
+    assert _record(2)['status'] == 'blocked'
+
+
+def test_a_refused_call_for_the_second_owner_stops_the_run_after_the_first_was_reset(two_owners):
+    """The control is the branch without that stop, which dispatches after an error."""
+    _set_field(2, verification_rounds='two')
+    refused = _record_bytes(2)
+
+    assert _all_owned_round() == 'refused'
+    assert _record(1)['status'] == 'pending'
+    assert _record(1)['verification_rounds'] == 1
+    assert _record_bytes(2) == refused, 'a refused call writes nothing'
+
+    _open(1)
+    assert _all_owned_round(stop_on_refusal=False) == 'dispatch'
+    assert _record_bytes(2) == refused
+
+
+def test_read_shows_the_counter(handed_back):
+    """The operator sees how many rounds a task has had; a task without a counter shows none."""
+    assert cmd_read(_read_ns(plan_id=_PLAN_ID, number=1))['task']['verification_rounds'] == 0
+
+    _all_owned_round()
+
+    assert cmd_read(_read_ns(plan_id=_PLAN_ID, number=1))['task']['verification_rounds'] == 1
 
 
 # --- the documents ------------------------------------------------------------
@@ -379,3 +623,102 @@ def test_no_shipped_document_has_a_reader_keep_the_counter():
 )
 def test_the_detector_tells_an_instruction_from_a_description(text, found):
     assert bool(_HAND_COUNTER_RE.search(text)) is found
+
+
+# --- the order of the branch, its command, and the one meaning of blocked ------
+
+
+def _out_of_order(passage: str) -> list[str]:
+    """Name every step of the "All owned" branch that does not stand after the one before it."""
+    positions = [passage.find(step) for step in _ALL_OWNED_ORDER]
+    return [
+        step
+        for step, position, previous in zip(_ALL_OWNED_ORDER[1:], positions[1:], positions, strict=False)
+        if not -1 < previous < position
+    ]
+
+
+def test_the_branch_states_its_steps_in_the_order_they_run():
+    """Control: the shipped passage with two neighbouring steps exchanged is reported, for every pair."""
+    passage = _passage('all-owned')
+
+    assert _out_of_order(passage) == []
+    for first, second in zip(_ALL_OWNED_ORDER, _ALL_OWNED_ORDER[1:], strict=False):
+        exchanged = passage.replace(first, '\0').replace(second, first).replace('\0', second)
+        assert _out_of_order(exchanged), f'exchanging {first!r} and {second!r} went unnoticed'
+
+
+def _printed_task_commands(text: str) -> list[list[str]]:
+    """Return the arguments of every ``manage-tasks`` call a fenced block of ``text`` prints."""
+    notation = 'plan-marshall:manage-tasks:manage-tasks'
+    commands = []
+    for block in re.findall(r'```bash\n(.*?)```', text, flags=re.DOTALL):
+        for line in re.sub(r'\\\n\s*', ' ', block).splitlines():
+            if notation in line:
+                arguments = shlex.split(line.split(notation, 1)[1])
+                named = [argument.replace('{plan_id}', _PLAN_ID) for argument in arguments]
+                commands.append([re.sub(r'\{\w+\}', '1', argument) for argument in named])
+    return commands
+
+
+def test_each_task_command_the_triage_section_prints_is_one_the_parser_takes():
+    """The section prints the counted call, and the real parser reads every call it prints."""
+    execution = _EXECUTION_MD.read_text(encoding='utf-8')
+    section = _between(execution, '### Verification-feedback triage', '### Post-return `escalate_ask`')
+    commands = _printed_task_commands(section)
+
+    assert ['update', '--plan-id', _PLAN_ID, '--task-number', '1', '--status', 'pending', _OPTION] in commands
+    for arguments in commands:
+        parsed = parse_ns('plan-marshall', 'manage-tasks', 'manage-tasks.py', *arguments, register=False)
+        assert parsed.plan_id == _PLAN_ID
+
+
+def _has_a_reader_set_blocked(text: str) -> list[str]:
+    """Return every sentence or table cell of ``text`` that tells its reader to set a task ``blocked``."""
+    return [
+        ' '.join(sentence.split())
+        for line in text.splitlines()
+        for sentence in re.split(r'\||(?<=[.;:])\s+', line)
+        if _SETS_BLOCKED_RE.search(sentence) and not _NOT_AN_INSTRUCTION_RE.search(sentence)
+    ]
+
+
+def test_no_shipped_document_has_a_reader_set_a_task_blocked():
+    """Only the counted reset sets ``blocked``: a failed verification leaves its task open."""
+    offenders = {
+        path.relative_to(MARKETPLACE_ROOT).as_posix(): hits
+        for path in _DOCS
+        if (hits := _has_a_reader_set_blocked(path.read_text(encoding='utf-8')))
+    }
+
+    assert not offenders, f'{len(_DOCS)} documents swept; these have a reader set a task blocked: {offenders}'
+
+
+@pytest.mark.parametrize(
+    ('text', 'found'),
+    [
+        ('If still failing after max iterations: mark task as `blocked` and record details.', True),
+        ('- Mark task `blocked` with reason `no_changes_detected`', True),
+        ('If verification fails, mark task as `blocked`.', True),
+        ('| Implementation not found | Check the dependencies. If yes → mark task as blocked. If no → note it |', True),
+        (
+            'This is a verification task — do NOT modify source files. If verification fails, mark task as `blocked`.',
+            True,
+        ),
+        ('When they are spent, that reset sets the task `blocked` instead of `pending`.', False),
+        ('Leave the task open and do not set it `blocked`.', False),
+        ('| the limit or more | Sets the task `blocked` instead of `pending`; reopens no step |', False),
+    ],
+    ids=[
+        'after-iterations',
+        'no-changes',
+        'verification-task',
+        'missing-implementation',
+        'after-a-negated-sentence',
+        'the-reset',
+        'forbidden',
+        'rule-table',
+    ],
+)
+def test_the_blocked_detector_tells_an_instruction_from_the_reset(text, found):
+    assert bool(_has_a_reader_set_blocked(text)) is found
