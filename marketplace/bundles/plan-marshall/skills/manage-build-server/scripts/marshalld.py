@@ -1595,7 +1595,9 @@ class Daemon:
         together with its process group by its own :func:`run_job`, which this call
         waits for. A job whose task has not ended after the grace of its group is
         cancelled, which kills the group at once, and this call waits for that too,
-        so no build is left running when the daemon exits.
+        so no build is left running when the daemon exits. The cancelled job gets its
+        ``killed`` result here (:meth:`_end_cancelled_job`), so every job has one when
+        this call returns and every client that waits for one is answered.
         """
         self.stop_admitting()
         for entry in self._scheduler.withdraw_queued():
@@ -1623,6 +1625,36 @@ class Daemon:
         # The cancellation makes each of these jobs kill its process group; the daemon
         # must not exit before it has.
         await asyncio.wait(late, timeout=_SHUTDOWN_REAP_SECONDS)
+        for job_id, task in running.items():
+            if task in late:
+                self._end_cancelled_job(job_id)
+
+    def _end_cancelled_job(self, job_id: str) -> None:
+        """Give a job whose task the shutdown cancelled its ``killed`` result.
+
+        The cancelled task stores nothing, and without a result the client that waits
+        for the job would get no answer before its connection is closed.
+        """
+        entry = self._scheduler.entry(job_id)
+        if entry is None:
+            return
+        progress = self._progress.get(job_id)
+        payload = status_payload(
+            STATUS_KILLED,
+            reason=REASON_DAEMON_SHUTDOWN,
+            duration_seconds=int(progress.elapsed()) if progress else 0,
+            queued_seconds=self._scheduler.queued_seconds(job_id),
+        )
+        try:
+            self._store_result(job_id, payload)
+            self._audit_job_fate(job_id, STATUS_KILLED, entry.spec)
+        except Exception as exc:  # one record that fails must not keep the others open
+            write_daemon_log('job_fate_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')
+        finally:
+            self._scheduler.complete(job_id)
+            self._jobs_changed = True
+            self._progress.pop(job_id, None)
+            self._tasks.pop(job_id, None)
 
     async def _answer_clients(self) -> None:
         """Give the open connections a moment to send their answer, then close the rest."""
