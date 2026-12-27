@@ -66,6 +66,7 @@ import pytest
 
 import _build_queue_slot as bqs
 from _build_queue_slot import BuildQueueTimeout, build_queue_slot
+from _poll_until import poll_until
 from _resolve_project_dir_fixtures import NO_PLAN_SENTINEL
 
 
@@ -846,27 +847,49 @@ def _stage_directory_holder(home: Path, directory: Path, **fields) -> None:
 @pytest.mark.real_directory_lock
 def test_two_plan_less_builds_of_one_directory_do_not_overlap(tmp_path, isolated_home):
     """Two concurrent NO_PLAN builds of one directory serialise, and the second
-    reports the wait it paid."""
+    reports the wait it paid.
+
+    The second build asks only once the first holds the directory, and the first ends
+    only once the second is recorded as waiting, so the second always waits. The
+    first then stays for a moment, in which a second build that was let in starts.
+    """
     directory = tmp_path / 'W1'
     directory.mkdir()
     events: list[tuple] = []
+    first_holds = threading.Event()
+    second_started = threading.Event()
+    queue_file = isolated_home / 'build-queue.json'
+
+    def _second_waits() -> bool:
+        try:
+            state = json.loads(queue_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return False
+        return bool(state.get('directory_waiters'))
 
     def _build(tag: str) -> None:
+        if tag == 'b':
+            first_holds.wait(timeout=10)
         with bqs.directory_lock(str(directory), plan_id=NO_PLAN_SENTINEL, command=tag, timeout_seconds=10) as lease:
             events.append(('start', tag, lease.waited_seconds))
-            time.sleep(0.1)
+            if tag == 'a':
+                first_holds.set()
+                poll_until(_second_waits, timeout_seconds=10, description='the second build to wait')
+                second_started.wait(timeout=0.3)
+            else:
+                second_started.set()
             events.append(('end', tag))
 
     threads = [threading.Thread(target=_build, args=(tag,)) for tag in ('a', 'b')]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(timeout=10)
+        thread.join(timeout=30)
         assert not thread.is_alive(), 'a build waited forever — the lock is not re-polled'
 
     kinds = [event[0] for event in events]
     assert kinds == ['start', 'end', 'start', 'end'], f'builds overlapped: {events}'
-    assert events[0][1] == events[1][1], 'one build started and ended before the other began'
+    assert [event[1] for event in events] == ['a', 'a', 'b', 'b'], f'the second build ran first: {events}'
     assert events[2][2] > 0, 'the second build never reported its wait'
 
 
