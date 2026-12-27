@@ -106,6 +106,12 @@ regenerate_required`, with a consent-prompting `warning`) and leaves it
 untouched — `integrate=false` never rewrites the executor unasked. Pass
 `--bootstrap true` to authorise the in-place regeneration.
 
+**Allow the regeneration its time.** Every call that can regenerate the executor
+(`recover`, `plan` with `--bootstrap true` or over a missing or broken executor,
+and the direct `generate` of Stage 1) runs with a Bash timeout of 600000 ms. An
+upgrade that changes a shared module re-derives every script surface, which takes
+minutes, longer than the default Bash timeout.
+
 Pass the resolved `integrate` value (`true` when the invocation carried
 `integrate=true`, otherwise `false`) and `--project-kind auto` (the planner
 detects `meta` vs `consumer` from the cwd via a read-only
@@ -127,9 +133,11 @@ so the refreshed cache is visible (resolve the harness-appropriate directive
 through `platform_runtime session reload-directive`), then re-request the stage
 plan so the skill docs and the planner resolve one version. An observed import
 failure names the failure and the restore from the newest cache; the
-regeneration is its remedy. Surface the warning verbatim before driving any
-stage, and follow a split's remedy: the plan just emitted was produced by a
-planner whose currency is unproven.
+regeneration is its remedy. `regenerate_failed` carries the generator's own
+reason (a timeout included) and its remedy: run the generator directly, as Stage
+1's `regenerate-executor` does, then re-request the stage plan. Surface the
+warning verbatim before driving any stage, and follow a split's remedy: the plan
+just emitted was produced by a planner whose currency is unproven.
 
 Each stage's `top_level_gate` is the disposition this flow honors below: `prompt`
 (ask before running the stage) or `suppressed` (run without the top-level
@@ -266,7 +274,7 @@ plan emitted for the resolved kind:
   consumer uses the newest cache-version generator under the plugin cache, whose
   currency is established by the `cache-freshness-check` sub-step above — this
   sub-step establishes nothing itself and asserts no precondition of its own. Run
-  its `generate` verb directly:
+  its `generate` verb directly, with a Bash timeout of 600000 ms (Step 0):
 
   ```bash
   python3 {resolved_generate_executor_path} generate

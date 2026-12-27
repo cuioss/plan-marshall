@@ -1100,8 +1100,13 @@ _SURFACE_DERIVATION_BUDGET_ENV = 'PM_SURFACE_BUDGET_SECONDS'
 # generator itself still considers within budget. The two numbers are one
 # decision recorded in two places — the mirror comment at that call site names
 # this constant and its 180.0 value, so moving either number without the other
-# leaves one of the two comments wrong.
+# leaves one of the two comments wrong. Production callers that run ``generate``
+# as a subprocess take their timeout from :func:`regenerate_timeout_seconds`,
+# which derives it from this budget.
 _DEFAULT_SURFACE_BUDGET_SECONDS = 180.0
+#: Allowance on top of the derivation budget for everything the budget does not
+#: bound: script discovery, probe writing, the self-check and the atomic write.
+_REGENERATE_MARGIN_SECONDS = 120.0
 
 
 # Depth account (D2 positive account).
@@ -1153,6 +1158,20 @@ def _surface_derivation_config() -> surface_api.DerivationConfig:
         max_nodes=256,
         total_budget_seconds=budget,
     )
+
+
+def regenerate_timeout_seconds() -> float:
+    """Bound for a ``generate`` run started as a subprocess.
+
+    The one source for every production caller (``recover`` here, the executor
+    bootstrap of ``upgrade plan``). It is derived from the effective derivation
+    budget, the ``PM_SURFACE_BUDGET_SECONDS`` override included because the child
+    inherits it, so a caller never kills a generation the generator still
+    considers within budget. A run that spends most of the budget is normal
+    after an upgrade: a change to any shared module invalidates every surface.
+    """
+    budget = _surface_derivation_config().total_budget_seconds
+    return (_DEFAULT_SURFACE_BUDGET_SECONDS if budget is None else budget) + _REGENERATE_MARGIN_SECONDS
 
 
 # The four counts every ``generate`` result carries, zeroed. Published even on
@@ -3363,9 +3382,6 @@ _RECOVERY_IMPORT_MARKERS = (
 )
 
 _RECOVERY_PROBE_TIMEOUT_SECONDS = 30
-#: Bound for the selected generator's subprocess. Generation derives the argparse
-#: surfaces and can take tens of seconds on a full cache.
-_RECOVERY_REGENERATE_TIMEOUT_SECONDS = 300
 
 
 def _probe_executor_import(executor_path: Path) -> str:
@@ -3521,7 +3537,7 @@ def cmd_recover(args: argparse.Namespace) -> dict:
             cwd=str(project_dir),
             capture_output=True,
             text=True,
-            timeout=_RECOVERY_REGENERATE_TIMEOUT_SECONDS,
+            timeout=regenerate_timeout_seconds(),
             env=env,
         )
         base['generator_output'] = ((result.stdout or '') + (result.stderr or ''))[-2000:]
