@@ -1262,8 +1262,8 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     because ``reconcile_daemon._reconcile_failure`` and the operator surface in
     ``SKILL.md`` read it; ``error`` and ``message`` are added because a payload
     that survives to a contract-aware consumer (``print_toon`` exits 0, so
-    ``_invoke_executor`` hands the whole dict on) must be decodable by one. Both
-    error branches set the three fields from a single place, so the code can
+    ``_invoke_executor`` hands the whole dict on) must be decodable by one. Every
+    error branch sets the three fields from a single place, so the code can
     never drift from the reason.
     """
     if not getattr(_args, 'force', False):

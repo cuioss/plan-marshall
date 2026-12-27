@@ -2253,7 +2253,8 @@ AskUserQuestion:
 python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
   decision --plan-id {plan_id} --level INFO --message "(plan-marshall:phase-6-finalize) Branch cleanup skipped: user declined (local-only mode)"
 ```
-→ Done, return. Record the decline (§ "Mark Step Complete", Branch C).
+→ Done, return. Record the decline (§ "Mark Step Complete", Branch C), with `merge_state=n/a` in place of that
+branch's `open`: local-only mode has no pull request, so there is none to leave open.
 
 ### Remove Worktree (if any)
 
