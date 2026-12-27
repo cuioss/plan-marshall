@@ -130,6 +130,17 @@ _DEFAULT_MAX_RETRIES = 10
 _DIRECTORY_POLL_SECONDS = 5
 _DIRECTORY_WAIT_SECONDS = 1800
 
+LONGEST_WAIT_BEFORE_BUILD_SECONDS = (
+    _DIRECTORY_WAIT_SECONDS + _DIRECTORY_POLL_SECONDS + _WAIT_SECONDS * _DEFAULT_MAX_RETRIES
+)
+"""The longest a build waits before its tool starts, under the default retry count.
+
+The wait for the directory, which the wait for a build that runs alone shares, plus
+one poll past its bound, plus the wait for a slot. None of it counts against the
+build's own limit, which starts with the tool. The build server times a job from
+the start of its child and adds this figure to its limit for that reason.
+"""
+
 # Lazily-imported build_queue module (file-path import; see _load_build_queue).
 _build_queue_mod: Any = None
 
@@ -239,7 +250,8 @@ def _acquire(plan_id: str, token: str | None = None) -> dict[str, Any]:
     ``token`` is this build INVOCATION's identity. It is passed on every re-poll
     so the queue keeps this build's own FIFO place, and so a second concurrent
     build of the same plan is a second entry instead of inheriting this one's
-    slot.
+    slot. The entry also names this process, so the slot of a build that was
+    killed does not outlive it.
 
     Any exception from the queue handler (file-path import failure, I/O error in
     the read-modify-write) degrades to a ``status: error`` dict so the caller can
@@ -248,7 +260,7 @@ def _acquire(plan_id: str, token: str | None = None) -> dict[str, Any]:
     """
     try:
         bq = _load_build_queue()
-        result = bq.run_acquire(Namespace(plan_id=plan_id, token=token))
+        result = bq.run_acquire(Namespace(plan_id=plan_id, token=token, pid=os.getpid()))
     except Exception as exc:  # surface as a structured error dict
         return {'status': 'error', 'error': f'acquire failed: {exc}'}
     return result if isinstance(result, dict) else {'status': 'error', 'error': 'non-dict acquire result'}
@@ -573,7 +585,8 @@ def _directory_acquire(directory: str, plan_id: str, command: str, ticket: str, 
     """Call ``build_queue.run_directory_acquire`` in-process (separated for tests).
 
     ``build`` carries what else the record states about the build: ``no_parallel``,
-    ``job_id``, ``notation`` and ``build_timeout_seconds``.
+    ``job_id``, ``notation``, ``build_timeout_seconds`` and ``variant``. The record
+    names this process by its pid and the time it started.
     """
     try:
         bq = _load_build_queue()
@@ -634,6 +647,7 @@ def directory_lock(
     job_id: str = '',
     notation: str = '',
     build_timeout_seconds: int | None = None,
+    variant: str = '',
 ) -> Iterator[DirectoryLease]:
     """Hold the per-directory build lock for the whole wrapped build.
 
@@ -675,6 +689,9 @@ def directory_lock(
             the queue can estimate the build.
         build_timeout_seconds: The build's own timeout, recorded for the same view. It
             is not ``timeout_seconds``, which bounds the wait before the build.
+        variant: The working directory and environment the durations of the build are
+            kept under (``_build_server_protocol.CommandDescription.variant``),
+            recorded for the same view.
 
     Raises:
         DirectoryBusy: when the bound runs out and the build still may not start; it
@@ -706,6 +723,7 @@ def directory_lock(
                 job_id=job_id,
                 notation=notation,
                 build_timeout_seconds=build_timeout_seconds,
+                variant=variant,
             )
             if result.get('status') != 'success':
                 raise DirectoryLockUnavailable(key, str(result.get('error')))

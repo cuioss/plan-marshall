@@ -68,7 +68,7 @@ from _build_directory_state import (
     slots_of_unlisted_builds,
 )
 from _build_directory_state import pid_alive as _shared_pid_alive
-from _build_queue_slot import exchange_server_jobs
+from _build_queue_slot import LONGEST_WAIT_BEFORE_BUILD_SECONDS, exchange_server_jobs
 from _build_server_protocol import (
     JOB_TIME_FIELDS,
     JOB_VIEW_FIELDS,
@@ -139,6 +139,17 @@ The daemon's timer starts before the child process does, so an outer bound equal
 to the child's inner bound expires first and turns the child's diagnosable
 ``timeout`` (which names the step that hung) into an opaque outer kill. The
 margin keeps the two ordered. Mirrors the client's ``_WAIT_TIMEOUT_MARGIN_SECONDS``."""
+
+_CHILD_WAIT_ALLOWANCE_SECONDS = LONGEST_WAIT_BEFORE_BUILD_SECONDS
+"""Seconds a job may take beyond its bound, for what its child waits before it builds.
+
+The supervisor times the child as a whole. The child's own bound starts only when its
+build tool does: before that it may wait for its directory, for a build that runs
+alone, and for a slot. Without this allowance a job whose build waited would be ended
+by the daemon although the build was inside its limit. With it the daemon ends a job
+only after the build's own bound has had its full time, so a build that hangs is
+reported by the build itself.
+"""
 
 _DEFAULT_WAIT_BOUND = 300
 _POLL_INTERVAL_SECONDS = 0.5
@@ -683,8 +694,9 @@ class Daemon:
         Called at the daemon's two terminalization seams — after
         ``journal.record_result`` in :meth:`_execute`, and once per id returned by
         ``journal.replay_on_restart`` in :meth:`serve` — so a job's real outcome
-        is carried into the 7-day audit store while the journal entry that holds
-        it is GC'd after 3600 s.
+        is carried into the audit store, whose readers never open the journal.
+        Both keep an entry for seven days
+        (``_marshalld_journal.DEFAULT_RETENTION_SECONDS``).
 
         Attribution is derived from the job's stored spec: only ``project_path``
         (canonicalised into ``project_root``) and ``plan_id`` are read, never the
@@ -926,6 +938,9 @@ class Daemon:
         if waiting_reason:
             elapsed = 0.0
         waited_since_admission = admitted_for - elapsed
+        # The build has its whole limit from the moment it runs; only a wait beyond the
+        # allowance of the daemon's own timer takes from it.
+        beyond_allowance = max(0.0, waited_since_admission - _CHILD_WAIT_ALLOWANCE_SECONDS)
         return ViewedBuild(
             build=build,
             route=ROUTE_SERVER,
@@ -935,7 +950,7 @@ class Daemon:
             elapsed=elapsed,
             waited=self._scheduler.queued_seconds(entry.job_id) + waited_since_admission,
             estimate=self._estimate(entry.job_id),
-            bound=self._resolve_job_timeout(entry.spec.get('timeout'))[0] - waited_since_admission,
+            bound=self._resolve_job_timeout(entry.spec.get('timeout'))[0] - beyond_allowance,
             waiting_on=waiting_on,
             waiting_reason=waiting_reason,
             needs_slot=needs_slot,
@@ -982,7 +997,9 @@ class Daemon:
                     no_parallel=build.no_parallel if 'no_parallel' in record else NOT_REPORTED,
                     elapsed=age if runs else 0.0,
                     waited=None if runs else age,
-                    estimate=self._estimate_of(str(record.get('notation') or ''), repository, command),
+                    estimate=self._estimate_of(
+                        str(record.get('notation') or ''), repository, command, str(record.get('variant') or '')
+                    ),
                     bound=seconds_of(record.get('build_timeout_seconds')),
                     waiting_on=waiting_on,
                     waiting_reason=waiting_reason,
@@ -1330,12 +1347,15 @@ class Daemon:
         """Return the supervisory bound for a job together with its origin.
 
         A submit that stated no bound (``requested is None``) gets this daemon's
-        configured default unchanged. A submit that DID state one raises the
-        bound to that request plus :data:`_JOB_TIMEOUT_MARGIN_SECONDS`, so the
-        child's own (identical, since the daemon re-runs the same argv) bound is
-        the one that fires and reports. The default still floors the result,
-        because the child already enforces the smaller bound itself and an outer
-        kill underneath it would only destroy the child's diagnosis.
+        configured default unchanged. A submit that DID state one — the routing
+        wrapper states the limit the build itself runs under on every submit —
+        raises the bound to that request plus :data:`_JOB_TIMEOUT_MARGIN_SECONDS`,
+        so the child's own bound is the one that fires and reports. The default
+        still floors the result, because the child already enforces the smaller
+        bound itself and an outer kill underneath it would only destroy the
+        child's diagnosis. The child is ended only
+        :data:`_CHILD_WAIT_ALLOWANCE_SECONDS` after this bound, for what it waits
+        before it builds.
 
         The origin names which of the two produced the returned number:
         :data:`TIMEOUT_SOURCE_DAEMON_DEFAULT` when the daemon's own default is
@@ -1478,6 +1498,7 @@ class Daemon:
                 progress=self._progress.get(job_id),
                 job_id=job_id,
                 stop=self._stop_jobs,
+                wait_allowance=_CHILD_WAIT_ALLOWANCE_SECONDS,
             )
         except JobLogUnavailable as exc:
             # A tree that cannot hold the job's log fails the JOB, with the condition

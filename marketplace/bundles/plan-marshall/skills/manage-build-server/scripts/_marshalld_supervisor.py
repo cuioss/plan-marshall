@@ -635,8 +635,12 @@ async def run_job(
     progress: JobProgress | None = None,
     job_id: str = '1',
     stop: asyncio.Event | None = None,
+    wait_allowance: int = 0,
 ) -> dict[str, Any]:
     """Run one build child and return its terminal status payload.
+
+    The child is ended ``timeout + wait_allowance`` seconds after it started, and a
+    ``timeout`` payload of the supervisor names that sum as its bound.
 
     A job whose ``stop`` is set is ended with its whole process group and reported as
     ``killed`` with the reason :data:`REASON_DAEMON_SHUTDOWN`; one that has not started
@@ -674,6 +678,10 @@ async def run_job(
             re-entrancy marker (:data:`MARSHALLD_JOB_ENV`). Never empty.
         stop: Set by the daemon when it stops. The group then gets ``SIGTERM`` and,
             after :data:`_SHUTDOWN_KILL_GRACE_SECONDS`, ``SIGKILL``.
+        wait_allowance: Seconds added to ``timeout`` for what the child may wait
+            before its build starts — for its directory, a build that runs alone,
+            a slot. The supervisor times the child as a whole and cannot see that
+            wait, while the build's own bound starts only after it.
 
     Returns:
         The terminal status payload (``success | failure | timeout | killed``)
@@ -740,7 +748,7 @@ async def run_job(
                 asyncio.create_task(_pump(proc.stderr, sink, progress)),
             ]
             try:
-                stopped = await _stopped_before_exit(proc, timeout, stop)
+                stopped = await _stopped_before_exit(proc, timeout + wait_allowance, stop)
                 if stopped:
                     await _stop_job_tree(proc, _SHUTDOWN_KILL_GRACE_SECONDS)
             except TimeoutError:
@@ -812,7 +820,7 @@ async def run_job(
     # non-finish was measured against the INNER wrapper's, which is the smaller
     # one and the one that fired, so reporting the daemon's bound there would
     # name a number that never applied.
-    applied_bound: int | None = timeout
+    applied_bound: int | None = timeout + wait_allowance
     bound_source = timeout_source
     build_seconds: int | None = None
     if status == 'success':

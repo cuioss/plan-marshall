@@ -24,7 +24,7 @@ Build commands return structured results that callers interpret uniformly. This 
 | `--command-args` | string | Yes | Complete build arguments with all routing embedded |
 | `--format` | string | No | Output format: `toon` (default) or `json` |
 | `--mode` | string | No | Content mode: `actionable` (default), `structured`, or `errors` |
-| `--timeout` | int | No | Explicit bound in seconds. Overrides the learned value for this run; when omitted the bound is the learned value, or the tool default when nothing is learned (R3) |
+| `--timeout` | int | No | Explicit bound in seconds. Overrides the learned value for this run; when omitted the bound is twice the learned duration within the limits R3 states, or the tool default when nothing is learned |
 | `--no-parallel` | flag | No | Run the build alone on the machine. What it guarantees: [`build-api-reference.md` § run](build-api-reference.md#run-primary-api) |
 
 **Key principle**: The `--command-args` string is **complete and self-contained**. All build-specific options (modules, profiles, workspaces) are embedded in this string. No external composition needed at execution time.
@@ -172,8 +172,8 @@ Build systems may include additional context for diagnostics.
 
 | Value | The bound is |
 |-------|--------------|
-| `explicit` | A caller-supplied `--timeout`. On a daemon-routed build: the daemon's supervisory bound, raised by that request |
-| `learned` | The persisted duration for `command_key`, scaled by the safety margin (R3) |
+| `explicit` | A caller-supplied `--timeout`. On a daemon-routed build whose daemon bound fired: the daemon's supervisory bound, raised by the limit the submit stated — the caller's `--timeout`, or the limit the routing wrapper resolved for the build |
+| `learned` | Twice the persisted duration for `command_key`, capped at the maximum and never below that duration scaled by the safety margin (R3) |
 | `default` | The build tool's default, because nothing is persisted for `command_key` |
 | `floor` | A minimum that raised the value one of the three paths above produced — the run-config minimum or the tool's own floor |
 | `daemon_default` | The build daemon's own default supervisory bound; the submit stated none, or one too small to raise it |
@@ -273,6 +273,20 @@ timeout_set(
 **Algorithm**:
 - `timeout_get`: Returns `persisted * 1.25` (safety margin) or default if none
 - `timeout_set`: Computes `0.80 * max(existing, new) + 0.20 * min(existing, new)`
+
+**The limit a build is stopped at** is not `timeout_get`'s value. A machine that runs several builds makes each of them slower than the run its duration was learned from, so the build wrapper (`_build_execute.resolve_build_timeout`) leaves a build more room than the safety margin does:
+
+| Case | Limit |
+|------|-------|
+| An explicit `--timeout` | Exactly that value |
+| A persisted duration | `max(timeout_get, min(2 * persisted, 1800))` — twice the learned duration, at most the maximum, never less than `timeout_get` |
+| Nothing persisted | The default, as `timeout_get` returns it |
+
+The tool's own floor binds every case. `timeout_get` itself, the safety margin and the persisted duration are unchanged by this rule, and so is every other reader of `timeout_get`: the announced Bash timeout, the choice of where a build runs, and the CI waits.
+
+**What counts against the limit.** The limit starts with the build tool's process. The time a build waits before that — for its directory, for a build that runs alone, for a slot — counts against no limit of the build.
+
+**The build daemon's limit lies above the build's own.** A routed build states the limit it resolved to the daemon in its submit, also when the caller gave no `--timeout`. The daemon times a job from the start of its child, which includes the child's wait, so it ends a job only after the stated limit (or its default of 1800 s, whichever is larger) plus a margin of 30 s plus an allowance for the longest wait before a build (the directory wait bound plus the default slot wait). A build that hangs is therefore stopped and reported by the build wrapper itself, with the step that hung; the daemon's limit is the backstop for a wrapper that does not report. The allowance is sized for the default `build.queue.max_retries`; a repository that raises it lets a slot wait outlast the allowance.
 
 **CLI** (via execute-script):
 ```bash

@@ -40,7 +40,7 @@ from typing import IO, Any
 
 from _build_result import DirectCommandResult, create_log_file, killed_result
 from plan_logging import log_entry
-from run_config import TIMEOUT_SOURCE_FLOOR, timeout_resolve, timeout_set
+from run_config import TIMEOUT_SOURCE_FLOOR, TIMEOUT_SOURCE_LEARNED, timeout_measured, timeout_resolve, timeout_set
 
 # ---------------------------------------------------------------------------
 # Platform-aware build wrapper detection (merged from _build_wrapper.py)
@@ -303,6 +303,25 @@ def resolve_build_timeout(
 
     The rule is stated at :func:`execute_direct_base`, which takes the same arguments.
     """
+    seconds, source = _scaled_build_timeout(command_key, default_timeout, project_dir, explicit_timeout, min_timeout)
+    if explicit_timeout is not None:
+        return seconds, source
+    measured = timeout_measured(command_key, project_dir)
+    if measured is None:
+        return seconds, source
+    # A machine that runs several builds makes each slower than the run its duration
+    # was learned from, so the build gets twice that duration, within the maximum.
+    doubled = min(2 * measured, MAX_TIMEOUT)
+    return (doubled, TIMEOUT_SOURCE_LEARNED) if doubled > seconds else (seconds, source)
+
+
+def _scaled_build_timeout(
+    command_key: str, default_timeout: int, project_dir: str, explicit_timeout: int | None, min_timeout: int
+) -> tuple[int, str]:
+    """Return the bound the run configuration hands out, raised to the tool's floor.
+
+    It is the figure a timed-out build is learned from, whatever limit the build ran under.
+    """
     seconds, source = timeout_resolve(command_key, default_timeout, project_dir, explicit_timeout)
     if seconds < min_timeout:
         return min_timeout, TIMEOUT_SOURCE_FLOOR
@@ -335,14 +354,23 @@ def execute_direct_base(
     The timeout the subprocess is measured against resolves as::
 
         explicit_timeout supplied     -> max(explicit_timeout,                        min_timeout)
-        explicit_timeout NOT supplied -> max(timeout_get(command_key, default_timeout), min_timeout)
+        nothing learned               -> max(timeout_get(command_key, default_timeout), min_timeout)
+        a learned duration            -> max(the line above, min(2 * duration, MAX_TIMEOUT))
 
     An explicit bound is therefore a true OVERRIDE of the persisted learned
     value — no learned value can reduce it — while the engine's declared floor
     still binds, because the floor protects against under-specification.
 
-    The bound is resolved through ``run_config.timeout_resolve``, which returns
-    the same integer ``timeout_get`` does together with its origin. A ``timeout``
+    A learned duration leaves the build twice its time, because a machine that
+    runs several builds makes each of them slower than the run the duration was
+    learned from. The maximum caps that room, and it never lowers the bound the
+    run configuration hands out. The bound starts with the build tool's process:
+    the wait for the directory, for a build that runs alone and for a slot comes
+    before it and counts against no bound.
+
+    The bound is resolved by :func:`resolve_build_timeout` on top of
+    ``run_config.timeout_resolve``, which returns the integer ``timeout_get``
+    does together with its origin. A ``timeout``
     or ``killed`` result carries that pair as ``timeout_used_seconds`` (the
     applied bound, never the elapsed time) and ``timeout_source`` (``explicit``,
     ``learned``, ``default``, or ``floor`` when either the run-config minimum or
@@ -533,7 +561,10 @@ def execute_direct_base(
         log_entry('script', 'global', 'ERROR', f'[{log_prefix}] Timeout after {timeout_seconds}s: {command_str}')
         # Adaptive learning: double the timeout so next run has enough headroom,
         # but cap at MAX_TIMEOUT to prevent exponential growth from successive timeouts.
-        timeout_set(command_key, min(timeout_seconds * 2, MAX_TIMEOUT), project_dir)
+        # The figure that is doubled is the scaled one, so what is learned from a
+        # timeout does not depend on the room the limit left above it.
+        scaled = _scaled_build_timeout(command_key, default_timeout, project_dir, explicit_timeout, min_timeout)[0]
+        timeout_set(command_key, min(scaled * 2, MAX_TIMEOUT), project_dir)
         return {
             'status': 'timeout',
             'exit_code': -1,

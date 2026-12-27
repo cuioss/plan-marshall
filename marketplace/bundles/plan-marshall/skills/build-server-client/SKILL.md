@@ -113,8 +113,8 @@ against, when the daemon knows it:
 
 | Field | Meaning |
 |-------|---------|
-| `timeout_used_seconds` | The bound that was **applied** — never the elapsed time, which is `duration_seconds`. |
-| `timeout_source` | Where that bound came from: `daemon_default` (the daemon's own default) or `explicit` (a submit's `--timeout` raised it) for the daemon's own bound; the inner build wrapper's own source (`explicit` / `learned` / `default` / `floor`) when that wrapper reported the non-finish itself. |
+| `timeout_used_seconds` | The bound that was **applied** — never the elapsed time, which is `duration_seconds`. For the daemon's own bound it includes the allowance for the waits of the build before it starts. |
+| `timeout_source` | Where that bound came from: `daemon_default` (the daemon's own default) or `explicit` (the limit a submit stated raised it; the build wrapper states the limit of its build on every submit) for the daemon's own bound; the inner build wrapper's own source (`explicit` / `learned` / `default` / `floor`) when that wrapper reported the non-finish itself. |
 
 Both fields are **absent** when the daemon does not state a bound — a daemon that
 predates them, or a job log that carried none. A caller must read an absent bound
@@ -156,7 +156,7 @@ restarts nothing.
 | `eta` | The expected **remaining** seconds of a running build. |
 | `overdue` | `true` when a running build has run for as long as expected, or longer. |
 | `expected_start_seconds`, `expected_end_seconds` | The expected start and end, in seconds from now. The start of a running build is negative. |
-| `latest_end_seconds` | The latest end: when the build ends if it and every other build listed now use their whole timeouts. For a job that the daemon has admitted it is the end of the daemon's own bound, which runs from the admission. |
+| `latest_end_seconds` | The latest end: when the build ends if it and every other build listed now use their whole timeouts. For a job that the daemon has admitted it is the end of the daemon's own bound, counted from the start of the build; what the child waited before it builds takes from it only beyond the daemon's allowance for such waits (see [`build-execution.md`](../extension-api/standards/build-execution.md) § R3). |
 | `expected_start_at`, `expected_end_at`, `latest_end_at` | The same three times as local clock time. |
 
 ### How the times are made, and what `n/a` means
