@@ -197,7 +197,7 @@ Tasks use sequential numbering with zero-padded format:
 | `pending` | Task has not been started |
 | `in_progress` | Task is currently being worked on |
 | `done` | All steps completed, verification passed |
-| `blocked` | Cannot proceed due to dependency or issue (recoverable — task may resume) |
+| `blocked` | The verification rounds of the task have ended and the operator decides how the work goes on (recoverable — task may resume; see Verification Rounds below) |
 | `infeasible` | Terminal explicit-triage outcome — the declared deliverable cannot be built as scoped (required surface absent, an assumed precondition is false, or building the named artifact is structurally impossible). Resolved by a gate-level planning decision (drop / re-scope into a new task / abort), never by resuming the same task |
 
 ### Step Status
@@ -259,7 +259,8 @@ triage (leaf returned triage_required)"). The reset for such a round adds
 `--count-verification-round` to `update --status pending`. The call counts the
 round in the task's `verification_rounds` field and holds the task to the limit
 `plan.phase-5-execute.max_iterations`; no caller keeps the counter. It belongs to
-the task, and no reset clears it.
+the task, no reset clears it, and `read` shows it as `verification_rounds` (`0`
+for a task that has had none).
 
 | Rounds counted before the call | What the call does | `limit_spent` |
 |--------------------------------|--------------------|---------------|

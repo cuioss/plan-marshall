@@ -350,16 +350,16 @@ guard in `manage-tasks finalize-step`.
 3. Branch on the verdict:
    - **All owned (`all-owned-by-TASK-N`)** (requires a non-empty UNION pending set, and every member owned by a still-open fix task) — every pending finding is owned by a still-open fix task. SKIP the `verification-feedback` dispatch entirely: no second fix task is allocated for a failure an open fix task already owns. An empty UNION pending set never takes this branch: vacuous truth is not ownership, so a zero pending count across BOTH stores resumes the normal post-return classification without re-dispatching phase-5-execute. Make the owners runnable instead, in this order:
      1. An owner that is `blocked`, `failed` or `infeasible` ends the rounds: go to § "Ending the rounds of a task" and reset nothing.
-     2. Reset every owner whose verification is owed and that has no open step: its number is in the `owed_ids` of `manage-tasks loop-exit-guard --plan-id {plan_id}`, and the read of step 2 shows none of its steps `pending` or `in_progress`. `next` passes over such a task, so a dispatch without the reset would run nothing. The call counts the round, by the rule in [`task-contract.md`](../../manage-tasks/standards/task-contract.md) § "Verification Rounds":
+     2. Reset every owner that is `in_progress`, in ascending task number, whether one of its steps is open or not. Such an owner has run since its last reset: its build was red, or was handed back as `running` and reported red afterwards. The call counts the round, by the rule in [`task-contract.md`](../../manage-tasks/standards/task-contract.md) § "Verification Rounds":
 
         ```bash
         python3 .plan/execute-script.py plan-marshall:manage-tasks:manage-tasks update \
           --plan-id {plan_id} --task-number {N} --status pending --count-verification-round
         ```
 
-        An owner that is `pending` or has an open step can run as it is and is not reset.
+        An owner that is `pending` has not run since its last reset: it is not reset and no round is counted for it.
      3. Reset with the same call the task whose verification just failed, when it owns none of the findings and still has an open step: `next` selects an `in_progress` task before every pending one, so it would run again ahead of the owner.
-     4. When a reset returned `limit_spent: true`, go to § "Ending the rounds of a task". Otherwise log the decision naming each owning task and the `verification_round` its reset returned, and re-dispatch phase-5-execute.
+     4. Read the result of each reset before the next call. A call that returns `status: error` was refused and wrote nothing: stop, name the error and its task to the operator, and do not dispatch; the tasks reset before it stay reset and counted. A call that returns `limit_spent: true` ends the rounds: go to § "Ending the rounds of a task" without another reset. When every reset is made, log the decision naming each owning task and the `verification_round` its reset returned, and re-dispatch phase-5-execute.
    - **Empty pending set (`no-pending`)** (a zero pending count across BOTH the Q-Gate slice AND the plan-scoped build slice owns nothing: vacuous truth is not ownership, so resume the normal post-return classification without re-dispatching phase-5-execute).
    - **New findings (`new-findings`)** — at least one pending finding in either store is new (no owned match — including a first-seen plan-scoped build finding, which the auto-store writes without a `fix_task_number`). Proceed to the handling procedure below and dispatch triage normally.
 
@@ -400,7 +400,7 @@ guard in `manage-tasks finalize-step`.
 
 3. **Consume the triage return** to drive the branch:
 
-   - If `fix_tasks_created > 0` → reset the verification task with `manage-tasks update --status pending --count-verification-round` — its last step is reopened when it has no open one, so an owed task runs again, and the call counts the round (see [`task-contract.md`](../../manage-tasks/standards/task-contract.md) § "Verification Rounds"). On `limit_spent: true`, go to § "Ending the rounds of a task"; otherwise re-dispatch the execution-context (fix tasks execute before the re-queued verification task and the remaining pending deliverable tasks via the fix-task-first `next` ordering).
+   - If `fix_tasks_created > 0` → reset the verification task with `manage-tasks update --status pending --count-verification-round` — its last step is reopened when it has no open one, so an owed task runs again, and the call counts the round (see [`task-contract.md`](../../manage-tasks/standards/task-contract.md) § "Verification Rounds"). A call that returns `status: error` stops the run as step 4 of the "All owned" branch above states. On `limit_spent: true`, go to § "Ending the rounds of a task"; otherwise re-dispatch the execution-context (fix tasks execute before the re-queued verification task and the remaining pending deliverable tasks via the fix-task-first `next` ordering).
    - If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete (all findings suppressed / accepted / `taken_into_account`), an owed one with a fresh verdict per § "The reversal check of an owed close"; resume the normal post-return classification.
    - If `overflow_deferred > 0` → leave the verification task `pending`; re-fire this triage dispatch on the next phase-5-execute entry (no round is counted).
 
@@ -408,7 +408,7 @@ This dispatch lives in the main-context orchestrator so every cross-envelope dis
 
 #### Ending the rounds of a task
 
-The rounds end when a counted reset returns `limit_spent: true`, or when the owner of a pending finding is `blocked`, `failed` or `infeasible`. The task cannot run, so another dispatch would report the same failure again:
+The rounds end when a counted reset returns `limit_spent: true`, or when the owner of a pending finding is `blocked`, `failed` or `infeasible`. `blocked` has one meaning: the rounds of the task have ended and the operator decides. Only the counted reset sets it. The task cannot run, so another dispatch would report the same failure again:
 
 1. Tell the operator, for each such task, its number and title, its status, the `count` and `limit` when a reset returned them, and every open finding it owns or reported. Name the fix tasks that are still `pending` as well: a triage that ran before the reset has resolved its findings `fixed`, so they no longer show as open.
 2. Log it at ERROR in the work log, one line for each such task, with `none` for `{hash_ids}` when no finding is open:
@@ -425,7 +425,7 @@ The rounds end when a counted reset returns `limit_spent: true`, or when the own
 
    This binds the pre-dispatch queue peek of a later entry as well, because the peek reaches the transition without another build.
 
-How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had. To go on without the task, resolve the findings it owns as the operator decided, and log that decision in the decision log with the number of the task. Then take the task out of the `depends_on` of every task that names it, as [`phase-5-execute/SKILL.md`](../../phase-5-execute/SKILL.md) § "Acting on (b)" describes for a dropped task; a dependant that keeps the reference never runs.
+How the work goes on is the operator's decision. `manage-tasks update --status pending` without `--count-verification-round` runs a `blocked` task again however many rounds it has had. Tell the operator that the counter stays where it is, so a task reset this way is `blocked` again by its next red build; `manage-tasks read` shows it as `verification_rounds`. Whichever way the operator chooses, the other owners of the same round whose verification is still owed are reset with the counted call before the next dispatch, by steps 2 and 4 of the "All owned" branch above: the rounds ended before their reset was made. To go on without the task, resolve the findings it owns as the operator decided, and log that decision in the decision log with the number of the task. Then take the task out of the `depends_on` of every task that names it, as [`phase-5-execute/SKILL.md`](../../phase-5-execute/SKILL.md) § "Acting on (b)" describes for a dropped task; a dependant that keeps the reference never runs.
 
 ### Post-return `escalate_ask` batched deviation dispatch (conditional)
 

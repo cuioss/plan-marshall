@@ -19,6 +19,7 @@ from _tasks_core import (
     output_error,
     parse_task_file,
 )
+from _tasks_rounds import VERIFICATION_ROUNDS_FIELD
 from file_ops import WorktreeResolutionError
 from toon_parser import ToonParseError, parse_toon
 
@@ -163,6 +164,7 @@ def cmd_read(args) -> dict:
             'steps': task.get('steps', []),
             'verification': task.get('verification', {}),
             'envelope_id': task.get('envelope_id'),
+            'verification_rounds': task.get(VERIFICATION_ROUNDS_FIELD, 0),
         },
     }
 

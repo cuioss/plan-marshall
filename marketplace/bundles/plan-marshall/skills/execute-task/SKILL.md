@@ -215,7 +215,7 @@ Where `{resolve_command}` depends on profile: `implementation` → `quality-gate
 3. Re-run verification
 4. Iterate until pass (max `max_iterations` from config, default 5)
 
-If still failing after max iterations: mark task as `blocked` and record details in work.log.
+If still failing after max iterations: record the details in work.log, report the findings (`status: error`, `next_action: requires_attention`) and leave the task open. The leaf does not set a task `blocked`: that status means the verification rounds have ended, and only the counted reset sets it (see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds").
 
 #### Scope-Deviation Escalation (per-task guard)
 
@@ -470,7 +470,7 @@ Note: `parametrized_match_count` is how many identifiers matched only via a per-
 
 | Failure | Action |
 |---------|--------|
-| Implementation not found | Check if implementation task is in dependencies. If yes → mark task as blocked. If no → note in lessons learned |
+| Implementation not found | Check if implementation task is in dependencies. If yes → report it (`status: error`, `next_action: requires_attention`, naming the dependency) and leave the task open. If no → note in lessons learned |
 
 ---
 
@@ -515,7 +515,7 @@ Run verification commands without modifying files.
    Check exit code and output of the executed command. This step mirrors the Common Workflow → Step: Run Verification sub-step; see that section for the authoritative whitelist of `Bucket B` notations, the no-inject pass-through rule for `Bucket A` `manage-*` notations, and the rationale for skipping injection when the command already supplies `--plan-id` or an explicit `--project-dir`.
 
 3. **Mark Step Complete** (common step) — the steps are the verification here, so a step whose command ran inline is finalized once that command reported green. When Step 2b handed commands off to the orchestrator, finalize every other step first, the other handed-off ones included, then the last open step with `--verification-owed`: the hold opens only once every step is terminal
-4. **Handle Failures**: This is a verification task — do NOT modify source files. Report failures with structured output for triage. If verification fails, mark task as `blocked`.
+4. **Handle Failures**: This is a verification task — do NOT modify source files. Report failures with structured output for triage. If verification fails, report the findings and leave the task open, as Step: Handle Verification Results states.
 5. **Record Lessons** (on unexpected failures or environment issues), **Return Results**
 
 No domain skills are needed for this profile.

@@ -735,11 +735,11 @@ git -C {worktree_path} diff --name-only HEAD
 ```
 
 If the diff output is empty (no files changed) for an `implementation` or `module_testing` task:
-- Mark task `blocked` with reason `no_changes_detected`
+- Leave the task unfinished with reason `no_changes_detected`: do not close it, and do not set it `blocked`, which only the counted reset does (see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds")
 - Log:
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-    work --plan-id {plan_id} --level WARNING --message "[VERIFY] (plan-marshall:phase-5-execute) No file-system changes detected for {task_id} — marking blocked"
+    work --plan-id {plan_id} --level WARNING --message "[VERIFY] (plan-marshall:phase-5-execute) No file-system changes detected for {task_id} — task left unfinished"
   ```
 - Skip Steps 9b and 9c, proceed to Step 11 (Triage)
 
@@ -763,11 +763,11 @@ If any obfuscation pattern is found:
 ```
 
 If the agent reported `verification.passed: true` but the independent run returns a non-zero exit code:
-- Mark task `blocked` with reason `verification_mismatch`
+- Leave the task unfinished with reason `verification_mismatch`, as 9a does for its reason
 - Log:
   ```bash
   python3 .plan/execute-script.py plan-marshall:manage-logging:manage-logging \
-    work --plan-id {plan_id} --level WARNING --message "[VERIFY] (plan-marshall:phase-5-execute) Verification mismatch for {task_id}: agent reported pass but independent run failed — marking blocked"
+    work --plan-id {plan_id} --level WARNING --message "[VERIFY] (plan-marshall:phase-5-execute) Verification mismatch for {task_id}: agent reported pass but independent run failed — task left unfinished"
   ```
 - Proceed to Step 11 (Triage)
 
@@ -881,7 +881,7 @@ The mid-execute per-deliverable build is **focused** by design: it runs the `per
 
 **Applies when**:
 - A `profile=verification` task completes with `verification.passed: false` / `next_action: requires_triage`, OR
-- Step 9 marked a task `blocked` with reason `no_changes_detected` or `verification_mismatch`, OR
+- Step 9 left a task unfinished with reason `no_changes_detected` or `verification_mismatch`, OR
 - A task was marked `infeasible` per Step 6 ("Infeasible deliverable — report, never silently substitute") — the leaf returned `status: infeasible` with an `infeasibility_reason`; this routes to the dedicated "For infeasible blocks" sub-section below, NOT the `verification-feedback` code-fix loop, OR
 - The in-context `execute-task` load returned `escalate_ask: true` with `prompt_options[]` — a scope-deviation and/or `smart_and_ask` gate fired and the task is left not-done; this routes to the dedicated "Scope-deviation / `smart_and_ask` escalation yield" sub-section below, NOT the `verification-feedback` code-fix loop
 
@@ -1053,11 +1053,11 @@ The infeasible task itself stays `infeasible`. It is terminal and is never reset
 
 **Acting on (c).** The run stops with no further task write at all — no dependant is re-pointed and none is cleared, because the plan is going back for re-planning rather than continuing over the remaining queue.
 
-**For `no_changes_detected` blocks**: The implementation task produced no file changes. Triage options:
+**For `no_changes_detected`**: The implementation task produced no file changes. Triage options:
 - **RETRY** → reset the task with `manage-tasks update --status pending`, which reopens its last step when it has no open one (see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Task State Machine")
 - **FAIL** → mark task `failed` with outcome `no_changes_detected`, log, continue
 
-**For `verification_mismatch` blocks**: The agent claimed verification passed but independent re-run failed. Triage options:
+**For `verification_mismatch`**: The agent claimed verification passed but independent re-run failed. Triage options:
 - **FIX** → create fix task to address the actual verification failure
 - **RETRY** → reset the task with `manage-tasks update --status pending`, as for `no_changes_detected`
 - **FAIL** → mark task `failed` with outcome `verification_mismatch`, log, continue
@@ -1126,7 +1126,7 @@ The orchestrator-side handling — resolving the `verification-feedback` target 
 
 **11e** (orchestrator-owned): The orchestrator inspects the `verification-feedback` return per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md):
 
-- If `fix_tasks_created > 0` → reset the verification task with `manage-tasks update --status pending --count-verification-round`, which counts the round and reopens the last step of a task that has no open one (a verification-owed task) — see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds". On `limit_spent: true` the task is `blocked` and the run stops per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task"; otherwise continue the execution loop (fix tasks execute before the re-queued verification task via the fix-task-first `next` ordering).
+- If `fix_tasks_created > 0` → reset the verification task with `manage-tasks update --status pending --count-verification-round`, which counts the round and reopens the last step of a task that has no open one (a verification-owed task) — see [`task-contract.md`](../manage-tasks/standards/task-contract.md) § "Verification Rounds". A call that returns `status: error` stops the run, and on `limit_spent: true` the task is `blocked` and the run stops, both per [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "Ending the rounds of a task"; otherwise continue the execution loop (fix tasks execute before the re-queued verification task via the fix-task-first `next` ordering).
 - If `fix_tasks_created == 0` AND `overflow_deferred == 0` → mark the verification task complete: finalize every open step, the last one with the closing `finalize-step`; a verification-owed task has no open step, so repeat its last step with `--verification-complete` and `--reversal-verdict-file` naming the record of a fresh reversal check (see [`../plan-marshall/workflow/execution.md`](../plan-marshall/workflow/execution.md) § "The reversal check of an owed close") (all findings suppressed / accepted / `taken_into_account`).
 - If `overflow_deferred > 0` → leave the verification task `pending`; the orchestrator re-fires the triage dispatch on the next phase-5-execute entry (no round is counted).
 
