@@ -1132,7 +1132,13 @@ def run_drain(_args: Namespace) -> dict[str, Any]:
 
 
 _SERVING_NEW, _SERVING_OLD, _SERVING_NONE = 'new', 'old', 'none'
-"""Values of ``serving`` in the result of ``upgrade``: which server answers afterwards."""
+"""Values of ``serving`` in the result of ``upgrade``: which server serves afterwards.
+
+``old`` is a server this verb left alone. One it told to stop is never ``old``: it takes
+no build and exits, so it is replaced, and ``none`` says that it could not be."""
+
+_READINESS_NOT_STARTED = 'not_started'
+"""``readiness`` of an ``upgrade`` that started no server because the old one could not be ended."""
 
 REASON_BUILDS_IN_FLIGHT = 'builds_in_flight'
 """``reason`` of an ``upgrade`` that left a server alone because it runs or holds builds."""
@@ -1219,25 +1225,29 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     the verb answers ``builds_in_flight``, names the builds and changes nothing
     (:func:`_busy_upgrade_refusal`). With ``--force``, and for a build that arrives
     after that check, the stopping server ends the builds and ``ended_builds`` names
-    them. ``serving`` says which server answers afterwards — ``new``, ``old`` or
-    ``none`` — and ``none`` is an error. An old server that neither exits nor answers
-    is killed, so that the new one can start.
+    them. ``serving`` says which server serves afterwards — ``new``, ``old`` or
+    ``none`` — and ``none`` is an error. ``old`` is only ever a server that got no
+    signal. An old server that was told to stop and has not exited within the drain
+    window is killed, whether it still answers or not: it takes no build and would
+    exit later, leaving no server, so the new one is started in its place
+    (``old_daemon_killed``). When it cannot be ended, no server is started and the
+    verb answers ``serving: none`` with the reason ``drain_did_not_exit``.
 
     Reports two fields that can carry a FAILED upgrade, so a caller never has to
     infer success from the word ``success`` alone:
 
     * ``drain_exited`` — whether the old daemon actually exited within the drain
-      grace window. ``False`` means the process the upgrade meant to replace is
-      still alive. An upgrade with nothing to drain reports ``True``: there was
-      no process that failed to exit.
+      grace window. ``False`` means the process the upgrade meant to replace
+      outlived the window; ``old_daemon_killed`` says whether it was ended after
+      it. An upgrade with nothing to drain reports ``True``: there was no process
+      that failed to exit.
     * ``already_running`` — whether the start half found a daemon still up. For
       an upgrade this is a failure signal, not an idempotent no-op: the drain was
       supposed to have removed it, so a live daemon here means the old one was
       never replaced.
 
-    Either signal sets ``status: error``. Without them the verb reported
-    ``success`` unconditionally and its caller cleared a reconcile-owed marker on
-    that word alone.
+    A daemon found up by the start half, an old daemon that could not be ended and
+    a result without a serving server each set ``status: error``.
 
     The failure payload carries the full shared error shape — ``error`` (the
     machine-readable code) and ``message`` (a human-readable sentence naming what
@@ -1260,22 +1270,35 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     # failure — nothing was left running.
     drain_exited = bool(drain_result.get('exited', True))
     old_pid = drain_result.get('pid')
+    signalled = isinstance(old_pid, int) and bool(drain_result.get('was_running'))
     old_daemon_killed = False
-    if not drain_exited and isinstance(old_pid, int) and _ping() is None:
-        # Alive and silent: it serves nobody and would keep the new server from
-        # starting, so the machine would be left without one.
+    if not drain_exited and isinstance(old_pid, int):
+        # It was told to stop: whether it still answers or not, it takes no build and
+        # exits at a moment of its own, and until then it keeps the new server from
+        # starting. Left alone it would leave the machine without a server.
         _signal(old_pid, signal.SIGKILL)
         old_daemon_killed = _wait_for_exit(old_pid, _STOP_GRACE_SECONDS)
         if old_daemon_killed:
             _cleanup_stale_state(record_death=False)
-    start_result = _start_daemon()
+    old_daemon_stays = not drain_exited and not old_daemon_killed
+    if old_daemon_stays:
+        # A start would only wait for the server that is stopping, and report it.
+        start_result: dict[str, Any] = {
+            'already_running': True,
+            'running': False,
+            'readiness': _READINESS_NOT_STARTED,
+            'readiness_wait_seconds': 0.0,
+        }
+    else:
+        start_result = _start_daemon()
     already_running = bool(start_result.get('already_running', False))
-    # The start half reports `running` only for a server that answered a ping, and a
-    # server it found already up is the one the drain was to remove.
+    # The start half reports `running` only for a server that answered a ping. One it
+    # found already up is not the new one, and the one this verb told to stop serves
+    # nobody, even while it still answers.
     answering_pid = start_result.get('pid') if start_result.get('running') else None
-    if answering_pid is None:
-        serving = _SERVING_NONE
-    elif already_running or answering_pid == old_pid:
+    if answering_pid is None or (signalled and answering_pid == old_pid):
+        serving, answering_pid = _SERVING_NONE, None
+    elif already_running:
         serving = _SERVING_OLD
     else:
         serving = _SERVING_NEW
@@ -1299,8 +1322,9 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         # The start half is a readiness WAIT now, so `running` is true only when
         # the new daemon answered a ping; a bound the new daemon missed surfaces
         # as `readiness: starting` with `running: false` rather than as a start
-        # that was never probed.
-        'running': start_result.get('running', False),
+        # that was never probed. A server that was told to stop is not running
+        # for a caller either, although it may still answer.
+        'running': serving != _SERVING_NONE and bool(start_result.get('running', False)),
         'readiness': start_result.get('readiness', 'ready' if start_result.get('running') else 'starting'),
         'readiness_wait_seconds': start_result.get('readiness_wait_seconds', _READINESS_WAIT_SECONDS),
         'binary_path': start_result.get('binary_path'),
@@ -1314,25 +1338,26 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         result['error'] = code
         result['message'] = message
 
-    if serving == _SERVING_NONE:
-        _fail(
-            'no_server_after_upgrade',
-            f'No build server answers after the upgrade to version {marshalld.VERSION} '
-            f'(readiness: {result["readiness"]}). Run `start`, and read `status` for the cause.',
-        )
-    elif not drain_exited and not old_daemon_killed:
+    if old_daemon_stays:
         _fail(
             'drain_did_not_exit',
             f'The running daemon (pid {drain_result.get("pid")}) did not exit within the '
-            f'{_DRAIN_GRACE_SECONDS}s drain window; the process this upgrade meant to '
-            f'replace is still alive, so version {marshalld.VERSION} did not take over.',
+            f'{_DRAIN_GRACE_SECONDS}s drain window and could not be ended after it; the process '
+            f'this upgrade meant to replace is still alive, so version {marshalld.VERSION} was not '
+            'started. It was told to stop and takes no build. Run `stop`, then `start`.',
         )
-    elif already_running:
+    elif already_running and start_result.get('running'):
         _fail(
             'already_running_after_drain',
             'A daemon was already running when the upgrade tried to start version '
             f'{marshalld.VERSION}; the drain reported a clean exit, so the old daemon '
             'was never actually replaced.',
+        )
+    elif serving == _SERVING_NONE:
+        _fail(
+            'no_server_after_upgrade',
+            f'No build server answers after the upgrade to version {marshalld.VERSION} '
+            f'(readiness: {result["readiness"]}). Run `start`, and read `status` for the cause.',
         )
     return result
 

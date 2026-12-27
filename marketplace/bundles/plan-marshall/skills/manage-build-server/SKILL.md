@@ -232,25 +232,31 @@ happened".
   them and upgrades. A server that does not answer or does not report its counts
   is not known to build and is upgraded. `ended_builds` names the jobs that the
   stopping server ended — those of a forced upgrade, and a job that was submitted
-  after the verb had looked. `serving` says which server answers afterwards:
-  `new`, `old`, or `none`, and `pid` is its process id. An old server that outlives
-  the drain window and does not answer either is killed (`old_daemon_killed: true`)
-  so that the new one can start.
+  after the verb had looked. `serving` says which server serves afterwards:
+  `new`, `old`, or `none`, and `pid` is its process id. `old` is only ever a server
+  that got no signal. An old server that was told to stop and outlives the drain
+  window is killed, whether it still answers or not (`old_daemon_killed: true`):
+  it takes no build and would exit later, so the new one is started in its place
+  and the result is `serving: new`. When it cannot be ended, no server is started
+  (`readiness: not_started`) and the result is `serving: none`.
   Reports the two fields that can carry a **failed** upgrade: `drain_exited`
   (whether the old daemon actually exited within the drain grace window — an
-  upgrade with nothing to drain reports `true`) and `already_running` (whether
-  the start half found a daemon still up, which for an upgrade is a failure, not
-  an idempotent no-op, because the drain was supposed to have removed it).
-  Either signal yields `status: error`, so a caller gates on a field that can
-  report failure rather than on the word `success`. The failure payload carries
+  upgrade with nothing to drain reports `true`; beside a `false`,
+  `old_daemon_killed` says whether it was ended afterwards) and `already_running`
+  (whether the start half found a daemon still up, which for an upgrade is a
+  failure, not an idempotent no-op, because the drain was supposed to have removed
+  it). A caller gates on `status`, which is `error` whenever no new server took
+  over, rather than on the word `success` alone. The failure payload carries
   the full shared error shape — `error` (the machine-readable code) and `message`
   (what failed, in words) per `ref-workflow-architecture/standards/manage-contract.md`
   — alongside `reason`, which `reconcile_daemon` reads. `error` and `reason` always
   carry the same value, drawn from the closed set `builds_in_flight` (the server
   builds and was not touched; `reconcile_daemon` defers on it), `drain_did_not_exit`
-  (the old daemon outlived the drain grace window and still answers),
+  (the old daemon outlived the drain grace window and could not be ended after it;
+  `serving: none`),
   `already_running_after_drain` (the drain reported a clean exit, yet the start half
-  still found a daemon up) and `no_server_after_upgrade` (`serving: none`). Its `running` is the
+  still found a daemon up) and `no_server_after_upgrade` (the old daemon is gone and
+  the new one does not answer; `serving: none`). Its `running` is the
   start half's readiness verdict — true only once the new daemon answered a ping —
   with `readiness` and `readiness_wait_seconds` beside it. That makes `upgrade` the
   restart path when the daemon is down: a drain of a down daemon is a no-op and the
