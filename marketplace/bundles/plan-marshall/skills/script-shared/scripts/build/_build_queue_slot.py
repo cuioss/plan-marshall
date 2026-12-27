@@ -9,15 +9,16 @@ the build participates in the machine-global build queue
 (``plan-marshall:manage-locks:build_queue``, the bounded-``k``-slot admitter over
 the single machine-global ``build-queue.json``).
 
-This is the **in-process fallback** limiter path of the D5 build-execute routing
-seam: a build that is NOT routed to the marshalld daemon (the project is
-unregistered, or the daemon is down) acquires its slot here, against the SAME
-machine-global ``build-queue.json`` the daemon's scheduler coordinates on for
-registered builds. ``build_queue.py`` is the shared reader/writer of that one
-file for BOTH paths — one file, one slot budget, one path per build, never
-stacked. A build that DID route to the daemon must not also acquire a fallback
-slot; the ``routed`` guard below (and the routing seam returning before it is
-ever called) enforce the no-stacking invariant.
+This is the **in-process** limiter path of the build-execute routing seam: a
+build that runs in process — because it was NOT routed to the marshalld daemon
+(the project is unregistered, or the daemon is down), or because it is the child
+of a daemon job — acquires its slot here, as a slot entry of the machine-global
+``build-queue.json``. The daemon's scheduler counts its own jobs apart from these
+entries; which builds each of the two counts covers, and what they add up to, is
+stated once, in the module docstring of ``manage-locks/scripts/build_queue.py``.
+The PROCESS that routed a build to the daemon takes no slot entry: the ``routed``
+guard below (and the routing seam returning before it is ever called) keeps it
+from taking one beside the job it submitted.
 
 This module is a **pure concurrency limiter**: it admits, waits, and releases
 build-queue slots and does nothing else. It writes no terminal-title state.
@@ -44,10 +45,10 @@ warning never blocks, delays, or aborts the build; reporting is not gating.
 Behaviour:
 
 * **routed → NO-OP passthrough.** When ``routed`` is true the build already ran
-  on (or is being served by) the marshalld daemon, whose scheduler holds the
-  machine-global slot for it; taking a fallback slot here would double-count the
-  build (stacking). The context manager therefore yields immediately without
-  touching the queue — the explicit no-stacking guard.
+  on (or is being served by) the marshalld daemon, whose scheduler counts it as
+  one of its jobs and whose child takes the slot entry itself. An entry of the
+  routing process would count the same build a second time among the in-process
+  builds, so the context manager yields immediately without touching the queue.
 * **No plan_id → NO-OP passthrough.** When ``names_real_plan(plan_id)`` is false
   the context manager yields immediately and does nothing else. A build invoked
   without a plan (ad-hoc CLI run, the standalone ``run`` subcommand) therefore
