@@ -287,10 +287,12 @@ a lane reply can itself contain the vocabulary); an acknowledgement the bot appe
 its original comment in place discharges only the markers BEFORE it — a marker written after the
 last unnegated acknowledgement (`Addressed in \`<sha>\``, `fixed in …`) remains a concern, and a
 negated acknowledgement (`not addressed in …`) does not discharge a concern marker. A negation is
-any word: inside its clause — which a line break, a sentence mark, a colon, a semicolon or a dash
-opens — an acknowledgement is read only when every word that leads up to it is a plain one
-(`this was fixed in …`), so `cannot be considered fixed in …` and `no part of it was fixed in …`
-discharge nothing; both are read
+any word: inside its clause — which only a sentence mark or a line break opens, and a line break
+not after a line that ends with a colon, a comma, a semicolon or a dash — an acknowledgement is
+read only when every token that leads up to it is a plain word or a check mark
+(`this was fixed in …`), so `cannot be considered fixed in …`, `no part of it was fixed in …`,
+`no part of the following was done: fixed in …` and `0% addressed in …` discharge nothing; both
+are read
 from the bot's own words only, so a Markdown block quote and a closed learnings section are left
 out, while a section that never closes is read as the bot's own text;
 a disposition line names no real evidence

@@ -3203,9 +3203,14 @@ _CONCERN_DISCHARGE_RE = re.compile(
 #: this tuple, not by an entry of their own.
 _ACK_NEGATIONS = ('not', 'never')
 
-#: What ends a clause before an acknowledgement, besides the end of a line. A comma does
-#: not: "no part of it, as far as I can see, was fixed in …" is one statement.
-_CLAUSE_BOUNDARIES = ('.', '!', '?', ':', ';', '\n', '\u2014', '\u2013')
+#: What ends a clause before an acknowledgement: a sentence mark or a line break. A comma, a
+#: colon, a semicolon and a dash do not: "no part of the following was done: fixed in …" is
+#: one statement, and so is "no part of it, as far as I can see, was fixed in …".
+_CLAUSE_BOUNDARIES = ('.', '!', '?', '\n')
+
+#: The marks after which a line break does not end the clause either: the line they close
+#: announces the next one ("no part of the following was done:" above "fixed in …").
+_CLAUSE_CONTINUATIONS = (':', ',', ';', '\u2014', '\u2013', '-')
 
 #: The words that may lead up to an acknowledgement inside its clause without changing what
 #: it says ("this was addressed in …", "thanks, it has now been fixed in …"). The set is
@@ -3217,6 +3222,14 @@ _ACK_LEAD_WORDS = frozenset(
         'already also indeed and as confirmed verified thanks thank you update all fully'
     ).split()
 )
+
+#: The check marks a reviewer puts before a plain acknowledgement. They are lead tokens like
+#: the words above; every other symbol leaves the acknowledgement unread.
+_ACK_LEAD_MARKS = frozenset(('\u2705', '\u2714', '\u2611'))
+
+#: The punctuation and emphasis marks that carry no meaning at the edge of a lead token,
+#: with the variation selector an emoji may carry.
+_ACK_LEAD_EDGES = ',;:()[]"*_~#-\u2013\u2014\ufe0f'
 
 #: An HTML comment or tag, which is markup around a statement and no word of it.
 _MARKUP_RE = re.compile(r'<!--.*?-->|<[^<>]*>', re.DOTALL)
@@ -5117,15 +5130,39 @@ def _own_lines(body: str) -> str:
 
 
 def _leads_up_to_an_acknowledgement(lead: str) -> bool:
-    """Whether every word of ``lead`` is one a plain acknowledgement is led up to by.
+    """Whether every token of ``lead`` is one a plain acknowledgement is led up to by.
 
     ``lead`` is the text between the start of the acknowledgement's clause and the
     acknowledgement. A word outside :data:`_ACK_LEAD_WORDS` may turn the statement into its
     opposite ("cannot be considered", "no part of it was", "only partly"), and the ways to
     say so are not enumerable, so any such word leaves the acknowledgement unread.
+
+    The same holds for what is no ASCII word at all — a figure ("0%"), a word in another
+    script, a symbol: each is a token, and a token that is neither a listed word nor a
+    listed check mark leaves the acknowledgement unread. Only punctuation at the edge of a
+    token is dropped before the comparison.
     """
     text = _MARKUP_RE.sub(' ', lead).lower().replace('\u2019', "'").replace('\u2018', "'")
-    return all(word in _ACK_LEAD_WORDS for word in re.findall(r"[a-z']+", text))
+    for token in text.split():
+        word = token.strip(_ACK_LEAD_EDGES)
+        if word and word not in _ACK_LEAD_WORDS and word not in _ACK_LEAD_MARKS:
+            return False
+    return True
+
+
+def _clause_start(lined: str, at: int) -> int:
+    """The offset at which the clause that holds offset ``at`` of ``lined`` starts.
+
+    A clause starts after the last mark of :data:`_CLAUSE_BOUNDARIES`. A line break after a
+    line that ends with a mark of :data:`_CLAUSE_CONTINUATIONS` is not a start: that line
+    leads into the next one, so the search goes on before it.
+    """
+    start = at
+    while True:
+        cut = max(lined.rfind(mark, 0, start) for mark in _CLAUSE_BOUNDARIES)
+        if cut == -1 or lined[cut] != '\n' or not lined[:cut].rstrip().endswith(_CLAUSE_CONTINUATIONS):
+            return cut + 1
+        start = cut
 
 
 def _has_negation(text: str) -> bool:
@@ -5165,8 +5202,8 @@ def _acknowledgement_end(body: str) -> int | None:
     in …", "no part of it was fixed in …"), so the words that lead up to the
     acknowledgement inside its clause must all be plain ones
     (:func:`_leads_up_to_an_acknowledgement`). ``body`` is the reviewer's words
-    with line breaks kept (:func:`_own_lines`): a line break ends a clause, as do
-    the marks of :data:`_CLAUSE_BOUNDARIES`.
+    with line breaks kept (:func:`_own_lines`); where the clause starts is
+    :func:`_clause_start`'s reading of it.
     """
     end: int | None = None
     lined, body = body, body.replace('\n', ' ')
@@ -5177,8 +5214,7 @@ def _acknowledgement_end(body: str) -> int | None:
         statement = body[boundary + 1 : stop]
         if _has_negation(statement):
             continue
-        clause = max(lined.rfind(mark, 0, match.start()) for mark in _CLAUSE_BOUNDARIES)
-        if not _leads_up_to_an_acknowledgement(lined[clause + 1 : match.start()]):
+        if not _leads_up_to_an_acknowledgement(lined[_clause_start(lined, match.start()) : match.start()]):
             continue
         end = match.end()
     if end is None:
