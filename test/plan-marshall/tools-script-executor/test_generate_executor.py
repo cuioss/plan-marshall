@@ -2953,6 +2953,17 @@ def test_unparseable_budget_falls_back_to_the_default(monkeypatch):
     assert module._surface_derivation_config().total_budget_seconds == 12.5
 
 
+@pytest.mark.parametrize(('override', 'expected'), [(None, 300.0), ('0', 120.0), ('600', 720.0)])
+def test_regenerate_timeout_follows_the_surface_budget(monkeypatch, override, expected):
+    """A caller of ``generate`` outlasts the budget, an overridden one included."""
+    module = load_module()
+    monkeypatch.delenv(module._SURFACE_DERIVATION_BUDGET_ENV, raising=False)
+    if override is not None:
+        monkeypatch.setenv(module._SURFACE_DERIVATION_BUDGET_ENV, override)
+    assert module.regenerate_timeout_seconds() == expected
+    assert module.regenerate_timeout_seconds() > module._surface_derivation_config().total_budget_seconds
+
+
 def test_read_previous_surfaces_is_empty_for_an_executor_without_the_block(tmp_path):
     """A pre-SCRIPT_SURFACES executor yields "nothing to reuse", never an error.
 
