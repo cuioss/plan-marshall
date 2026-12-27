@@ -246,6 +246,17 @@ survive, and any job that was in flight when the daemon died is marked `killed`
 `daemon.log.1` once it passes its 8 MiB cap, so daemon logging never grows
 unbounded.
 
+**A job record that cannot be stored.** A job leaves the running set when its build
+has ended, also when the journal, the audit or the history refuses the write (a full
+disk, an I/O error), so it holds back neither its directory nor, when it ran alone,
+the machine. `daemon.log` names the job and the fault as `job_result_not_stored`,
+`job_fate_not_stored` or `job_duration_not_stored`. A result that could not be stored
+is kept in memory: a `wait` for the job answers its end state with the fault in
+`store_fault`, and the daemon stores it when a later job ends and the write works
+again. A daemon that restarts before that reads the job as `killed`. A job whose
+start could not be stored (`job_start_not_stored`) starts all the same, as do the
+other jobs admitted with it.
+
 **Death records.** The double fork sends the daemon's stdio to the null device, so
 the daemon writes its own trace to `daemon.log` — JSON lines
 `{"timestamp", "event", ...}` for `started`, `signal`, `exit`,

@@ -112,6 +112,12 @@ class BuildHistory:
         self._max_keys = max_keys
         self._builds: dict[str, list[_Sample]] | None = None
         self._records_merged = False
+        self._save_error = ''
+
+    @property
+    def save_error(self) -> str:
+        """Return why the last write of the file failed, or the empty string when it did not."""
+        return self._save_error
 
     @property
     def path(self) -> Path:
@@ -211,9 +217,11 @@ class BuildHistory:
             self._path.parent.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
             atomic_write_file(self._path, json.dumps(payload, ensure_ascii=False))
             os.chmod(self._path, _FILE_MODE)
-        except OSError:
+        except OSError as exc:
             # The samples stay in memory and the next record writes them again.
-            pass
+            self._save_error = f'{type(exc).__name__}: {exc}'
+        else:
+            self._save_error = ''
 
 
 def samples_from_records(

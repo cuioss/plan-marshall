@@ -147,6 +147,11 @@ _FAILED_EXCHANGE_PAUSE = 8
 The write runs on the thread that answers the requests, and one that fails has waited for
 the file. The pause keeps that to about a ninth of the thread's time."""
 
+_KEPT_RESULTS_MAX = 200
+"""How many results that could not be stored the daemon keeps in memory for waiting clients.
+
+The oldest is dropped first, and the daemon log names it."""
+
 _LOG_MAX_BYTES = 8 * 1024 * 1024
 _DIR_MODE = 0o700
 _SOCKET_MODE = 0o600
@@ -319,8 +324,11 @@ def write_daemon_log(event: str, **detail: Any) -> None:
 
     The double fork sends the daemon's stdio to ``/dev/null``, so without this
     writer an uncaught exception or a clean exit left nothing on disk. The line
-    shape is ``{"timestamp", "event", ...}``; events are ``started``, ``signal``,
-    ``exit``, ``uncaught_exception`` and ``start_refused``. :func:`rotate_log` runs
+    shape is ``{"timestamp", "event", ...}``. The lifecycle events are ``started``,
+    ``signal``, ``exit``, ``uncaught_exception`` and ``start_refused``; a record of a
+    job that could not be stored is named by ``job_start_not_stored``,
+    ``job_result_not_stored``, ``job_fate_not_stored`` or ``job_duration_not_stored``
+    with the job's id. :func:`rotate_log` runs
     before every write, so ``daemon.log`` rotates to ``daemon.log.1`` at append time
     once it passes the cap and never grows unbounded between restarts.
     """
@@ -529,6 +537,8 @@ class Daemon:
         self._poll_interval = poll_interval
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._progress: dict[str, JobProgress] = {}
+        # The results of ended jobs that could not be stored, oldest first.
+        self._kept_results: dict[str, dict[str, Any]] = {}
         # Reference to the off-bind-path retention task, so it is neither garbage
         # collected mid-run nor duplicated on a second serve() call.
         self._retention_task: asyncio.Task[None] | None = None
@@ -669,8 +679,8 @@ class Daemon:
                 project_root=canonicalize_root(project_path) if project_path else '',
                 plan_id=str(spec.get('plan_id', '')),
             )
-        except Exception:  # fate audit is best-effort, never abort the caller
-            pass
+        except Exception as exc:  # fate audit is best-effort, never abort the caller
+            write_daemon_log('job_fate_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')
 
     @staticmethod
     def _audit_attribution(op: Any, request: dict[str, Any]) -> tuple[str, str]:
@@ -754,6 +764,13 @@ class Daemon:
         while True:
             self._admit_ready()
             entry = self._journal.get(job_id)
+            kept = self._kept_results.get(job_id)
+            if kept is not None:
+                # The job ended and its result could not be stored: the journal still
+                # says `running`, and the client gets the end state with the fault.
+                spec = entry.get('spec') if isinstance(entry, dict) else None
+                command = spec.get('command') if isinstance(spec, dict) else None
+                return {**kept, 'no_parallel': describe_command(command).no_parallel}
             if entry is None:
                 return status_payload(STATUS_NOT_FOUND, job_id=job_id)
             status = entry.get('status', '')
@@ -783,7 +800,11 @@ class Daemon:
             return status_payload(STATUS_NOT_FOUND, job_id=job_id)
         queued_seconds = self._scheduler.queued_seconds(job_id)
         view = self._job_view(job_id)
-        if str(entry.get('status', '')) == STATUS_QUEUED:
+        # The scheduler says whether a job of this daemon was admitted: the journal still
+        # says `queued` for one whose start could not be stored.
+        scheduled = self._scheduler.entry(job_id)
+        admitted = scheduled is not None and scheduled.admitted_at > 0
+        if str(entry.get('status', '')) == STATUS_QUEUED and not admitted:
             return status_payload(STATUS_QUEUED, job_id=job_id, queued_seconds=queued_seconds, **view)
         progress = self._progress.get(job_id)
         return status_payload(
@@ -981,9 +1002,13 @@ class Daemon:
             entry = self._scheduler.entry(job_id)
             if entry is not None:
                 build = describe_command(entry.spec.get('command'))
-                self._history.record(build.notation, entry.project_root, build.arguments, seconds_built(payload))
-        except Exception:  # the build has its result; a lost sample must not change it
-            pass
+                recorded = self._history.record(
+                    build.notation, entry.project_root, build.arguments, seconds_built(payload)
+                )
+                if recorded and self._history.save_error:
+                    write_daemon_log('job_duration_not_stored', job_id=job_id, error=self._history.save_error)
+        except Exception as exc:  # the build has its result; a lost sample must not change it
+            write_daemon_log('job_duration_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')
 
     def _waiting_on(self, directory: str, held: dict[str, dict[str, Any]] | None = None) -> str:
         """Name what a job queued for ``directory`` is waiting on.
@@ -1150,7 +1175,10 @@ class Daemon:
                     self._scheduler.complete(entry.job_id)
                     self._jobs_changed = True
                     continue
-                self._journal.record_status(entry.job_id, STATUS_RUNNING)
+                try:
+                    self._journal.record_status(entry.job_id, STATUS_RUNNING)
+                except Exception as exc:  # the job is admitted, so it starts; the others do too
+                    write_daemon_log('job_start_not_stored', job_id=entry.job_id, error=f'{type(exc).__name__}: {exc}')
                 self._progress[entry.job_id] = JobProgress()
                 self._tasks[entry.job_id] = asyncio.create_task(self._execute(entry.job_id, entry.spec))
             if not admitted:
@@ -1429,14 +1457,60 @@ class Daemon:
         # How long this job waited for its directory/slot, carried on the
         # terminal result so the routed client can report the wait it paid.
         payload.setdefault('queued_seconds', self._scheduler.queued_seconds(job_id))
-        self._journal.record_result(job_id, payload)
-        self._audit_job_fate(job_id, str(payload.get('status', '')), spec_dict)
-        self._record_duration(job_id, payload)
-        self._scheduler.complete(job_id)
-        self._jobs_changed = True
-        self._progress.pop(job_id, None)
-        self._tasks.pop(job_id, None)
+        # The build has ended, so the job leaves the running set whatever happens to its
+        # records: a job that stays in it holds back its directory, and one that ran
+        # alone every build of the machine.
+        try:
+            self._store_result(job_id, payload)
+            self._audit_job_fate(job_id, str(payload.get('status', '')), spec_dict)
+            self._record_duration(job_id, payload)
+        finally:
+            self._scheduler.complete(job_id)
+            self._jobs_changed = True
+            self._progress.pop(job_id, None)
+            self._tasks.pop(job_id, None)
+        self._store_kept_results(but=job_id)
         self._admit_ready()
+
+    def _store_result(self, job_id: str, payload: dict[str, Any]) -> bool:
+        """Store the result of an ended job; keep it in memory when that fails.
+
+        A result that cannot be stored (a full disk, an I/O error) is kept for the
+        clients that wait for it, with the fault named in ``store_fault``, and the
+        daemon log names the job. The journal still says ``running`` for it, which a
+        daemon start turns into ``killed``.
+
+        Returns:
+            Whether the result was stored.
+        """
+        try:
+            self._journal.record_result(job_id, payload)
+        except Exception as exc:  # the store must not decide whether the job ends
+            fault = f'{type(exc).__name__}: {exc}'
+            if job_id not in self._kept_results:
+                write_daemon_log('job_result_not_stored', job_id=job_id, error=fault)
+            self._kept_results.pop(job_id, None)
+            self._kept_results[job_id] = {**payload, 'store_fault': fault}
+            while len(self._kept_results) > _KEPT_RESULTS_MAX:
+                dropped = next(iter(self._kept_results))
+                del self._kept_results[dropped]
+                write_daemon_log('job_result_dropped', job_id=dropped)
+            return False
+        self._kept_results.pop(job_id, None)
+        return True
+
+    def _store_kept_results(self, but: str = '') -> None:
+        """Try again to store the results that could not be stored, oldest first.
+
+        Stops at the first one that fails again: the fault is not over, and the next
+        job that ends tries again.
+        """
+        for job_id, kept in list(self._kept_results.items()):
+            if job_id == but:
+                continue
+            result = {name: value for name, value in kept.items() if name != 'store_fault'}
+            if not self._store_result(job_id, result):
+                break
 
     # -- socket server -----------------------------------------------------
 
