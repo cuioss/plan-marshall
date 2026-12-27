@@ -122,6 +122,7 @@ from _github_pr import (
     _is_participation_evidence,
     _is_refusal_notice,
     _is_unrecognised_refusal,
+    commit_tokens,
     get_viewer_login,
     is_finished_review,
     measure_diff_size,
@@ -1654,11 +1655,13 @@ def _evidence_named_verdict(comment: dict, merge_candidate_sha: str) -> bool | N
 #: ("✅ Addressed in commit abc1234", "This was fixed in `abc1234`. Thanks!"). Matched
 #: against lower-cased, whitespace-collapsed prose with ``fullmatch``: a comment that
 #: acknowledges the fix and says anything else beside it does not match, so what it
-#: adds is filed. The sha is required, as in the lane's own acknowledgement reading: a
-#: bare "fixed" also occurs inside a restatement of the defect.
+#: adds is filed. The commit is required, as in the lane's own acknowledgement reading: a
+#: bare "fixed" also occurs inside a restatement of the defect. The pattern only places
+#: the word that must be a commit; whether it is one is ``commit_tokens``' answer, the
+#: single commit recogniser.
 _FIX_ACKNOWLEDGEMENT = re.compile(
     r'[^a-z0-9]*(?:(?:this|it)(?: issue| comment| finding)? (?:has been|was|is) (?:now )?)?'
-    r'(?:addressed|fixed|resolved) in (?:commit )?`?[0-9a-f]{7,40}`?'
+    r'(?:addressed|fixed|resolved) in (?:commit )?`?(?P<commit>[0-9a-z]+)`?'
     r'[^a-z0-9]*(?:thanks?(?: you)?[^a-z0-9]*)?'
 )
 
@@ -1672,9 +1675,15 @@ _RESOLVED_OPENING = 'opening'
 _RESOLVED_NOISE = ''
 
 
+def _states_only_a_fix(prose: str) -> bool:
+    """Whether lower-cased, whitespace-collapsed ``prose`` is one fix acknowledgement naming a commit."""
+    match = _FIX_ACKNOWLEDGEMENT.fullmatch(prose)
+    return match is not None and commit_tokens(match.group('commit')) == [match.group('commit')]
+
+
 def _is_fix_acknowledgement(body: str) -> bool:
     """Whether the commenter's own prose is a fix acknowledgement and nothing else."""
-    return _FIX_ACKNOWLEDGEMENT.fullmatch(_own_prose(_HTML_COMMENT.sub(' ', body))) is not None
+    return _states_only_a_fix(_own_prose(_HTML_COMMENT.sub(' ', body)))
 
 
 def _ends_with_fix_acknowledgement(body: str) -> bool:
@@ -1685,7 +1694,7 @@ def _ends_with_fix_acknowledgement(body: str) -> bool:
     line: "not addressed in abc1234" at the end of a sentence is the opposite statement.
     """
     lines = [line for line in _HTML_COMMENT.sub(' ', body).splitlines() if line.strip()]
-    return bool(lines) and _FIX_ACKNOWLEDGEMENT.fullmatch(' '.join(lines[-1].split()).lower()) is not None
+    return bool(lines) and _states_only_a_fix(' '.join(lines[-1].split()).lower())
 
 
 def _thread_positions(comments: list[dict]) -> list[int]:
