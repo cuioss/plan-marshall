@@ -93,6 +93,8 @@ def _merge(repo: Path) -> dict[str, Any]:
             'status': 'success',
             'participation_complete': True,
             'roster_read': True,
+            # The pull request sits at the checkout's own head in every case here.
+            'merge_candidate_sha': _git(repo, 'rev-parse', 'HEAD'),
             'required_bots': ['coderabbit'],
             'unproven_bots': [],
             'bot_states': [{'bot_kind': 'coderabbit', 'state': 'participated'}],
@@ -205,19 +207,38 @@ def test_an_open_question_about_an_older_head_is_replaced_not_answered(plan_cont
     assert _merge(repo)['dispatched'] is True
 
 
-def test_the_named_calls_leave_out_a_step_that_can_only_be_re_run(plan_context, repo, monkeypatch):
-    """A step with no completion cannot be waived, so naming it would refuse the whole call."""
+def test_no_waiver_is_offered_beside_a_step_that_can_only_be_re_run(plan_context, repo):
+    """A waiver of the completed step would not let the merge through, so none is offered.
+
+    The refusal names the step that needs a run instead, and asking writes nothing.
+    """
     reviewed = _commit(repo, 'reviewed')
     _commit(repo, 'candidate')
     _make_plan({'code-review': 'loop_back', 'functional-review': 'done'}, reviewed)
+    before = _status_core.read_status(_PLAN_ID)
+
     refusal = _merge(repo)
 
-    waived = _run_named_calls(refusal, repo, monkeypatch)
+    assert refusal['error'] == gate.MERGE_HEAD_NOT_GATED
+    assert {item['step'] for item in refusal['steps']} == set(_REVIEWS)
+    assert _COMMAND_RE.search(gate.serialize_toon(refusal)) is None
+    assert 'waive-refire' not in refusal['message']
+    assert refusal['steps_needing_run'] == ['code-review']
+    assert 'code-review' in refusal['message'].split('need a run')[1]
+    assert _status_core.read_status(_PLAN_ID) == before
 
-    assert waived['status'] == 'success', waived
-    assert waived['waived_steps'] == ['functional-review']
-    still_refused = _merge(repo)
-    assert {item['step'] for item in still_refused['steps']} == {'code-review'}
+
+def test_a_waiver_is_offered_when_every_refused_step_is_completed(plan_context, repo):
+    """Matched control: the same plan with both steps completed is offered the waiver calls."""
+    reviewed = _commit(repo, 'reviewed')
+    _commit(repo, 'candidate')
+    _make_plan(dict.fromkeys(_REVIEWS, 'done'), reviewed)
+
+    refusal = _merge(repo)
+
+    assert refusal['error'] == gate.MERGE_HEAD_NOT_GATED
+    assert len(_named_calls(refusal)) == 3
+    assert refusal.get('steps_needing_run', []) == []
 
 
 def test_no_command_is_named_when_no_step_can_be_waived(plan_context, repo):
