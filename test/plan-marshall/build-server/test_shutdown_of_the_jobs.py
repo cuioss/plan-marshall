@@ -11,11 +11,13 @@ import sys
 import time
 
 import _build_execute
-import _marshalld_supervisor as supervisor
 import marshalld
 import pytest
 from _build_daemon_fixtures import NOTATION, Server
 from _real_server import BUILD, control, gone
+
+#: The supervisor the daemon itself runs its jobs with, so a bound set here is the one it reads.
+supervisor = marshalld._marshalld_supervisor
 
 _ENDED_BY_THE_STOP = 'daemon_shutdown'
 

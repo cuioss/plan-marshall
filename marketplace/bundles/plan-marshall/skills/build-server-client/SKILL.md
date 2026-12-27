@@ -100,7 +100,10 @@ properties are load-bearing:
   (harness kill, daemon restart) renders `job_status: killed` with the message
   `externally killed — not flaky, do not blind-retry`. It is NEVER folded into
   `failure`, so the caller never blind-retries a harness kill as if it were a
-  flaky build.
+  flaky build. A server that is stopped ends its jobs itself and answers each
+  waiting client with `killed` and the daemon's reason `daemon_shutdown`; a submit
+  that reaches it meanwhile is refused with the reason `daemon_stopping`. See
+  [A server that stops](../manage-build-server/SKILL.md#lifecycle-operations).
 
 Terminal statuses are `success` / `failure` / `timeout` / `killed`; `running` and
 `queued` are non-terminal.

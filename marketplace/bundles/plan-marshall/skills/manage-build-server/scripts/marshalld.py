@@ -54,6 +54,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import _marshalld_supervisor
 from _build_directory_state import (
     WAITS_FOR_DIRECTORY,
     WAITS_FOR_SLOT,
@@ -105,6 +106,7 @@ from _marshalld_queue_view import (
 )
 from _marshalld_scheduler import JobEntry, Scheduler
 from _marshalld_supervisor import (
+    REASON_DAEMON_SHUTDOWN,
     JobLogUnavailable,
     JobProgress,
     job_log_dir,
@@ -146,6 +148,21 @@ _FAILED_EXCHANGE_PAUSE = 8
 
 The write runs on the thread that answers the requests, and one that fails has waited for
 the file. The pause keeps that to about a ninth of the thread's time."""
+
+REFUSE_DAEMON_STOPPING = 'daemon_stopping'
+"""``reason`` of the refusal a submit gets from a daemon that has been told to stop."""
+
+_SHUTDOWN_POLL_SECONDS = 0.02
+"""Interval at which a stopping daemon looks whether a job has its result and a client its answer."""
+
+_SHUTDOWN_REAP_SECONDS = 0.5
+"""How long a stopping daemon waits for its jobs beyond the grace their process groups get."""
+
+_SHUTDOWN_ANSWER_SECONDS = 1.0
+"""How long a stopping daemon keeps its connections open for the answers still to be sent.
+
+Together with the grace of the jobs and the wait above it stays below the window that
+``manage_build_server stop`` waits for, so a stop needs no ``SIGKILL``."""
 
 _KEPT_RESULTS_MAX = 200
 """How many results that could not be stored the daemon keeps in memory for waiting clients.
@@ -557,6 +574,12 @@ class Daemon:
         self._publish_failed = False
         # When the file may be tried again after a write that failed (monotonic).
         self._exchange_not_before = 0.0
+        # Whether the daemon has been told to stop: from then on it admits nothing.
+        self._stopping = False
+        # Set when the running jobs are to be ended.
+        self._stop_jobs = asyncio.Event()
+        # The connections whose request is not answered yet.
+        self._clients: set[asyncio.Task[Any]] = set()
 
     # -- request dispatch --------------------------------------------------
 
@@ -720,6 +743,9 @@ class Daemon:
             spec = JobSpec.from_dict(job_raw)
         except ValueError as exc:
             return {'status': 'error', 'error': 'invalid_job', 'message': str(exc)}
+        if self._stopping:
+            # A job taken now would be ended a moment later; the caller builds elsewhere.
+            return status_payload(STATUS_REFUSED, reason=REFUSE_DAEMON_STOPPING)
 
         registry = read_registry()
         outcome = verify_submit(
@@ -785,7 +811,8 @@ class Daemon:
                 return {**reply, 'no_parallel': describe_command((entry.get('spec') or {}).get('command')).no_parallel}
             if time.monotonic() >= deadline:
                 break
-            await asyncio.sleep(self._poll_interval)
+            # A stopping daemon ends its jobs at once, and their clients get the answer as soon.
+            await asyncio.sleep(_SHUTDOWN_POLL_SECONDS if self._stopping else self._poll_interval)
 
         # Bound expired without a terminal result — return a LIVE status TOON
         # (never a timeout-shaped body), saying whether the job is still queued
@@ -1158,8 +1185,11 @@ class Daemon:
         (:meth:`_exchange`). The file is written only when a job was added, admitted
         or finished: a poll that changes nothing reads at most, and an idle daemon's
         poll touches no disk at all. After a write that failed the next one is put off,
-        and the timer of :meth:`_keep_admitting` makes it.
+        and the timer of :meth:`_keep_admitting` makes it. A daemon that stops admits
+        nothing: :meth:`end_jobs` ends its jobs and :meth:`_withdraw_jobs` unpublishes them.
         """
+        if self._stopping:
+            return
         while time.monotonic() >= self._exchange_not_before and (
             self._jobs_changed or (self._scheduler.available_slots() > 0 and self._scheduler.queued_count > 0)
         ):
@@ -1447,6 +1477,7 @@ class Daemon:
                 log_file=log_file,
                 progress=self._progress.get(job_id),
                 job_id=job_id,
+                stop=self._stop_jobs,
             )
         except JobLogUnavailable as exc:
             # A tree that cannot hold the job's log fails the JOB, with the condition
@@ -1517,6 +1548,53 @@ class Daemon:
             if not self._store_result(job_id, result):
                 break
 
+    # -- shutdown ----------------------------------------------------------
+
+    def stop_admitting(self) -> None:
+        """Take no more jobs and start none: every later submit is refused by name."""
+        self._stopping = True
+
+    async def end_jobs(self) -> None:
+        """End every job of a daemon that stops, and give each its ``killed`` result.
+
+        A queued job gets the result at once and never starts. A running job is ended
+        together with its process group by its own :func:`run_job`, which this call
+        waits for; a job whose task has not ended after the grace of its group is
+        cancelled, and the next daemon start records it as ``killed``.
+        """
+        self.stop_admitting()
+        for entry in self._scheduler.withdraw_queued():
+            payload = status_payload(
+                STATUS_KILLED,
+                reason=REASON_DAEMON_SHUTDOWN,
+                queued_seconds=max(0, int(time.monotonic() - entry.enqueued_at)),
+            )
+            try:
+                self._store_result(entry.job_id, payload)
+                self._audit_job_fate(entry.job_id, STATUS_KILLED, entry.spec)
+            except Exception as exc:  # one record that fails must not keep the others open
+                write_daemon_log('job_fate_not_stored', job_id=entry.job_id, error=f'{type(exc).__name__}: {exc}')
+        self._jobs_changed = True
+        self._stop_jobs.set()
+        running = list(self._tasks.values())
+        if not running:
+            return
+        bound = _marshalld_supervisor._SHUTDOWN_KILL_GRACE_SECONDS + _SHUTDOWN_REAP_SECONDS
+        _done, late = await asyncio.wait(running, timeout=bound)
+        for task in late:
+            task.cancel()
+
+    async def _answer_clients(self) -> None:
+        """Give the open connections a moment to send their answer, then close the rest."""
+        waiting = [task for task in self._clients if not task.done()]
+        if not waiting:
+            return
+        _done, late = await asyncio.wait(waiting, timeout=_SHUTDOWN_ANSWER_SECONDS)
+        for task in late:
+            task.cancel()
+        if late:
+            await asyncio.wait(late, timeout=_SHUTDOWN_ANSWER_SECONDS)
+
     # -- socket server -----------------------------------------------------
 
     async def serve(self) -> None:
@@ -1554,6 +1632,7 @@ class Daemon:
 
         def _on_signal(signum: int) -> None:
             write_daemon_log('signal', pid=os.getpid(), signum=int(signum))
+            self.stop_admitting()
             stop_event.set()
 
         for signum in (signal.SIGTERM, signal.SIGINT):
@@ -1614,6 +1693,10 @@ class Daemon:
             async with server:
                 if installed_signals:
                     await stop_event.wait()
+                    # Before the socket closes: no build runs on without a server, and
+                    # every client that waits gets the end state of its job.
+                    await self.end_jobs()
+                    await self._answer_clients()
                 else:
                     await server.serve_forever()
         finally:
@@ -1713,6 +1796,10 @@ class Daemon:
             pass
 
     async def _on_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        current = asyncio.current_task()
+        if current is not None:
+            self._clients.add(current)
+            current.add_done_callback(self._clients.discard)
         try:
             request = await read_frame(reader)
             response = await self.handle_request(request)

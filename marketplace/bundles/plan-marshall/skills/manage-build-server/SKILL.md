@@ -185,10 +185,11 @@ happened".
   starting daemon's socket or pidfile; it waits on the `daemon.starting` marker.
 - **stop** (forced kill) — send `SIGTERM`, then escalate to `SIGKILL` after a grace
   window, then remove the socket and pidfile. Use `stop` when the daemon is wedged.
+  `forced` says whether the `SIGKILL` was needed.
 - **drain** (graceful) — request a graceful shutdown (`SIGTERM`) and wait for the
-  daemon to exit on its own, never escalating to `SIGKILL`. A job still in flight is
-  recorded in the journal and replayed as `killed` on the next start — never
-  silently lost, never blind-resumed. Prefer `drain` for planned restarts.
+  daemon to exit on its own, never escalating to `SIGKILL`. Prefer `drain` for
+  planned restarts. What the daemon does with its builds on either verb is in
+  **A server that stops** below.
 - **status** — ping the daemon over its socket and report the running version, the
   daemon's in-flight / queued job counts — reported as `unknown` when the daemon
   did not send them (a daemon pinned to a copy predating the counts extension
@@ -218,6 +219,18 @@ happened".
   [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when).
 - **install** — idempotent version-pinned start (a no-op when already running).
 - **upgrade** — drain the running daemon, then start the verified version (S7).
+  A server that runs or holds builds is left alone: the verb sends no signal and
+  writes nothing, and answers `status: error` with the reason `builds_in_flight`,
+  `serving: old`, the counts `in_flight` and `queued`, and the builds of the
+  server in `builds` (`job_id`, `state`, `repository`, `worktree`, `command`). The
+  way on is to run it again when they have ended, or `upgrade --force`, which ends
+  them and upgrades. A server that does not answer or does not report its counts
+  is not known to build and is upgraded. `ended_builds` names the jobs that the
+  stopping server ended — those of a forced upgrade, and a job that was submitted
+  after the verb had looked. `serving` says which server answers afterwards:
+  `new`, `old`, or `none`, and `pid` is its process id. An old server that outlives
+  the drain window and does not answer either is killed (`old_daemon_killed: true`)
+  so that the new one can start.
   Reports the two fields that can carry a **failed** upgrade: `drain_exited`
   (whether the old daemon actually exited within the drain grace window — an
   upgrade with nothing to drain reports `true`) and `already_running` (whether
@@ -227,15 +240,27 @@ happened".
   report failure rather than on the word `success`. The failure payload carries
   the full shared error shape — `error` (the machine-readable code) and `message`
   (what failed, in words) per `ref-workflow-architecture/standards/manage-contract.md`
-  — alongside the `reason` this verb has always reported, which is retained
-  because `reconcile_daemon` reads it. `error` and `reason` always carry the same
-  value, drawn from the closed set `drain_did_not_exit` (the old daemon outlived
-  the drain grace window) and `already_running_after_drain` (the drain reported a
-  clean exit, yet the start half still found a daemon up). Its `running` is the
+  — alongside `reason`, which `reconcile_daemon` reads. `error` and `reason` always
+  carry the same value, drawn from the closed set `builds_in_flight` (the server
+  builds and was not touched; `reconcile_daemon` defers on it), `drain_did_not_exit`
+  (the old daemon outlived the drain grace window and still answers),
+  `already_running_after_drain` (the drain reported a clean exit, yet the start half
+  still found a daemon up) and `no_server_after_upgrade` (`serving: none`). Its `running` is the
   start half's readiness verdict — true only once the new daemon answered a ping —
   with `readiness` and `readiness_wait_seconds` beside it. That makes `upgrade` the
   restart path when the daemon is down: a drain of a down daemon is a no-op and the
   start half runs.
+
+**A server that stops.** On `SIGTERM` or `SIGINT` — sent by `stop`, `drain` and
+`upgrade` — the daemon takes no more jobs: a submit is refused with the reason
+`daemon_stopping`, and no queued job starts. Every job gets the end state `killed`
+with the reason `daemon_shutdown`, in its record and in the answer to each client
+that waits for it. A queued job gets it at once. A running job gets it when its
+build has ended: the whole process group of the build receives `SIGTERM` and, when
+it is not empty after seven seconds, `SIGKILL`. That is longer than the build
+wrapper gives its own build and shorter than the ten seconds `stop` waits, so the
+daemon has recorded its jobs and exited before `stop` would kill it, and no build
+runs on without a server.
 
 **Crash recovery.** A crashed daemon leaves a stale socket and pidfile; the next
 `start` liveness-probes the recorded pid and, finding it dead, cleans the stale
@@ -273,7 +298,9 @@ the daemon writes its own trace to `daemon.log` — JSON lines
 an `uncaught_exception` line. An external `SIGKILL` is a death no handler can
 observe, so the control verb that later finds the dead daemon's pidfile or socket
 with no exit record writes a `stale_state_cleaned` lifecycle line naming what it
-removed (`removed`) and that `death_recorded` is `false`.
+removed (`removed`) and that `death_recorded` is `false`. A daemon that `stop`
+itself had to kill is recorded by the `stop` line with `forced: true` and gets no
+such line.
 
 ## What the daemon runs at once, and where
 
@@ -443,7 +470,7 @@ for the queue-side result fields and the separate cap-disagreement report.
 | `drain` | Gracefully stop the daemon (no `SIGKILL`) |
 | `status` | Report running version, in-flight/queued counts (`unknown` when the daemon did not send them — never `0`), one row per build of the machine with its expected start and end, the applied build-slot cap with its source (`unknown` for a daemon predating the fields; a degraded source gets a `max_slots_warning`), and running vs resolved binary provenance (divergence flagged; `unknown` never the resolved path) |
 | `install` | Idempotent version-pinned start |
-| `upgrade` | Drain then start the verified version. Reports `drain_exited` (did the old daemon actually exit?) and `already_running` (did the start find one still up?); when either says the daemon was never replaced it returns `status: error` with `error` + `message` + `reason`, where `error` and `reason` carry the same code (`drain_did_not_exit` or `already_running_after_drain`) |
+| `upgrade [--force]` | Drain then start the verified version. A server with running or queued builds is left alone (`builds_in_flight`) unless `--force` is given, which ends them. Reports `serving` (`new`, `old` or `none`), `ended_builds`, `drain_exited` and `already_running`; a failure returns `status: error` with `error` + `message` + `reason`, where `error` and `reason` carry the same code |
 | `logs` | Read-only, project-scoped view of the daemon's interaction-audit log |
 | `config get` | Report the machine-global `max_slots` with its source, detail and path, plus the caller project's per-repo key (`absent`, or its value with `in_effect: false`). Read-only — writes neither file |
 | `config set --max-slots N` | Set the machine-global cap. The **unconditional** writer, and therefore the only verb that can repair an `invalid` or `unreadable` machine-config value. A running daemon applies it on its next submit |
@@ -485,8 +512,10 @@ python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_s
 python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server drain
 python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server status
 python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server install
-python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server upgrade
+python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server upgrade [--force]
 ```
+
+`--force` lets `upgrade` end the running and the queued builds of the server.
 
 ### logs
 

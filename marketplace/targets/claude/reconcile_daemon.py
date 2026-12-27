@@ -41,7 +41,10 @@ A reconcile verb that RAN is not a verb that WORKED. The result of ``upgrade`` /
 than on the verb's own ``status`` word, and only a confirmed success clears the
 owed marker. A failed or unverifiable reconcile
 writes the marker at ``reason='reconcile_failed'``, so a daemon that was never
-actually replaced stays visible instead of being recorded as discharged.
+actually replaced stays visible instead of being recorded as discharged. One
+answer of ``upgrade`` is neither: ``builds_in_flight`` says that a build arrived
+after the status was read and that the verb touched nothing, so the reconcile is
+deferred (``reconcile_result: deferred``, marker ``reason='busy'``), not failed.
 
 The reconcile action verbs live in the shared ``manage-build-server`` control
 skill; this script only READS ``status`` and CALLS ``upgrade`` / ``start`` — it
@@ -70,6 +73,9 @@ ACTION_UPGRADE = 'upgrade'
 ACTION_START = 'start'
 ACTION_DEFER = 'defer'
 ACTION_NOOP = 'noop'
+
+# The ``reason`` of an ``upgrade`` that left the server alone because it builds.
+UPGRADE_REFUSED_FOR_BUILDS = 'builds_in_flight'
 
 # The readable "reconcile-owed" marker a busy/deferred reconcile leaves behind so a
 # daemon that stays stale across several busy syncs is visible without a log scan.
@@ -276,7 +282,30 @@ def reconcile(*, status_reader, action_runner, marker: Path, now: str) -> dict:
     if decision.action in (ACTION_UPGRADE, ACTION_START):
         result = action_runner(decision.action) or {}
         failure_reason = _reconcile_failure(decision.action, result)
-        if failure_reason is None:
+        if decision.action == ACTION_UPGRADE and result.get('reason') == UPGRADE_REFUSED_FOR_BUILDS:
+            # A build arrived after the status was read, and the verb left the server
+            # and the build alone. Nothing failed: the reconcile is owed as it is for a
+            # server that was busy from the start.
+            defer_count = (int(prior.get('defer_count', 0) or 0) if prior else 0) + 1
+            summary['reason'] = 'busy'
+            summary['reconcile_result'] = 'deferred'
+            summary['owed'] = True
+            summary['defer_count'] = defer_count
+            write_marker(
+                marker,
+                {
+                    'owed': True,
+                    'reason': 'busy',
+                    'since': (prior.get('since') if prior else now) or now,
+                    'last_deferred': now,
+                    'defer_count': defer_count,
+                    'running_binary_path': status.get('running_binary_path'),
+                    'resolved_binary_path': status.get('resolved_binary_path'),
+                    'in_flight': result.get('in_flight'),
+                    'queued': result.get('queued'),
+                },
+            )
+        elif failure_reason is None:
             summary['reconcile_result'] = str(result.get('status', 'unknown'))
             # The owed reconcile is discharged — and only now, against fields
             # that could have reported the failure.
@@ -410,6 +439,9 @@ def _display_detail(summary: dict) -> str:
             f'reconcile FAILED ({summary.get("failure_reason", "unknown")}) running '
             f'{action} — daemon NOT confirmed reconciled; owed marker written (x{count})'
         )
+    if summary.get('reconcile_result') == 'deferred':
+        count = summary.get('defer_count', 1)
+        return f'daemon {reason} — upgrade left it and its builds alone; reconcile deferred (owed x{count})'
     if action == ACTION_UPGRADE:
         return 'daemon idle-and-stale — reconciled via upgrade (drain-then-start-verified)'
     if action == ACTION_START:

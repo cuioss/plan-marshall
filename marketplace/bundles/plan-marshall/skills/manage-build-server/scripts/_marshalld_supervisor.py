@@ -149,6 +149,17 @@ _IS_WINDOWS = os.name == 'nt'
 # before its forwarded stop completed, leaving the build group running.
 _JOB_KILL_GRACE_SECONDS = 10
 
+# Seconds between the group SIGTERM and the group SIGKILL when the daemon stops and
+# ends its jobs. It lies between two other bounds, and both orders are load-bearing:
+# above the wrapper's own grace (``_build_execute._GROUP_KILL_GRACE_SECONDS``), so the
+# wrapper has ended a build that ignores SIGTERM before it is killed itself, and far
+# enough below the window ``manage_build_server stop`` waits for
+# (``_STOP_GRACE_SECONDS``) that the daemon has recorded its jobs and exited by then.
+_SHUTDOWN_KILL_GRACE_SECONDS: float = 7
+
+REASON_DAEMON_SHUTDOWN = 'daemon_shutdown'
+"""``reason`` of the ``killed`` result of a job that the stopping daemon ended."""
+
 # Seconds between two checks of whether the signalled job group is empty.
 _GROUP_POLL_SECONDS = 0.05
 
@@ -305,6 +316,20 @@ def _terminal_payload(
     )
 
 
+def _stopped_payload(returncode: int | None, duration: int, log_file: str) -> dict[str, Any]:
+    """Render the ``killed`` result of a job that the stopping daemon ended.
+
+    It names no bound: the job was not measured against one.
+    """
+    return status_payload(
+        STATUS_KILLED,
+        duration_seconds=duration,
+        log_file=log_file,
+        exit_code=returncode if returncode is not None else -1,
+        reason=REASON_DAEMON_SHUTDOWN,
+    )
+
+
 def _wire_status_from_log_verdict(verdict_status: str) -> str:
     """Translate a LOG-SOURCED verdict status to the wire vocabulary, fail-closed.
 
@@ -374,17 +399,18 @@ def _job_group_is_empty(pgid: int) -> bool:
     return False
 
 
-async def _stop_job_tree(proc: asyncio.subprocess.Process) -> None:
-    """Stop a timed-out job's process group and reap the child.
+async def _stop_job_tree(proc: asyncio.subprocess.Process, grace: float | None = None) -> None:
+    """Stop a job's process group and reap the child.
 
     On POSIX the child leads its own session, so its pid is the id of a process
     group holding every descendant that did not move itself elsewhere. The group
-    receives ``SIGTERM``, then — once the group is empty or
-    :data:`_JOB_KILL_GRACE_SECONDS` has passed, whichever comes first —
-    ``SIGKILL``. On Windows only the child itself is killed.
+    receives ``SIGTERM``, then — once the group is empty or the grace has passed,
+    whichever comes first — ``SIGKILL``. On Windows only the child itself is killed.
 
     Args:
-        proc: The timed-out build child.
+        proc: The build child that timed out or is ended by the stopping daemon.
+        grace: Seconds between the two signals; :data:`_JOB_KILL_GRACE_SECONDS`
+            when it is not given.
     """
     if _IS_WINDOWS:
         proc.kill()
@@ -393,11 +419,40 @@ async def _stop_job_tree(proc: asyncio.subprocess.Process) -> None:
     _signal_job_group(proc.pid, signal.SIGTERM)
     # Reaped concurrently: an exited but unreaped child keeps the group non-empty.
     reaped = asyncio.ensure_future(proc.wait())
-    deadline = time.monotonic() + _JOB_KILL_GRACE_SECONDS
+    deadline = time.monotonic() + (_JOB_KILL_GRACE_SECONDS if grace is None else grace)
     while time.monotonic() < deadline and not _job_group_is_empty(proc.pid):
         await asyncio.sleep(_GROUP_POLL_SECONDS)
     _signal_job_group(proc.pid, signal.SIGKILL)
     await reaped
+
+
+async def _stopped_before_exit(proc: asyncio.subprocess.Process, timeout: float, stop: asyncio.Event | None) -> bool:
+    """Wait until the child exits or the stop is asked for, whichever comes first.
+
+    Args:
+        proc: The build child.
+        timeout: The job's wall-clock bound in seconds.
+        stop: Set by the daemon when it stops; ``None`` for a job nothing stops.
+
+    Returns:
+        ``True`` when the stop came while the child still ran.
+
+    Raises:
+        TimeoutError: when the bound passed first.
+    """
+    if stop is None:
+        await asyncio.wait_for(proc.wait(), timeout=timeout)
+        return False
+    exited = asyncio.ensure_future(proc.wait())
+    asked = asyncio.ensure_future(stop.wait())
+    try:
+        done, _pending = await asyncio.wait({exited, asked}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        asked.cancel()
+        exited.cancel()
+    if not done:
+        raise TimeoutError
+    return exited not in done
 
 
 _JOB_LOG_SUBDIR = Path('.plan') / 'local' / 'marshalld' / 'job-logs'
@@ -579,8 +634,13 @@ async def run_job(
     env: dict[str, str] | None = None,
     progress: JobProgress | None = None,
     job_id: str = '1',
+    stop: asyncio.Event | None = None,
 ) -> dict[str, Any]:
     """Run one build child and return its terminal status payload.
+
+    A job whose ``stop`` is set is ended with its whole process group and reported as
+    ``killed`` with the reason :data:`REASON_DAEMON_SHUTDOWN`; one that has not started
+    its child yet starts none.
 
     A ``timeout`` or ``killed`` payload names the bound the job was measured
     against as ``timeout_used_seconds`` / ``timeout_source``. For the
@@ -612,6 +672,8 @@ async def run_job(
         progress: Optional liveness tracker updated on each output chunk.
         job_id: The job the child belongs to, handed to it as the value of the
             re-entrancy marker (:data:`MARSHALLD_JOB_ENV`). Never empty.
+        stop: Set by the daemon when it stops. The group then gets ``SIGTERM`` and,
+            after :data:`_SHUTDOWN_KILL_GRACE_SECONDS`, ``SIGKILL``.
 
     Returns:
         The terminal status payload (``success | failure | timeout | killed``)
@@ -626,6 +688,8 @@ async def run_job(
     command_str = ' '.join(command)
     if progress is None:
         progress = JobProgress()
+    if stop is not None and stop.is_set():
+        return _stopped_payload(-1, int(progress.elapsed()), log_file)
 
     # The sink is opened BEFORE the child is spawned, so a tree that cannot hold
     # the job's log fails the job (as a LAUNCH fault) instead of starting a build
@@ -666,7 +730,7 @@ async def run_job(
             Path(log_file).unlink()
         raise
 
-    timed_out = False
+    timed_out = stopped = False
     pump_results: list[Any] = []
     flush_failure: OSError | None = None
     try:
@@ -676,7 +740,9 @@ async def run_job(
                 asyncio.create_task(_pump(proc.stderr, sink, progress)),
             ]
             try:
-                await asyncio.wait_for(proc.wait(), timeout=timeout)
+                stopped = await _stopped_before_exit(proc, timeout, stop)
+                if stopped:
+                    await _stop_job_tree(proc, _SHUTDOWN_KILL_GRACE_SECONDS)
             except TimeoutError:
                 timed_out = True
                 await _stop_job_tree(proc)
@@ -689,6 +755,9 @@ async def run_job(
         flush_failure = exc
 
     duration = int(progress.elapsed())
+    if stopped:
+        # The daemon's own verdict, as a timeout is: it outranks what the log says.
+        return _stopped_payload(proc.returncode, duration, log_file)
     status = classify_terminal(proc.returncode, timed_out=timed_out)
     returncode = proc.returncode
     observed: dict[str, Any] = {

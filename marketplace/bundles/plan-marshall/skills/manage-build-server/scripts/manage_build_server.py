@@ -1074,7 +1074,8 @@ def run_stop(_args: Namespace) -> dict[str, Any]:
         _signal(pid, signal.SIGKILL)
         _wait_for_exit(pid, _STOP_GRACE_SECONDS)
         forced = True
-    _cleanup_stale_state()
+    # A daemon this verb killed has its record in the `stop` line below.
+    _cleanup_stale_state(record_death=not forced)
     _append_lifecycle_audit('stop', pid=pid, forced=forced)
     return {
         'status': 'success',
@@ -1089,9 +1090,9 @@ def run_drain(_args: Namespace) -> dict[str, Any]:
     """Gracefully stop the daemon (``SIGTERM`` + patient wait, no ``SIGKILL``).
 
     Requests a graceful shutdown and waits up to :data:`_DRAIN_GRACE_SECONDS`
-    for the daemon to exit on its own, never escalating to ``SIGKILL``. Any job
-    still in flight is recorded in the journal and replayed as ``killed`` on the
-    next start (never silently lost). Draining an already-down daemon is an
+    for the daemon to exit on its own, never escalating to ``SIGKILL``. The daemon
+    ends its running and its queued jobs itself and records each as ``killed``
+    before it exits. Draining an already-down daemon is an
     idempotent no-op success (``was_running: false``).
     """
     pid = _running_pid()
@@ -1113,12 +1114,96 @@ def run_drain(_args: Namespace) -> dict[str, Any]:
     }
 
 
+_SERVING_NEW, _SERVING_OLD, _SERVING_NONE = 'new', 'old', 'none'
+"""Values of ``serving`` in the result of ``upgrade``: which server answers afterwards."""
+
+REASON_BUILDS_IN_FLIGHT = 'builds_in_flight'
+"""``reason`` of an ``upgrade`` that left a server alone because it runs or holds builds."""
+
+_REFUSAL_BUILD_FIELDS = ('job_id', 'state', 'repository', 'worktree', 'command')
+
+
+def _busy_upgrade_refusal() -> dict[str, Any] | None:
+    """Return the answer of an upgrade that must not happen, or ``None`` when it may.
+
+    A server that reports a running or a queued build is left as it is: nothing is
+    signalled and nothing is written. A server that does not answer, or that does not
+    report its counts, is not known to be busy, and the upgrade goes on.
+    """
+    response = _ping()
+    if response is None or response.get('status') != 'ok':
+        return None
+    in_flight = _reported_int(response, 'in_flight')
+    queued = _reported_int(response, 'queued')
+    if not any(isinstance(count, int) and count > 0 for count in (in_flight, queued)):
+        return None
+    view = _ask('queue') or {}
+    rows = view.get('builds') if isinstance(view.get('builds'), list) else []
+    builds = [
+        {name: row.get(name, '') for name in _REFUSAL_BUILD_FIELDS}
+        for row in rows
+        if isinstance(row, dict) and row.get('route') == 'server'
+    ]
+    return {
+        'status': 'error',
+        'action': 'upgrade',
+        'reason': REASON_BUILDS_IN_FLIGHT,
+        'error': REASON_BUILDS_IN_FLIGHT,
+        'message': (
+            f'The build server (pid {response.get("pid")}) runs {in_flight} and holds {queued} queued '
+            'build(s), so it was not upgraded and nothing was changed. Run `upgrade` again when they '
+            'have ended, or `upgrade --force` to end them and upgrade now.'
+        ),
+        'serving': _SERVING_OLD,
+        'running': True,
+        'pid': response.get('pid'),
+        'running_version': response.get('version'),
+        'version': marshalld.VERSION,
+        'in_flight': in_flight,
+        'queued': queued,
+        'builds': builds,
+    }
+
+
+def _builds_ended_by_shutdown(since: float) -> list[str]:
+    """Return the ids of the jobs a stopping server ended from ``since`` on, oldest first.
+
+    Read from the job records, so it names a job that arrived after the caller looked.
+    """
+    ended: list[tuple[float, str]] = []
+    try:
+        paths = list(marshalld.Journal().directory.glob('*.json'))
+    except OSError:
+        return []
+    for path in paths:
+        try:
+            entry = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(entry, dict) or not isinstance(entry.get('result'), dict):
+            continue
+        updated = entry.get('updated_epoch')
+        if entry['result'].get('reason') != marshalld.REASON_DAEMON_SHUTDOWN or not isinstance(updated, (int, float)):
+            continue
+        if updated >= since:
+            ended.append((float(entry.get('created_epoch') or 0.0), str(entry.get('job_id', path.stem))))
+    return [job_id for _created, job_id in sorted(ended)]
+
+
 def run_upgrade(_args: Namespace) -> dict[str, Any]:
     """Drain the running daemon then start the verified version (S7).
 
     A version-pinned in-place upgrade: gracefully drain the current daemon, then
     launch the verified bundle copy. When no daemon is running the drain is a
     no-op and this reduces to a plain start.
+
+    A server that runs or holds builds is not upgraded unless ``--force`` is given:
+    the verb answers ``builds_in_flight``, names the builds and changes nothing
+    (:func:`_busy_upgrade_refusal`). With ``--force``, and for a build that arrives
+    after that check, the stopping server ends the builds and ``ended_builds`` names
+    them. ``serving`` says which server answers afterwards — ``new``, ``old`` or
+    ``none`` — and ``none`` is an error. An old server that neither exits nor answers
+    is killed, so that the new one can start.
 
     Reports two fields that can carry a FAILED upgrade, so a caller never has to
     infer success from the word ``success`` alone:
@@ -1147,23 +1232,52 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     error branches set the three fields from a single place, so the code can
     never drift from the reason.
     """
+    if not getattr(_args, 'force', False):
+        refusal = _busy_upgrade_refusal()
+        if refusal is not None:
+            return refusal
+    signalled_at = time.time()
     drain_result = run_drain(_args)
-    start_result = _start_daemon()
     # Absent `exited` means the drain had no daemon to wait for, which is not a
     # failure — nothing was left running.
     drain_exited = bool(drain_result.get('exited', True))
+    old_pid = drain_result.get('pid')
+    old_daemon_killed = False
+    if not drain_exited and isinstance(old_pid, int) and _ping() is None:
+        # Alive and silent: it serves nobody and would keep the new server from
+        # starting, so the machine would be left without one.
+        _signal(old_pid, signal.SIGKILL)
+        old_daemon_killed = _wait_for_exit(old_pid, _STOP_GRACE_SECONDS)
+        if old_daemon_killed:
+            _cleanup_stale_state(record_death=False)
+    start_result = _start_daemon()
     already_running = bool(start_result.get('already_running', False))
+    # The start half reports `running` only for a server that answered a ping, and a
+    # server it found already up is the one the drain was to remove.
+    answering_pid = start_result.get('pid') if start_result.get('running') else None
+    if answering_pid is None:
+        serving = _SERVING_NONE
+    elif already_running or answering_pid == old_pid:
+        serving = _SERVING_OLD
+    else:
+        serving = _SERVING_NEW
     _append_lifecycle_audit(
         'upgrade',
         drained=drain_result.get('was_running', False),
         version=marshalld.VERSION,
+        serving=serving,
+        **({'old_daemon_killed': True} if old_daemon_killed else {}),
     )
     result: dict[str, Any] = {
         'status': 'success',
         'action': 'upgrade',
         'drained': drain_result.get('was_running', False),
         'drain_exited': drain_exited,
+        'old_daemon_killed': old_daemon_killed,
         'already_running': already_running,
+        'serving': serving,
+        'pid': answering_pid,
+        'ended_builds': _builds_ended_by_shutdown(signalled_at),
         # The start half is a readiness WAIT now, so `running` is true only when
         # the new daemon answered a ping; a bound the new daemon missed surfaces
         # as `readiness: starting` with `running: false` rather than as a start
@@ -1182,7 +1296,13 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         result['error'] = code
         result['message'] = message
 
-    if not drain_exited:
+    if serving == _SERVING_NONE:
+        _fail(
+            'no_server_after_upgrade',
+            f'No build server answers after the upgrade to version {marshalld.VERSION} '
+            f'(readiness: {result["readiness"]}). Run `start`, and read `status` for the cause.',
+        )
+    elif not drain_exited and not old_daemon_killed:
         _fail(
             'drain_did_not_exit',
             f'The running daemon (pid {drain_result.get("pid")}) did not exit within the '
@@ -2155,9 +2275,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     sub.add_parser('install', help='Idempotent version-pinned start.', allow_abbrev=False).set_defaults(
         func=run_install
     )
-    sub.add_parser('upgrade', help='Drain then start the verified version.', allow_abbrev=False).set_defaults(
-        func=run_upgrade
+    upgrade = sub.add_parser(
+        'upgrade',
+        help='Drain then start the verified version; a server with builds is left alone unless forced.',
+        allow_abbrev=False,
     )
+    upgrade.add_argument(
+        '--force',
+        action='store_true',
+        help='End the running and the queued builds of the server and upgrade it.',
+    )
+    upgrade.set_defaults(func=run_upgrade)
 
     logs = sub.add_parser(
         'logs',
