@@ -1155,7 +1155,8 @@ def _busy_upgrade_refusal() -> dict[str, Any] | None:
     if not any(isinstance(count, int) and count > 0 for count in (in_flight, queued)):
         return None
     view = _ask('queue') or {}
-    rows = view.get('builds') if isinstance(view.get('builds'), list) else []
+    listed = view.get('builds')
+    rows = listed if isinstance(listed, list) else []
     builds = [
         {name: row.get(name, '') for name in _REFUSAL_BUILD_FIELDS}
         for row in rows

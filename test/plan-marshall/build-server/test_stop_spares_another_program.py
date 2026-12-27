@@ -46,7 +46,9 @@ def process(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('verb', ['stop', 'drain'])
-@pytest.mark.parametrize('is_a_server', [False, True], ids=['the-pid-of-another-program', 'control-the-pid-of-a-server'])
+@pytest.mark.parametrize(
+    'is_a_server', [False, True], ids=['the-pid-of-another-program', 'control-the-pid-of-a-server']
+)
 def test_only_a_build_server_is_signalled(process, monkeypatch, verb, is_a_server):
     """A pid that is another program gets no signal: its files are removed and it is reported as stale."""
     if is_a_server:

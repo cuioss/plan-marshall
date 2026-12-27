@@ -126,8 +126,7 @@ def test_each_document_shows_a_review_wait(name: str) -> None:
     text = Path(_DOCS[name]).read_text(encoding='utf-8')
 
     assert _sites(text), (
-        f'no fenced review wait call read from {_DOCS[name]} '
-        f'(lines that start a review wait call: {_wait_lines(text)})'
+        f'no fenced review wait call read from {_DOCS[name]} (lines that start a review wait call: {_wait_lines(text)})'
     )
 
 

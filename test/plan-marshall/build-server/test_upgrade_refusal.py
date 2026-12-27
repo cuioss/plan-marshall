@@ -23,7 +23,14 @@ _UPGRADE_ARGS = parse_ns('plan-marshall', 'manage-build-server', 'manage_build_s
 _STOP_ARGS = parse_ns('plan-marshall', 'manage-build-server', 'manage_build_server.py', 'stop', register=False)
 
 _OLD, _NEW = 888, 999
-_ROW = {'job_id': 'j1', 'state': 'running', 'route': 'server', 'repository': '/r', 'worktree': '/r/w', 'command': 'verify'}
+_ROW = {
+    'job_id': 'j1',
+    'state': 'running',
+    'route': 'server',
+    'repository': '/r',
+    'worktree': '/r/w',
+    'command': 'verify',
+}
 
 
 class Machine:
@@ -101,7 +108,9 @@ def test_a_refused_upgrade_sends_no_signal_and_writes_nothing(home, monkeypatch,
     assert result['status'] == ('error' if refused else 'success')
     if refused:
         assert (result['reason'], result['error'], result['serving']) == ('builds_in_flight', 'builds_in_flight', 'old')
-        assert result['builds'] == [{name: _ROW[name] for name in ('job_id', 'state', 'repository', 'worktree', 'command')}]
+        assert result['builds'] == [
+            {name: _ROW[name] for name in ('job_id', 'state', 'repository', 'worktree', 'command')}
+        ]
         assert '--force' in result['message']
         assert (result['in_flight'], result['queued']) == (counts.get('in_flight', 0), counts.get('queued', 0))
         assert machine.files() == before

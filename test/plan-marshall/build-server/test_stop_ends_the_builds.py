@@ -67,7 +67,9 @@ def test_a_stopped_server_exits_in_time_and_leaves_no_build(site, running, queue
     poll_until(lambda: gone(processes), timeout_seconds=5, description='the build and its child to end')
     assert not (queued and site.started(queued))
     replies = [answer.result(timeout=10) for answer in answers]
-    assert [(reply['status'], reply.get('reason')) for reply in replies] == [('killed', _ENDED_BY_THE_STOP)] * len(replies)
+    assert [(reply['status'], reply.get('reason')) for reply in replies] == [('killed', _ENDED_BY_THE_STOP)] * len(
+        replies
+    )
     assert [site.record(job)['status'] for job in jobs] == ['killed'] * len(jobs)
     assert [site.fates().get(job) for job in jobs] == ['killed'] * len(jobs)
     assert [line['action'] for line in site.lifecycle()][-2:] == ['daemon_exit', 'stop']

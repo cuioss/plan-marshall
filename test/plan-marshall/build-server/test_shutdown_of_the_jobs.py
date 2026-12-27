@@ -41,7 +41,13 @@ def jobs(monkeypatch):
             wait.cancel()
         if ended.is_set():
             return {'status': 'success', 'exit_code': 0, 'duration_seconds': 1, 'log_file': ''}
-        return {'status': 'killed', 'reason': _ENDED_BY_THE_STOP, 'exit_code': -15, 'duration_seconds': 1, 'log_file': ''}
+        return {
+            'status': 'killed',
+            'reason': _ENDED_BY_THE_STOP,
+            'exit_code': -15,
+            'duration_seconds': 1,
+            'log_file': '',
+        }
 
     monkeypatch.setattr(marshalld, 'run_job', run_job)
     return started, ended

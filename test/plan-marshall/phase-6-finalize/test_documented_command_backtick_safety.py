@@ -109,9 +109,7 @@ def test_no_documented_command_holds_a_backtick_inside_double_quotes() -> None:
     commands = _shell_commands(_SKILL.read_text(encoding='utf-8'))
 
     unsafe = [
-        f'line {line}: {command.strip()[:160]}'
-        for line, command in commands
-        if _has_backtick_in_double_quotes(command)
+        f'line {line}: {command.strip()[:160]}' for line, command in commands if _has_backtick_in_double_quotes(command)
     ]
 
     assert not unsafe, f'{_SKILL} documents a command a shell would run a substitution in:\n' + '\n'.join(unsafe)
