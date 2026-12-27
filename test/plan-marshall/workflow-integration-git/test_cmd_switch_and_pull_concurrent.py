@@ -345,6 +345,110 @@ def test_uncommitted_changes_that_stop_the_pull_are_reported_after_one_attempt_a
         assert _git(work, 'rev-parse', 'HEAD') == old_head
 
 
+# ---------------------------------------------------------------------------
+# A changed file whose NAME reads like a lock is the caller's own change
+# ---------------------------------------------------------------------------
+
+#: A tracked file whose name ends like a git lock file. git prints the name in the message
+#: that reports the caller's uncommitted change.
+_LOCK_NAMED_FILE = 'uv.lock'
+
+
+def _track_a_lock_named_file(work: Path) -> None:
+    """Give ``work`` a tracked ``uv.lock`` at its head, and the remote a newer commit of it."""
+    seed = work.parent / 'seed'
+    (seed / _LOCK_NAMED_FILE).write_text('base\n', encoding='utf-8')
+    _git(seed, 'add', _LOCK_NAMED_FILE)
+    _git(seed, 'commit', '-q', '-m', 'lock-named file')
+    _git(seed, 'push', '-q', 'origin', 'main')
+    # A merging pull names the files it would overwrite; a rebasing one names none.
+    _git(work, 'config', 'pull.rebase', 'false')
+    _git(work, 'pull', '-q', 'origin', 'main')
+    (seed / _LOCK_NAMED_FILE).write_text('ahead\n', encoding='utf-8')
+    _git(seed, 'commit', '-q', '-am', 'lock-named file ahead')
+    _git(seed, 'push', '-q', 'origin', 'main')
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[int]]:
+    """Count the git verbs of the real ``run_git`` and the waits: ``(verbs, waited)``."""
+    waited: list[int] = []
+    monkeypatch.setattr(_mod, '_pause', waited.append, raising=False)
+    real_run_git = _mod.run_git
+    verbs: list[str] = []
+
+    def _counting(argv: list[str]) -> tuple[int, str, str]:
+        verbs.append(argv[2])
+        return real_run_git(argv)
+
+    monkeypatch.setattr(_mod, 'run_git', _counting)
+    return verbs, waited
+
+
+def test_a_changed_lock_named_file_that_stops_the_pull_is_reported_after_one_attempt(checkout, monkeypatch):
+    """git names ``uv.lock`` in its message; that is a file name and no lock of another process."""
+    work, _old_head, _remote_head = checkout
+    _track_a_lock_named_file(work)
+    head = _git(work, 'rev-parse', 'HEAD')
+    (work / _LOCK_NAMED_FILE).write_text('not committed\n', encoding='utf-8')
+    verbs, waited = _counted(monkeypatch)
+
+    result = _call(work)
+
+    assert result['status'] == 'error', result
+    assert result['error_type'] == 'pull_failed', result
+    assert _LOCK_NAMED_FILE in result['message'], result
+    assert (verbs.count('checkout'), verbs.count('pull')) == (1, 1), verbs
+    assert waited == []
+    assert 'attempts' not in result
+    assert (work / _LOCK_NAMED_FILE).read_text(encoding='utf-8') == 'not committed\n'
+    assert _git(work, 'rev-parse', 'HEAD') == head
+
+
+def test_a_changed_lock_named_file_that_stops_the_checkout_is_reported_after_one_attempt(checkout, monkeypatch):
+    """The checkout names ``uv.lock`` as the changed file: uncommitted changes, one attempt."""
+    work, _old_head, _remote_head = checkout
+    _track_a_lock_named_file(work)
+    _git(work, 'checkout', '-q', '-b', 'feature/x')
+    _git(work, 'config', 'user.email', 't@t.test')
+    _git(work, 'config', 'user.name', 'Test')
+    (work / _LOCK_NAMED_FILE).write_text('on the branch\n', encoding='utf-8')
+    _git(work, 'commit', '-q', '-am', 'branch change')
+    (work / _LOCK_NAMED_FILE).write_text('not committed\n', encoding='utf-8')
+    verbs, waited = _counted(monkeypatch)
+
+    result = _call(work)
+
+    assert result['status'] == 'error', result
+    assert result['error_type'] == 'merge_conflict', result
+    assert _LOCK_NAMED_FILE in result['message'], result
+    assert (verbs.count('checkout'), verbs.count('pull')) == (1, 0), verbs
+    assert waited == []
+    assert 'attempts' not in result
+    assert (work / _LOCK_NAMED_FILE).read_text(encoding='utf-8') == 'not committed\n'
+    assert _git(work, 'rev-parse', '--abbrev-ref', 'HEAD') == 'feature/x'
+
+
+def test_a_real_index_lock_on_the_checkout_is_repeated_to_the_limit(checkout, monkeypatch):
+    """Matched control: the lock file of another git process is still met with the bounded repeat."""
+    work, old_head, _remote_head = checkout
+    _track_a_lock_named_file(work)
+    head = _git(work, 'rev-parse', 'HEAD')
+    lock = work / '.git' / 'index.lock'
+    lock.write_text('', encoding='utf-8')
+    verbs, waited = _counted(monkeypatch)
+
+    result = _call(work)
+
+    assert result['status'] == 'error', result
+    assert result['error_type'] == 'pull_failed', result
+    assert 'index.lock' in result['message'], result
+    assert result['attempts'] == _mod.MAX_ATTEMPTS
+    assert (verbs.count('checkout'), verbs.count('pull')) == (_mod.MAX_ATTEMPTS, 0), verbs
+    assert len(waited) == _mod.MAX_ATTEMPTS - 1
+    assert head != old_head
+    assert _git(work, 'rev-parse', 'HEAD') == head
+
+
 def test_a_missing_base_branch_is_reported_at_once_and_nothing_is_checked_out(checkout, monkeypatch):
     """A base branch the remote does not have ends the call before any checkout."""
     work, old_head, _remote_head = checkout
