@@ -17,7 +17,7 @@ Three concerns live here:
   multi-line error messages, so nested/multi-line payloads round-trip
   losslessly. Both an :mod:`asyncio` ``StreamReader``/``StreamWriter`` pair (the
   daemon's server side) and a blocking :class:`socket.socket` (the client's
-  synchronous submit/wait/ping calls over a short-lived connection) are
+  synchronous calls, each over a short-lived connection) are
   supported by parallel read/write helpers over the SAME on-wire bytes.
 * **Job spec** — :class:`JobSpec`, the submit struct (command, exec_path,
   project_path, plan_id, fingerprint). :func:`compute_fingerprint` derives the
@@ -85,8 +85,9 @@ a guard that second ``cmd_run`` would preflight-``ready`` and route back to the
 daemon, recursing without bound. The supervisor stamps this variable on the
 child's clean baseline env (:mod:`_marshalld_supervisor`), and the routing seam
 skips routing whenever it is present — so a build already running inside a
-marshalld job always runs in-process. The value is unspecified beyond
-truthiness; ``'1'`` is used.
+marshalld job always runs in-process. The value is the job id: the child states it on
+its directory record, which is how one build with two records is counted once and how
+the run-alone rule tells the admitted job's own child from another build.
 """
 
 LENGTH_PREFIX_BYTES = 4
@@ -736,6 +737,145 @@ def make_job_spec(
 
 
 # =============================================================================
+# What a submitted command builds
+# =============================================================================
+
+NOT_AVAILABLE = 'n/a'
+"""What a reply states for a time that cannot be estimated."""
+
+NOT_REPORTED = 'unknown'
+"""What a reply states for a fact that the daemon or a lock record does not report."""
+
+JOB_TIME_FIELDS = (
+    'eta',
+    'expected_start_seconds',
+    'expected_start_at',
+    'expected_end_seconds',
+    'expected_end_at',
+    'latest_end_seconds',
+    'latest_end_at',
+)
+"""The fields of a reply about one job that state a time."""
+
+JOB_VIEW_FIELDS = (*JOB_TIME_FIELDS, 'overdue', 'no_parallel', 'waiting_on', 'waiting_reason')
+"""What every reply about one live job says about its place in the queue.
+
+The daemon takes them from the job's row in the ``queue`` reply. The client, the build
+wrapper and its output format pass on this one list, so no layer drops a field."""
+
+
+def job_view(reply: dict[str, Any]) -> dict[str, Any]:
+    """Return the :data:`JOB_VIEW_FIELDS` a reply states.
+
+    A field the daemon did not send stays absent, except ``no_parallel``: it reads
+    :data:`NOT_REPORTED`, because its absence means that the flag had no effect there.
+    The ``eta`` of such a daemon is the whole expected duration and not the time left, so
+    it reads :data:`NOT_AVAILABLE`.
+    """
+    view = {name: reply[name] for name in JOB_VIEW_FIELDS if name in reply}
+    if 'no_parallel' not in view:
+        view['no_parallel'] = NOT_REPORTED
+        if 'eta' in view:
+            view['eta'] = NOT_AVAILABLE
+    return view
+
+
+_CONTROL_NOTATION = 'plan-marshall:manage-build-server:manage_build_server'
+
+
+def queue_view(reply: dict[str, Any] | None, remedy: str = 'start') -> dict[str, Any]:
+    """Return the ``queue`` reply as a caller reports it, or why there is no list.
+
+    ``queue_view`` is ``listed`` with the fields of the reply, ``unreachable`` without a
+    reply, or ``unsupported`` for a daemon that predates the operation. The last two carry
+    a ``message`` with the remedy and no ``builds``, so neither reads as an empty queue.
+
+    Args:
+        reply: The decoded reply, or ``None`` when no trusted daemon answered.
+        remedy: The control verb that helps when no daemon answered; empty when the
+            daemon answers and only its list did not arrive.
+    """
+    if reply is None and not remedy:
+        return {
+            'queue_view': 'unreachable',
+            'message': 'the build server runs, but its queue did not arrive in time; ask again',
+        }
+    if reply is None:
+        return {
+            'queue_view': 'unreachable',
+            'message': 'the build server does not answer, so its queue is not known; '
+            f'run `python3 .plan/execute-script.py {_CONTROL_NOTATION} {remedy}`',
+        }
+    if 'builds' not in reply:
+        return {
+            'queue_view': 'unsupported',
+            'message': 'the running build server predates the queue view; '
+            f'run `python3 .plan/execute-script.py {_CONTROL_NOTATION} upgrade`',
+        }
+    return {'queue_view': 'listed', **{name: value for name, value in reply.items() if name != 'status'}}
+
+
+COMMAND_ARGS_FLAG = '--command-args'
+"""The ``run`` flag whose value is the build tool's own command line."""
+
+NO_PARALLEL_FLAG = '--no-parallel'
+"""The ``run`` flag that asks for the build to run alone on the machine."""
+
+_NOT_THE_BUILD_FLAGS = frozenset({'--plan-id', '--project-dir', '--resolved-project-dir', '--timeout'})
+"""Flags with a value that say who builds, where and how long, not what is built."""
+
+
+@dataclass(frozen=True)
+class CommandDescription:
+    """What an executor-form command builds, read from its argument list.
+
+    Attributes:
+        notation: The executor notation of the build tool, or the empty string.
+        arguments: The command arguments: the value of :data:`COMMAND_ARGS_FLAG`,
+            or the remaining arguments of a command that carries no such flag.
+        no_parallel: Whether the command carries :data:`NO_PARALLEL_FLAG`.
+    """
+
+    notation: str
+    arguments: str
+    no_parallel: bool
+
+
+def describe_command(command: Any) -> CommandDescription:
+    """Read notation, command arguments and the run-alone flag from a command.
+
+    The plan id, the project directory, the timeout and the run-alone flag never
+    enter ``arguments``, so two submissions of one build describe the same build.
+    A value that merely looks like the flag, as the value of another flag, is not
+    the flag.
+
+    Args:
+        command: ``['python3', '{tree}/.plan/execute-script.py', notation, ...]``.
+
+    Returns:
+        The description; a value that is no such command describes nothing.
+    """
+    tokens = [str(token) for token in command] if isinstance(command, list) else []
+    notation = tokens[2] if len(tokens) >= 3 else ''
+    command_args: str | None = None
+    rest: list[str] = []
+    no_parallel = False
+    tail = iter(tokens[3:])
+    for token in tail:
+        name, separator, value = token.partition('=')
+        if name == COMMAND_ARGS_FLAG:
+            command_args = value if separator else next(tail, '')
+        elif name in _NOT_THE_BUILD_FLAGS:
+            if not separator:
+                next(tail, None)
+        elif token == NO_PARALLEL_FLAG:
+            no_parallel = True
+        else:
+            rest.append(token)
+    return CommandDescription(notation, command_args if command_args is not None else ' '.join(rest), no_parallel)
+
+
+# =============================================================================
 # Status schema — mapping to/from the shared _build_result shape
 # =============================================================================
 
@@ -1117,6 +1257,13 @@ class LogVerdict:
     qgate_persist_failure: dict[str, Any] | None = None
     """The child's descriptor for that unpersisted mismatch, when it stated one."""
 
+    duration_seconds: int | None = None
+    """How long the build itself took, measured by the wrapper that ran it.
+
+    The wrapper starts to measure when it has its directory and its slot, so the time it
+    waited for them is not in it. ``None`` when the log carried no parseable one.
+    """
+
 
 # The wrapper's emitted ``errors[N]{cols}:`` table header, matched at column 0 so
 # an indented table row can never be mistaken for the start of a table. ``N`` is
@@ -1161,6 +1308,7 @@ def _toon_scalar(line: str) -> str:
 #: become part of the verdict; a key outside it is ignored wherever it appears.
 _BLOCK_SCALAR_KEYS = (
     'exit_code:',
+    'duration_seconds:',
     'tests_run:',
     'timeout_used_seconds:',
     'timeout_source:',
@@ -1240,7 +1388,7 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
 
     Pure with respect to any daemon/client state — it only reads the log the
     supervisor already streamed. The top-level (column-0) keys parsed are
-    ``status:``, ``exit_code:``, ``tests_run:``, the applied-bound triple
+    ``status:``, ``exit_code:``, ``duration_seconds:``, ``tests_run:``, the applied-bound triple
     ``timeout_used_seconds:`` / ``timeout_source:`` / ``command_key:``, the
     launch-fault quadruple ``error:`` / ``reason:`` / ``wrapper:`` /
     ``project_dir:``, ``message:``, and the ``errors[N]{...}:`` table header, whose
@@ -1416,6 +1564,10 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
             # run executed no tests", a different fact from "the log stated no
             # count".
             tests_run = parsed_count if parsed_count >= 0 else None
+    try:
+        parsed_duration = int(verdict_block.get('duration_seconds', ''))
+    except ValueError:
+        parsed_duration = -1
     raw_bound = verdict_block.get('timeout_used_seconds')
     if raw_bound is not None:
         try:
@@ -1461,6 +1613,7 @@ def read_log_verdict(log_file: str) -> LogVerdict | None:
         findings_bound=findings_bound,
         qgate_persist_failed=_toon_flag(verdict_block.get('qgate_persist_failed')),
         qgate_persist_failure=raw_qgate_failure if isinstance(raw_qgate_failure, dict) else None,
+        duration_seconds=parsed_duration if parsed_duration >= 0 else None,
     )
 
 
@@ -1555,6 +1708,8 @@ def _json_log_verdict(log_file: str) -> LogVerdict | None:
     exit_code = exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None
     tests_run = result.get('tests_run')
     tests_run = tests_run if isinstance(tests_run, int) and not isinstance(tests_run, bool) and tests_run >= 0 else None
+    duration = result.get('duration_seconds')
+    duration = duration if isinstance(duration, int) and not isinstance(duration, bool) and duration >= 0 else None
     bound = result.get('timeout_used_seconds')
     timeout_used_seconds = bound if isinstance(bound, int) and not isinstance(bound, bool) and bound > 0 else None
     timeout_source = result.get('timeout_source')
@@ -1595,4 +1750,5 @@ def _json_log_verdict(log_file: str) -> LogVerdict | None:
         findings_bound=raw_findings_bound if isinstance(raw_findings_bound, dict) else None,
         qgate_persist_failed=bool(result.get('qgate_persist_failed')),
         qgate_persist_failure=raw_qgate_failure if isinstance(raw_qgate_failure, dict) else None,
+        duration_seconds=duration,
     )

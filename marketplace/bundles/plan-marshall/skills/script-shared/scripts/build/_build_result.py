@@ -164,6 +164,7 @@ class DirectCommandResult(TypedDict, total=False):
     job_id: str  # Daemon-routed running hand-back: the daemon job to re-attach to
     job_status: str  # Daemon-routed running hand-back: the daemon's own live status ('running' or 'queued')
     queued_seconds: int  # How long the build waited for its directory/slot (routed or in-process)
+    no_parallel: bool | str  # Whether the build ran alone; 'unknown' from a daemon that does not report it
     # Written BACK by the renderer (cmd_run_common) once it has measured the
     # executed-test count, so the routing seam's ledger row can name the
     # population on the in-process route too. Absent means unmeasured, never zero.
@@ -347,8 +348,19 @@ will not answer makes the build unrunnable before any tool is chosen. Same class
 build that ran and failed.
 """
 
+ERROR_RUN_ALONE_WAIT_EXPIRED = 'run_alone_wait_expired'
+"""The run-alone rule held the build back until its wait bound ended, so it did not run.
+
+Emitted by ``_build_execute_factory._emit_directory_busy`` for a build called with
+``--no-parallel`` that other builds kept waiting, and for a build that waited for such
+a one. It has its own name because no directory is busy: the message, the ``reason``
+(``run_alone`` or ``no_parallel``) and the ``holder_*`` fields name the build it waited
+for, which may work in another repository.
+"""
+
 PRE_TOOL_FAULT_ERRORS = frozenset(
     {
+        ERROR_RUN_ALONE_WAIT_EXPIRED,
         ERROR_WORKTREE_RESOLUTION_FAILED,
         ERROR_MUTUALLY_EXCLUSIVE_ARGS,
         ERROR_INVALID_INVOCATION,

@@ -1,6 +1,6 @@
 ---
 name: build-server-client
-description: The tiny build-consumption client for the marshalld build server — submit a build job, bounded long-poll for its result, ping the daemon identity, and preflight registry-plus-liveness in one call; consumption only, never provisioning or enrolment
+description: The tiny build-consumption client for the marshalld build server — submit a build job, bounded long-poll for its result, list every build of the machine with its expected start and end, ping the daemon identity, and preflight registry-plus-liveness in one call; consumption only, never provisioning or enrolment
 user-invocable: false
 mode: script-executor
 scope: global
@@ -25,7 +25,7 @@ or an unregistered project, behaves byte-identically to today.
 
 > **Base contract**: See [manage-contract.md](../ref-workflow-architecture/standards/manage-contract.md) for shared enforcement rules, TOON output format, and error-response patterns.
 
-**Execution mode**: Run the verbs via the executor; parse the TOON output (`status`, `job_status`, `preflight`, `daemon`, `reason`) and route accordingly.
+**Execution mode**: Run the verbs via the executor; parse the TOON output (`status`, `job_status`, `queue_view`, `preflight`, `daemon`, `reason`) and route accordingly.
 
 **Prohibited actions:**
 - Never `run_in_background` or `sleep` the `wait`. The wait is a foreground, server-side bounded long-poll — a harness-reaped wait costs ONE re-poll (re-issue `wait`), never the whole build. Backgrounding it re-introduces exactly the harness-kill loss the daemon exists to remove.
@@ -88,13 +88,13 @@ properties are load-bearing:
 
 - **Bound expiry is a LIVE status, never a timeout.** A `wait` that reaches its
   `bound` without a terminal result returns either `job_status: running` with
-  `elapsed` / `eta` / `last_progress`, or — for a job that is accepted but not yet
-  admitted — `job_status: queued` with `waiting_on` (the job id, or the identity
-  of the in-process holder, it waits for) and `queued_seconds` (how long it has
-  waited). A caller can always tell "still working" from "still waiting" from
-  "finished", and re-issues `wait` in the first two cases. There is no
-  timeout-shaped empty body. A `submit` response carries the same signal at the
-  point of submission as `queued_behind`: the id of the job running in the same
+  `elapsed` / `last_progress`, or — for a job that is accepted but not yet
+  admitted — `job_status: queued` with `queued_seconds` (how long it has
+  waited). Both state when the job is expected to start and end and what it waits
+  for, see [The caller's own job](#the-callers-own-job). A caller can always tell
+  "still working" from "still waiting" from "finished", and re-issues `wait` in the
+  first two cases. There is no timeout-shaped empty body. A `submit` response
+  additionally carries `queued_behind`: the id of the job running in the same
   project directory, empty when there is none.
 - **`killed` is its own terminal state.** A job whose child was reaped externally
   (harness kill, daemon restart) renders `job_status: killed` with the message
@@ -118,6 +118,85 @@ predates them, or a job log that carried none. A caller must read an absent boun
 as unknown and never substitute `duration_seconds` for it. The vocabulary is
 defined once in [`extension-api/standards/build-execution.md`](../extension-api/standards/build-execution.md)
 § "Execution Metadata".
+
+## The queue view — who builds, who is ahead, and until when
+
+`build_server queue` lists every build of the machine, whoever started it: the jobs
+the daemon runs and holds queued, and the builds that run in process outside it. Any
+session may ask, whether or not it submitted a job. **Ask it before you start a long
+build and before you wait for one**: it states when the running builds are expected to
+end and which builds go first. The view only reads. It admits, reorders, cancels and
+restarts nothing.
+
+| Reply field | Meaning |
+|-------------|---------|
+| `queue_view` | `listed`; or `unreachable` when no trusted daemon answers (`daemon: down` with the `reason` of the [Fallback semantics](#fallback-semantics)), or when a daemon that is up does not answer in time (`daemon: up`: ask again); or `unsupported` when the running daemon predates the view. The last two carry a `message` with the remedy and **no** `builds` field, so neither reads as an empty queue. |
+| `in_flight`, `queued`, `max_slots` | The daemon's own counts and its slot cap. |
+| `in_process` | `listed`, or `unknown` when the lock file could not be read: builds outside the daemon may then exist without a row. |
+| `no_parallel_state` | Where the first `--no-parallel` build stands: `running`, `next` (it starts before every other waiting build), `waiting` or `none`. |
+| `no_parallel_build` | The job id of that build, or its plan and pid when it runs in process; empty when there is none. |
+| `builds` | One row per build: the running ones first, then the waiting ones in the order in which they are expected to start. |
+
+### The fields of a row
+
+| Field | Meaning |
+|-------|---------|
+| `job_id`, `plan_id`, `pid` | The identity of the build. `job_id` is empty for a build that runs in process. |
+| `state` | `running` or `queued`. A build is `queued` until its turn has come. It asks for its directory and for a slot at intervals, so it can read `running` for up to a minute before it builds. A job that the daemon has admitted is therefore still `queued` here while its child waits for the directory or for a slot of the plans, although `wait` reports it as `job_status: running`; the reply to `wait` then has a `waiting_reason`. |
+| `route` | `server` for a job of the daemon, `in_process` for a build outside it. A job is listed once, although its child holds the directory lock as well. |
+| `repository`, `worktree`, `command` | What is built, and where. |
+| `no_parallel` | `true` for a build that runs alone on the machine, `false` for any other, `unknown` when its record does not say. |
+| `elapsed`, `queued_seconds` | Seconds the build has run, and seconds it waited before that or has waited so far. While the child of a job holds no lock record, which is the case shortly after the admission and shortly before the job ends, `elapsed` counts from the admission. `overdue` can then be `true` for that moment. |
+| `waiting_reason` | Why a waiting build waits: `no_parallel` (a build that runs alone runs or goes first), `run_alone` (this build runs alone and another one runs or goes first), `directory` (its directory is taken) or `slot` (every slot is taken). |
+| `waiting_on` | The build it waits for: a job id, or the plan and pid of an in-process build. Empty for `slot`. |
+| `estimate_seconds`, `samples` | The expected duration and the number of runs it rests on. |
+| `eta` | The expected **remaining** seconds of a running build. |
+| `overdue` | `true` when a running build has run for as long as expected, or longer. |
+| `expected_start_seconds`, `expected_end_seconds` | The expected start and end, in seconds from now. The start of a running build is negative. |
+| `latest_end_seconds` | The latest end: when the build ends if it and every other build listed now use their whole timeouts. For a job that the daemon has admitted it is the end of the daemon's own bound, which runs from the admission. |
+| `expected_start_at`, `expected_end_at`, `latest_end_at` | The same three times as local clock time. |
+
+### How the times are made, and what `n/a` means
+
+The estimate of a build is the median duration of its most recent successful runs: the
+same command arguments, with the same build tool, in the same repository, over all of
+its worktrees. A run counts with what the build itself took; where its result does not
+state that, the whole job counts, the waits after its admission included. Only the runs of the build server count: an in-process build gets an
+estimate from them and adds none. A failed run does not count, and `--no-parallel` makes
+no difference to the estimate. The expected start and end of a waiting build follow from
+the estimates of the builds ahead of it. The daemon's own admission rule decides which job
+it admits next; after that a build takes its turn at its directory and, when it belongs to
+a plan, at the slots that the builds of all plans share.
+
+- **`n/a` means that nothing is known, never zero.** A build that never succeeded before
+  has no estimate. As soon as the end of such a build, or of an `overdue` one, could
+  change which build starts next, every start and end from there on is `n/a` too. The
+  order of those rows assumes that such a build ends at once.
+- **An `overdue` build has no expected end**, so its `eta` is `n/a`.
+- **The latest end is never an estimate.** It is the end if every listed build uses its
+  whole timeout, or for a job that the daemon has admitted the end of the daemon's own
+  bound when that comes first. An expected end after the latest end means that the build
+  is expected to run into its timeout. The latest end is stated also where the expected end is `n/a`, and is itself `n/a` only
+  where it depends on a timeout that is not known, or on a slot that a build without a row
+  has taken.
+
+The times describe the queue at the moment of the call. A build submitted later by
+another project takes its turn and can move them. They also assume that every build
+listed keeps waiting until its turn comes, although a build gives up when its own wait
+limit ends.
+
+### The caller's own job
+
+`submit`, a `wait` that returns `running` or `queued`, and the live status the build
+wrapper hands back carry the fields of the caller's own row: `eta`, `overdue`, the
+expected start and end, the latest end, `no_parallel`, `waiting_on` and
+`waiting_reason`. They state the same times as the list at the same moment. The final
+result of a build carries `no_parallel`, so a caller sees that its flag was applied.
+A daemon that does not report the flag reads `no_parallel: unknown`, never `false`, and
+states no times.
+
+What the flag guarantees and when to pass it is stated once, at
+[`build-api-reference.md` § run](../extension-api/standards/build-api-reference.md#run-primary-api).
 
 ## Fallback semantics
 
@@ -174,7 +253,8 @@ interaction entry, because no job was submitted or waited on.
 - **Secrets discipline.** A logged entry carries ONLY non-secret correlation
   fields — `job_id` / `job_status` / `reason` / `notation` / `attached` /
   `elapsed` / `eta`. It NEVER contains the raw `--command` argv, `exec_path` /
-  `project_path`, env, or any spec field that may carry secrets.
+  `project_path`, env, or any spec field that may carry secrets. The commands of
+  the queue view appear in its reply only; `queue` writes no entry.
 
 ## Preflight (F2) — one deterministic call
 
@@ -195,6 +275,7 @@ of three outcomes, doing NO daemon round-trip when the project is unregistered:
 |------|---------|
 | `submit` | S3-verify + submit a job; write `job_id` to the ledger; reply names the built tree; `degraded`/`refused` on failure |
 | `wait` | One bounded long-poll; terminal, or a live `running`/`queued` status-TOON; reply names the built tree; re-attach via the ledger |
+| `queue` | List every build of the machine with its expected start and end; `unreachable` or `unsupported` with the remedy when there is no list |
 | `ping` | Report the daemon identity (version + pid) or `down` + reason |
 | `preflight` | One call: `disabled` \| `ready` \| `down` + reason |
 
@@ -246,6 +327,12 @@ python3 .plan/execute-script.py plan-marshall:build-server-client:build_server w
 
 With no `--job-id`, the verb re-attaches via the latest `kind=job` ledger row for
 `--plan-id`. `--bound` defaults to 300 seconds.
+
+### build_server — queue
+
+```bash
+python3 .plan/execute-script.py plan-marshall:build-server-client:build_server queue
+```
 
 ### build_server — ping
 

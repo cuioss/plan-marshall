@@ -97,7 +97,7 @@ The canonical argparse surface for `pyproject_build.py`. The plugin-doctor `miss
 python3 .plan/execute-script.py plan-marshall:build-pyproject:pyproject_build run \
   --command-args COMMAND_ARGS \
   [--timeout SECONDS] [--mode {actionable,structured,errors}] [--format {toon,json}] \
-  [--env ENV] [--working-dir WORKING_DIR] \
+  [--env ENV] [--working-dir WORKING_DIR] [--no-parallel] \
   (--project-dir PROJECT_DIR | --plan-id PLAN_ID)
 ```
 
@@ -108,7 +108,7 @@ python3 .plan/execute-script.py plan-marshall:build-pyproject:pyproject_build ru
 1. **`--timeout` (build-EXECUTION deadline).** `--timeout` — falling back to the config default when omitted — is the subprocess execution deadline. An overrun surfaces as `status: timeout`.
 2. **`--plan-id` slot (build-QUEUE concurrency limiter).** When `--plan-id` is set, the build is additionally enrolled in the `manage-locks` build-queue concurrency limiter. Its slot-acquisition ceiling is a separate `manage-locks` knob (`build.queue.max_retries × 60s`, ~600s default) that `--timeout` does NOT extend. Under sustained saturation past that retry ceiling the build returns `status: error` / `error: queue_saturated` (exit 1) WITHOUT ever running the build — this envelope is DISTINGUISHABLE from a `status: timeout` execution timeout, never confusable with it. A `status: timeout` under `--plan-id` is therefore always an execution-deadline overrun, never a slot-acquisition timeout.
 
-**Escape hatch.** The `--project-dir` path (mutually exclusive with `--plan-id`) makes the queue slot a NO-OP passthrough, bypassing the concurrency limiter entirely. On a contended machine where a saturated queue is starving a build, switching from `--plan-id` to `--project-dir` is the documented way to bypass the queue and let the build run.
+**Escape hatch.** The `--project-dir` path (mutually exclusive with `--plan-id`) makes the queue slot a NO-OP passthrough, bypassing the concurrency limiter entirely. On a contended machine where a saturated queue is starving a build, switching from `--plan-id` to `--project-dir` is the documented way to bypass the queue and let the build run. It bypasses the slots only: the build still waits for its directory and for a [`--no-parallel` build](../extension-api/standards/build-api-reference.md#run-primary-api).
 
 ### parse
 

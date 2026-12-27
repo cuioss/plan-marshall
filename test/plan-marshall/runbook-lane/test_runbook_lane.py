@@ -2465,7 +2465,7 @@ def test_the_executor_absent_verdict_runs_the_build_in_process(tmp_path: Path, m
         return (None, 'no_notation')
 
     @contextmanager
-    def _slot(plan_id: str, *, routed: bool = False):
+    def _slot(plan_id: str, *, routed: bool = False, token: str = ''):
         yield
 
     monkeypatch.setitem(globals_, '_route_to_daemon', _must_not_route)
@@ -2527,7 +2527,7 @@ def test_the_auto_verdict_submits_the_build_through_the_daemon(tmp_path: Path, m
         return (None, 'no_notation')
 
     @contextmanager
-    def _slot(plan_id: str, *, routed: bool = False):
+    def _slot(plan_id: str, *, routed: bool = False, token: str = ''):
         yield
 
     monkeypatch.setitem(globals_, '_route_to_daemon', _observe_route)

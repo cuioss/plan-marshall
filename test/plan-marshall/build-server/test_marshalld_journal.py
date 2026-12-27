@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests for _marshalld_journal (retention/GC, restart replay, ETA history).
+"""Tests for _marshalld_journal (retention/GC, restart replay).
 
 Every test isolates the machine-global home via PLAN_MARSHALL_HOME -> tmp_path,
 so no test touches the real ~/.plan-marshall/marshalld/journal/ tree.
@@ -116,28 +116,6 @@ def test_replay_on_restart_marks_inflight_killed(home):
     assert journal.get('running-job')['result']['status'] == 'killed'
     # Terminal results survive untouched.
     assert journal.get('done-job')['status'] == 'success'
-
-
-def test_eta_history_mean(home):
-    journal = journal_mod.Journal()
-    journal.record_duration('maven:verify', 10.0)
-    journal.record_duration('maven:verify', 20.0)
-    journal.record_duration('maven:verify', 30.0)
-
-    assert journal.estimate_eta('maven:verify') == 20.0
-
-
-def test_eta_missing_key_returns_none(home):
-    assert journal_mod.Journal().estimate_eta('unknown') is None
-
-
-def test_eta_history_bounded_to_recent_samples(home):
-    journal = journal_mod.Journal(eta_samples=3)
-    for value in (100.0, 100.0, 1.0, 2.0, 3.0):
-        journal.record_duration('k', value)
-
-    # Only the last 3 samples (1, 2, 3) are retained.
-    assert journal.estimate_eta('k') == 2.0
 
 
 def test_journal_dir_is_0700(home):

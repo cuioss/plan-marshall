@@ -578,6 +578,7 @@ async def run_job(
     timeout_source: str | None = None,
     env: dict[str, str] | None = None,
     progress: JobProgress | None = None,
+    job_id: str = '1',
 ) -> dict[str, Any]:
     """Run one build child and return its terminal status payload.
 
@@ -587,6 +588,10 @@ async def run_job(
     for a payload narrowed from the job log it is the INNER wrapper's own bound
     and source as the log stated them, and neither field when the log stated no
     bound.
+
+    ``duration_seconds`` is what the job took, what its child waited included. A
+    ``success`` payload names what the build itself took as ``build_seconds``, when the
+    log states it.
 
     Args:
         command: The executor-form argv to run (already verified).
@@ -605,6 +610,8 @@ async def run_job(
             non-finish payloads then carry the bound without a source.
         env: The child environment; defaults to :func:`build_baseline_env`.
         progress: Optional liveness tracker updated on each output chunk.
+        job_id: The job the child belongs to, handed to it as the value of the
+            re-entrancy marker (:data:`MARSHALLD_JOB_ENV`). Never empty.
 
     Returns:
         The terminal status payload (``success | failure | timeout | killed``)
@@ -615,7 +622,7 @@ async def run_job(
     # a build already running inside a marshalld job always runs in-process. The
     # child env is copied first so a caller-supplied env dict is not mutated.
     child_env = dict(env if env is not None else build_baseline_env())
-    child_env[MARSHALLD_JOB_ENV] = '1'
+    child_env[MARSHALLD_JOB_ENV] = job_id
     command_str = ' '.join(command)
     if progress is None:
         progress = JobProgress()
@@ -738,6 +745,7 @@ async def run_job(
     # name a number that never applied.
     applied_bound: int | None = timeout
     bound_source = timeout_source
+    build_seconds: int | None = None
     if status == 'success':
         verdict = read_log_verdict(log_file)
         if verdict is not None and verdict.status != RESULT_STATUS_SUCCESS:
@@ -745,7 +753,9 @@ async def run_job(
             returncode = verdict.exit_code
             applied_bound = verdict.timeout_used_seconds
             bound_source = verdict.timeout_source
-    return _terminal_payload(
+        elif verdict is not None:
+            build_seconds = verdict.duration_seconds
+    payload = _terminal_payload(
         status,
         returncode=returncode,
         duration=duration,
@@ -754,3 +764,6 @@ async def run_job(
         applied_bound=applied_bound,
         bound_source=bound_source,
     )
+    if build_seconds is not None:
+        payload['build_seconds'] = build_seconds
+    return payload

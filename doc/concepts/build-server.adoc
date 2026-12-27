@@ -31,7 +31,7 @@ There is no config knob and nothing git-tracked that turns the build server on. 
 Two skills split cleanly along the operator/session line:
 
 * **The control skill** (`manage-build-server`) is user-invocable only — the operator drives `register` / `unregister` / `start` / `stop` / `drain` / `status` / `install` / `upgrade`. It is the *only* place registration and lifecycle happen, and it is never resolved into a dispatch's `skills[]` (the anti-laundering wall): a session can never enrol itself or silently start the daemon.
-* **The client skill** (`build-server-client`) is the tiny consumption surface a build-dispatching context uses — `submit` / `wait` / `ping` / `preflight`, and nothing else. It never provisions, starts, or registers anything.
+* **The client skill** (`build-server-client`) is the tiny consumption surface a build-dispatching context uses — `submit` / `wait` / `queue` / `ping` / `preflight`, and nothing else. It never provisions, starts, or registers anything.
 
 At the start of a planning session the xref:planning-workflow.adoc[phase-1-init] build-server preflight makes one deterministic `preflight` call — `disabled` (unregistered), `ready` (daemon answered a verified handshake), or `down` + a named reason. An unregistered or ready project proceeds with no prompt; a `down` daemon (registered but not answering) asks the operator whether to start it, continue on the fallback, or unregister. The daemon is never auto-started silently.
 
@@ -40,12 +40,18 @@ At the start of a planning session the xref:planning-workflow.adoc[phase-1-init]
 A registered, ready build flows through the client in two steps:
 
 * **`submit`** — the client verifies the daemon's identity (the socket is owned by the caller's own uid and answers the expected protocol version; an impostor socket is treated as unreachable, never trusted), sends the job spec, and persists the daemon-assigned `job_id` to the change-ledger so a reaped or rebuilt session can re-attach from plan state alone.
-* **`wait`** — one server-side bounded long-poll. It returns a terminal status-TOON, or on bound expiry a *live* running status; the caller re-issues `wait` on a running return. It must never `run_in_background` or `sleep` the wait — a reaped wait costs one re-poll, and backgrounding it re-introduces the very loss the daemon removes.
+* **`wait`** — one server-side bounded long-poll. It returns a terminal status-TOON, or on bound expiry a *live* `running` or `queued` status; the caller re-issues `wait` on a live return. It must never `run_in_background` or `sleep` the wait — a reaped wait costs one re-poll, and backgrounding it re-introduces the very loss the daemon removes.
 
 The status-TOON carries two hard guarantees:
 
-* **A bound-expiry wait is never timeout-shaped.** It returns a live status — `running` with `elapsed` / `eta` / `last_progress` once the job is admitted, or `queued` with `waiting_on` / `queued_seconds` while it has been accepted but not yet admitted — not an empty body, so the caller always knows whether the build is waiting or working, and how far along it is.
+* **A bound-expiry wait is never timeout-shaped.** It returns a live status — `running` with `elapsed` / `last_progress` once the job is admitted, or `queued` with `waiting_on` / `queued_seconds` while it has been accepted but not yet admitted — not an empty body. Both state when the job is expected to start and end, so the caller always knows whether the build is waiting or working, and until when.
 * **`killed` is a first-class terminal status.** A child the supervisor did not itself terminate (a harness reap, a daemon restart) is classified `killed` — rendered "externally killed — not flaky, do not blind-retry" — and is never folded into `failure`. A kill is not flakiness, and the caller must not blind-retry it.
+
+== Seeing the queue, and running alone
+
+The machine is shared, so a session needs to know who builds before it starts or waits for a long build. `build_server queue` answers that for every session, whether or not it submitted a job: one list of all builds of the machine, with the expected start and end of each. The expected times rest on what the same build took before in the same repository; a build without such a history has no estimate, and the list says so instead of guessing. The view only reads and never changes the order. Its fields are specified in link:../../marketplace/bundles/plan-marshall/skills/build-server-client/SKILL.md[`build-server-client/SKILL.md`].
+
+The slots treat all builds alike, but two heavy builds at once can exhaust the memory of the machine. Only the caller knows that a build is heavy, so the caller says it: a build called with `--no-parallel` runs alone on the machine, over all repositories and whether or not the daemon serves it. What the flag guarantees, and what it does not reach, is specified in link:../../marketplace/bundles/plan-marshall/skills/extension-api/standards/build-api-reference.md[`build-api-reference.md`].
 
 == The fallback path
 
@@ -63,7 +69,7 @@ The build server is a POSIX daemon (a Unix domain socket, a double-forked proces
 
 == Related
 
-* link:../../marketplace/bundles/plan-marshall/skills/build-server-client/SKILL.md[`build-server-client/SKILL.md`] — the consumption client: `submit` / `wait` / `ping` / `preflight`, the status-TOON guarantees, and the fallback semantics.
+* link:../../marketplace/bundles/plan-marshall/skills/build-server-client/SKILL.md[`build-server-client/SKILL.md`] — the consumption client: `submit` / `wait` / `queue` / `ping` / `preflight`, the status-TOON guarantees, the queue view, and the fallback semantics.
 * link:../../marketplace/bundles/plan-marshall/skills/manage-build-server/SKILL.md[`manage-build-server/SKILL.md`] — the user-invocable control skill: `register` / `unregister` / lifecycle, and the anti-laundering wall.
 * xref:build-management.adoc[Concepts › Build Management] — the canonical-command build abstraction the build server runs; the daemon changes *where* a build runs, not the command vocabulary.
 * xref:parallelism-and-locking.adoc[Concepts › Parallelism and Locking] — the machine-global build-queue limiter that is the single slot substrate on both the daemon and fallback paths.

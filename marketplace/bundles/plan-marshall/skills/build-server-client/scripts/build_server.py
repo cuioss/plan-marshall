@@ -5,7 +5,7 @@
 Notation: ``plan-marshall:build-server-client:build_server``
 
 This is the tiny, deterministic consumption surface a build-dispatching context
-uses to talk to ``marshalld``. It owns four verbs and NOTHING else — it never
+uses to talk to ``marshalld``. It owns five verbs and NOTHING else — it never
 provisions, starts, registers, or enrols anything (that is the separate
 user-invocable ``manage-build-server`` control skill, the anti-laundering wall):
 
@@ -16,12 +16,14 @@ user-invocable ``manage-build-server`` control skill, the anti-laundering wall):
   socket, returns ``degraded(reason=…)`` so the caller falls back to an in-process
   build (never a hard failure).
 * ``wait`` — one server-side bounded long-poll. Returns a terminal status-TOON, or
-  on bound expiry a LIVE ``running`` status (``elapsed`` / ``eta`` /
-  ``last_progress``) — NEVER a timeout-shaped empty body. The caller re-issues
-  ``wait`` on a ``running`` return; it MUST NOT ``run_in_background`` or ``sleep``
+  on bound expiry a LIVE ``running`` or ``queued`` status with the job's place in the
+  queue and its expected start and end — NEVER a timeout-shaped empty body. The caller
+  re-issues ``wait`` on a live return; it MUST NOT ``run_in_background`` or ``sleep``
   the wait (a harness-reaped wait costs one re-poll, not the whole build). With no
   ``--job-id`` the verb re-attaches via the latest ``kind=job`` ledger row for the
   plan.
+* ``queue`` — list every build of the machine, whoever started it, with its expected
+  start and end. A daemon that is down or predates the list is named with the remedy.
 * ``ping`` — the identity handshake alone: report the daemon version/pid, or
   ``down`` + a named reason.
 * ``preflight`` — F2, ONE deterministic call returning exactly one of
@@ -30,7 +32,7 @@ user-invocable ``manage-build-server`` control skill, the anti-laundering wall):
 
 The daemon answers one op per connection (it reads one frame, replies, closes), so
 the S3 handshake is its own short-lived ``ping`` connection distinct from the
-follow-up ``submit`` / ``wait`` connection. The socket lives beside the registry
+follow-up ``submit`` / ``wait`` / ``queue`` connection. The socket lives beside the registry
 under the machine-global marshalld state dir; the client resolves it from
 :func:`_build_server_registry.registry_dir` rather than importing the daemon.
 
@@ -40,6 +42,7 @@ Usage:
         --command '["python3", "/tree/.plan/execute-script.py", "notation", "run"]' \
         --exec-path /tree --project-path /tree --plan-id my-plan
     python3 .plan/execute-script.py plan-marshall:build-server-client:build_server wait --job-id JOB
+    python3 .plan/execute-script.py plan-marshall:build-server-client:build_server queue
     python3 .plan/execute-script.py plan-marshall:build-server-client:build_server ping
 """
 
@@ -56,13 +59,17 @@ from typing import Any
 
 from _build_server_protocol import (
     APPLIED_BOUND_WIRE_FIELDS,
+    LIVE_STATUSES,
     PROTOCOL_VERSION,
     STATUS_KILLED,
     STATUS_QUEUED,
     STATUS_REFUSED,
+    TERMINAL_STATUSES,
     FrameError,
+    job_view,
     make_job_spec,
     positive_timeout_seconds,
+    queue_view,
     recv_frame,
     send_frame,
 )
@@ -109,11 +116,11 @@ REASON_HANDSHAKE_FAILED = 'handshake_failed'
 
 _KILLED_MESSAGE = 'externally killed — not flaky, do not blind-retry'
 
-# Fields passed through from a daemon status payload to the client-facing TOON.
+# Fields passed through from a daemon status payload to the client-facing TOON. What a
+# job's reply says about its place in the queue is added by `job_view`.
 _PASSTHROUGH_STATUS_FIELDS = (
     'job_id',
     'elapsed',
-    'eta',
     'last_progress',
     'exit_code',
     'duration_seconds',
@@ -136,10 +143,7 @@ _PASSTHROUGH_STATUS_FIELDS = (
     'error',
     'wrapper',
     'project_dir',
-    # A job that is admitted-but-not-started is reported as `queued` with what it
-    # waits on and for how long. Without these two the client-facing TOON says
-    # `queued` and withholds the only facts that make the wait actionable.
-    'waiting_on',
+    # How long an admitted-but-not-started job has waited, or a started one did.
     'queued_seconds',
 )
 
@@ -336,8 +340,9 @@ def _render_job_status(response: dict[str, Any]) -> dict[str, Any]:
 
     The daemon's ``status`` becomes ``job_status`` (so the client-call ``status``
     stays free to report the CLIENT outcome); the running / terminal detail
-    fields pass through. A ``killed`` job carries the no-blind-retry message so a
-    harness reap is never mistaken for a flaky build.
+    fields pass through, and a job's place in the queue is added by
+    :func:`_build_server_protocol.job_view`. A ``killed`` job carries the
+    no-blind-retry message so a harness reap is never mistaken for a flaky build.
 
     Args:
         response: The decoded daemon status payload.
@@ -350,6 +355,8 @@ def _render_job_status(response: dict[str, Any]) -> dict[str, Any]:
     for key in _PASSTHROUGH_STATUS_FIELDS:
         if key in response:
             out[key] = response[key]
+    if job_status in LIVE_STATUSES | TERMINAL_STATUSES:
+        out.update(job_view(response))
     if 'errors' in response:
         out['errors'] = response['errors']
     if job_status == STATUS_KILLED:
@@ -636,6 +643,7 @@ def run_submit(args: Namespace) -> dict[str, Any]:
         # caller that is about to wait learns here what it is behind, rather than
         # one `queued` wait later.
         'queued_behind': response.get('queued_behind', ''),
+        **job_view(response),
     }
 
 
@@ -701,6 +709,36 @@ def run_wait(args: Namespace) -> dict[str, Any]:
     return result
 
 
+_QUEUE_REMEDIES = {
+    REASON_VERSION_MISMATCH: 'upgrade',
+    REASON_IMPOSTOR_SOCKET: 'status',
+    REASON_HANDSHAKE_FAILED: 'status',
+    REASON_UNREACHABLE: 'status',
+}
+"""The control verb :func:`run_queue` names per reason; ``start`` for any other one.
+
+Something answers on the socket, or owns it, in the last three cases, so a start does not
+help before ``status`` has told what it is."""
+
+
+def run_queue(_args: Namespace) -> dict[str, Any]:
+    """List every build of the machine in expected start order.
+
+    A daemon that has answered the handshake and not this request is up and busy, so the
+    remedy is to ask again. The rows name the commands of other sessions, so this verb
+    writes no log entry.
+    """
+    _, reason = _handshake(_socket_path())
+    if reason is not None:
+        remedy = _QUEUE_REMEDIES.get(str(reason), 'start')
+        return {'status': 'success', 'daemon': 'down', 'reason': reason, **queue_view(None, remedy)}
+    try:
+        reply = _call_daemon({'op': 'queue'}, timeout=_CONNECT_TIMEOUT_SECONDS)
+    except (OSError, FrameError):
+        return {'status': 'success', 'daemon': 'up', 'reason': REASON_UNREACHABLE, **queue_view(None, '')}
+    return {'status': 'success', 'daemon': 'up', **queue_view(reply)}
+
+
 def run_ping(_args: Namespace) -> dict[str, Any]:
     """Report the daemon identity (version + pid), or ``down`` + a named reason."""
     response, reason = _handshake(_socket_path())
@@ -762,10 +800,10 @@ def run_preflight(args: Namespace) -> dict[str, Any]:
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
-    """Build the client argparse surface (submit / wait / ping / preflight)."""
+    """Build the client argparse surface (submit / wait / queue / ping / preflight)."""
     parser = argparse.ArgumentParser(
         prog='build_server',
-        description='marshalld build-server client (submit / wait / ping / preflight).',
+        description='marshalld build-server client (submit / wait / queue / ping / preflight).',
         allow_abbrev=False,
     )
     sub = parser.add_subparsers(dest='command', required=True)
@@ -801,6 +839,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help=f'Long-poll bound in seconds (default: {_DEFAULT_WAIT_BOUND}).',
     )
     wait.set_defaults(func=run_wait)
+
+    queue = sub.add_parser(
+        'queue',
+        help='List every build of the machine with its expected start and end.',
+        allow_abbrev=False,
+    )
+    queue.set_defaults(func=run_queue)
 
     ping = sub.add_parser('ping', help='Report the daemon identity, or down + reason.', allow_abbrev=False)
     ping.set_defaults(func=run_ping)

@@ -434,7 +434,7 @@ def _read_json_or_empty(path: Path) -> dict[str, Any]:
     return _read_json_state(path)[0]
 
 
-def _acquire_guard(guard_path: Path) -> int:
+def _acquire_guard(guard_path: Path, timeout_seconds: float | None = None) -> int:
     """Acquire the ``O_EXCL`` guard-file mutex, returning the open fd.
 
     Spins with a fixed small backoff until the guard is free or the budget
@@ -451,11 +451,16 @@ def _acquire_guard(guard_path: Path) -> int:
     deadline is checked and the backoff sleep runs. An unremovable stale guard
     therefore ends in ``TimeoutError`` instead of a hot spin.
 
+    Args:
+        guard_path: The guard file.
+        timeout_seconds: The budget; ``_GUARD_TIMEOUT_SECONDS`` when omitted.
+
     Raises:
         TimeoutError: when the guard cannot be acquired within the budget.
     """
     guard_path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + _GUARD_TIMEOUT_SECONDS
+    budget = _GUARD_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    deadline = time.monotonic() + budget
     while True:
         try:
             return os.open(str(guard_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -477,12 +482,12 @@ def _acquire_guard(guard_path: Path) -> int:
             else:
                 continue  # Reclaimed — retry the create.
         if time.monotonic() >= deadline:
-            raise TimeoutError(f'could not acquire coordination guard {guard_path} within {_GUARD_TIMEOUT_SECONDS}s')
+            raise TimeoutError(f'could not acquire coordination guard {guard_path} within {budget}s')
         time.sleep(_GUARD_BACKOFF_SECONDS)
 
 
 @contextmanager
-def held_guard(guard_path: Path) -> Iterator[None]:
+def held_guard(guard_path: Path, timeout_seconds: float | None = None) -> Iterator[None]:
     """Hold the ``O_EXCL`` guard-file mutex at ``guard_path`` for a ``with`` block.
 
     The one acquire/release implementation of the shared guard: it acquires via
@@ -517,12 +522,14 @@ def held_guard(guard_path: Path) -> Iterator[None]:
         guard_path: The guard file. Callers that serialize against a JSON state
             file's own mutators pass that file's ``{name}{_GUARD_SUFFIX}`` path;
             any other caller names its own guard file.
+        timeout_seconds: How long to wait for the guard; the module's budget
+            when omitted.
 
     Raises:
         TimeoutError: when the guard cannot be acquired within the budget. It
             propagates to the caller and the block does not run.
     """
-    fd = _acquire_guard(guard_path)
+    fd = _acquire_guard(guard_path, timeout_seconds)
     try:
         yield
     finally:
@@ -584,6 +591,7 @@ def rmw_json(
     mutate: Callable[[dict[str, Any]], dict[str, Any]],
     *,
     require_readable_state: bool = False,
+    guard_timeout: float | None = None,
 ) -> dict[str, Any]:
     """Serialized read-modify-write of the JSON state file at ``path``.
 
@@ -613,6 +621,8 @@ def rmw_json(
             owns): the empty mapping would make it commit the very loss it exists
             to prevent. Leave it False for a caller whose contract is to rebuild
             the state from scratch on a first acquire.
+        guard_timeout: How long to wait for the guard, for a caller that may not
+            be held up for the module's budget (the default).
 
     Returns:
         The committed next state (the dict ``mutate`` returned).
@@ -623,7 +633,7 @@ def rmw_json(
             read produced no state. The guard is released and the file is left
             byte-identical.
     """
-    with held_guard(path.with_name(f'{path.name}{_GUARD_SUFFIX}')):
+    with held_guard(path.with_name(f'{path.name}{_GUARD_SUFFIX}'), guard_timeout):
         if require_readable_state:
             current, reason = _read_json_state(path)
             if reason != READ_OK:

@@ -47,12 +47,14 @@ from typing import Any  # noqa: E402
 # not spelled again here: a one-sided rename would make the routed child reject the
 # flag it was handed, and the two spellings would agree only by luck.
 from _build_cli import RESOLVED_PROJECT_DIR_FLAG as _RESOLVED_PROJECT_DIR_FLAG  # noqa: E402
+from _build_directory_state import WAITS_FOR_DIRECTORY  # noqa: E402
 from _build_execute import (  # noqa: E402
     MIN_TIMEOUT,
     BuildCommandFn,
     CaptureStrategy,
     ScopeFn,
     execute_direct_base,
+    resolve_build_timeout,
 )
 from _build_execute import detect_wrapper as _detect_wrapper  # noqa: E402
 from _build_queue_slot import (  # noqa: E402
@@ -69,6 +71,7 @@ from _build_result import (  # noqa: E402
     ERROR_BUILD_QUEUE_UNAVAILABLE,
     ERROR_DIRECTORY_LOCK_UNAVAILABLE,
     ERROR_QUEUE_SATURATED,
+    ERROR_RUN_ALONE_WAIT_EXPIRED,
     DirectCommandResult,
     error_result,
     indeterminate_result,
@@ -86,6 +89,7 @@ from _build_server_protocol import LIVE_STATUSES as WIRE_LIVE_STATUSES  # noqa: 
 from _build_server_protocol import (  # noqa: E402
     MARSHALLD_JOB_ENV,
     STATUS_SUCCESS,
+    job_view,
     read_log_verdict,
 )
 from _build_server_protocol import STATUS_FAILURE as WIRE_STATUS_FAILURE  # noqa: E402
@@ -756,16 +760,18 @@ def _applied_bound_extra(source: str | None, command_key: str | None) -> dict[st
 def _daemon_result_to_direct(
     waited: dict[str, Any], command_str: str, command_key: str | None = None
 ) -> DirectCommandResult:
-    """Map a client ``wait`` payload to a ``DirectCommandResult``, carrying the wait.
+    """Map a client ``wait`` payload to a ``DirectCommandResult``, carrying the queue facts.
 
-    The status mapping lives in :func:`_map_daemon_result`; this wrapper exists
-    for ONE field: ``queued_seconds``, the wait this build paid for its
-    directory/slot. It travels on the terminal result too, not only on the
-    hand-back, so a build that waited and then failed still reports what the wait
-    cost. It is carried at the boundary rather than added to each of that
-    function's returns, so a new terminal leg cannot silently drop it.
+    The status mapping lives in :func:`_map_daemon_result`; this wrapper adds the two
+    facts that hold for every terminal status: ``queued_seconds``, the wait this build
+    paid for its directory/slot, and ``no_parallel``, whether the daemon ran it alone.
+    They travel on the terminal result too, not only on the hand-back, so a build that
+    waited and then failed still reports what the wait cost. They are carried at the
+    boundary rather than added to each of that function's returns, so a new terminal
+    leg cannot silently drop them.
     """
     result = _map_daemon_result(waited, command_str, command_key)
+    result['no_parallel'] = job_view(waited)['no_parallel']
     queued_seconds = _coerce_queued_seconds(waited)
     if queued_seconds is not None:
         result['queued_seconds'] = queued_seconds
@@ -1151,7 +1157,7 @@ a job that outlives it gets the running hand-back instead of blocking.
 
 
 def _running_hand_back(
-    job_id: str, command_str: str, started_monotonic: float, waited: dict[str, Any] | None = None
+    job_id: str, command_str: str, started_monotonic: float, reply: dict[str, Any]
 ) -> DirectCommandResult:
     """Build the running hand-back for a job that outlived the bound.
 
@@ -1160,35 +1166,31 @@ def _running_hand_back(
     ``job_status`` is the daemon's own last-reported live status — ``queued`` for a
     job that had not started when the bound expired, ``running`` once it had — so a
     job that never began is not described as one that did. ``log_file`` is whatever
-    the last wait reported, else empty.
+    the reply reported, else empty. The job's place in the queue
+    (``_build_server_protocol.JOB_VIEW_FIELDS``) travels as the reply stated it.
 
     Args:
         job_id: The daemon-assigned job id to re-attach to.
         command_str: The command the daemon ran.
         started_monotonic: ``time.monotonic()`` at route entry, for duration.
-        waited: The last wait payload, when one exists.
+        reply: The client's last reply about the job: the last wait, or the submit
+            when the bound expired before any wait.
 
     Returns:
         The running hand-back result.
     """
     duration = int(time.monotonic() - started_monotonic)
-    log_file = ''
-    queued_seconds: int | None = None
-    observed_status: str | None = None
-    if waited is not None:
-        log_file = str(waited.get('log_file', '') or '')
-        queued_seconds = _coerce_queued_seconds(waited)
-        # The top-level status stays `running` (it is the hand-back shape a caller
-        # re-attaches from), while `job_status` reports what the daemon last said —
-        # `queued` when the job had not started, `running` once it had. Reporting
-        # `running` for a job that never began would overstate progress.
-        candidate = str(waited.get('job_status', '') or '')
-        if candidate in WIRE_LIVE_STATUSES:
-            observed_status = candidate
-    result = running_result(job_id, duration, log_file, command_str)
+    result = running_result(job_id, duration, str(reply.get('log_file', '') or ''), command_str)
+    result.update(job_view(reply))
+    queued_seconds = _coerce_queued_seconds(reply)
     if queued_seconds is not None:
         result['queued_seconds'] = queued_seconds
-    if observed_status is not None:
+    # The top-level status stays `running` (it is the hand-back shape a caller
+    # re-attaches from), while `job_status` reports what the daemon last said —
+    # `queued` when the job had not started, `running` once it had. Reporting
+    # `running` for a job that never began would overstate progress.
+    observed_status = str(reply.get('job_status', '') or '')
+    if observed_status in WIRE_LIVE_STATUSES:
         result['job_status'] = observed_status
     return result  # type: ignore[return-value]
 
@@ -1491,10 +1493,11 @@ def _route_to_daemon(
     # NEVER sleep or background the wait (run_in_background is only for the
     # non-daemon fallback): a reaped wait costs one re-poll, not the build.
     started = time.monotonic()
+    waited = submit
     while True:
         remaining = _DAEMON_WAIT_BOUND_SECONDS - (time.monotonic() - started)
         if remaining <= 0:
-            return _running_hand_back(job_id, command_str, started), ''
+            return _running_hand_back(job_id, command_str, started, waited), ''
         bound = int(remaining) if remaining < _DAEMON_WAIT_BOUND_SECONDS else _DAEMON_WAIT_BOUND_SECONDS
         waited = client.run_wait(Namespace(job_id=job_id, plan_id=routing_plan_id, bound=bound))
         if waited.get('status') == 'degraded':
@@ -1547,21 +1550,24 @@ def _emit_queue_timeout(tool_name: str, command_args: str, output_format: str, e
 
 
 def _emit_directory_busy(tool_name: str, command_args: str, output_format: str, exc: DirectoryBusy) -> int:
-    """Render a structured ``directory_busy`` error naming the blocking holder.
+    """Render the error of a build whose wait bound ended, naming the build in the way.
 
-    The build did not run: another build of the same directory held it past this
-    build's wait bound. The holder's four facts (plan id, command, pid, seconds
-    held) are what make the refusal actionable — without them the operator sees
-    only "busy" and has no way to find the build that is in the way.
+    The build did not run. Either another build of the same directory held it
+    (``directory_busy``), or the run-alone rule of a ``--no-parallel`` build held it
+    back (:data:`_build_result.ERROR_RUN_ALONE_WAIT_EXPIRED`). The facts of the other
+    build (plan id, job, command, pid, seconds) are what make the refusal actionable —
+    without them the operator sees only "busy" and has no way to find it.
     """
     output = {
         'status': 'error',
-        'error': ERROR_DIRECTORY_BUSY,
+        'error': ERROR_DIRECTORY_BUSY if exc.reason == WAITS_FOR_DIRECTORY else ERROR_RUN_ALONE_WAIT_EXPIRED,
+        'reason': exc.reason,
         'message': str(exc),
         'tool': tool_name,
         'command': command_args,
         'project_dir': exc.directory,
         'holder_plan_id': exc.holder_plan_id,
+        'holder_job_id': exc.holder_job_id,
         'holder_command': exc.holder_command,
         'holder_pid': exc.holder_pid,
         'holder_held_seconds': exc.holder_seconds,
@@ -1764,6 +1770,22 @@ def compute_command_key(config: ExecuteConfig, command_args: str) -> str:
     """
     key_suffix = config.command_key_fn(command_args)
     return f'{config.tool_name}:{key_suffix}'
+
+
+def _recorded_timeout(
+    config: ExecuteConfig, command_key: str, project_dir: str, explicit_timeout: int | None
+) -> int | None:
+    """Return the bound an in-process build will run under, for its lock record.
+
+    The record only informs the view of the queue, so a bound that cannot be resolved
+    is left out and the build itself reports the fault.
+    """
+    try:
+        return resolve_build_timeout(
+            command_key, config.default_timeout, project_dir, explicit_timeout, config.min_timeout
+        )[0]
+    except Exception:  # the view is a convenience, never a reason to stop a build
+        return None
 
 
 def create_execute_handlers(
@@ -2023,7 +2045,8 @@ def create_execute_handlers(
         #      the plan-less ones (a `--project-dir` lane build is `NO_PLAN`).
         #      The hazard is the shared `target/`, not the slot budget, so this
         #      lock is not conditional on a real plan id. The daemon child re-runs
-        #      this same leg and therefore holds it too.
+        #      this same leg and therefore holds it too. The same acquire makes a
+        #      `--no-parallel` build wait for the others and the others for it.
         #   2. the machine-global build-queue slot, taken only when `plan_id`
         #      names a REAL plan (`NO_PLAN` is a passthrough).
         #
@@ -2034,15 +2057,20 @@ def create_execute_handlers(
         # first rather than being absent — see `directory_lock` for the exact
         # statement. The slot is released by its context manager's finally; the
         # directory lease the same way.
+        no_parallel = getattr(args, 'no_parallel', False) is True
         try:
             lease: DirectoryLease | None = None
             with directory_lock(
                 project_dir,
                 plan_id=plan_id,
                 command=command_args,
+                no_parallel=no_parallel,
+                job_id=os.environ.get(MARSHALLD_JOB_ENV, ''),
+                notation=notation,
+                build_timeout_seconds=_recorded_timeout(config, command_key, project_dir, explicit_timeout),
             ) as held_lease:
                 lease = held_lease
-                with build_queue_slot(plan_id):
+                with build_queue_slot(plan_id, token=held_lease.ticket):
                     result = in_process_execute(
                         args=command_args,
                         command_key=command_key,
@@ -2074,6 +2102,7 @@ def create_execute_handlers(
         # `queued_seconds: 0` meaning "this build waited no whole second" instead of
         # appearing on every in-process result.
         if isinstance(result, dict) and lease is not None:
+            result['no_parallel'] = no_parallel
             waited = int(lease.waited_seconds)
             if waited > 0:
                 result.setdefault('queued_seconds', waited)

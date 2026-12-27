@@ -13,15 +13,20 @@ project on the host. It ties together the four cores:
 * the SUPERVISOR (:mod:`_marshalld_supervisor`) — one clean-env subprocess per
   job with liveness tracking, a per-job log written INSIDE the submitting project's
   tree, and ``success|failure|timeout|killed`` classification;
-* the JOURNAL (:mod:`_marshalld_journal`) — durable specs/results/ETA with
-  bounded retention and restart replay.
+* the JOURNAL (:mod:`_marshalld_journal`) — durable specs/results with bounded
+  retention and restart replay.
 
-The daemon answers three ops over length-prefixed JSON frames: ``ping`` (identity
+Beside them the HISTORY (:mod:`_marshalld_history`) keeps how long each build took,
+and the VIEW (:mod:`_marshalld_queue_view`) makes the expected starts and ends of the
+builds from it.
+
+The daemon answers these ops over length-prefixed JSON frames: ``ping`` (identity
 handshake, which also reports the slot cap the daemon is applying AND where that
 value came from), ``submit`` (verify → schedule → journal, re-resolving the cap so
-an operator's ``config set`` takes effect without a restart), and ``wait``
+an operator's ``config set`` takes effect without a restart), ``wait``
 (server-side bounded long-poll returning a terminal result OR a live
-running-status TOON on bound expiry). The socket is ``0600`` inside a ``0700``
+running-status TOON on bound expiry), and ``queue`` (every build of the machine in
+expected start order, read-only). The socket is ``0600`` inside a ``0700``
 directory; a stale socket is taken over only after liveness-probing the previous
 pidfile.
 
@@ -41,6 +46,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import math
 import os
 import signal
 import sys
@@ -48,28 +54,56 @@ import time
 from pathlib import Path
 from typing import Any
 
-from _build_directory_state import held_directories
+from _build_directory_state import (
+    WAITS_FOR_DIRECTORY,
+    WAITS_FOR_SLOT,
+    MachineBuild,
+    child_record,
+    held_directories,
+    lone_block,
+    lone_reason,
+    machine_builds,
+    slot_of,
+    slots_of_unlisted_builds,
+)
 from _build_directory_state import pid_alive as _shared_pid_alive
+from _build_queue_slot import exchange_server_jobs
 from _build_server_protocol import (
+    JOB_TIME_FIELDS,
+    JOB_VIEW_FIELDS,
+    NOT_AVAILABLE,
+    NOT_REPORTED,
     STATUS_KILLED,
     STATUS_NOT_FOUND,
     STATUS_QUEUED,
     STATUS_REFUSED,
     STATUS_RUNNING,
+    STATUS_SUCCESS,
     TERMINAL_STATUSES,
     TIMEOUT_SOURCE_DAEMON_DEFAULT,
     TIMEOUT_SOURCE_EXPLICIT,
     FrameError,
     JobSpec,
+    describe_command,
     read_frame,
     status_payload,
     write_frame,
 )
-from _build_server_registry import canonicalize_root, read_registry
+from _build_server_registry import canonicalize_root, find_project_for_root, read_registry
 from _machine_config import SOURCE_MACHINE_CONFIG, CapResolution, report_safe, resolve_max_slots
 from _marshalld_audit import InteractionAudit
+from _marshalld_history import BuildHistory, Estimate, samples_from_records, seconds_built
 from _marshalld_journal import Journal
-from _marshalld_scheduler import Scheduler
+from _marshalld_queue_view import (
+    ROUTE_IN_PROCESS,
+    ROUTE_SERVER,
+    ViewedBuild,
+    lone_build_state,
+    outside_wait_cause,
+    queue_rows,
+    seconds_of,
+)
+from _marshalld_scheduler import JobEntry, Scheduler
 from _marshalld_supervisor import (
     JobLogUnavailable,
     JobProgress,
@@ -79,7 +113,7 @@ from _marshalld_supervisor import (
 )
 from _marshalld_verifier import git_common_dir_resolver, verify_submit
 from file_ops import now_utc_iso
-from marketplace_paths import ensure_home_root, home_root
+from marketplace_paths import ensure_home_root, home_root, names_real_plan
 
 VERSION = '1'
 """Daemon protocol/identity version reported by ``ping`` and the handshake."""
@@ -106,6 +140,13 @@ margin keeps the two ordered. Mirrors the client's ``_WAIT_TIMEOUT_MARGIN_SECOND
 
 _DEFAULT_WAIT_BOUND = 300
 _POLL_INTERVAL_SECONDS = 0.5
+
+_FAILED_EXCHANGE_PAUSE = 8
+"""How many times as long as a failed write of the queue file took the next one waits.
+
+The write runs on the thread that answers the requests, and one that fails has waited for
+the file. The pause keeps that to about a ninth of the thread's time."""
+
 _LOG_MAX_BYTES = 8 * 1024 * 1024
 _DIR_MODE = 0o700
 _SOCKET_MODE = 0o600
@@ -422,6 +463,7 @@ class Daemon:
         *,
         scheduler: Scheduler,
         journal: Journal,
+        history: BuildHistory | None = None,
         interaction_audit: InteractionAudit | None = None,
         baseline_interpreter: str | None = None,
         common_dir_resolver: Any = None,
@@ -435,6 +477,8 @@ class Daemon:
         Args:
             scheduler: The admission scheduler.
             journal: The durable journal.
+            history: The duration history estimates are made from; defaults to a
+                fresh :class:`BuildHistory` resolving the machine-global home.
             interaction_audit: The central interaction-audit log (injectable for
                 tests, like ``journal``); defaults to a fresh
                 :class:`InteractionAudit` resolving the machine-global home.
@@ -475,6 +519,7 @@ class Daemon:
         """
         self._scheduler = scheduler
         self._journal = journal
+        self._history = history or BuildHistory()
         self._interaction_audit = interaction_audit or InteractionAudit()
         self._cap = cap_resolution if cap_resolution is not None else resolve_max_slots()
         self._baseline_interpreter = baseline_interpreter
@@ -487,6 +532,16 @@ class Daemon:
         # Reference to the off-bind-path retention task, so it is neither garbage
         # collected mid-run nor duplicated on a second serve() call.
         self._retention_task: asyncio.Task[None] | None = None
+        # The same for the task that fills the duration history.
+        self._history_task: asyncio.Task[None] | None = None
+        # And for the one that keeps admitting while jobs are queued.
+        self._admission_task: asyncio.Task[None] | None = None
+        # Whether a job was added, admitted or finished since the queue file was
+        # last written, and whether that write is currently failing.
+        self._jobs_changed = False
+        self._publish_failed = False
+        # When the file may be tried again after a write that failed (monotonic).
+        self._exchange_not_before = 0.0
 
     # -- request dispatch --------------------------------------------------
 
@@ -506,6 +561,8 @@ class Daemon:
             response = await self._submit(request)
         elif op == 'wait':
             response = await self._wait(request)
+        elif op == 'queue':
+            response = self._queue()
         else:
             response = {'status': 'error', 'error': 'unknown_op', 'op': op}
         self._audit_interaction(op, request, response)
@@ -619,8 +676,8 @@ class Daemon:
     def _audit_attribution(op: Any, request: dict[str, Any]) -> tuple[str, str]:
         """Return the ``(project_root, plan_id)`` attribution for a request.
 
-        Only a ``submit`` carries a job spec; ``ping`` / ``wait`` carry no spec,
-        so both fields are empty for them. ``project_root`` is canonicalised so
+        Only a ``submit`` carries a job spec; ``ping`` / ``wait`` / ``queue`` carry
+        none, so both fields are empty for them. ``project_root`` is canonicalised so
         it matches the caller-canonical root the operator ``logs`` verb filters on.
         """
         if op == 'submit':
@@ -664,6 +721,7 @@ class Daemon:
         result = self._scheduler.submit(spec, outcome.record.get('canonical_root', ''), directory)
         if not result.attached:
             self._journal.record_spec(result.job_id, spec.to_dict())
+            self._jobs_changed = True
         # Read the same-directory job BEFORE admitting: after `_admit_ready` this
         # submit's own job may be the one running, and a job is never "queued
         # behind itself". An ATTACHED submit is the running job, so it reads empty
@@ -681,6 +739,7 @@ class Daemon:
             # here what it is waiting for, instead of inferring it from a
             # `queued` wait a poll later.
             'queued_behind': queued_behind,
+            **self._job_view(result.job_id),
         }
 
     async def _wait(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -688,14 +747,11 @@ class Daemon:
         bound = int(request.get('bound', _DEFAULT_WAIT_BOUND))
         deadline = time.monotonic() + bound
 
-        # Re-evaluate admission on entry and on every poll — never only once. The
-        # daemon has no timer, so a directory released by an IN-PROCESS holder
-        # mid-wait would otherwise leave this job queued until the bound expired,
-        # reporting `queued` for a directory that had been free for minutes. The
-        # call before the loop keeps a zero-bound wait honest.
-        self._admit_ready()
-
-        while time.monotonic() < deadline:
+        # Re-evaluate admission on entry and on every poll — never only once: a
+        # directory released by an IN-PROCESS holder mid-wait must not leave this
+        # job reported as `queued` for a directory that is free. The bound is looked at
+        # last, so that a zero-bound wait still admits and returns a finished job's result.
+        while True:
             self._admit_ready()
             entry = self._journal.get(job_id)
             if entry is None:
@@ -703,7 +759,10 @@ class Daemon:
             status = entry.get('status', '')
             if status in TERMINAL_STATUSES:
                 result = entry.get('result')
-                return result if isinstance(result, dict) else status_payload(status, job_id=job_id)
+                reply = result if isinstance(result, dict) else status_payload(status, job_id=job_id)
+                return {**reply, 'no_parallel': describe_command((entry.get('spec') or {}).get('command')).no_parallel}
+            if time.monotonic() >= deadline:
+                break
             await asyncio.sleep(self._poll_interval)
 
         # Bound expired without a terminal result — return a LIVE status TOON
@@ -722,47 +781,262 @@ class Daemon:
         entry = self._journal.get(job_id)
         if entry is None:
             return status_payload(STATUS_NOT_FOUND, job_id=job_id)
+        queued_seconds = self._scheduler.queued_seconds(job_id)
+        view = self._job_view(job_id)
         if str(entry.get('status', '')) == STATUS_QUEUED:
-            directory = self._scheduler.directory_of(job_id)
-            return status_payload(
-                STATUS_QUEUED,
-                job_id=job_id,
-                waiting_on=self._waiting_on(directory),
-                queued_seconds=self._scheduler.queued_seconds(job_id),
-            )
+            return status_payload(STATUS_QUEUED, job_id=job_id, queued_seconds=queued_seconds, **view)
         progress = self._progress.get(job_id)
-        elapsed = int(progress.elapsed()) if progress else 0
-        idle = int(progress.idle_seconds()) if progress else 0
-        eta = self._journal.estimate_eta(_command_key(entry.get('spec', {})))
         return status_payload(
             STATUS_RUNNING,
             job_id=job_id,
-            elapsed=elapsed,
-            last_progress=idle,
-            eta=eta,
-            queued_seconds=self._scheduler.queued_seconds(job_id),
+            elapsed=int(progress.elapsed()) if progress else 0,
+            last_progress=int(progress.idle_seconds()) if progress else 0,
+            queued_seconds=queued_seconds,
+            **view,
         )
 
-    def _waiting_on(self, directory: str) -> str:
+    # -- the view of the queue ---------------------------------------------
+
+    def _queue(self) -> dict[str, Any]:
+        """List every build of the machine in expected start order. Admits nothing."""
+        state, readable = self._read_queue_state()
+        rows = self._rows(state)
+        lone_state, lone = lone_build_state(rows)
+        return {
+            'status': 'ok',
+            'in_flight': self._scheduler.running_count,
+            'queued': self._scheduler.queued_count,
+            'max_slots': self._scheduler.max_slots,
+            # The builds outside this daemon come from the queue file alone, so one that
+            # cannot be read leaves that part of the list unknown and not empty.
+            'in_process': 'listed' if readable else 'unknown',
+            'no_parallel_state': lone_state,
+            'no_parallel_build': '' if lone is None else lone['job_id'] or self._identity(lone),
+            'builds': rows,
+        }
+
+    def _job_view(self, job_id: str) -> dict[str, Any]:
+        """Return what the row of one job says about its times, its flag and its wait.
+
+        A fault costs the values and not the request.
+        """
+        try:
+            row = next(row for row in self._rows(self._queue_state()) if row['job_id'] == job_id)
+        except Exception:  # the times are a convenience, never a reason to fail a request
+            entry = self._scheduler.entry(job_id)
+            return {
+                **dict.fromkeys(JOB_TIME_FIELDS, NOT_AVAILABLE),
+                'no_parallel': NOT_REPORTED if entry is None else entry.no_parallel,
+                'overdue': False,
+                'waiting_on': '',
+                'waiting_reason': '',
+            }
+        return {name: row[name] for name in JOB_VIEW_FIELDS}
+
+    def _rows(self, state: dict[str, Any]) -> list[dict[str, Any]]:
+        """Return the rows of the ``queue`` reply for one reading of the queue file."""
+        now = time.time()
+        outside = self._outside(machine_builds(state, now))
+        builds = [
+            *(self._viewed_job(entry, state, outside, now) for entry in self._scheduler.entries()),
+            *self._viewed_outside(outside, state, now),
+        ]
+        return queue_rows(self._scheduler, outside, builds, now, slots_of_unlisted_builds(state))
+
+    def _viewed_job(
+        self, entry: JobEntry, state: dict[str, Any], outside: list[MachineBuild], now: float
+    ) -> ViewedBuild:
+        """Describe one job of this daemon for the view.
+
+        The child of an admitted job still takes its directory and, for a plan, a slot. It
+        runs from the last of them on, and what came before counts as time it waited.
+        """
+        build = entry.as_build()
+        progress = self._progress.get(entry.job_id)
+        admitted_for = elapsed = progress.elapsed() if build.running and progress else 0.0
+        needs_slot, asked = names_real_plan(entry.plan_id), math.inf
+        waiting_on = waiting_reason = ''
+        child, holds = child_record(state, entry.job_id, now) if build.running else (None, False)
+        if not build.running:
+            waiting_on, waiting_reason = self._wait_cause(entry.job_id, outside, held_directories(state))
+        elif child is not None and holds:
+            waits_for_slot, slot_since = slot_of(state, str(child.get('ticket') or ''))
+            waiting_reason = WAITS_FOR_SLOT if waits_for_slot else ''
+            needs_slot = waits_for_slot or slot_since is not None
+            asked = slot_since if waits_for_slot and slot_since is not None else asked
+            since = seconds_of(child.get('acquired_at')) if slot_since is None else slot_since
+            elapsed = elapsed if since is None else min(elapsed, max(0.0, now - since))
+        elif child is not None:
+            waiting_on, waiting_reason = self._child_wait_cause(build, outside)
+            asked = seconds_of(child.get('ts')) or 0.0
+            elapsed = 0.0  # also when nothing holds the child back any more: it has not asked again yet
+        if waiting_reason:
+            elapsed = 0.0
+        waited_since_admission = admitted_for - elapsed
+        return ViewedBuild(
+            build=build,
+            route=ROUTE_SERVER,
+            repository=entry.project_root,
+            command=describe_command(entry.spec.get('command')).arguments,
+            no_parallel=entry.no_parallel,
+            elapsed=elapsed,
+            waited=self._scheduler.queued_seconds(entry.job_id) + waited_since_admission,
+            estimate=self._estimate(entry.job_id),
+            bound=self._resolve_job_timeout(entry.spec.get('timeout'))[0] - waited_since_admission,
+            waiting_on=waiting_on,
+            waiting_reason=waiting_reason,
+            needs_slot=needs_slot,
+            asked=asked,
+        )
+
+    def _viewed_outside(self, outside: list[MachineBuild], state: dict[str, Any], now: float) -> list[ViewedBuild]:
+        """Describe the builds outside this daemon for the view, from their lock records.
+
+        A build that holds its directory and waits for a slot does not run yet, and one
+        that got its slot runs since then. A record of an install that states less leaves
+        the values it does not state unknown.
+        """
+        if not outside:
+            return []
+        everything = [*outside, *(entry.as_build() for entry in self._scheduler.entries())]
+        registry = read_registry()
+        viewed = []
+        for build in outside:
+            record = build.record
+            since = seconds_of(record.get('acquired_at' if build.running else 'ts'))
+            waiting_on = waiting_reason = ''
+            needs_slot, asked = names_real_plan(str(record.get('plan_id') or '')), math.inf
+            if not build.running:
+                waiting_on, waiting_reason = outside_wait_cause(build, everything, self._name_of)
+            else:
+                waits_for_slot, slot_since = slot_of(state, str(record.get('ticket') or ''))
+                waiting_reason = WAITS_FOR_SLOT if waits_for_slot else ''
+                needs_slot = waits_for_slot or slot_since is not None
+                if waits_for_slot:
+                    asked = asked if slot_since is None else slot_since
+                elif slot_since is not None:
+                    since = slot_since
+            age = 0.0 if since is None else max(0.0, now - since)
+            runs = build.running and not waiting_reason
+            repository = self._repository_of(build.directory, registry)
+            command = str(record.get('command') or '')
+            viewed.append(
+                ViewedBuild(
+                    build=build,
+                    route=ROUTE_IN_PROCESS,
+                    repository=repository,
+                    command=command,
+                    no_parallel=build.no_parallel if 'no_parallel' in record else NOT_REPORTED,
+                    elapsed=age if runs else 0.0,
+                    waited=None if runs else age,
+                    estimate=self._estimate_of(str(record.get('notation') or ''), repository, command),
+                    bound=seconds_of(record.get('build_timeout_seconds')),
+                    waiting_on=waiting_on,
+                    waiting_reason=waiting_reason,
+                    needs_slot=needs_slot,
+                    asked=asked,
+                )
+            )
+        return viewed
+
+    @staticmethod
+    def _repository_of(directory: str, registry: dict[str, Any]) -> str:
+        """Return the registered repository of a directory, else the directory itself."""
+        try:
+            record = find_project_for_root(registry, directory)
+        except Exception:  # a path that does not resolve has no known repository
+            record = None
+        return str((record or {}).get('canonical_root') or directory)
+
+    def _name_of(self, build: MachineBuild) -> str:
+        """Name a build in a reply: a job of this daemon by its id, any other by plan and pid."""
+        own = self._scheduler.entry(build.build_id) is not None
+        return build.build_id if own else self._identity(build.record)
+
+    def _estimate(self, job_id: str) -> Estimate | None:
+        """Return the expected duration of a job, or ``None`` when there is none.
+
+        Estimating never fails a request: any fault reads as "no estimate".
+        """
+        entry = self._scheduler.entry(job_id)
+        if entry is None:
+            return None
+        build = describe_command(entry.spec.get('command'))
+        return self._estimate_of(build.notation, entry.project_root, build.arguments)
+
+    def _estimate_of(self, notation: str, repository: str, arguments: str) -> Estimate | None:
+        """Return the expected duration of a build, or ``None`` when there is none."""
+        if not notation:
+            return None
+        try:
+            return self._history.estimate(notation, repository, arguments)
+        except Exception:  # an estimate is a convenience, never a reason to fail
+            return None
+
+    def _record_duration(self, job_id: str, payload: dict[str, Any]) -> None:
+        """Add what a successful run's build took to the history; any other run adds nothing."""
+        if payload.get('status') != STATUS_SUCCESS:
+            return
+        try:
+            entry = self._scheduler.entry(job_id)
+            if entry is not None:
+                build = describe_command(entry.spec.get('command'))
+                self._history.record(build.notation, entry.project_root, build.arguments, seconds_built(payload))
+        except Exception:  # the build has its result; a lost sample must not change it
+            pass
+
+    def _waiting_on(self, directory: str, held: dict[str, dict[str, Any]] | None = None) -> str:
         """Name what a job queued for ``directory`` is waiting on.
 
         The running job's id when this daemon holds the directory, otherwise the
         identity of an in-process holder (``{plan_id} (pid {pid})``), otherwise
-        the empty string when nothing is holding it any more.
+        the empty string when nothing is holding it any more. ``held`` are the
+        in-process holders; left out, they are read from the queue file.
         """
         running = self._scheduler.running_in_directory(directory)
         if running:
             return running
-        holder = self._held_directories().get(directory)
-        if isinstance(holder, dict):
-            # The holder fields come from the machine-global queue file, written by
-            # another checkout's build — foreign text. `report_safe` strips the
-            # control characters that would otherwise break the identity out of its
-            # single TOON line and be reparsed as a sibling key of the wait payload
-            # (an injected `status: success` turning a queued job's payload into a
-            # green one).
-            return str(report_safe(f'{holder.get("plan_id") or "NO_PLAN"} (pid {holder.get("pid")})'))
-        return ''
+        holder = (self._held_directories() if held is None else held).get(directory)
+        return self._identity(holder) if isinstance(holder, dict) else ''
+
+    @staticmethod
+    def _identity(record: dict[str, Any]) -> str:
+        """Name an in-process build by its plan and pid, safe to print.
+
+        The fields come from the machine-global queue file, written by another
+        checkout's build — foreign text. `report_safe` strips the control characters
+        that would otherwise break the identity out of its single TOON line and be
+        reparsed as a sibling key of the wait payload (an injected `status: success`
+        turning a queued job's payload into a green one).
+        """
+        return str(report_safe(f'{record.get("plan_id") or "NO_PLAN"} (pid {record.get("pid")})'))
+
+    def _wait_cause(self, job_id: str, outside: list[MachineBuild], held: dict[str, dict[str, Any]]) -> tuple[str, str]:
+        """Return what a queued job waits for and why, as ``(waiting_on, waiting_reason)``.
+
+        The run-alone rule is named before the directory and the directory before the
+        slots, because a job held back by the first starts no sooner when the others
+        are free. Both are empty for a job that nothing holds back.
+        """
+        blocker = self._scheduler.lone_blocker(job_id, outside)
+        if blocker is not None:
+            return self._name_of(blocker), lone_reason(blocker)
+        directory = self._waiting_on(self._scheduler.directory_of(job_id), held)
+        if directory:
+            return directory, WAITS_FOR_DIRECTORY
+        return '', WAITS_FOR_SLOT if self._scheduler.available_slots() == 0 else ''
+
+    def _child_wait_cause(self, build: MachineBuild, outside: list[MachineBuild]) -> tuple[str, str]:
+        """Return what the child of an admitted job waits for and why, like :meth:`_wait_cause`.
+
+        Only builds outside this daemon hold it back: the admission saw all its own jobs.
+        """
+        ordered = sorted(outside, key=lambda other: not other.running)
+        blocker = lone_block(build, [other for other in ordered if other.running])
+        if blocker is not None:
+            return self._name_of(blocker), lone_reason(blocker)
+        ahead = next((other for other in ordered if other.directory == build.directory), None)
+        return ('', '') if ahead is None else (self._name_of(ahead), WAITS_FOR_DIRECTORY)
 
     def _held_directories(self) -> dict[str, dict[str, Any]]:
         """Read the live in-process per-directory holders from the machine-global queue.
@@ -777,14 +1051,25 @@ class Daemon:
         lock record could not be read. An unreadable store therefore reads as
         "no directory is held in process" — never as a claim that a holder exists.
         """
+        return held_directories(self._queue_state())
+
+    def _queue_state(self) -> dict[str, Any]:
+        """Return the content of the machine-global queue file, or ``{}`` when unreadable."""
+        return self._read_queue_state()[0]
+
+    @staticmethod
+    def _read_queue_state() -> tuple[dict[str, Any], bool]:
+        """Return the content of the queue file and whether it is known.
+
+        A file that does not exist is known: no build of this machine has used it.
+        """
         try:
-            path = home_root() / 'build-queue.json'
-            payload = json.loads(path.read_text(encoding='utf-8'))
+            payload = json.loads((home_root() / 'build-queue.json').read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return {}, True
         except (OSError, ValueError):
-            return {}
-        if not isinstance(payload, dict):
-            return {}
-        return held_directories(payload)
+            return {}, False
+        return (payload, True) if isinstance(payload, dict) else ({}, False)
 
     # -- admission / execution --------------------------------------------
 
@@ -836,26 +1121,147 @@ class Daemon:
         return self._cap
 
     def _admit_ready(self) -> None:
-        # Nothing queued means nothing to admit: skip the machine-global queue
-        # read that the busy-directory check performs, so an idle daemon's wait
-        # poll touches no disk at all.
-        while self._scheduler.available_slots() > 0 and self._scheduler.queued_count > 0:
-            entry = self._scheduler.admit_next(busy_directories=set(self._held_directories()))
-            if entry is None:
-                return
-            if self._is_terminalized(entry.job_id):
-                # The job already reached a terminal status, so this admission is
-                # for a job that has ALREADY ended. Executing it again would
-                # re-run the build, clobber the terminal journal status back to
-                # `running`, and append a SECOND `job_fate` record for a single
-                # terminalization. Release the admission (freeing the slot and the
-                # idempotency fingerprint) instead of running it — one
-                # terminalization can therefore only ever emit one fate.
-                self._scheduler.complete(entry.job_id)
-                continue
-            self._journal.record_status(entry.job_id, STATUS_RUNNING)
-            self._progress[entry.job_id] = JobProgress()
-            self._tasks[entry.job_id] = asyncio.create_task(self._execute(entry.job_id, entry.spec))
+        """Start every queued job that may start now, and publish this daemon's jobs.
+
+        The jobs are published in the machine-global queue file, where the in-process
+        builds see them, and an admission is decided in the same serialized mutation
+        (:meth:`_exchange`). The file is written only when a job was added, admitted
+        or finished: a poll that changes nothing reads at most, and an idle daemon's
+        poll touches no disk at all. After a write that failed the next one is put off,
+        and the timer of :meth:`_keep_admitting` makes it.
+        """
+        while time.monotonic() >= self._exchange_not_before and (
+            self._jobs_changed or (self._scheduler.available_slots() > 0 and self._scheduler.queued_count > 0)
+        ):
+            if not self._jobs_changed and not self._scheduler.has_admissible(
+                set(self._held_directories()), self._outside_builds()
+            ):
+                break
+            admitted = self._exchange()
+            for entry in admitted:
+                if self._is_terminalized(entry.job_id):
+                    # The job already reached a terminal status, so this admission is
+                    # for a job that has ALREADY ended. Executing it again would
+                    # re-run the build, clobber the terminal journal status back to
+                    # `running`, and append a SECOND `job_fate` record for a single
+                    # terminalization. Release the admission (freeing the slot and the
+                    # idempotency fingerprint) instead of running it — one
+                    # terminalization can therefore only ever emit one fate.
+                    self._scheduler.complete(entry.job_id)
+                    self._jobs_changed = True
+                    continue
+                self._journal.record_status(entry.job_id, STATUS_RUNNING)
+                self._progress[entry.job_id] = JobProgress()
+                self._tasks[entry.job_id] = asyncio.create_task(self._execute(entry.job_id, entry.spec))
+            if not admitted:
+                break
+        self._keep_admitting()
+
+    def _exchange(self) -> list[JobEntry]:
+        """Admit what may start and publish all jobs, in one mutation of the queue file.
+
+        A file that cannot be written fails no job. The admission is then decided on
+        what can still be read, the jobs stay marked as unpublished so the next call
+        publishes them, and the child of an admitted job waits for every build that runs
+        and that the run-alone rule keeps apart from it (``build_queue directory acquire``).
+
+        Returns:
+            The entries admitted by this call.
+        """
+        held = set(self._held_directories())
+        admitted: list[JobEntry] = []
+        decided = False
+
+        def admit(builds: list[MachineBuild]) -> None:
+            nonlocal decided
+            decided = True
+            others = self._outside(builds)
+            busy = held | {build.directory for build in others if build.running}
+            while (entry := self._scheduler.admit_next(busy, others)) is not None:
+                admitted.append(entry)
+
+        def update(builds: list[MachineBuild]) -> list[dict[str, Any]]:
+            admit(builds)
+            return [self._job_record(entry) for entry in self._scheduler.entries()]
+
+        started = time.monotonic()
+        try:
+            exchange_server_jobs(update)
+            self._jobs_changed = False
+        except Exception as exc:  # a queue file that fails must not stop the builds
+            ended = time.monotonic()
+            self._exchange_not_before = ended + max(self._poll_interval, _FAILED_EXCHANGE_PAUSE * (ended - started))
+            if not self._publish_failed:
+                write_daemon_log('queue_publish_failed', error=f'{type(exc).__name__}: {exc}')
+            self._jobs_changed = self._publish_failed = True
+            if not decided:
+                admit(self._machine_builds())
+        else:
+            self._publish_failed = False
+        return admitted
+
+    @staticmethod
+    def _job_record(entry: JobEntry) -> dict[str, Any]:
+        """Return the record of one job for the machine-global queue file."""
+        build = describe_command(entry.spec.get('command'))
+        admitted = entry.admitted_at > 0
+        return {
+            'job_id': entry.job_id,
+            'state': STATUS_RUNNING if admitted else STATUS_QUEUED,
+            'directory': entry.directory,
+            'plan_id': entry.plan_id,
+            'command': build.arguments,
+            'no_parallel': entry.no_parallel,
+            'ts': entry.arrival,
+            **({'acquired_at': time.time() - (time.monotonic() - entry.admitted_at)} if admitted else {}),
+        }
+
+    def _outside(self, builds: list[MachineBuild]) -> list[MachineBuild]:
+        """Return the builds that are neither a job of this daemon nor the child of one.
+
+        The scheduler is the authority on this daemon's jobs: the file still states a
+        job that finished a moment ago, and that record must not hold back the next.
+        """
+        own = {entry.job_id for entry in self._scheduler.entries()}
+        return [
+            build
+            for build in builds
+            if str(build.record.get('job_id')) not in own
+            and ('ticket' in build.record or build.record.get('pid') != os.getpid())
+        ]
+
+    def _outside_builds(self) -> list[MachineBuild]:
+        """Return the machine's builds outside this daemon, as the queue file states them."""
+        return self._outside(self._machine_builds())
+
+    def _machine_builds(self) -> list[MachineBuild]:
+        """Return the builds the queue file states; an unreadable file states none."""
+        return machine_builds(self._queue_state(), time.time())
+
+    def _keep_admitting(self) -> None:
+        """Re-evaluate admission on a timer for as long as a job is queued.
+
+        A waiting client polls on its own, but a queued job whose client has gone must
+        still start: a job that runs alone holds back every later build of the machine
+        until it has had its turn.
+        """
+        if self._scheduler.queued_count == 0 and not self._jobs_changed:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._admission_task is None or self._admission_task.done():
+            self._admission_task = loop.create_task(self._admit_while_queued())
+
+    async def _admit_while_queued(self) -> None:
+        """Call :meth:`_admit_ready` every poll interval until no job is queued."""
+        while self._scheduler.queued_count > 0 or self._jobs_changed:
+            await asyncio.sleep(self._poll_interval)
+            try:
+                self._admit_ready()
+            except Exception as exc:  # one failed pass must not strand the queue
+                write_daemon_log('admission_failed', error=f'{type(exc).__name__}: {exc}')
 
     def _resolve_job_timeout(self, requested: int | None) -> tuple[int, str]:
         """Return the supervisory bound for a job together with its origin.
@@ -1007,6 +1413,7 @@ class Daemon:
                 timeout_source=timeout_source,
                 log_file=log_file,
                 progress=self._progress.get(job_id),
+                job_id=job_id,
             )
         except JobLogUnavailable as exc:
             # A tree that cannot hold the job's log fails the JOB, with the condition
@@ -1024,8 +1431,9 @@ class Daemon:
         payload.setdefault('queued_seconds', self._scheduler.queued_seconds(job_id))
         self._journal.record_result(job_id, payload)
         self._audit_job_fate(job_id, str(payload.get('status', '')), spec_dict)
-        self._journal.record_duration(_command_key(spec_dict), float(payload.get('duration_seconds', 0) or 0))
+        self._record_duration(job_id, payload)
         self._scheduler.complete(job_id)
+        self._jobs_changed = True
         self._progress.pop(job_id, None)
         self._tasks.pop(job_id, None)
         self._admit_ready()
@@ -1112,15 +1520,36 @@ class Daemon:
         # the readiness marker NOW (the finally below is only the crash/unwind
         # safety net), so its presence means exactly "still starting".
         clear_starting_marker()
+        # Drop the job records of an earlier daemon: their process id may meanwhile
+        # belong to another live process, which would make them count. The write may
+        # wait for the file's guard, so the bind does not wait for it.
+        self._jobs_changed = True
+        self._keep_admitting()
         # Start the retention pass OFF the serving path: it streams the (possibly
         # large) interaction audit into a pruned copy in a worker thread, so the
         # bind never waits on it and a readiness ping is answered meanwhile.
         self._schedule_retention()
-        async with server:
-            if installed_signals:
-                await stop_event.wait()
-            else:
-                await server.serve_forever()
+        self._history_task = asyncio.create_task(self._fill_history(before=time.time()))
+        try:
+            async with server:
+                if installed_signals:
+                    await stop_event.wait()
+                else:
+                    await server.serve_forever()
+        finally:
+            self._withdraw_jobs()
+
+    def _withdraw_jobs(self) -> None:
+        """Take this daemon's jobs out of the queue file when it stops.
+
+        A child that is still running keeps its directory under its own process id. A
+        file that cannot be written keeps the records, and they count for nothing once
+        this process is gone.
+        """
+        if self._admission_task is not None:
+            self._admission_task.cancel()
+        with contextlib.suppress(Exception):
+            exchange_server_jobs(lambda _builds: [])
 
     def _schedule_retention(self) -> None:
         """Start the interaction-audit retention pass without blocking the bind.
@@ -1137,6 +1566,32 @@ class Daemon:
             self._run_retention_blocking()
             return
         self._retention_task = loop.create_task(self._run_retention())
+
+    async def _fill_history(self, before: float) -> None:
+        """Fill the history from the existing job records, once per history file.
+
+        The records are read in a worker thread, so requests are answered
+        meanwhile; the result is merged on the event loop, the only place that
+        changes the history. A failure leaves the history as it is and the next
+        start tries again.
+
+        Args:
+            before: Records finished from this time on, in epoch seconds, belong to
+                this daemon, which adds their durations itself.
+        """
+        try:
+            if self._history.records_merged:
+                return
+            registry = read_registry()
+
+            def canonical_root_of(project_path: str) -> str:
+                record = find_project_for_root(registry, project_path) if project_path else None
+                return str(record.get('canonical_root', '')) if record is not None else ''
+
+            found = await asyncio.to_thread(samples_from_records, self._journal.directory, canonical_root_of, before)
+            self._history.merge_records(found, before)
+        except Exception:  # the history is a convenience; never abort serving
+            pass
 
     async def _run_retention(self) -> None:
         """Run :meth:`InteractionAudit.gc` in a worker thread, swallowing failures."""
@@ -1163,14 +1618,6 @@ class Daemon:
             writer.close()
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
-
-
-def _command_key(spec_dict: dict[str, Any]) -> str:
-    """Derive an ETA-history key from a job spec (the executor notation)."""
-    command = spec_dict.get('command', [])
-    if isinstance(command, list) and len(command) >= 3:
-        return str(command[2])
-    return 'default'
 
 
 # =============================================================================

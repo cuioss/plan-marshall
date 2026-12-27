@@ -707,7 +707,7 @@ def _recording_slot_stub(entered: dict):
     """
 
     @contextmanager
-    def _recording_slot(plan_id, *, routed=False):
+    def _recording_slot(plan_id, *, routed=False, token=''):
         entered['slot'] = True
         yield
 
@@ -743,7 +743,7 @@ def test_cmd_run_falls_back_under_a_slot_when_not_routed(monkeypatch):
     entered = {'slot': False, 'plan_id': None}
 
     @contextmanager
-    def _recording_slot(plan_id, *, routed=False):
+    def _recording_slot(plan_id, *, routed=False, token=''):
         entered['slot'] = True
         entered['plan_id'] = plan_id
         yield
@@ -780,10 +780,10 @@ def test_cmd_run_takes_the_directory_lock_before_the_slot(monkeypatch):
     @contextmanager
     def _directory_lock(directory, **_kwargs):
         order.append('directory')
-        yield SimpleNamespace(waited_seconds=0.0)
+        yield SimpleNamespace(waited_seconds=0.0, ticket='T')
 
     @contextmanager
-    def _slot(plan_id, *, routed=False):
+    def _slot(plan_id, *, routed=False, token=''):
         order.append('slot')
         yield
 
@@ -831,6 +831,64 @@ def test_cmd_run_reports_directory_busy_and_never_spawns_the_build(monkeypatch, 
     assert '4242' in out
 
 
+@pytest.mark.parametrize(('flags', 'alone'), [(['--no-parallel'], True), ([], False)], ids=['flagged', 'control'])
+@pytest.mark.parametrize(
+    ('bundle_skill', 'script'),
+    [('build-pyproject', 'pyproject_build.py'), ('build-maven', 'maven.py'), ('build-npm', 'npm.py')],
+)
+def test_the_run_alone_flag_reaches_the_lock_from_every_build_tool(monkeypatch, bundle_skill, script, flags, alone):
+    """The shared ``run`` parser declares the flag, and ``cmd_run`` hands it to the lock."""
+    args = parse_ns('plan-marshall', bundle_skill, script, 'run', '--command-args', 'verify', *flags, register=False)
+    args.project_dir = '/tree'
+    seen: dict = {}
+
+    @contextmanager
+    def _lock(directory, **kwargs):
+        seen.update(kwargs)
+        yield SimpleNamespace(waited_seconds=0.0, ticket='T')
+
+    monkeypatch.setenv(MARSHALLD_JOB_ENV, 'JOB-7')
+    monkeypatch.setattr(factory, 'directory_lock', _lock)
+    monkeypatch.setattr(factory, 'execute_direct_base', lambda **kw: {'status': 'success', 'command': 'c'})
+    monkeypatch.setattr(factory, 'cmd_run_common', lambda **kw: 0)
+
+    _, cmd_run = factory.create_execute_handlers(_config(), parse_log_fn=lambda *a: None)
+    cmd_run(args)
+
+    assert seen['no_parallel'] is alone
+    assert seen['job_id'] == 'JOB-7'
+
+
+@pytest.mark.parametrize(
+    ('reason', 'error'),
+    [
+        ('no_parallel', 'run_alone_wait_expired'),
+        ('run_alone', 'run_alone_wait_expired'),
+        ('directory', 'directory_busy'),
+    ],
+)
+def test_an_expired_wait_names_the_other_build_and_the_reason(monkeypatch, capsys, reason, error):
+    """No directory is busy when the run-alone rule held the build back."""
+    monkeypatch.setattr(factory, '_route_to_daemon', lambda *a, **k: (None, 'disabled'))
+
+    @contextmanager
+    def _expired(directory, **_kwargs):
+        raise factory.DirectoryBusy(directory, {'plan_id': 'other', 'job_id': 'JOB-9', 'pid': 4242}, 1800.0, reason)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(factory, 'directory_lock', _expired)
+    monkeypatch.setattr(factory, 'execute_direct_base', lambda **kw: pytest.fail('the build must not run'))
+
+    _, cmd_run = factory.create_execute_handlers(_config(), parse_log_fn=lambda *a: None)
+    rc = cmd_run(_variant(_RUN_ARGS, format='json'))
+
+    reply = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert (reply['error'], reply['reason']) == (error, reason)
+    assert (reply['holder_plan_id'], reply['holder_job_id']) == ('other', 'JOB-9')
+    assert 'other' in reply['message']
+
+
 def test_cmd_run_emits_queued_seconds_on_the_rendered_result(monkeypatch, capsys):
     """The wait must survive the EMIT boundary, not only the intermediate result.
 
@@ -871,10 +929,10 @@ def test_cmd_run_reports_the_directory_wait_it_paid(monkeypatch, capsys):
 
     @contextmanager
     def _lease(directory, **_kwargs):
-        yield SimpleNamespace(waited_seconds=12.4)
+        yield SimpleNamespace(waited_seconds=12.4, ticket='T')
 
     @contextmanager
-    def _slot(plan_id, *, routed=False):
+    def _slot(plan_id, *, routed=False, token=''):
         yield
 
     monkeypatch.setattr(factory, 'directory_lock', _lease)
@@ -903,10 +961,10 @@ def test_cmd_run_omits_queued_seconds_when_there_was_no_wait(monkeypatch, capsys
 
     @contextmanager
     def _lease(directory, **_kwargs):
-        yield SimpleNamespace(waited_seconds=0.4)
+        yield SimpleNamespace(waited_seconds=0.4, ticket='T')
 
     @contextmanager
-    def _slot(plan_id, *, routed=False):
+    def _slot(plan_id, *, routed=False, token=''):
         yield
 
     monkeypatch.setattr(factory, 'directory_lock', _lease)
@@ -961,7 +1019,7 @@ def _install_in_process_stubs(monkeypatch, entered):
     )
 
     @contextmanager
-    def _recording_slot(plan_id, *, routed=False):
+    def _recording_slot(plan_id, *, routed=False, token=''):
         entered['slot'] = True
         entered['plan_id'] = plan_id
         yield

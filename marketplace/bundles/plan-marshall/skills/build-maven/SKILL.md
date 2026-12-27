@@ -129,7 +129,7 @@ The canonical argparse surface for `maven.py`. The plugin-doctor `missing-canoni
 ```bash
 python3 .plan/execute-script.py plan-marshall:build-maven:maven run \
   --command-args COMMAND_ARGS \
-  [--timeout SECONDS] [--mode {actionable,structured,errors}] [--format {toon,json}] \
+  [--timeout SECONDS] [--mode {actionable,structured,errors}] [--format {toon,json}] [--no-parallel] \
   (--project-dir PROJECT_DIR | --plan-id PLAN_ID)
 ```
 

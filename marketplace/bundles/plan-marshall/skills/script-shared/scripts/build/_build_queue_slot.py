@@ -31,7 +31,9 @@ waiting on a directory while it holds a slot (one bounded daemon/child window is
 described in :func:`directory_lock` and in the manage-locks contract), because a
 build holding a slot never waits on a directory. The directory lock is taken by
 EVERY in-process build, including the plan-less ones the slot path below skips:
-the hazard is the shared directory, not the slot budget.
+the hazard is the shared directory, not the slot budget. Because every in-process
+build passes it, the same acquire also applies the run-alone rule of a build called
+with ``--no-parallel`` (:func:`_build_directory_state.lone_block`).
 
 The one thing it additionally *reports* is the queue's own ``warnings`` — today,
 a surviving per-repo ``build.queue.max_slots`` that has no effect. Each
@@ -90,12 +92,13 @@ import sys
 import time
 import uuid
 from argparse import Namespace
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from _build_directory_state import WAITS_FOR_DIRECTORY, WAITS_FOR_NO_PARALLEL, MachineBuild
 from file_ops import get_marshal_path, read_json
 from marketplace_bundles import resolve_sibling_skill_path
 from marketplace_paths import NO_PLAN_SENTINEL, names_real_plan
@@ -438,7 +441,7 @@ def _wait_for_admission(plan_id: str, max_retries: int, token: str) -> str:
 
 
 @contextmanager
-def build_queue_slot(plan_id: str | None, *, routed: bool = False) -> Iterator[None]:
+def build_queue_slot(plan_id: str | None, *, routed: bool = False, token: str = '') -> Iterator[None]:
     """Context manager wrapping a build in the machine-global build queue.
 
     When ``routed`` is true this is a pure no-op passthrough — the build was
@@ -459,6 +462,9 @@ def build_queue_slot(plan_id: str | None, *, routed: bool = False) -> Iterator[N
             rejects is a plan-less no-op.
         routed: When true, the build is served by the daemon — take no fallback
             slot (the explicit no-stacking guard).
+        token: What the slot entry of this build is matched by: the ticket of the
+            build's :class:`DirectoryLease`, so that a reader of the queue file knows
+            which build waits for the slot. One is made when it is omitted.
 
     Raises:
         BuildQueueTimeout: when no slot is admitted within ``max_retries``.
@@ -471,7 +477,7 @@ def build_queue_slot(plan_id: str | None, *, routed: bool = False) -> Iterator[N
     assert plan_id is not None  # names_real_plan() rejects None
 
     max_retries = _resolve_max_retries()
-    admission_id = _wait_for_admission(plan_id, max_retries, uuid.uuid4().hex)
+    admission_id = _wait_for_admission(plan_id, max_retries, token or uuid.uuid4().hex)
 
     try:
         yield
@@ -485,24 +491,52 @@ def build_queue_slot(plan_id: str | None, *, routed: bool = False) -> Iterator[N
 
 
 class DirectoryBusy(RuntimeError):
-    """Raised when a build's directory stays held past its wait bound.
+    """Raised when a build may not start before its wait bound ends.
 
-    Carries the holder's identifying facts, so the caller can name WHO holds the
-    directory, what it is running and for how long — a bare "busy" would leave an
-    operator with nothing to act on.
+    Carries the identifying facts of the build it waited for, so the caller can name
+    WHO is in the way, what it is running and for how long — a bare "busy" would
+    leave an operator with nothing to act on. ``reason`` says why it was in the way:
+    it held the directory, it runs alone on the machine, or the waiting build asked to
+    run alone (the ``WAITS_*`` values of :mod:`_build_directory_state`).
     """
 
-    def __init__(self, directory: str, holder: dict[str, Any], waited_seconds: float) -> None:
+    def __init__(
+        self, directory: str, holder: dict[str, Any], waited_seconds: float, reason: str = WAITS_FOR_DIRECTORY
+    ) -> None:
         self.directory = directory
+        self.reason = reason or WAITS_FOR_DIRECTORY
         self.holder_plan_id = str(holder.get('plan_id') or NO_PLAN_SENTINEL)
         self.holder_command = str(holder.get('command') or '')
         self.holder_pid = holder.get('pid')
         self.holder_seconds = int(float(holder.get('held_seconds') or 0))
-        super().__init__(
-            f'directory {directory} is busy: held by {self.holder_plan_id} '
-            f'(pid {self.holder_pid}) for {self.holder_seconds}s running {self.holder_command!r}; '
-            f'waited {int(waited_seconds)}s'
-        )
+        self.holder_job_id = str(holder.get('job_id') or '')
+        waited = f'waited {int(waited_seconds)}s'
+        if self.reason == WAITS_FOR_DIRECTORY:
+            message = (
+                f'directory {directory} is busy: held by {self.holder_plan_id} '
+                f'(pid {self.holder_pid}) for {self.holder_seconds}s running {self.holder_command!r}; {waited}'
+            )
+        else:
+            does = 'is running' if holder.get('running') else 'waits to run'
+            message = (
+                f'the build of {directory} did not start: {describe_lone_wait(self.reason, holder)} '
+                f'and {does} {self.holder_command!r}; {waited}'
+            )
+        super().__init__(message)
+
+
+def describe_lone_wait(reason: str, blocker: dict[str, Any]) -> str:
+    """Say which build the run-alone rule makes this one wait for, without its command.
+
+    Args:
+        reason: ``no_parallel`` or ``run_alone``.
+        blocker: The ``waiting_on`` view of the acquire (already made safe to print).
+    """
+    job = f'job {blocker.get("job_id")}, ' if blocker.get('job_id') else ''
+    who = f'build {blocker.get("plan_id") or NO_PLAN_SENTINEL} ({job}pid {blocker.get("pid")})'
+    if reason == WAITS_FOR_NO_PARALLEL:
+        return f'{who} runs alone on this machine (--no-parallel)'
+    return f'this build runs alone (--no-parallel) and {who} goes first'
 
 
 class DirectoryLockUnavailable(RuntimeError):
@@ -528,21 +562,53 @@ class DirectoryLease:
         waited_seconds: How long this build waited for the directory before it
             was admitted — ``0`` when it was free. The build reports it so a
             serialised run is visible as serialised rather than merely slow.
+        ticket: What the lock record of this build is matched by.
     """
 
     waited_seconds: float
+    ticket: str = ''
 
 
-def _directory_acquire(directory: str, plan_id: str, command: str, ticket: str) -> dict[str, Any]:
-    """Call ``build_queue.run_directory_acquire`` in-process (separated for tests)."""
+def _directory_acquire(directory: str, plan_id: str, command: str, ticket: str, **build: Any) -> dict[str, Any]:
+    """Call ``build_queue.run_directory_acquire`` in-process (separated for tests).
+
+    ``build`` carries what else the record states about the build: ``no_parallel``,
+    ``job_id``, ``notation`` and ``build_timeout_seconds``.
+    """
     try:
         bq = _load_build_queue()
         result = bq.run_directory_acquire(
-            Namespace(directory=directory, plan_id=plan_id, command=command, pid=os.getpid(), ticket=ticket)
+            Namespace(directory=directory, plan_id=plan_id, command=command, pid=os.getpid(), ticket=ticket, **build)
         )
     except Exception as exc:  # surface as a structured error dict
         return {'status': 'error', 'error': f'directory acquire failed: {exc}'}
     return result if isinstance(result, dict) else {'status': 'error', 'error': 'non-dict directory result'}
+
+
+_SERVER_GUARD_SECONDS = 0.25
+"""How long the daemon waits for the guard of the queue file.
+
+It answers its requests on the same thread, and a client gives up after a few seconds."""
+
+
+def exchange_server_jobs(update: Callable[[list[MachineBuild]], list[dict[str, Any]]]) -> None:
+    """Publish this daemon's jobs through ``build_queue.exchange_server_jobs``.
+
+    The daemon reaches the queue file through the same loaded module the build wrapper
+    uses, so the file keeps one writer.
+
+    Raises:
+        TimeoutError: when the guard is not free within :data:`_SERVER_GUARD_SECONDS`.
+    """
+    _load_build_queue().exchange_server_jobs(os.getpid(), update, guard_timeout=_SERVER_GUARD_SECONDS)
+
+
+def _announce(line: str) -> None:
+    """Print one line to stderr; a sink that fails never fails the build."""
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except Exception:  # a note is a report, never a reason to stop a build
+        pass
 
 
 def _directory_release(directory: str, ticket: str) -> None:
@@ -564,6 +630,10 @@ def directory_lock(
     plan_id: str | None = None,
     command: str = '',
     timeout_seconds: float | None = None,
+    no_parallel: bool = False,
+    job_id: str = '',
+    notation: str = '',
+    build_timeout_seconds: int | None = None,
 ) -> Iterator[DirectoryLease]:
     """Hold the per-directory build lock for the whole wrapped build.
 
@@ -587,6 +657,11 @@ def directory_lock(
     this build's directory-wait bound — so the pair stalls (bounded) rather than
     deadlocking.
 
+    The same acquire applies the run-alone rule of the whole machine: a build with
+    ``no_parallel`` starts only when no other build runs, and every build waits while
+    one that runs alone runs or is ahead. Both waits share the one wait bound and
+    neither is part of the build's own timeout, which starts with the build.
+
     Args:
         directory: The build's working directory (canonicalised here, so two
             spellings of one worktree are one key).
@@ -594,9 +669,16 @@ def directory_lock(
             build — reported to the next waiter as the holder's identity.
         command: The build command, reported to the next waiter.
         timeout_seconds: The wait bound; the module default when omitted.
+        no_parallel: Whether the build runs alone on the machine.
+        job_id: The build server job this process is the child of, or empty.
+        notation: The executor notation of the build tool, recorded so that the view of
+            the queue can estimate the build.
+        build_timeout_seconds: The build's own timeout, recorded for the same view. It
+            is not ``timeout_seconds``, which bounds the wait before the build.
 
     Raises:
-        DirectoryBusy: when the bound runs out with the directory still held.
+        DirectoryBusy: when the bound runs out and the build still may not start; it
+            names the build that was in the way.
         DirectoryLockUnavailable: when the lock answers an error instead of a
             decision, so the build has neither a lease nor a named holder.
     """
@@ -605,6 +687,7 @@ def directory_lock(
     ticket = uuid.uuid4().hex
     bound = _DIRECTORY_WAIT_SECONDS if timeout_seconds is None else timeout_seconds
     started = time.monotonic()
+    announced = ''
 
     # The ticket is committed to the queue by the FIRST acquire attempt, so from
     # then on every non-admitted exit must drop it again — including a
@@ -614,20 +697,38 @@ def directory_lock(
     # age-based reclaim in `build_queue` is the backstop.
     try:
         while True:
-            result = _directory_acquire(key, identity, command, ticket)
+            result = _directory_acquire(
+                key,
+                identity,
+                command,
+                ticket,
+                no_parallel=no_parallel,
+                job_id=job_id,
+                notation=notation,
+                build_timeout_seconds=build_timeout_seconds,
+            )
             if result.get('status') != 'success':
                 raise DirectoryLockUnavailable(key, str(result.get('error')))
             if result.get('admission') == 'admitted':
                 break
+            waiting_on = result.get('waiting_on') or {}
+            reason = str(result.get('waiting_reason') or WAITS_FOR_DIRECTORY)
             waited = time.monotonic() - started
             if waited >= bound:
-                raise DirectoryBusy(key, result.get('waiting_on') or {}, waited)
+                raise DirectoryBusy(key, waiting_on, waited, reason)
+            if reason != WAITS_FOR_DIRECTORY:
+                # The caller sees nothing else until the build ends, so each build it
+                # waits for under the run-alone rule is named once.
+                note = describe_lone_wait(reason, waiting_on)
+                if note != announced:
+                    _announce(f'[BUILD-QUEUE] waiting ({reason}): {note}')
+                    announced = note
             time.sleep(_DIRECTORY_POLL_SECONDS)
     except BaseException:
         _directory_release(key, ticket)
         raise
 
-    with_lease = DirectoryLease(waited_seconds=round(time.monotonic() - started, 3))
+    with_lease = DirectoryLease(waited_seconds=round(time.monotonic() - started, 3), ticket=ticket)
     try:
         yield with_lease
     finally:

@@ -31,6 +31,11 @@ properties the request demands:
   though they share one registered ``project_root``. A job blocked on its
   directory is skipped in favour of the next job for a free directory, so it
   never blocks another directory's job queued behind it.
+* **A build that runs alone** — a job called with ``--no-parallel`` starts only when
+  no other build of the machine runs, and no job that arrived later starts before it.
+  The rule is :func:`_build_directory_state.lone_block`, applied to this scheduler's
+  own jobs and to the builds outside it that the caller names; it changes no order
+  while no such build exists.
 * **Idempotent submit** — an identical concurrent submit (same
   ``plan_id + notation + args + tree`` fingerprint) ATTACHES to the existing
   in-flight job and returns its id, instead of double-running the build.
@@ -55,10 +60,12 @@ from __future__ import annotations
 import time
 import uuid
 from collections import deque
-from collections.abc import Collection
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, field, replace
 from typing import Any
 
+from _build_directory_state import MachineBuild, lone_block
+from _build_server_protocol import describe_command
 from _machine_config import DEFAULT_MAX_SLOTS
 
 
@@ -83,6 +90,10 @@ class JobEntry:
             ``0.0`` while it is still queued. The WAIT a build paid is
             ``admitted_at - enqueued_at``; measuring from ``enqueued_at`` to NOW
             would report a job's total age and call it waiting time.
+        no_parallel: Whether the job runs alone on the machine.
+        arrival: ``time.time()`` when the job was submitted — its place among the
+            builds of the machine, which the monotonic stamps of one process cannot
+            give.
     """
 
     job_id: str
@@ -93,6 +104,19 @@ class JobEntry:
     directory: str = ''
     enqueued_at: float = 0.0
     admitted_at: float = 0.0
+    no_parallel: bool = False
+    arrival: float = 0.0
+
+    def as_build(self) -> MachineBuild:
+        """Return the job as one of the machine's builds."""
+        return MachineBuild(
+            build_id=self.job_id,
+            directory=self.directory,
+            running=self.admitted_at > 0,
+            no_parallel=self.no_parallel,
+            arrival=self.arrival,
+            record={'job_id': self.job_id, 'plan_id': self.plan_id},
+        )
 
 
 @dataclass
@@ -219,6 +243,8 @@ class Scheduler:
             spec=spec_dict,
             directory=directory if directory is not None else str(spec_dict.get('project_path', '')),
             enqueued_at=time.monotonic(),
+            no_parallel=describe_command(spec_dict.get('command')).no_parallel,
+            arrival=time.time(),
         )
         if project_root not in self._queues:
             self._queues[project_root] = deque()
@@ -228,18 +254,21 @@ class Scheduler:
             self._by_fingerprint[fingerprint] = job_id
         return SubmitResult(job_id=job_id, attached=False)
 
-    def admit_next(self, busy_directories: Collection[str] = ()) -> JobEntry | None:
+    def admit_next(
+        self, busy_directories: Collection[str] = (), others: Collection[MachineBuild] = ()
+    ) -> JobEntry | None:
         """Admit and return the next admissible job, or ``None``.
 
         Returns ``None`` when no slot is free, no job is queued, or every queued
-        job belongs to a directory that is already busy. Selection rotates
+        job belongs to a directory that is already busy or is held back by the
+        run-alone rule. Selection rotates
         across projects (round-robin), FIFO within a project, and — within one
         project — the first job whose DIRECTORY is free, so a job blocked on its
         directory never holds up a job for another directory queued behind it
-        (no head-of-line blocking). Two jobs of one directory always share the
-        same admissibility at any instant, so skipping to the next admissible
-        job cannot reorder them relative to each other: FIFO within a directory
-        is preserved.
+        (no head-of-line blocking). Two jobs of one directory share the same
+        admissibility, so skipping to the next admissible job keeps them in FIFO
+        order. The run-alone rule is the one exception: it can hold back the
+        first of the two and not the second.
 
         Args:
             busy_directories: Directories held by something OUTSIDE this
@@ -248,29 +277,63 @@ class Scheduler:
                 would spend a machine-global slot on a child that would then
                 wait on the directory anyway, so it is skipped exactly like a
                 directory this scheduler is already running a job for.
+            others: The builds of the machine that are not this scheduler's jobs,
+                running and waiting, for the run-alone rule.
         """
-        if self.available_slots() == 0 or not self._order:
+        found = self._next_admissible(busy_directories, others)
+        if found is None:
             return None
+        idx, entry = found
+        self._queues[self._order[idx]].remove(entry)
+        # Advance rotation PAST the served project so the next admit
+        # starts at the following project (true round-robin).
+        self._rotation = (idx + 1) % len(self._order)
+        entry.admitted_at = time.monotonic()
+        self._running[entry.job_id] = entry
+        return entry
 
+    def has_admissible(self, busy_directories: Collection[str] = (), others: Collection[MachineBuild] = ()) -> bool:
+        """Return whether :meth:`admit_next` would admit a job, without admitting it."""
+        return self._next_admissible(busy_directories, others) is not None
+
+    def _next_admissible(
+        self, busy_directories: Collection[str], others: Collection[MachineBuild]
+    ) -> tuple[int, JobEntry] | None:
+        """Return the job to admit next with the position of its project, or ``None``."""
+        if self.available_slots() == 0:
+            return None
         busy = set(busy_directories) | self._running_directories()
-        count = len(self._order)
-        for offset in range(count):
-            idx = (self._rotation + offset) % count
-            project = self._order[idx]
-            queue = self._queues.get(project)
-            if not queue:
-                continue
-            entry = next((candidate for candidate in queue if candidate.directory not in busy), None)
-            if entry is None:
-                continue
-            queue.remove(entry)
-            # Advance rotation PAST the served project so the next admit
-            # starts at the following project (true round-robin).
-            self._rotation = (idx + 1) % count
-            entry.admitted_at = time.monotonic()
-            self._running[entry.job_id] = entry
-            return entry
+        builds = [*others, *(entry.as_build() for entry in self.entries())]
+        for offset in range(len(self._order)):
+            idx = (self._rotation + offset) % len(self._order)
+            for entry in self._queues.get(self._order[idx], ()):
+                if entry.directory not in busy and lone_block(entry.as_build(), builds) is None:
+                    return idx, entry
         return None
+
+    def copy(self) -> Scheduler:
+        """Return an independent scheduler in the same state, for a caller that looks ahead.
+
+        What is admitted or completed in the copy changes nothing here.
+        """
+        twin = Scheduler(self._max_slots)
+        twin._queues = {project: deque(map(replace, queue)) for project, queue in self._queues.items()}
+        twin._order = list(self._order)
+        twin._rotation = self._rotation
+        twin._running = {job_id: replace(entry) for job_id, entry in self._running.items()}
+        twin._by_fingerprint = dict(self._by_fingerprint)
+        return twin
+
+    def entries(self) -> list[JobEntry]:
+        """Return the running jobs in admission order, then the queued ones by project."""
+        return [*self._running.values(), *(entry for queue in self._queues.values() for entry in queue)]
+
+    def lone_blocker(self, job_id: str, others: Iterable[MachineBuild] = ()) -> MachineBuild | None:
+        """Return the build the run-alone rule makes a queued job wait for, or ``None``."""
+        entry = self.entry(job_id)
+        if entry is None or entry.admitted_at:
+            return None
+        return lone_block(entry.as_build(), [*others, *(other.as_build() for other in self.entries())])
 
     # -- directory queries (what a waiting client is told) -----------------
 
@@ -289,16 +352,17 @@ class Scheduler:
                 return entry.job_id
         return ''
 
-    def directory_of(self, job_id: str) -> str:
-        """Return the recorded directory of ``job_id``, running or queued, or ``''``."""
+    def entry(self, job_id: str) -> JobEntry | None:
+        """Return the record of ``job_id``, running or queued, or ``None``."""
         running = self._running.get(job_id)
         if running is not None:
-            return running.directory
-        for queue in self._queues.values():
-            for entry in queue:
-                if entry.job_id == job_id:
-                    return entry.directory
-        return ''
+            return running
+        return next((entry for queue in self._queues.values() for entry in queue if entry.job_id == job_id), None)
+
+    def directory_of(self, job_id: str) -> str:
+        """Return the recorded directory of ``job_id``, running or queued, or ``''``."""
+        entry = self.entry(job_id)
+        return entry.directory if entry is not None else ''
 
     def queued_seconds(self, job_id: str) -> int:
         """Return how many whole seconds ``job_id`` WAITED, or ``0``.
@@ -309,12 +373,7 @@ class Scheduler:
         must not keep growing with it: ``elapsed`` is the field that measures
         running time, and conflating the two is what this distinct stamp prevents.
         """
-        entry = self._running.get(job_id)
-        if entry is None:
-            entry = next(
-                (candidate for queue in self._queues.values() for candidate in queue if candidate.job_id == job_id),
-                None,
-            )
+        entry = self.entry(job_id)
         if entry is None:
             return 0
         end = entry.admitted_at or time.monotonic()

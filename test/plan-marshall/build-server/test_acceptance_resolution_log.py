@@ -139,7 +139,7 @@ def _install_in_process_stubs(monkeypatch) -> None:
     )
 
     @contextmanager
-    def _slot(plan_id, *, routed=False):
+    def _slot(plan_id, *, routed=False, token=''):
         yield
 
     monkeypatch.setattr(factory, 'build_queue_slot', _slot)

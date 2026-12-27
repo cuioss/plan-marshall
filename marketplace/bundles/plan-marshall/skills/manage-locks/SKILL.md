@@ -106,6 +106,13 @@ Two primitives live here:
   - Waiting is a FIFO queue, never a refusal. A caller whose wait bound runs out
     does not run the build and reports a `directory_busy` error naming the holder
     (plan id or `NO_PLAN`, command, pid, seconds held).
+  - **It also carries the run-alone rule** of a build called with `--no-parallel`: a
+    holder and a waiter record state the flag, and the daemon publishes the jobs it runs
+    and holds queued as the top-level `server_jobs` list. Both routes decide from these
+    records through one implementation, `_build_directory_state.lone_block`. A wait for
+    this rule shares the wait bound of the directory lock and ends in
+    `run_alone_wait_expired` instead of `directory_busy`. What the flag guarantees is
+    stated at [`build-api-reference.md` § Running alone](../extension-api/standards/build-api-reference.md#running-alone---no-parallel).
 
 ## Enforcement
 
@@ -137,7 +144,7 @@ cwd. The build-queue file is machine-global — it lives under the home root
 ```text
 <main>/.plan/local/merge.lock          # the unified merge mutex (one-line holder plan_id)
 <main>/.plan/local/merge-queue.json    # the merge-lock store: `waiting` (FIFO admission) + `rate_windows` (per-bot claims)
-~/.plan-marshall/build-queue.json      # the machine-global build-queue active + waiting + run-log state, plus the top-level `upper_limit_seconds` reap threshold and the `directory_locks` / `directory_waiters` per-directory build lock
+~/.plan-marshall/build-queue.json      # the machine-global build-queue active + waiting + run-log state, plus the top-level `upper_limit_seconds` reap threshold, the `directory_locks` / `directory_waiters` per-directory build lock, and the `server_jobs` the daemon runs and holds queued
 ~/.plan-marshall/marshalld/machine-config.json  # the machine-global build-slot cap `max_slots` (read here, written only by manage-build-server `config set` / `config migrate`)
 ```
 

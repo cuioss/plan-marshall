@@ -16,7 +16,7 @@ from collections.abc import Callable
 
 from _build_format import format_toon
 from _build_parse import Issue
-from _build_server_protocol import MARSHALLD_JOB_ENV, positive_timeout_seconds
+from _build_server_protocol import MARSHALLD_JOB_ENV, NO_PARALLEL_FLAG, positive_timeout_seconds
 from _build_shared import ParserFn, cmd_discover_common, cmd_parse_common
 from file_ops import safe_main  # noqa: F401  # canonical entry-point wrapper
 from marketplace_paths import NO_PLAN_SENTINEL
@@ -270,6 +270,16 @@ def add_run_subparser(
         help="Canonical this invocation dispatches (e.g. module-tests). It names the build's "
         'purpose — the arguments alone cannot — and the run-path truth guards read it. Omit for '
         'an ad-hoc invocation that dispatches no named canonical.',
+    )
+    # Per call only: no project setting and no learned value stands behind it, because
+    # only the caller knows that this build needs the whole machine.
+    run_parser.add_argument(
+        NO_PARALLEL_FLAG,
+        dest='no_parallel',
+        action='store_true',
+        help='Run this build ALONE on the machine: it starts once no other build runs, and no other '
+        'build starts while it waits its turn or runs, over all repositories, build tools and both '
+        'routes. Meant for a build that needs most of the memory, a native image above all.',
     )
     # ``add_project_dir_arg`` adds BOTH ``--project-dir`` and ``--plan-id``
     # so the run subparser inherits the canonical two-state routing

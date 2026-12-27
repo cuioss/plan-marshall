@@ -786,7 +786,7 @@ def test_factory_cmd_run_emits_timeout_on_saturation(monkeypatch, capsys):
 
     _execute_direct, cmd_run = factory.create_execute_handlers(config, _fake_parse_log)
 
-    def _saturated(plan_id):
+    def _saturated(plan_id, *, token):
         from contextlib import contextmanager
 
         @contextmanager
@@ -909,6 +909,70 @@ def test_an_exhausted_bound_raises_directory_busy_naming_the_holder(tmp_path, is
     state = json.loads((isolated_home / 'build-queue.json').read_text(encoding='utf-8'))
     assert state.get('directory_waiters', []) == []
     assert _directory_key(directory) in state['directory_locks'], "the other build's lease is untouched"
+
+
+@pytest.mark.real_directory_lock
+@pytest.mark.parametrize(
+    ('holder_alone', 'build_alone', 'reason'), [(True, False, 'no_parallel'), (False, True, 'run_alone')]
+)
+def test_an_exhausted_run_alone_wait_names_the_build_it_waited_for(
+    tmp_path, isolated_home, capsys, holder_alone, build_alone, reason
+):
+    """The other build works in another directory, and is named once while waiting."""
+    _stage_directory_holder(isolated_home, tmp_path / 'elsewhere', no_parallel=holder_alone, job_id='')
+
+    with pytest.raises(bqs.DirectoryBusy) as excinfo:
+        with bqs.directory_lock(
+            str(tmp_path / 'W1'), plan_id='mine', command='x', timeout_seconds=0.05, no_parallel=build_alone
+        ):
+            raise AssertionError('the build must not run')  # pragma: no cover
+
+    assert excinfo.value.reason == reason
+    assert excinfo.value.holder_plan_id == 'other-plan'
+    notes = [line for line in capsys.readouterr().err.splitlines() if line.startswith('[BUILD-QUEUE]')]
+    assert len(notes) == 1
+    assert 'other-plan' in notes[0]
+    assert 'module-tests' not in notes[0], 'a command appears in no log'
+    state = json.loads((isolated_home / 'build-queue.json').read_text(encoding='utf-8'))
+    assert state['directory_waiters'] == []
+
+
+@pytest.mark.real_directory_lock
+@pytest.mark.parametrize(
+    ('job_state', 'said'),
+    [('queued', "to run 'module-tests'"), ('running', "is running 'module-tests'")],
+    ids=['queued', 'control-running'],
+)
+def test_a_build_that_still_waits_is_not_said_to_run(tmp_path, isolated_home, job_state, said):
+    job = {'job_id': 'J', 'state': job_state, 'directory': '/elsewhere', 'plan_id': 'other-plan', 'pid': os.getpid()}
+    job |= {'command': 'module-tests', 'no_parallel': True, 'ts': time.time() - 30}
+    (isolated_home / 'build-queue.json').write_text(json.dumps({'server_jobs': [job]}), encoding='utf-8')
+
+    with pytest.raises(bqs.DirectoryBusy) as excinfo:
+        with bqs.directory_lock(str(tmp_path / 'W1'), plan_id='mine', command='x', timeout_seconds=0.05):
+            raise AssertionError('the build must not run')  # pragma: no cover
+
+    assert said in str(excinfo.value)
+    assert ('is running' in str(excinfo.value)) is (job_state == 'running')
+
+
+@pytest.mark.real_directory_lock
+def test_the_lease_states_the_ticket_of_the_lock_record(tmp_path, isolated_home):
+    with bqs.directory_lock(str(tmp_path / 'W1'), plan_id=NO_PLAN_SENTINEL, command='x') as lease:
+        state = json.loads((isolated_home / 'build-queue.json').read_text(encoding='utf-8'))
+        assert state['directory_locks'][_directory_key(tmp_path / 'W1')]['ticket'] == lease.ticket
+
+
+@pytest.mark.parametrize(('given', 'same'), [({'token': 'TICKET'}, True), ({}, False)], ids=['given', 'control'])
+def test_a_slot_is_asked_for_under_the_given_token(monkeypatch, given, same):
+    double = _QueueDouble([{'status': 'success', 'admission': 'admitted', 'id': 'P:1'}])
+    _install_queue(monkeypatch, double)
+
+    with build_queue_slot('a-real-plan', **given):
+        pass
+
+    assert (double.acquire_tokens == ['TICKET']) is same
+    assert all(double.acquire_tokens)
 
 
 @pytest.mark.real_directory_lock

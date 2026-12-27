@@ -13,7 +13,7 @@ build server. This skill is `script-deterministic` — every verb is a determini
 executor script call, no LLM judgement. It owns three responsibilities: **project
 enrolment** (the opt-in registry), the **daemon lifecycle** (start/stop/drain/
 status/install/upgrade), and the **machine-global build-slot cap** (`config
-get`/`set`/`migrate`). Build *consumption* (submit/wait/ping/preflight) lives in
+get`/`set`/`migrate`). Build *consumption* (submit/wait/queue/ping/preflight) lives in
 the separate `build-server-client` skill — this skill never submits work.
 
 `marshalld` is strictly opt-in: **registration IS the enable signal.** There is no
@@ -115,7 +115,8 @@ All daemon state lives under the machine-global home root
 | `lifecycle-audit.log` | Append-only start/stop/drain/install/upgrade audit, plus the daemon's own `daemon_exit` / `daemon_uncaught_exception` / `daemon_start_refused` lines and the control verbs' `stale_state_cleaned` lines |
 | `interaction-audit.log` | Append-only per-request interaction audit (`0600`); bounded at runtime — rotated to `interaction-audit.log.1` past an 8 MiB cap and pruned by the seven-day retention pass |
 | `interaction-audit.log.1` | The single retained rotated interaction-audit generation (`0600`) |
-| `journal/` | Durable job specs, results, and ETA history |
+| `journal/` | Durable job specs and results, one file per job |
+| `build-history.json` | Durations of recent successful builds (`0600`), which the estimates of the queue view rest on; filled once from the journal when it is first created, and bounded in builds and in runs per build |
 
 Per-job build logs are **not** machine-global: each routed job's log is written
 inside the submitting project's own tree, at
@@ -139,7 +140,7 @@ kinds, discriminated by an explicit `kind` field:
 
 | `kind` | Written when | Fields |
 |--------|--------------|--------|
-| `interaction` | Every request the daemon dispatches (`ping` / `submit` / `wait`) | `op`, `project_root`, `plan_id`, `job_id`, `request_status`, `timestamp` (plus a non-secret `reason`) |
+| `interaction` | Every request the daemon dispatches (`ping` / `submit` / `wait` / `queue`) | `op`, `project_root`, `plan_id`, `job_id`, `request_status`, `timestamp` (plus a non-secret `reason`) |
 | `job_fate` | A job terminalizes — after the journal records its result, and once per job the restart replay forces to `killed` | `job_id`, `fate`, `project_root`, `plan_id`, `timestamp` |
 
 `request_status` is the **request's** response status (e.g. `queued` for an
@@ -209,7 +210,13 @@ happened".
   be running), `dead` (the pidfile's pid is not alive), `stale_pid` (the
   pidfile's pid is alive but is not a `marshalld` process — a reused pid), or
   `unreachable` (a live daemon pid whose socket does not answer). Also reports
-  whether the caller's project is registered.
+  whether the caller's project is registered. Beside the counts it shows the queue
+  view: `queue_view: listed` with the `builds` rows, `in_process`, and
+  `no_parallel_state` and `no_parallel_build`, which say whether a build that runs alone
+  runs or is next. A daemon that predates the view answers `queue_view: unsupported`, and
+  one that is down or stops answering after the ping `queue_view: unreachable`; both carry
+  the remedy in `queue_view_message` and no `builds`. The rows and their fields are those of
+  [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when).
 - **install** — idempotent version-pinned start (a no-op when already running).
 - **upgrade** — drain the running daemon, then start the verified version (S7).
   Reports the two fields that can carry a **failed** upgrade: `drain_exited`
@@ -252,7 +259,7 @@ removed (`removed`) and that `death_recorded` is `false`.
 
 ## What the daemon runs at once, and where
 
-Admission has two independent dimensions, and they answer different questions:
+Admission has three rules, and they answer different questions:
 
 - **The machine-global slot cap** (below) — how many builds may run on this host
   at all. One budget, every registered project.
@@ -263,8 +270,13 @@ Admission has two independent dimensions, and they answer different questions:
   holder) and admits the next eligible job instead. Within a project, order stays
   FIFO; a job blocked on its directory never holds up a job for another directory
   queued behind it, and the per-project round-robin is unchanged.
+- **The run-alone rule** — whether a build shares the machine at all. A job submitted
+  with `--no-parallel` is admitted only when no other build runs, and nothing else is
+  admitted while it runs or once it is its turn, so free slots stay free. Without such
+  a build the rule changes nothing. What it guarantees is stated at
+  [`build-api-reference.md` § Running alone](../extension-api/standards/build-api-reference.md#running-alone---no-parallel).
 
-The serialisation key is the job's own directory — the canonicalised
+The serialisation key of the per-directory rule is the job's own directory — the canonicalised
 `project_path` — NOT the registry's `canonical_root` the fairness queue uses: the
 main checkout and each of its worktrees are separate keys, so two worktrees can
 build in parallel while one worktree never builds twice at once. A second job for a
@@ -411,7 +423,7 @@ for the queue-side result fields and the separate cap-disagreement report.
 | `start` | Start the daemon detached, version-pinned. Reports `running: true` only once the socket answers a ping; a bound the daemon misses reports `readiness: starting` with `running: false` |
 | `stop` | Force-stop the daemon (`SIGTERM` then `SIGKILL`) |
 | `drain` | Gracefully stop the daemon (no `SIGKILL`) |
-| `status` | Report running version, in-flight/queued counts (`unknown` when the daemon did not send them — never `0`), the applied build-slot cap with its source (`unknown` for a daemon predating the fields; a degraded source gets a `max_slots_warning`), and running vs resolved binary provenance (divergence flagged; `unknown` never the resolved path) |
+| `status` | Report running version, in-flight/queued counts (`unknown` when the daemon did not send them — never `0`), one row per build of the machine with its expected start and end, the applied build-slot cap with its source (`unknown` for a daemon predating the fields; a degraded source gets a `max_slots_warning`), and running vs resolved binary provenance (divergence flagged; `unknown` never the resolved path) |
 | `install` | Idempotent version-pinned start |
 | `upgrade` | Drain then start the verified version. Reports `drain_exited` (did the old daemon actually exit?) and `already_running` (did the start find one still up?); when either says the daemon was never replaced it returns `status: error` with `error` + `message` + `reason`, where `error` and `reason` carry the same code (`drain_did_not_exit` or `already_running_after_drain`) |
 | `logs` | Read-only, project-scoped view of the daemon's interaction-audit log |
@@ -490,6 +502,6 @@ discipline as `log_absent` / `log_unreadable`.
 
 ## Related
 
-- `build-server-client` — the build-consumption surface (submit/wait/ping/preflight); this skill never submits work.
+- `build-server-client` — the build-consumption surface (submit/wait/queue/ping/preflight); this skill never submits work.
 - `manage-locks` — the machine-global build-queue slot substrate the daemon's scheduler coordinates against.
 - `marshall-steward` — carries a read-only daemon-status pointer into this skill; no daemon logic lives there.

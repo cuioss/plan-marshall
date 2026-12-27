@@ -25,6 +25,7 @@ Build commands return structured results that callers interpret uniformly. This 
 | `--format` | string | No | Output format: `toon` (default) or `json` |
 | `--mode` | string | No | Content mode: `actionable` (default), `structured`, or `errors` |
 | `--timeout` | int | No | Explicit bound in seconds. Overrides the learned value for this run; when omitted the bound is the learned value, or the tool default when nothing is learned (R3) |
+| `--no-parallel` | flag | No | Run the build alone on the machine. What it guarantees: [`build-api-reference.md` § run](build-api-reference.md#run-primary-api) |
 
 **Key principle**: The `--command-args` string is **complete and self-contained**. All build-specific options (modules, profiles, workspaces) are embedded in this string. No external composition needed at execution time.
 
@@ -163,6 +164,7 @@ Build systems may include additional context for diagnostics.
 | `tool_duration_seconds` | float | Tools reporting a run duration | Test tool's own reported run duration, mirroring `tests.duration_seconds`. Distinct from the top-level `duration_seconds` (wall clock): this shows how long the suite itself took. |
 | `wrapper` | string | Maven, Python | Wrapper path used (e.g., `./mvnw`, `./pw`); on a wrapper-not-found fault, the wrapper name tried |
 | `command_type` | string | npm | Execution type: `npm` or `npx` |
+| `no_parallel` | bool or string | All | Whether the build ran alone on the machine (`--no-parallel`); `unknown` when the build daemon predates the flag |
 
 **`timeout_used_seconds` is the applied bound, not the elapsed time.** The two are different measurements: a job that ran 300 s under an 1800 s bound was measured against 1800. `duration_seconds` carries the elapsed time; a producer that does not know the bound omits `timeout_used_seconds` and `timeout_source` rather than substituting the duration.
 
@@ -287,7 +289,7 @@ python3 .plan/execute-script.py plan-marshall:manage-run-config:run_config \
 
 The learned-duration history is keyed on the **complete `--command-args` string** (the value that flows into `command_key`), not on a stable command identity. Any change to that string — adding or removing a flag, scoping to a module, switching a profile — produces a **different key with no learned history**. Concretely, `quality-gate plan-marshall` and `quality-gate` are distinct keys: the module-scoped variant does not inherit the unscoped variant's learned duration. The first run after introducing a new variant therefore has no history and falls back to the **static default** (`timeout_get`'s `default`, e.g. 300s — a no-history fallback, not an upper bound) rather than a learned value.
 
-This matters for **flag-parameterised commands**. When a caller introduces a new flag combination for an otherwise-familiar command — a new module scope, a new profile, a `--no-parallel` toggle — the adaptive timeout starts cold for that exact combination. If the real run is a long whole-suite or whole-module build, the cold static default can be far too short, causing a spurious timeout on the *first* invocation of the new variant (which then also pollutes the learned history if recorded). The practical implication:
+This matters for **flag-parameterised commands**. When a caller introduces a new flag combination for an otherwise-familiar command — a new module scope, a new profile, a pytest option inside `--command-args` — the adaptive timeout starts cold for that exact combination. If the real run is a long whole-suite or whole-module build, the cold static default can be far too short, causing a spurious timeout on the *first* invocation of the new variant (which then also pollutes the learned history if recorded). The practical implication:
 
 * Treat each distinct `--command-args` string as its own learning curve — adding a flag does **not** carry over the unflagged variant's learned duration.
 * When introducing a new flag combination for a command known to run long, pass an explicit generous `--timeout` sized for the cold/un-learned case so the first run does not time out before any history exists.
