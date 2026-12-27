@@ -10,6 +10,7 @@ base branch at once.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 from argparse import Namespace
@@ -95,9 +96,21 @@ def _two_calls_together(work: Path) -> list[dict]:
     return results
 
 
-def test_two_calls_started_together_on_one_checkout_both_succeed(checkout):
-    """In every round both calls succeed and the checkout ends at the remote head."""
+@pytest.mark.parametrize('pull_mode', ['rebase', 'merge', 'not-configured'])
+def test_two_calls_started_together_on_one_checkout_both_succeed(checkout, monkeypatch, pull_mode):
+    """In every round both calls succeed and the checkout ends at the remote head.
+
+    The variable is how git is told to reconcile a pull: each mode words the collision of
+    two pulls differently, and a git without any setting refuses a pull it reads as divergent.
+    """
     work, old_head, remote_head = checkout
+    for key, value in (('user.email', 't@t.test'), ('user.name', 'Test'), ('commit.gpgsign', 'false')):
+        _git(work, 'config', key, value)
+    if pull_mode == 'not-configured':
+        monkeypatch.setenv('GIT_CONFIG_GLOBAL', os.devnull)
+        monkeypatch.setenv('GIT_CONFIG_NOSYSTEM', '1')
+    else:
+        _git(work, 'config', 'pull.rebase', 'true' if pull_mode == 'rebase' else 'false')
     failures: list[str] = []
 
     for round_number in range(_ROUNDS):
