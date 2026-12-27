@@ -62,16 +62,17 @@ Two primitives live here:
   `PLAN_MARSHALL_HOME`). It caps how many build sessions run concurrently across
   every checkout on the host; each entry is stamped with its originating
   checkout's `project_root` so a foreign project's live holder is judged against
-  its own repo and never reclaimed. It is the **single shared reader/writer of the
-  one machine-global slot file**, consumed by BOTH build-execute paths:
-  marshalld's scheduler on the registered path (the daemon coordinates access to
-  the same file for builds it serves) AND the in-process fallback
-  (`_build_queue_slot`) on the unregistered / daemon-down path. There is no
-  separate project-level queue — one file, one slot budget, one path per build,
-  never stacked; a build routed to the daemon takes no fallback slot. The
-  byte-identical-unregistered guarantee holds through this shared file: an
-  unregistered build still touches no daemon or socket, yet acquires its slot
-  against the same global file exactly as before. It exposes **four** actions —
+  its own repo and never reclaimed. It is the **single reader/writer of the one
+  machine-global queue file**. Its slot entries (`active` / `waiting`) count the
+  builds that run in process for a real plan (`_build_queue_slot`): on the
+  unregistered / daemon-down path, and in the child of a daemon job. The process
+  that routes a build to the daemon takes no slot entry, and the daemon's
+  scheduler counts its own jobs in memory, apart from these entries; what the two
+  counts add up to is stated at
+  [`manage-build-server/SKILL.md`](../manage-build-server/SKILL.md) § "The
+  machine-global build-slot cap". There is no separate project-level queue. An
+  unregistered build touches no daemon or socket and acquires its slot against
+  this file. It exposes **four** actions —
   two slot actions (`acquire` / `release`) and two threshold actions (`limit get`
   / `limit set`). Both of the values it admits against are machine-global too: the
   slot cap `max_slots` resolves from `machine-config.json` through the shared
@@ -99,10 +100,21 @@ Two primitives live here:
     child wait with that slot spent. That wait is closed by whichever budget lapses
     first (the in-process build's slot retries, or the child's directory-wait
     bound) — a bounded stall, not a deadlock.
-  - Liveness is by **pid**, not by plan directory: a plan-less holder has no plan
+  - Liveness is by **process**, not by plan directory: a plan-less holder has no plan
     directory, so a plan-anchored check would declare a running lane build dead and
-    steal its directory. A dead holder's record is reclaimed, so a crashed build
-    cannot block a directory forever.
+    steal its directory. A record names its process by `pid` and by `pid_started`,
+    the time that process started (Linux: field 22 of `/proc/<pid>/stat`), and it
+    counts only while a process with that pid AND that start time lives — the system
+    gives the pid of a dead build to the next process, which the pid alone cannot
+    tell from the build. A dead holder's record is reclaimed, so a crashed build
+    cannot block a directory forever. The same rule holds for a directory waiter,
+    for a job the daemon publishes (by the daemon's process) and for a slot entry
+    the build wrapper writes: the slot of a killed build is free at the next
+    `acquire` or `release`, and a dead waiting entry is never promoted. A record
+    without `pid_started` (an older install, or a system that offers no start time
+    to the standard library, such as macOS) and a process that cannot be read are
+    judged by the pid alone; a slot entry without a `pid` (the CLI) is judged by its
+    plan directory and the reap threshold.
   - Waiting is a FIFO queue, never a refusal. A caller whose wait bound runs out
     does not run the build and reports a `directory_busy` error naming the holder
     (plan id or `NO_PLAN`, command, pid, seconds held).
@@ -947,7 +959,8 @@ python3 .plan/execute-script.py plan-marshall:manage-locks:build_queue directory
 `directory status` reports the per-directory build holder(s) and waiter(s) —
 `holders[]` carrying `directory`, `plan_id`, `command`, `pid`, `held_seconds`,
 `aged` and `reclaimable`, plus `waiters[]` and `reclaimable_count`. `reclaimable`
-means the pid is gone (or is an unreaped zombie), which is the only state
+means the holder's process is gone (its pid is dead or an unreaped zombie, or
+belongs to a process that started at another time), which is the only state
 `directory clear` acts on without `--force`; `aged` says the record has outlived
 the two-hour ceiling, which is evidence something is wrong but NOT that the holder
 is dead. It is read-only, and it is the sanctioned way to ask who holds a
@@ -955,14 +968,15 @@ directory: a hand-read of `build-queue.json` has to re-derive pid liveness and
 staleness, which is the same reason every other read here goes through the script.
 
 `directory clear` reclaims one. Without `--force` only a DEAD holder is cleared —
-its pid is gone or is an unreaped zombie. Age alone is not enough: a build may
+its process is gone, as `reclaimable` states it. Age alone is not enough: a build may
 legitimately run for hours and its directory is exactly what must not be stolen, so
-an aged record whose pid still reads alive needs `--force`, the operator's own
+an aged record whose process still reads alive needs `--force`, the operator's own
 assertion that no build is running there. `action` is `cleared`, `noop` (nothing to
 clear) or `refused_live` (a live holder and no `--force`), and `cleared_holder`
 carries the record that was removed. Use it when a build was killed past its own
-release: a recycled pid can keep such a record looking alive, and nothing in the
-admission path may steal a live build's directory.
+release and its record states no start time: a pid given to another process keeps
+such a record looking alive, and nothing in the admission path may steal a live
+build's directory.
 
 ### build_queue — the `limit` verbs and the threshold's home
 

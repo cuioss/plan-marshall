@@ -25,8 +25,11 @@ implementation both import:
   (``--no-parallel``).
 
 It is a pure reader plus predicates: no writes, no I/O beyond reading a state the
-caller hands in. Liveness is by PID — a plan-less lane build (``NO_PLAN``) has no
-plan directory, so a plan-anchored check would declare a running build dead.
+caller hands in. Liveness is by PROCESS — a plan-less lane build (``NO_PLAN``) has no
+plan directory, so a plan-anchored check would declare a running build dead. A record
+names its process by pid and by the time that process started, and both decide
+(:func:`record_is_live`): a pid alone is given to another process once its owner is
+gone.
 """
 
 from __future__ import annotations
@@ -40,28 +43,38 @@ from typing import Any
 DIRECTORY_LOCKS_FIELD = 'directory_locks'
 """Top-level ``build-queue.json`` field: ``{canonical_directory: holder record}``.
 
-A holder record is ``{plan_id, command, pid, acquired_at, ticket, job_id,
-no_parallel, notation, build_timeout_seconds}``. ``job_id`` is the server job whose
-child holds the directory, and the empty string for a build that runs in process; a
-record WITHOUT the key was written by an install that does not state it. ``notation``
-and ``build_timeout_seconds`` name the build tool and the build's own timeout; no rule
+A holder record is ``{plan_id, command, pid, pid_started, acquired_at, ticket, job_id,
+no_parallel, notation, variant, build_timeout_seconds}``. ``job_id`` is the server job
+whose child holds the directory, and the empty string for a build that runs in process;
+a record WITHOUT the key was written by an install that does not state it. ``notation``,
+``variant`` and ``build_timeout_seconds`` name the build tool, the working directory and
+environment the build's durations are kept under, and the build's own timeout; no rule
 reads them, only the view of the queue does.
 """
 
 DIRECTORY_WAITERS_FIELD = 'directory_waiters'
 """Top-level ``build-queue.json`` field: the FIFO list of builds waiting to start.
 
-A waiter record is ``{directory, ticket, plan_id, command, pid, ts, job_id,
-no_parallel, notation, build_timeout_seconds}``.
+A waiter record is ``{directory, ticket, plan_id, command, pid, pid_started, ts, job_id,
+no_parallel, notation, variant, build_timeout_seconds}``.
 """
 
 SERVER_JOBS_FIELD = 'server_jobs'
 """Top-level ``build-queue.json`` field: the jobs the build server runs or holds queued.
 
-A job record is ``{job_id, state, directory, plan_id, command, pid, ts,
+A job record is ``{job_id, state, directory, plan_id, command, pid, pid_started, ts,
 acquired_at, no_parallel}``. ``pid`` is the DAEMON's: a daemon that is
 gone neither runs nor will start a job, so its records count for nothing. A child
 that outlived it still holds its directory under its own pid and is counted there.
+"""
+
+PID_STARTED_FIELD = 'pid_started'
+"""Record field: when the process named by ``pid`` started (:func:`process_start`).
+
+Holder, waiter and job records state it, and so do the slot entries (``active`` /
+``waiting``) beside their ``pid``. A record without it was written by an install that
+does not state it, or on a system that offers no start time, and is judged by its pid
+alone (:func:`record_is_live`).
 """
 
 SERVER_JOB_RUNNING = 'running'
@@ -137,6 +150,59 @@ def pid_alive(pid: Any) -> bool:
     return not is_zombie(pid)
 
 
+def process_start(pid: Any) -> int | None:
+    """Return when the process ``pid`` started, as the system counts it, or ``None``.
+
+    Linux states it as field 22 of ``/proc/<pid>/stat``, in clock ticks since boot. The
+    fields are read after the LAST ``)``, because the name of the program (field 2) may
+    hold blanks and parentheses. ``None`` means the system offers no such value to the
+    standard library (macOS), or the process cannot be read.
+    """
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    fields = stat.rpartition(')')[2].split()
+    # ``fields[0]`` is field 3 (the state), so field 22 is ``fields[19]``.
+    if len(fields) < 20 or not fields[19].isdigit():
+        return None
+    return int(fields[19])
+
+
+def process_identity(pid: Any) -> dict[str, int]:
+    """Return what a record states about the process that writes it.
+
+    ``pid_started`` (:data:`PID_STARTED_FIELD`) is left out where :func:`process_start`
+    has no answer, and the record is then judged by its pid alone.
+    """
+    identity = {'pid': pid if isinstance(pid, int) and not isinstance(pid, bool) else 0}
+    started = process_start(pid)
+    if started is not None:
+        identity[PID_STARTED_FIELD] = started
+    return identity
+
+
+def record_is_live(record: dict[str, Any]) -> bool:
+    """Return whether the process that wrote ``record`` still lives.
+
+    The pid must name a live process (:func:`pid_alive`). A pid is given to another
+    process once its owner is gone, so a record that states when its process started
+    counts only while the process of that pid started then. A record that states no
+    start time, and a process whose start time cannot be read, are judged by the pid
+    alone.
+    """
+    pid = record.get('pid')
+    if not pid_alive(pid):
+        return False
+    recorded = record.get(PID_STARTED_FIELD)
+    if isinstance(recorded, bool) or not isinstance(recorded, int):
+        return True
+    started = process_start(pid)
+    return started is None or started == recorded
+
+
 def directory_locks(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Return the directory-holder map, dropping records that are not mappings."""
     raw = state.get(DIRECTORY_LOCKS_FIELD)
@@ -167,20 +233,20 @@ def held_directories(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
     The single answer to "which directories are held right now", shared by the
     daemon's admission check and by anything else that must not enter a held
-    directory. A record whose pid is gone (or is an unreaped zombie) is not held.
+    directory. A record whose process is gone (:func:`record_is_live`) is not held.
     """
-    return {directory: holder for directory, holder in directory_locks(state).items() if pid_alive(holder.get('pid'))}
+    return {directory: holder for directory, holder in directory_locks(state).items() if record_is_live(holder)}
 
 
 def waiter_is_live(waiter: dict[str, Any], now: float) -> bool:
     """Return whether a queued waiter may still hold its place.
 
-    Two ways to lose it: the owning process is gone (dead, or an unreaped zombie),
-    or the record has outlived :data:`WAITER_CEILING_SECONDS`. The second is the
-    backstop for a record whose pid was RECYCLED by an unrelated process: without it
-    a single leaked waiter would hold back every caller behind it.
+    Two ways to lose it: the owning process is gone (:func:`record_is_live`), or the
+    record has outlived :data:`WAITER_CEILING_SECONDS`. The second is the backstop
+    for a record that states no start time and whose pid was given to an unrelated
+    process: without it a single leaked waiter would hold back every caller behind it.
     """
-    if not pid_alive(waiter.get('pid')):
+    if not record_is_live(waiter):
         return False
     queued_at = waiter.get('ts')
     if not isinstance(queued_at, (int, float)):
@@ -199,7 +265,7 @@ def server_jobs(state: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(entry, dict)
         and isinstance(entry.get('job_id'), str)
         and entry['job_id']
-        and pid_alive(entry.get('pid'))
+        and record_is_live(entry)
     ]
 
 

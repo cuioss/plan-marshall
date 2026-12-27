@@ -55,9 +55,9 @@ The slots treat all builds alike, but two heavy builds at once can exhaust the m
 
 == The fallback path
 
-The build server is optional, so every build must still run when the daemon is absent. When a project is unregistered, or registered but the daemon is `down`, the build-execute routing seam falls back to an *in-process* build under a single machine-global build-queue slot, and records the degradation reason so the fallback is never silent. A build therefore takes exactly one limiter path — the daemon on the registered/ready path, or the in-process slot on the fallback path — never both, never stacked.
+The build server is optional, so every build must still run when the daemon is absent. When a project is unregistered, or registered but the daemon is `down`, the build-execute routing seam falls back to an *in-process* build under a machine-global build-queue slot, and records the degradation reason so the fallback is never silent.
 
-The one machine-global `build-queue.json` is the single slot substrate on *every* path (xref:parallelism-and-locking.adoc[Parallelism and Locking] § Build-Queue Limiter): the daemon coordinates slots against it for the builds it serves, and the in-process fallback acquires against the same file. Machine-wide build concurrency stays bounded whether or not the daemon is running, and an unregistered project's build is byte-identical to how it ran before the build server existed.
+Both paths apply the one machine-global slot cap, and each counts its own builds against it; how the two counts relate, and what the paths share through `build-queue.json`, is stated in xref:parallelism-and-locking.adoc[Parallelism and Locking] § Build-Queue Limiter. An unregistered project's build is byte-identical to how it ran before the build server existed.
 
 == Verify, never resolve
 
@@ -72,6 +72,6 @@ The build server is a POSIX daemon (a Unix domain socket, a double-forked proces
 * link:../../marketplace/bundles/plan-marshall/skills/build-server-client/SKILL.md[`build-server-client/SKILL.md`] — the consumption client: `submit` / `wait` / `queue` / `ping` / `preflight`, the status-TOON guarantees, the queue view, and the fallback semantics.
 * link:../../marketplace/bundles/plan-marshall/skills/manage-build-server/SKILL.md[`manage-build-server/SKILL.md`] — the user-invocable control skill: `register` / `unregister` / lifecycle, and the anti-laundering wall.
 * xref:build-management.adoc[Concepts › Build Management] — the canonical-command build abstraction the build server runs; the daemon changes *where* a build runs, not the command vocabulary.
-* xref:parallelism-and-locking.adoc[Concepts › Parallelism and Locking] — the machine-global build-queue limiter that is the single slot substrate on both the daemon and fallback paths.
+* xref:parallelism-and-locking.adoc[Concepts › Parallelism and Locking] — the machine-global slot cap and its two counts, and the per-directory lock and run-alone rule both paths share.
 * xref:../developer/build-architecture.adoc[Developer Guide › Build Architecture] — the as-built interaction architecture (component map, flows F1–F8, job state machine, deliberate-absences table) at developer altitude.
 * xref:../user/install-claude.adoc[User Guide › Installation (Claude Code)] — the POSIX / WSL2 platform requirement.
