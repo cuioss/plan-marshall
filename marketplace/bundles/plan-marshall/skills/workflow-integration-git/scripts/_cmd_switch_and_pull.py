@@ -37,6 +37,7 @@ Escape hatch  (``--project-dir``): uses the supplied path directly, and remains
 from __future__ import annotations
 
 import random
+import re
 import time
 from pathlib import Path
 
@@ -49,23 +50,27 @@ MAX_ATTEMPTS = 5
 #: Base of the wait between two attempts, in seconds.
 PAUSE_SECONDS = 0.3
 
-#: Parts of a git failure message that name a lock, or a ref or FETCH_HEAD that another
-#: git process on the same checkout wrote in the same moment.
+#: Parts of a git failure message that name a ref or FETCH_HEAD that another git process
+#: on the same checkout wrote in the same moment, or say outright that one is running.
 _OTHER_GIT_PROCESS_MARKERS = (
-    'index.lock',
     'another git process',
     'cannot lock ref',
     'unable to update local ref',
     'incorrect old value provided',
     'cannot rebase onto multiple branches',
     'no candidate for rebasing',
-    'unable to create',
-    '.lock',
 )
 
-#: Parts of a pull failure message that name uncommitted changes in the tree. While a
-#: second git process writes the files of its own pull, a tree that was clean reads as
-#: changed, so the message alone does not say whose changes they are.
+#: git's own message for a lock file it could not take: ``Unable to create
+#: '<path>.lock': File exists``. Only this form names a lock. A bare ``.lock`` is no
+#: marker: git also prints the NAME of a changed file, and a tracked ``uv.lock`` is one.
+_LOCK_FILE_MESSAGE = re.compile(r"unable to create '[^'\n]*\.lock'")
+
+#: Parts of a failure message that name uncommitted changes in the tree. They are read
+#: before the markers above, because such a message lists file names, and a file name
+#: can hold any text. While a second git process writes the files of its own pull, a
+#: tree that was clean reads as changed, so the message alone does not say whose changes
+#: they are.
 _UNCOMMITTED_CHANGES_MARKERS = (
     'unstaged changes',
     'uncommitted changes',
@@ -170,11 +175,13 @@ def _pause(attempt: int) -> None:
 def _met_other_git_process(stderr: str) -> bool:
     """Whether a git failure message says another git process held what this one needed."""
     lowered = stderr.lower()
+    if _LOCK_FILE_MESSAGE.search(lowered):
+        return True
     return any(marker in lowered for marker in _OTHER_GIT_PROCESS_MARKERS)
 
 
 def _names_uncommitted_changes(stderr: str) -> bool:
-    """Whether a pull failure message says the tree holds uncommitted changes."""
+    """Whether a failure message says the tree holds uncommitted changes."""
     lowered = stderr.lower()
     return any(marker in lowered for marker in _UNCOMMITTED_CHANGES_MARKERS)
 
@@ -199,16 +206,22 @@ def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: b
     (``changed_at_start`` false) — those are the files of the other process's own pull.
     Only that case is worth another attempt. Changes the tree held at the start and every
     other failure are final.
+
+    A message that names uncommitted changes is read as that before it is searched for
+    the marks of another git process: it lists the changed files, and a file name such
+    as ``uv.lock`` is no lock. Only git's own sentence for a lock file it could not take
+    is read first, because that sentence holds the path of the checkout, which can hold
+    any word.
     """
     rc, _out, err = run_git(['-C', str(project_path), 'checkout', base_branch])
     if rc != 0:
-        if _met_other_git_process(err):
+        err_lower = err.lower()
+        if _LOCK_FILE_MESSAGE.search(err_lower):
             return {
                 'error_type': 'pull_failed',
                 'message': f'git checkout {base_branch} failed: {err.strip()}',
                 'other_git_process': True,
             }
-        err_lower = err.lower()
         if 'conflict' in err_lower or 'overwrit' in err_lower or 'uncommitted' in err_lower:
             return {
                 'error_type': 'merge_conflict',
@@ -218,21 +231,24 @@ def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: b
         return {
             'error_type': 'pull_failed',
             'message': f'git checkout {base_branch} failed: {err.strip()}',
-            'other_git_process': False,
+            'other_git_process': _met_other_git_process(err),
         }
 
     # Invariant §5.2.3 — explicit pull origin {base_branch}.
     head_before = _head(project_path)
     rc, _pull_out, pull_err = run_git(['-C', str(project_path), 'pull', 'origin', base_branch])
     if rc != 0:
+        head_moved = _head(project_path) != head_before
+        if _LOCK_FILE_MESSAGE.search(pull_err.lower()):
+            other_git_process = True
+        elif _names_uncommitted_changes(pull_err):
+            other_git_process = head_moved or not changed_at_start
+        else:
+            other_git_process = head_moved or _met_other_git_process(pull_err)
         return {
             'error_type': 'pull_failed',
             'message': f'git pull origin {base_branch} failed: {pull_err.strip() or "non-zero exit"}',
-            'other_git_process': (
-                _met_other_git_process(pull_err)
-                or _head(project_path) != head_before
-                or (not changed_at_start and _names_uncommitted_changes(pull_err))
-            ),
+            'other_git_process': other_git_process,
         }
     return {}
 
