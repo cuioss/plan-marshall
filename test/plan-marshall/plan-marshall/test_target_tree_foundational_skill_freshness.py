@@ -126,6 +126,15 @@ _GENERATE_TIMEOUT_SECONDS = 1200
 _TIMED_OUT_EXIT_CODE = -124
 
 
+def _text(captured: str | bytes | None) -> str:
+    """Return a captured stream as text; a timed-out run may hand back bytes or nothing."""
+    if captured is None:
+        return ''
+    if isinstance(captured, bytes):
+        return captured.decode('utf-8', errors='replace')
+    return captured
+
+
 def _generate_target_trees(lock_fd: int) -> GenerationOutcome:
     """Run the generator once (``pw generate --target all --output target``).
 
@@ -144,7 +153,7 @@ def _generate_target_trees(lock_fd: int) -> GenerationOutcome:
             pass_fds=(lock_fd,),
         )
     except TimeoutExpired as exc:
-        return GenerationOutcome(_TIMED_OUT_EXIT_CODE, f'{exc}\n{exc.stdout or ""}\n{exc.stderr or ""}')
+        return GenerationOutcome(_TIMED_OUT_EXIT_CODE, f'{exc}\n{_text(exc.stdout)}\n{_text(exc.stderr)}')
     return GenerationOutcome(completed.returncode, f'{completed.stdout}\n{completed.stderr}')
 
 
