@@ -29,11 +29,11 @@ The log carries TWO record kinds, discriminated by an explicit ``kind`` field:
   (``success|failure|timeout|killed``). A fate the daemon cannot substantiate is
   written as ``unknown`` — never a terminal value and never ``queued``.
 
-The fate is EMITTED into this 7-day store rather than resolved by a read-time
-join against the journal: terminal journal entries are GC'd after 3600 s while
-audit rows live 7 days, so a join could answer "what happened to this job?" for
-only the first hour of a row's seven-day life. Emission keeps the answer
-available for the whole audit window.
+The fate is EMITTED into this store rather than resolved by a read-time join
+against the journal, so the ``logs`` verb reads one file and a fate never depends
+on a job record that is still there. Both stores keep an entry for seven days
+(:data:`_marshalld_journal.DEFAULT_RETENTION_SECONDS` and
+:data:`DEFAULT_AUDIT_RETENTION_SECONDS`), but each removes on its own schedule.
 
 The ``project_root`` field is the per-project attribution the operator ``logs``
 read verb filters on to derive a project-scoped view. The log is bounded twice
@@ -92,7 +92,7 @@ FATE_UNKNOWN = 'unknown'
 Fail-closed third value (ADR-009): an undeterminable fate is recorded as
 ``unknown`` — NEVER a terminal status the daemon did not observe, and never the
 request-scoped ``queued``. The two undeterminable conditions are a journal entry
-already GC'd past its 3600 s window and a daemon that died without restarting
+already removed past its retention window and a daemon that died without restarting
 (so restart replay never ran and its on-disk entry is frozen non-terminal).
 """
 
@@ -121,10 +121,8 @@ call site instead of leaking into a durable log."""
 DEFAULT_AUDIT_RETENTION_SECONDS = 7 * 24 * 3600
 """Default interaction-audit retention window in seconds (7 days).
 
-Parallel to :data:`_marshalld_journal.DEFAULT_RETENTION_SECONDS`: a bounded
-window after which a record is GC'd on daemon start. The audit trail is kept
-longer than the journal's terminal-result window because it is an
-accountability record, not live job state.
+Parallel to :data:`_marshalld_journal.DEFAULT_RETENTION_SECONDS`, which is the
+same length: a bounded window after which a record is GC'd on daemon start.
 """
 
 DEFAULT_AUDIT_MAX_BYTES = 8 * 1024 * 1024
@@ -344,8 +342,8 @@ class InteractionAudit:
         Emitted by the daemon at its two terminalization seams (after
         ``journal.record_result``, and once per id returned by
         ``journal.replay_on_restart``), so the job's real outcome is carried
-        durably into this 7-day store instead of depending on a journal entry
-        that is GC'd after 3600 s.
+        durably into this store instead of depending on a journal entry that
+        may no longer be there.
 
         A ``fate`` outside the shared terminal vocabulary is stored as
         :data:`FATE_UNKNOWN` rather than written through verbatim — the daemon
