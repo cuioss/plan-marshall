@@ -71,7 +71,7 @@ Two events trigger the `Claude Distribute` workflow:
 
 A maintainer pushes the source tag manually; the workflow does the rest. Force-pushes to `dist-claude` and pushes of `claude/v*` dist tags are performed by the organization-wide `cui-release-bot` identity (the workflow authenticates via the `cuioss-release-bot` GitHub App), not by the maintainer who pushed the source tag.
 
-The workflow sets `enable_jekyll: true` on each dist branch (`dist-claude`, `dist-opencode`) so a `.nojekyll` is not auto-injected — the published tree contains only the marketplace files the generator produced.
+The workflow sets `enable_jekyll: true` on each dist branch (`dist-claude`, `dist-opencode`, `dist-antigravity`) so a `.nojekyll` is not auto-injected — the published tree contains only the marketplace files the generator produced.
 
 == Source tag vs. dist tag
 
@@ -79,7 +79,7 @@ The source repository's `v{x.y.z}` git tag remains pinned to the source commit o
 
 == Multi-target architecture
 
-The publish workflow is target-parametrized via a GitHub Actions `strategy.matrix`. Today the matrix has two active entries — `claude` and `opencode`, matching `.github/workflows/claude-distribute.yml` read at run time. Each matrix entry defines one distribution target with its own:
+The publish workflow is target-parametrized via a GitHub Actions `strategy.matrix`. The matrix in `.github/workflows/claude-distribute.yml` has three active entries — `claude`, `opencode`, and `antigravity`. Each matrix entry defines one distribution target with its own:
 
 |===
 | Entry | Branch | Dist-tag prefix | Publish dir | Generator flag
@@ -102,6 +102,8 @@ The publish workflow is target-parametrized via a GitHub Actions `strategy.matri
 | `target/antigravity`
 | `--target antigravity`
 |===
+
+Each entry calls `.github/workflows/distribute-target.yml`, which works in two jobs. The `generate` job runs the generator with its dependencies and has no key. The `publish` job takes over the finished tree, refuses it if it contains links, a Git repository, or file names with control characters, and pushes it. Only the `publish` job receives the key of the `cuioss-release-bot` GitHub App, because every program that runs in a job can read the keys of that job. A step that runs code from the source tree or installs a dependency belongs in the `generate` job.
 
 Both `dist-opencode` and `dist-antigravity` branches carry root `README.adoc` guides, `bundle-components.json` inventory mappings, and `install.sh` scripts that allow consumers to selectively install components, perform atomic updates with automatic rollback, and safely uninstall without cloning the monorepo or running local generators. For contributors and CI pipelines, the local `./pw generate --target ...` workflow remains authoritative for emitting and validating target trees.
 
