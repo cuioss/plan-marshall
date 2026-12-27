@@ -1036,7 +1036,10 @@ the stage plan: a non-empty `warning` names why the executor cannot serve
 current scripts — a skill/planner version split, with its remedy (re-sync the
 plugin cache, reload the plugin set, re-request the plan), or an observed import
 failure being restored from the newest cache. A warning MUST be surfaced before
-driving any stage, and a split's remedy MUST be followed.
+driving any stage, and a split's remedy MUST be followed. A failed regeneration
+(`regenerate_failed`) names the generator's reason and the direct generator call as
+its remedy. A call that can regenerate the executor runs with a Bash timeout of
+600000 ms.
 
 ### upgrade — migrate-bot-lists
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import cast
@@ -39,6 +40,8 @@ import upgrade
 from toon_parser import parse_toon
 
 from conftest import load_script_module, parse_ns
+
+generate_executor = load_script_module('plan-marshall', 'tools-script-executor', 'generate_executor.py', register=False)
 
 _EXPECTED_STAGE_KEYS = ['regenerate-targets', 'reconcile-config', 'verify', 'land']
 _EXPECTED_STAGE_ORDERS = [1, 2, 3, 4]
@@ -1603,7 +1606,7 @@ def test_bootstrap_missing_generator_is_unknown(tmp_path: Path):
 
 
 def test_bootstrap_regenerate_failure_reports_split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A failed regeneration reports ``regenerate_failed`` with the split warning.
+    """A failed regeneration reports its reason and the direct generator run as remedy.
 
     The plan is still emitted downstream (Stage 1's ``regenerate-executor``
     remains the repair) — the failure is reported, never fatal and never
@@ -1611,7 +1614,7 @@ def test_bootstrap_regenerate_failure_reports_split(tmp_path: Path, monkeypatch:
     """
     cache = _fixture_cache(tmp_path, ['0.1.10'])
     clone = tmp_path / 'clone'
-    _fixture_meta_generator(clone)
+    generator = _fixture_meta_generator(clone)
     executor = _fixture_executor(clone, '0.1.9')
     fake = _RegenerateFake(executor, '0.1.10', rc=1)
     monkeypatch.chdir(clone)
@@ -1623,7 +1626,44 @@ def test_bootstrap_regenerate_failure_reports_split(tmp_path: Path, monkeypatch:
     assert report['status'] == 'success'
     assert report['action'] == 'regenerate_failed'
     assert 'version split' in report['warning']
-    assert '/plugin update plan-marshall' in report['warning']
+    assert 'fixture generation failure' in report['warning']
+    assert 'no output' not in report['warning']
+    assert f'{generator} generate' in report['warning']
+    assert '/plugin update' not in report['warning']
+
+
+@pytest.mark.parametrize(
+    ('stdout', 'stderr', 'expected'),
+    [
+        ('', 'timed out after 300s', 'timed out after 300s'),
+        ('status: error', '', 'status: error'),
+        ('status: error', 'warned', 'warned | status: error'),
+        ('', 'x' * 500 + 'KeyError: cause', 'KeyError: cause'),
+        (' ', '\n', 'no output'),
+    ],
+)
+def test_regeneration_failure_reason_reads_both_streams(stdout: str, stderr: str, expected: str):
+    """Neither stream is dropped, and a long traceback keeps its last line."""
+    assert upgrade._regeneration_failure_reason(stdout, stderr).endswith(expected)
+
+
+def test_run_bootstrap_generate_bounds_the_run_by_the_surface_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The bootstrap waits longer than the generator's own budget and names an expiry."""
+    seen: list[float] = []
+
+    def _expire(argv: list[str], **kwargs):
+        seen.append(kwargs['timeout'])
+        raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+
+    monkeypatch.delenv(generate_executor._SURFACE_DERIVATION_BUDGET_ENV, raising=False)
+    monkeypatch.setattr(subprocess, 'run', _expire)
+
+    rc, stdout, stderr = upgrade._run_bootstrap_generate(tmp_path / 'generate_executor.py', tmp_path, tmp_path)
+
+    assert seen == [generate_executor.regenerate_timeout_seconds()]
+    assert seen[0] > generate_executor._DEFAULT_SURFACE_BUDGET_SECONDS
+    assert (rc, stdout) == (124, '')
+    assert stderr.endswith(f'timed out after {seen[0]:g}s')
 
 
 def test_bootstrap_regenerate_success_with_missing_stamp_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

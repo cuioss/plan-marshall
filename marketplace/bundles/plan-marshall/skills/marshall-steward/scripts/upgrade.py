@@ -146,6 +146,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 from pathlib import Path
 
 # Cross-skill imports resolve through the PYTHONPATH the executor injects. This
@@ -759,8 +760,6 @@ def cmd_validate_bot_lists(_args: argparse.Namespace) -> dict:
 
 _BOOTSTRAP_BUNDLE = 'plan-marshall'
 
-_BOOTSTRAP_REGENERATE_TIMEOUT_SECONDS = 120
-
 #: The stamp ``generate_executor`` writes when no version was readable. It is an
 #: answered absence: the recovery decision below must treat it as a version-less
 #: executor, never as a version to compare against the cache.
@@ -776,6 +775,37 @@ _VERSION_SPLIT_REMEDY = (
     'session, then re-request the stage plan so the skill docs and the planner '
     'resolve one version.'
 )
+
+
+#: Longest excerpt of each generator stream a failure warning quotes.
+_GENERATE_OUTPUT_EXCERPT_CHARS = 200
+
+
+def _regeneration_failure_reason(stdout: str, stderr: str) -> str:
+    """Why a regeneration failed, from both streams of the generator.
+
+    A timeout, a missing interpreter and a crash report on stderr, a refusal on
+    stdout. A traceback names its cause last, so stderr is cut at the front;
+    stdout opens with the status, so it is cut at the end.
+    """
+    parts = [
+        (stderr or '').strip()[-_GENERATE_OUTPUT_EXCERPT_CHARS:],
+        (stdout or '').strip()[:_GENERATE_OUTPUT_EXCERPT_CHARS],
+    ]
+    return ' | '.join(part for part in parts if part) or 'no output'
+
+
+def _regeneration_failure_remedy(generator: Path, project_dir: Path) -> str:
+    """Remedy for a generator that ran and failed or timed out.
+
+    Not the version-split remedy: the generator came from the newest cache, so
+    updating the plugin does not address the failure.
+    """
+    return (
+        f'Run the generator directly from {project_dir}, with a shell timeout of 10 minutes: '
+        f"'python3 {shlex.quote(str(generator))} generate' (Stage 1 regenerate-executor does the same), "
+        'then re-request the stage plan.'
+    )
 
 
 def _default_bootstrap_executor_path() -> Path:
@@ -833,6 +863,9 @@ def _run_bootstrap_generate(generator: Path, anchor: Path, project_dir: Path) ->
     """
     import subprocess
 
+    from generate_executor import regenerate_timeout_seconds
+
+    timeout = regenerate_timeout_seconds()
     env = dict(os.environ)
     env['PM_MARKETPLACE_ROOT'] = str(anchor)
     try:
@@ -841,13 +874,13 @@ def _run_bootstrap_generate(generator: Path, anchor: Path, project_dir: Path) ->
             cwd=str(project_dir),
             capture_output=True,
             text=True,
-            timeout=_BOOTSTRAP_REGENERATE_TIMEOUT_SECONDS,
+            timeout=timeout,
             env=env,
         )
     except FileNotFoundError:
         return 127, '', 'python3 executable not found on PATH'
     except subprocess.TimeoutExpired:
-        return 124, '', f'generate_executor generate timed out after {_BOOTSTRAP_REGENERATE_TIMEOUT_SECONDS}s'
+        return 124, '', f'generate_executor generate timed out after {timeout:g}s'
     return result.returncode, result.stdout, result.stderr
 
 
@@ -1029,7 +1062,7 @@ def bootstrap_executor(
     newest cache (per-kind generator resolution, ``PM_MARKETPLACE_ROOT``
     anchored) when the decision requires it. Read-only except for the stale
     regeneration itself; a failed regeneration is REPORTED (``action:
-    regenerate_failed`` with a split warning), never fatal — the stage plan is
+    regenerate_failed`` with the generator's reason), never fatal — the stage plan is
     still emitted and Stage 1's ``regenerate-executor`` sub-step remains the
     repair.
 
@@ -1199,7 +1232,7 @@ def bootstrap_executor(
             }
         run_generate = _run_generate or _run_bootstrap_generate
         project_dir = executor_path.parent.parent
-        rc, stdout, _stderr = run_generate(generator, anchor, project_dir)
+        rc, stdout, stderr = run_generate(generator, anchor, project_dir)
         if rc != 0:
             return {
                 'status': 'success',
@@ -1211,7 +1244,8 @@ def bootstrap_executor(
                 'generator': str(generator),
                 'warning': (
                     f'{gap} and regeneration failed (rc={rc}): '
-                    f'{(stdout or "").strip()[:200] or "no output"} — {_VERSION_SPLIT_REMEDY}'
+                    f'{_regeneration_failure_reason(stdout, stderr)} — '
+                    f'{_regeneration_failure_remedy(generator, project_dir)}'
                 ),
                 'detail': 'regeneration attempted and failed; Stage 1 regenerate-executor remains the repair',
             }
