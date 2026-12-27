@@ -136,6 +136,59 @@ def test_a_stop_ends_a_job_with_its_whole_process_tree(tmp_path, monkeypatch, bu
                 os.kill(pid, signal.SIGKILL)
 
 
+@pytest.mark.parametrize(
+    'ends_on_the_stop',
+    [False, True],
+    ids=['a-job-that-outlives-the-grace', 'control-a-job-that-ends-on-the-stop'],
+)
+def test_a_waiting_client_is_answered_when_its_job_outlives_the_grace(server, monkeypatch, ends_on_the_stop):
+    """A job that the shutdown has to cancel is recorded as ``killed``, and its client is told so."""
+    monkeypatch.setattr(supervisor, '_SHUTDOWN_KILL_GRACE_SECONDS', 0.2)
+    monkeypatch.setattr(marshalld, '_SHUTDOWN_REAP_SECONDS', 0.1)
+    cancelled: list[str] = []
+
+    async def run_job(_command, _project_path, *, job_id, stop, **_kwargs):
+        try:
+            await (stop if ends_on_the_stop else asyncio.Event()).wait()
+        except asyncio.CancelledError:
+            cancelled.append(job_id)
+            raise
+        return {
+            'status': 'killed',
+            'reason': _ENDED_BY_THE_STOP,
+            'exit_code': -15,
+            'duration_seconds': 1,
+            'log_file': '',
+        }
+
+    monkeypatch.setattr(marshalld, 'run_job', run_job)
+
+    async def scenario(server):
+        job = await server.submit('a/w1')
+        client = asyncio.ensure_future(server.daemon.handle_request({'op': 'wait', 'job_id': job, 'bound': 30}))
+        await asyncio.sleep(0.05)
+
+        await server.daemon.end_jobs()
+        await asyncio.wait({client}, timeout=2)
+
+        answered = client.done()
+        client.cancel()
+        reply = (await asyncio.gather(client, return_exceptions=True))[0]
+        assert answered
+        assert (reply['status'], reply.get('reason')) == ('killed', _ENDED_BY_THE_STOP)
+        assert cancelled == ([] if ends_on_the_stop else [job])
+        assert server.daemon._journal.get(job)['status'] == 'killed'
+        fates = [
+            record['fate']
+            for record in server.daemon._interaction_audit.read_all()
+            if record.get('kind') == 'job_fate' and record['job_id'] == job
+        ]
+        assert fates == ['killed']
+        assert server.daemon._scheduler.entries() == []
+
+    server.run(scenario)
+
+
 def test_the_grace_of_a_shutdown_lies_between_the_wrappers_and_the_window_of_stop():
     """The wrapper ends its build before the server kills the wrapper, and the server exits before ``stop`` kills it."""
     assert (
