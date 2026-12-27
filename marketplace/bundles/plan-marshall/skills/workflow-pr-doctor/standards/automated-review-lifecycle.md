@@ -27,6 +27,8 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-fo
   --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
 ```
 
+**Bash tool timeout**: `{review_bot_buffer_seconds}` — the value this call passes as `--timeout`, sized against the foreground window ([`automatic-review/SKILL.md`](../../automatic-review/SKILL.md) § "Result-bearing wait calls and the Bash timeout" — the one place the margin and the shortening rule are stated); a call the host backgrounds is a contract violation.
+
 | Script Output | Action |
 |--------------|--------|
 | `status: success`, `timed_out: false` | Review activity detected — either new comment(s) (`new_count > 0`) or an in-place re-review edit by a `participation_requires_update` bot (`movement_matched_bots[]` non-empty, `new_count` may be 0) — proceed to Step 2 |
