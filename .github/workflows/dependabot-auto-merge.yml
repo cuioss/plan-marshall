@@ -9,7 +9,7 @@ permissions:
 jobs:
   auto-merge:
     if: github.actor == 'dependabot[bot]'
-    uses: cuioss/cuioss-organization/.github/workflows/reusable-dependabot-auto-merge.yml@491621c7b1098acd8be4f7b0393984600495b936 # v0.54.0
+    uses: cuioss/cuioss-organization/.github/workflows/reusable-dependabot-auto-merge.yml@7a0807a52678f0f1d56a40897bf1d07cb4cf002e # v0.54.1
     permissions:
       contents: write
       pull-requests: write
