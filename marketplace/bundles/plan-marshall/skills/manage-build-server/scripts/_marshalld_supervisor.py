@@ -76,6 +76,11 @@ lands; it must stay strictly greater than the wrapper's own forward grace.
 ``timed_out`` remains the classification input, so a signal exit the supervisor
 caused is ``timeout``, never ``killed``.
 
+**No build outlives its job.** A job whose task is cancelled — while its build
+runs, or inside the grace between the two signals above — gets its process group
+``SIGKILL``-ed at once (:func:`_kill_job_tree`), so :func:`run_job` leaves no
+process of the build behind on any way out.
+
 **Windows keeps the single-process kill.** Process groups and ``os.killpg`` are
 POSIX-only, so on Windows the child is launched without a session argument and a
 timeout calls ``proc.kill()`` on the child alone, exactly as before.
@@ -426,6 +431,24 @@ async def _stop_job_tree(proc: asyncio.subprocess.Process, grace: float | None =
     await reaped
 
 
+def _kill_job_tree(proc: asyncio.subprocess.Process) -> None:
+    """Kill a job's process group at once, without a grace and without waiting.
+
+    For a job whose own wait was interrupted — its task was cancelled, also inside
+    the grace of :func:`_stop_job_tree` — so that no process of the build outlives
+    the task. On Windows only the child itself is killed.
+
+    Args:
+        proc: The build child, which has not been seen to exit.
+    """
+    if _IS_WINDOWS:
+        # ProcessLookupError: the child has exited meanwhile.
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        return
+    _signal_job_group(proc.pid, signal.SIGKILL)
+
+
 async def _stopped_before_exit(proc: asyncio.subprocess.Process, timeout: float, stop: asyncio.Event | None) -> bool:
     """Wait until the child exits or the stop is asked for, whichever comes first.
 
@@ -644,7 +667,8 @@ async def run_job(
 
     A job whose ``stop`` is set is ended with its whole process group and reported as
     ``killed`` with the reason :data:`REASON_DAEMON_SHUTDOWN`; one that has not started
-    its child yet starts none.
+    its child yet starts none. A job whose task is cancelled returns nothing: its
+    process group is killed and the cancellation goes on to the caller.
 
     A ``timeout`` or ``killed`` payload names the bound the job was measured
     against as ``timeout_used_seconds`` / ``timeout_source``. For the
@@ -748,14 +772,24 @@ async def run_job(
                 asyncio.create_task(_pump(proc.stderr, sink, progress)),
             ]
             try:
-                stopped = await _stopped_before_exit(proc, timeout + wait_allowance, stop)
-                if stopped:
-                    await _stop_job_tree(proc, _SHUTDOWN_KILL_GRACE_SECONDS)
-            except TimeoutError:
-                timed_out = True
-                await _stop_job_tree(proc)
+                try:
+                    stopped = await _stopped_before_exit(proc, timeout + wait_allowance, stop)
+                    if stopped:
+                        await _stop_job_tree(proc, _SHUTDOWN_KILL_GRACE_SECONDS)
+                except TimeoutError:
+                    timed_out = True
+                    await _stop_job_tree(proc)
+            except BaseException:
+                # The wait was interrupted — a cancellation, which can land while the
+                # build runs or inside either grace above. The build must not outlive
+                # its job, so its whole group is killed before the interruption goes on.
+                _kill_job_tree(proc)
+                raise
             finally:
                 pump_results = await asyncio.gather(*pumps, return_exceptions=True)
+                if proc.returncode is None:
+                    # Only after an interruption: every other path has reaped the child.
+                    await proc.wait()
     except OSError as exc:
         # Closing the buffered sink flushes what is still pending, so the LAST write
         # of a small output can fail here rather than in a pump. It is the same

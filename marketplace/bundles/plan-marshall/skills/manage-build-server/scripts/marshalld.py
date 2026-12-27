@@ -1580,8 +1580,9 @@ class Daemon:
 
         A queued job gets the result at once and never starts. A running job is ended
         together with its process group by its own :func:`run_job`, which this call
-        waits for; a job whose task has not ended after the grace of its group is
-        cancelled, and the next daemon start records it as ``killed``.
+        waits for. A job whose task has not ended after the grace of its group is
+        cancelled, which kills the group at once, and this call waits for that too,
+        so no build is left running when the daemon exits.
         """
         self.stop_admitting()
         for entry in self._scheduler.withdraw_queued():
@@ -1602,8 +1603,13 @@ class Daemon:
             return
         bound = _marshalld_supervisor._SHUTDOWN_KILL_GRACE_SECONDS + _SHUTDOWN_REAP_SECONDS
         _done, late = await asyncio.wait(running, timeout=bound)
+        if not late:
+            return
         for task in late:
             task.cancel()
+        # The cancellation makes each of these jobs kill its process group; the daemon
+        # must not exit before it has.
+        await asyncio.wait(late, timeout=_SHUTDOWN_REAP_SECONDS)
 
     async def _answer_clients(self) -> None:
         """Give the open connections a moment to send their answer, then close the rest."""
