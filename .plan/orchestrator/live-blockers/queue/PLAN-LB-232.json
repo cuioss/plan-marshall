@@ -2,7 +2,7 @@
   "id": "PLAN-LB-232",
   "slug": "build-server-and-finish-cleanup",
   "workstream": "WS-02",
-  "status": "staged",
+  "status": "running",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",
