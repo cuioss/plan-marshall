@@ -189,10 +189,14 @@ def test_a_waiting_client_is_answered_when_its_job_outlives_the_grace(server, mo
     server.run(scenario)
 
 
-def test_the_grace_of_a_shutdown_lies_between_the_wrappers_and_the_window_of_stop():
-    """The wrapper ends its build before the server kills the wrapper, and the server exits before ``stop`` kills it."""
-    assert (
-        _build_execute._GROUP_KILL_GRACE_SECONDS
-        < supervisor._SHUTDOWN_KILL_GRACE_SECONDS
-        < control._STOP_GRACE_SECONDS - 2
-    )
+def test_the_longest_shutdown_ends_two_seconds_before_stop_would_kill_the_server():
+    """The wrapper ends its build before the server kills it, and the server is gone before ``stop`` kills the server.
+
+    The longest shutdown is the grace of the jobs, the wait for them and for the cancelled
+    ones, and the wait for the answers and for the connections that are closed.
+    """
+    grace = supervisor._SHUTDOWN_KILL_GRACE_SECONDS
+    after_the_grace = 2 * marshalld._SHUTDOWN_REAP_SECONDS + 2 * marshalld._SHUTDOWN_ANSWER_SECONDS
+
+    assert _build_execute._GROUP_KILL_GRACE_SECONDS < grace
+    assert grace + after_the_grace <= control._STOP_GRACE_SECONDS - 2
