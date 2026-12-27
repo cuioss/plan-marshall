@@ -43,7 +43,7 @@ Call the producer-side `fetch_findings` verb once. It fetches PR review comments
 
 Pre-filters applied by `fetch_findings` (in order):
 
-1. **Already-resolved threads** — comments on threads where `isResolved=true` are dropped silently. The thread owner already addressed them; storing them as findings would produce spurious `ACCEPT` work.
+1. **Already-resolved threads** — comments on threads where `isResolved=true` are dropped silently. The thread owner already addressed them; storing them as findings would produce spurious `ACCEPT` work. A review bot's reply in such a thread is the exception: unless the reply only acknowledges the fix (`Addressed in commit <sha>`), or the record shows it was posted before the resolution, it is filed as one pending finding, and a later fetch files no second one. An edit of the bot's opening comment rewrites the finding already stored for it.
 2. **Obvious text noise** — automated/acknowledgment patterns (e.g., "lgtm", bot signatures) matched via the `comment-patterns.json` ignore list.
 
 ```bash

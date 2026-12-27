@@ -734,11 +734,11 @@ def _resolved_thread_comments(*, reply_author='coderabbitai', reply_body=None, *
     ]
 
 
-def test_fetch_findings_reports_a_bot_reply_in_a_resolved_thread_with_no_resolution_time(plan_context, monkeypatch):
-    """No thread resolution time in the payload: the bot reply is reported, not silently dropped.
+def test_fetch_findings_files_a_bot_reply_in_a_resolved_thread_with_no_resolution_time(plan_context, monkeypatch):
+    """No thread resolution time in the payload: the bot reply is filed.
 
     The control below differs only in the reply's author: a human reply after the
-    resolution stays noise and is never reported as a follow-up.
+    resolution stays noise.
     """
     plan_id = 'gh-pr-post-resolution-bot-reply'
     _patch_provider(monkeypatch, _resolved_thread_comments())
@@ -746,18 +746,12 @@ def test_fetch_findings_reports_a_bot_reply_in_a_resolved_thread_with_no_resolut
     result = _run_fetch(141, plan_id)
 
     assert result['status'] == 'success', result
-    assert result['count_stored'] == 0
-    assert result['count_skipped_noise'] == 3
-    assert result['post_resolution_followups'] == [
-        {'comment_id': 'c-reply', 'bot_kind': 'coderabbit', 'thread_id': 'PRRT_followup'}
-    ]
-    assert result['count_post_resolution_followups'] == 1
-    assert 'resolution time' in result['post_resolution_followup_limit']
-    assert 'may pre-date the resolution' in result['post_resolution_followup_limit']
-    # A reported follow-up is a survivor: the zero this pass names is not a clean
-    # zero, however the credited set came out.
+    assert result['count_stored'] == 1
+    assert result['count_skipped_noise'] == 2
+    stored = query_findings(plan_id, finding_type='pr-comment')['findings']
+    assert ['comment_id: c-reply' in finding['detail'] for finding in stored] == [True]
+    # A filed reply is a survivor: the zero this pass names is not a clean zero.
     assert result['stored_zero_state'] == 'not_applicable'
-    assert 'coderabbit' not in {row['bot_kind'] for row in result['participated_bots']}
 
 
 def test_fetch_findings_keeps_a_human_reply_after_resolution_as_noise(plan_context, monkeypatch):
@@ -770,8 +764,6 @@ def test_fetch_findings_keeps_a_human_reply_after_resolution_as_noise(plan_conte
     assert result['status'] == 'success', result
     assert result['count_stored'] == 0
     assert result['count_skipped_noise'] == 3
-    assert result['post_resolution_followups'] == []
-    assert result['count_post_resolution_followups'] == 0
 
 
 def test_fetch_findings_keeps_a_bot_opening_comment_before_resolution_as_noise(plan_context, monkeypatch):
@@ -798,7 +790,6 @@ def test_fetch_findings_keeps_a_bot_opening_comment_before_resolution_as_noise(p
     assert result['status'] == 'success', result
     assert result['count_stored'] == 0
     assert result['count_skipped_noise'] == 1
-    assert result['post_resolution_followups'] == []
 
     # Matched control: the same opening comment unresolved is filed — only the
     # resolution differs, so the skip above is the resolution's doing.
@@ -827,7 +818,6 @@ def test_fetch_findings_files_a_bot_reply_posted_after_the_thread_resolution_tim
     assert result['status'] == 'success', result
     assert result['count_stored'] == 1
     assert result['count_skipped_noise'] == 2
-    assert result['post_resolution_followups'] == []
     stored = query_findings(plan_id, finding_type='pr-comment')['findings']
     assert len(stored) == 1
     assert stored[0]['raw_input']['body'] == 'This follow-up still drops the last element; guard the slice bound.'
@@ -846,7 +836,6 @@ def test_fetch_findings_files_a_bot_reply_posted_after_the_thread_resolution_tim
 
     assert control_result['status'] == 'success', control_result
     assert control_result['count_stored'] == 0
-    assert control_result['post_resolution_followups'] == []
 
 
 def test_fetch_findings_classifies_a_post_resolution_refusal_as_a_refusal_not_a_finding(plan_context, monkeypatch):
@@ -869,7 +858,6 @@ def test_fetch_findings_classifies_a_post_resolution_refusal_as_a_refusal_not_a_
     assert result['count_stored'] == 0
     assert result['count_skipped_refusal'] == 1
     assert result['refused_bots'] == ['coderabbit']
-    assert result['post_resolution_followups'] == []
 
     # Matched control: the same post-resolution shape with a genuine finding
     # body is filed — only the body differs, so the refusal classification,
