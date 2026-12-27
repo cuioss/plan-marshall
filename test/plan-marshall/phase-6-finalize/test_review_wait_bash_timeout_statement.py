@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """Every documented review-wait call states the Bash timeout it must be issued with.
 
-``automatic-review`` issues two kinds of wait: ``ci pr wait-for-comments`` and the
-``github_re_review re-review`` await. Both return a TOON the next step branches on, so
-both are RESULT-BEARING calls: they must return inside the Bash call. The observed
+A review wait is a call that holds until a reviewer has answered: ``ci pr
+wait-for-comments``, the ``github_re_review re-review`` await, and ``bot_completion`` with
+``--wait-seconds``. Each returns a TOON the next step branches on, so each is a
+RESULT-BEARING call: it must return inside the Bash call. The observed
 failure had the host move them to the background after 180 s — the configured waits
 default to 180 s (``review_bot_buffer_seconds``) and 600 s
 (``re_review_await_timeout_seconds``) — after which the leaf stopped waiting on its own
@@ -15,11 +16,12 @@ each fence shows the call and says nothing about the Bash tool's ``timeout`` par
 so a caller issues it on the host default and the host backgrounds it. This suite pins
 the document side of the repair:
 
-* the documented wait-invocation population is DERIVED from the two documents this
-  contract covers, never listed — so a wait call added later to either of them, in the
-  documented fenced-command shape, fails on arrival;
+* the documented wait-invocation population is DERIVED from the fenced executor calls of
+  the documents that show a review wait, never listed — so a wait call added later to
+  any of them, in the documented fenced-command shape, fails on arrival;
 * every derived invocation is accompanied by a ``**Bash tool timeout**`` statement that
-  names the SAME value the call passes as ``--timeout`` as a whole token (never a second
+  names the SAME value the call passes as its budget (``--timeout``, or ``--wait-seconds``
+  on ``bot_completion``) as a whole token (never a second
   wait constant, and never a value that merely shares its prefix), names the foreground
   window the pair must stay inside, and CROSS-REFERENCES the one section that states the
   margin and the shortening rule (``automatic-review`` § "Result-bearing wait calls and
@@ -36,21 +38,20 @@ sweep is a pytest SKIP, not a failure, so a scan that matched nothing would repo
 healthy pass over nothing.
 
 Scope note. An existing documented-invocation guard,
-``test_review_merge_invocation_contract_invocation.py``, reads these same two documents
+``test_review_merge_invocation_contract_invocation.py``, reads two of these documents
 but deliberately derives only its three review/merge SURFACE verbs; its own docstring
 excludes ``re-review`` and ``pr wait-for-comments`` from its runnable surface because
 their flags are not doc-derivable. Extending that sweep would change what its
-argparse-parse invariant means and would pull ``branch-cleanup.md`` — a third document,
-outside this contract — into the population. This module is therefore the narrow test
-in the same fixture style, over the same two documents and the two wait verbs.
+argparse-parse invariant means. This module is therefore the one guard of the Bash-timeout
+statement, in the same fixture style, over every document that shows a review wait and
+the three wait verbs.
 
 Two narrowings are accepted and recorded rather than hidden. The reader sees a wait call
 only in the documented shape — a closed fenced block holding a ``python3
 .plan/execute-script.py`` invocation — so an inline, tabular or prose-mentioned call is
 invisible to it, and an UNCLOSED fence raises rather than silently truncating the sweep.
-The population is the two documents this plan names: other documents
-issue the same await (``phase-6-finalize/standards/branch-cleanup.md`` § "Before the
-barrier asks — refresh a stale reviewer") and are outside this contract.
+The documents are named in ``_DOCS``: a document that starts to show a review wait joins
+the guard when it is added there, and each named document is asserted to show one.
 """
 
 from __future__ import annotations
@@ -66,19 +67,26 @@ _BRANCH_CLEANUP_REREVIEW = (
     get_skill_dir('plan-marshall', 'phase-6-finalize') / 'standards' / 'branch-cleanup-rereview.md'
 )
 
-#: The two documents THIS contract covers. ``automatic-review`` is the producer; the
-#: rebased-HEAD re-review walkthrough shares its contract. The population is the plan's
-#: named surface, not every document that happens to issue the verb: ``branch-cleanup.md``
-#: § "Before the barrier asks" also issues a ``re-review`` await and is outside it.
-_DOCS = (_AUTOMATIC_REVIEW, _BRANCH_CLEANUP_REREVIEW)
+#: The documents that show a review wait as a fenced executor call. ``automatic-review`` is
+#: the producer; the others issue the same waits and share its contract.
+_DOCS = (
+    _AUTOMATIC_REVIEW,
+    _BRANCH_CLEANUP_REREVIEW,
+    get_skill_dir('plan-marshall', 'phase-6-finalize') / 'standards' / 'branch-cleanup.md',
+    get_skill_dir('plan-marshall', 'tools-integration-ci') / 'standards' / 'pr-review-operations.md',
+    get_skill_dir('plan-marshall', 'workflow-pr-doctor') / 'standards' / 'automated-review-lifecycle.md',
+)
 
-#: The two wait verbs as a call carries them. Matched on the SUBCOMMAND rather than on
+#: The wait verbs as a call carries them. Matched on the SUBCOMMAND rather than on
 #: the bare script notation: ``github_re_review`` also documents ``recovery-action``,
-#: and a bare-notation match would read that as a wait.
-_WAIT_INVOCATION = re.compile(r'\b(?:github_re_review\s+re-review|pr\s+wait-for-comments)\b')
+#: and a bare-notation match would read that as a wait. ``bot_completion`` waits only with
+#: its budget flag; without it the verb is a single read that returns at once.
+_WAIT_INVOCATION = re.compile(
+    r'\bgithub_re_review\s+re-review\b|\bpr\s+wait-for-comments\b|\bbot_completion\b.*--wait-seconds\b'
+)
 
-#: The wait's own budget, as the call passes it.
-_TIMEOUT_ARG = re.compile(r'--timeout\s+(?P<value>\S+)')
+#: The wait's own budget, in either spelling a review wait passes it.
+_TIMEOUT_ARG = re.compile(r'--(?:timeout|wait-seconds)\s+(?P<value>\S+)')
 
 #: The heading a site's Bash-timeout statement opens with.
 _STATEMENT_LEAD = '**Bash tool timeout**'
@@ -256,6 +264,29 @@ def _violations(sites: list[tuple[tuple[str, ...], str]]) -> list[str]:
 
 def _doc_texts() -> dict[str, str]:
     return {doc.name: doc.read_text(encoding='utf-8') for doc in _DOCS}
+
+
+def _wait_lines(text: str) -> list[int]:
+    """The line numbers at which a review wait call starts, for the failure message."""
+    lines = text.splitlines()
+    found: list[int] = []
+    for number, line in enumerate(lines, 1):
+        if _EXEC_MARKER not in line:
+            continue
+        call, cursor = line, number
+        while call.rstrip().endswith('\\') and cursor < len(lines):
+            call = call.rstrip()[:-1] + ' ' + lines[cursor].strip()
+            cursor += 1
+        if _WAIT_INVOCATION.search(call.split(' --message ', 1)[0]):
+            found.append(number)
+    return found
+
+
+_COMPLETION_CALL = 'python3 .plan/execute-script.py plan-marshall:workflow-integration-github:github_pr bot_completion'
+_COMPLETION_STATEMENT = (
+    '**Bash tool timeout**: `{wait}` — sized against the foreground window '
+    '(§ "Result-bearing wait calls and the Bash timeout").'
+)
 
 
 _SYNTHETIC_COMPLIANT = """\
@@ -513,9 +544,60 @@ def test_the_detector_reports_a_restated_margin_without_the_cross_reference():
     assert any(_CROSSREF in violation for violation in violations), violations
 
 
+@pytest.mark.parametrize(
+    ('flags', 'sites'),
+    [('--pr-number 7 --bot-kind coderabbit --wait-seconds {wait}', 1), ('--pr-number 7 --bot-kind coderabbit', 0)],
+    ids=['with-a-wait-budget', 'single-read'],
+)
+def test_a_completion_read_is_a_review_wait_only_with_its_wait_budget(flags: str, sites: int) -> None:
+    """The only variable is the wait budget the call passes."""
+    text = f'```bash\n{_COMPLETION_CALL} \\\n  {flags}\n```\n\n{_COMPLETION_STATEMENT}\n'
+
+    read = _sites(text)
+
+    assert len(read) == sites, read
+    assert _violations(read) == []
+
+
+@pytest.mark.parametrize(
+    'statement', [_COMPLETION_STATEMENT, 'Read `completed` from the result.'], ids=['stated', 'bare']
+)
+def test_a_completion_wait_needs_the_statement_every_review_wait_needs(statement: str) -> None:
+    """The only variable is the paragraph that follows the call."""
+    call = f'{_COMPLETION_CALL} --pr-number 7 --bot-kind coderabbit --wait-seconds {{wait}}'
+    text = f'```bash\n{call}\n```\n\n{statement}\n'
+
+    violations = _violations(_sites(text))
+
+    assert bool(violations) is (statement != _COMPLETION_STATEMENT), violations
+
+
 # ---------------------------------------------------------------------------
 # The real documents
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('doc', _DOCS, ids=lambda doc: f'{doc.parent.name}/{doc.name}')
+def test_each_document_shows_a_review_wait(doc) -> None:
+    """A document that shows no review wait would be swept over nothing."""
+    text = doc.read_text(encoding='utf-8')
+
+    assert _sites(text), (
+        f'no fenced review wait call read from {doc} (lines that start a review wait call: {_wait_lines(text)})'
+    )
+
+
+@pytest.mark.parametrize('doc', _DOCS, ids=lambda doc: f'{doc.parent.name}/{doc.name}')
+def test_every_review_wait_of_a_document_states_its_bash_timeout(doc) -> None:
+    """Each fenced review wait call is followed by the statement of its Bash timeout."""
+    text = doc.read_text(encoding='utf-8')
+
+    violations = _violations(_sites(text))
+
+    assert not violations, (
+        f'{doc} shows a review wait without its Bash timeout statement '
+        f'(review wait calls start at lines {_wait_lines(text)}):\n' + '\n'.join(violations)
+    )
 
 
 def test_both_documents_still_issue_the_documented_waits():

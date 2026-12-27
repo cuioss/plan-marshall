@@ -189,7 +189,11 @@ def _merge(
         merge_runner=runner,
         head_reader=lambda _project_dir: _HEAD,
         status_reader=lambda _plan_id: None,
-        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE),
+        # The pull request sits at the local head: its comparison is another gate's subject.
+        participation_check=lambda _plan_id, _pr, _project_dir: {
+            **_PARTICIPATION_COMPLETE,
+            'merge_candidate_sha': _HEAD,
+        },
         authorization_check=lambda _plan_id, _head, _required: dict(_NO_AUTHORIZATION),
         step_sequence_check=lambda plan_id: gate._step_sequence_refusal(
             plan_id,

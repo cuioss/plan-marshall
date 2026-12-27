@@ -9,15 +9,16 @@ the build participates in the machine-global build queue
 (``plan-marshall:manage-locks:build_queue``, the bounded-``k``-slot admitter over
 the single machine-global ``build-queue.json``).
 
-This is the **in-process fallback** limiter path of the D5 build-execute routing
-seam: a build that is NOT routed to the marshalld daemon (the project is
-unregistered, or the daemon is down) acquires its slot here, against the SAME
-machine-global ``build-queue.json`` the daemon's scheduler coordinates on for
-registered builds. ``build_queue.py`` is the shared reader/writer of that one
-file for BOTH paths — one file, one slot budget, one path per build, never
-stacked. A build that DID route to the daemon must not also acquire a fallback
-slot; the ``routed`` guard below (and the routing seam returning before it is
-ever called) enforce the no-stacking invariant.
+This is the **in-process** limiter path of the build-execute routing seam: a
+build that runs in process — because it was NOT routed to the marshalld daemon
+(the project is unregistered, or the daemon is down), or because it is the child
+of a daemon job — acquires its slot here, as a slot entry of the machine-global
+``build-queue.json``. The daemon's scheduler counts its own jobs apart from these
+entries; which builds each of the two counts covers, and what they add up to, is
+stated once, in the module docstring of ``manage-locks/scripts/build_queue.py``.
+The PROCESS that routed a build to the daemon takes no slot entry: the ``routed``
+guard below (and the routing seam returning before it is ever called) keeps it
+from taking one beside the job it submitted.
 
 This module is a **pure concurrency limiter**: it admits, waits, and releases
 build-queue slots and does nothing else. It writes no terminal-title state.
@@ -44,10 +45,10 @@ warning never blocks, delays, or aborts the build; reporting is not gating.
 Behaviour:
 
 * **routed → NO-OP passthrough.** When ``routed`` is true the build already ran
-  on (or is being served by) the marshalld daemon, whose scheduler holds the
-  machine-global slot for it; taking a fallback slot here would double-count the
-  build (stacking). The context manager therefore yields immediately without
-  touching the queue — the explicit no-stacking guard.
+  on (or is being served by) the marshalld daemon, whose scheduler counts it as
+  one of its jobs and whose child takes the slot entry itself. An entry of the
+  routing process would count the same build a second time among the in-process
+  builds, so the context manager yields immediately without touching the queue.
 * **No plan_id → NO-OP passthrough.** When ``names_real_plan(plan_id)`` is false
   the context manager yields immediately and does nothing else. A build invoked
   without a plan (ad-hoc CLI run, the standalone ``run`` subcommand) therefore
@@ -129,6 +130,17 @@ _DEFAULT_MAX_RETRIES = 10
 # is over well inside half an hour.
 _DIRECTORY_POLL_SECONDS = 5
 _DIRECTORY_WAIT_SECONDS = 1800
+
+LONGEST_WAIT_BEFORE_BUILD_SECONDS = (
+    _DIRECTORY_WAIT_SECONDS + _DIRECTORY_POLL_SECONDS + _WAIT_SECONDS * _DEFAULT_MAX_RETRIES
+)
+"""The longest a build waits before its tool starts, under the default retry count.
+
+The wait for the directory, which the wait for a build that runs alone shares, plus
+one poll past its bound, plus the wait for a slot. None of it counts against the
+build's own limit, which starts with the tool. The build server times a job from
+the start of its child and adds this figure to its limit for that reason.
+"""
 
 # Lazily-imported build_queue module (file-path import; see _load_build_queue).
 _build_queue_mod: Any = None
@@ -239,7 +251,8 @@ def _acquire(plan_id: str, token: str | None = None) -> dict[str, Any]:
     ``token`` is this build INVOCATION's identity. It is passed on every re-poll
     so the queue keeps this build's own FIFO place, and so a second concurrent
     build of the same plan is a second entry instead of inheriting this one's
-    slot.
+    slot. The entry also names this process, so the slot of a build that was
+    killed does not outlive it.
 
     Any exception from the queue handler (file-path import failure, I/O error in
     the read-modify-write) degrades to a ``status: error`` dict so the caller can
@@ -248,7 +261,7 @@ def _acquire(plan_id: str, token: str | None = None) -> dict[str, Any]:
     """
     try:
         bq = _load_build_queue()
-        result = bq.run_acquire(Namespace(plan_id=plan_id, token=token))
+        result = bq.run_acquire(Namespace(plan_id=plan_id, token=token, pid=os.getpid()))
     except Exception as exc:  # surface as a structured error dict
         return {'status': 'error', 'error': f'acquire failed: {exc}'}
     return result if isinstance(result, dict) else {'status': 'error', 'error': 'non-dict acquire result'}
@@ -573,7 +586,8 @@ def _directory_acquire(directory: str, plan_id: str, command: str, ticket: str, 
     """Call ``build_queue.run_directory_acquire`` in-process (separated for tests).
 
     ``build`` carries what else the record states about the build: ``no_parallel``,
-    ``job_id``, ``notation`` and ``build_timeout_seconds``.
+    ``job_id``, ``notation``, ``build_timeout_seconds`` and ``variant``. The record
+    names this process by its pid and the time it started.
     """
     try:
         bq = _load_build_queue()
@@ -634,6 +648,7 @@ def directory_lock(
     job_id: str = '',
     notation: str = '',
     build_timeout_seconds: int | None = None,
+    variant: str = '',
 ) -> Iterator[DirectoryLease]:
     """Hold the per-directory build lock for the whole wrapped build.
 
@@ -675,6 +690,9 @@ def directory_lock(
             the queue can estimate the build.
         build_timeout_seconds: The build's own timeout, recorded for the same view. It
             is not ``timeout_seconds``, which bounds the wait before the build.
+        variant: The working directory and environment the durations of the build are
+            kept under (``_build_server_protocol.CommandDescription.variant``),
+            recorded for the same view.
 
     Raises:
         DirectoryBusy: when the bound runs out and the build still may not start; it
@@ -706,6 +724,7 @@ def directory_lock(
                 job_id=job_id,
                 notation=notation,
                 build_timeout_seconds=build_timeout_seconds,
+                variant=variant,
             )
             if result.get('status') != 'success':
                 raise DirectoryLockUnavailable(key, str(result.get('error')))

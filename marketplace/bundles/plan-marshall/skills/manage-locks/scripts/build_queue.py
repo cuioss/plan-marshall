@@ -5,17 +5,17 @@ waiting queue.
 
 Notation: ``plan-marshall:manage-locks:build_queue``
 
-This standalone script is the **single shared reader/writer of the one
-machine-global slot file** (``build-queue.json``): it caps how many build
-sessions run concurrently across the whole host, and it is the ONE slot substrate
-consumed by BOTH build-execute paths — marshalld's scheduler on the registered
-path (the daemon coordinates access to the same file for builds it serves) AND
-the in-process fallback (``_build_queue_slot``) on the unregistered / daemon-down
-path. There is no separate project-level queue: one file, one slot budget, one
-path per build, never stacked. The byte-identical-unregistered guarantee holds
-*through* this shared file — an unregistered project still hits no daemon or
-socket, yet its build acquires a slot against the same global file exactly as
-before.
+This standalone script is the **single reader/writer of the one machine-global
+queue file** (``build-queue.json``). Its slot entries (``active`` / ``waiting``)
+cap how many builds of real plans run IN PROCESS at once across the whole host:
+the builds of the unregistered / daemon-down path (``_build_queue_slot``), and the
+child of a marshalld job, which runs the same in-process leg. The process that
+routes a build to the daemon takes no slot entry, and a plan-less build takes none
+on either path. The daemon's scheduler counts the jobs it admitted in its own
+memory and does not read these entries, so the two counts are separate: each
+admits up to ``max_slots``, and together they can run more. There is no separate
+project-level queue. An unregistered project hits no daemon or socket, and its
+build acquires a slot against this file.
 
 It persists ``active`` + ``waiting`` + ``run_log`` state in the machine-global
 ``build-queue.json`` (under ``home_root()``, ADR-008) and mutates it through the
@@ -105,6 +105,18 @@ list of builds. The decision and its record land in one commit, so two routes
 can never both decide to start on the same pre-state. A waiting build holds neither a
 slot nor a directory, a record whose process is gone counts for nothing, and without a
 run-alone build in the file neither route admits in a different order.
+
+**A record counts while its process lives.** A directory holder, a directory waiter and
+a server job state the ``pid`` of the process that wrote them and ``pid_started``, the
+time that process started; a slot entry (``active`` / ``waiting``) written by the build
+wrapper states both too. Both decide (:func:`_build_directory_state.record_is_live`):
+a pid is given to another process once its owner is gone, so the pid alone would let
+the record of a killed build block a directory, the machine or a slot for as long as
+the new owner of the pid lives. The slot entry of a killed build is dropped by the next
+``acquire`` or ``release``, and a dead waiting entry is never promoted. A record without
+``pid_started`` — an older install, a system that offers no start time — and a process
+that cannot be read are judged by the pid alone; a slot entry without a pid is judged
+by its plan directory and its age, as the reaper below describes.
 
 **Machine-global resolution — the host-wide home-root tier:** the queue file
 resolves under the machine-global home root (:func:`marketplace_paths.home_root`,
@@ -290,6 +302,8 @@ from _build_directory_state import (
     lone_reason,
     machine_builds,
     pid_alive,
+    process_identity,
+    record_is_live,
     waiter_is_live,
 )
 from _locks_core import holder_is_dead, log_lock_event, read_json_guarded, rmw_json
@@ -864,8 +878,26 @@ def _prune_dead_active(active: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [e for e in active if not holder_is_dead(_plan_id_of(e['id']), project_root=e.get('project_root'))]
 
 
+def _process_of_entry_lives(entry: dict[str, Any]) -> bool:
+    """Return whether a slot entry still counts by the process it names.
+
+    An entry written by the build wrapper states the ``pid`` of that wrapper and when
+    it started (``pid_started``); it counts while that process lives
+    (:func:`_build_directory_state.record_is_live`). An entry that states no pid
+    counts here whatever happened to its writer.
+    """
+    pid = entry.get('pid')
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return True
+    return record_is_live(entry)
+
+
 def validate_lock_queue(state: dict[str, Any], now: float, max_slots: int) -> list[dict[str, Any]]:
-    """Reap over-age active entries and FIFO-promote waiters into freed slots.
+    """Drop entries of dead processes, reap over-age active entries, and FIFO-promote.
+
+    Entries whose process is gone are dropped first, from ``active`` and from
+    ``waiting`` (:func:`_process_of_entry_lives`); they are not among the returned
+    reaped entries, which are the over-age ones.
 
     A pure mutation over the passed-in ``state`` (it does NO file I/O — it is
     called from inside an ``rmw_json`` ``_mutate`` callback, which the rmw
@@ -902,8 +934,11 @@ def validate_lock_queue(state: dict[str, Any], now: float, max_slots: int) -> li
     """
     upper_limit, _source = _resolve_upper_limit(state)
     threshold = 2 * upper_limit
-    active = _entry_list(state, 'active')
-    waiting = _entry_list(state, 'waiting')
+    # An entry that names its process is gone with it: a killed build frees its slot at
+    # once, and a dead waiting entry is never promoted. An entry that names none (the
+    # CLI, an older install) is left to the plan-directory prune and to the age below.
+    active = [entry for entry in _entry_list(state, 'active') if _process_of_entry_lives(entry)]
+    waiting = [entry for entry in _entry_list(state, 'waiting') if _process_of_entry_lives(entry)]
 
     reaped: list[dict[str, Any]] = []
     survivors: list[dict[str, Any]] = []
@@ -983,6 +1018,8 @@ def run_acquire(args: Namespace) -> dict[str, Any]:
     plan_id: str = args.plan_id
     token: str | None = getattr(args, 'token', None) or None
     identity = token or plan_id
+    caller_pid = getattr(args, 'pid', None)
+    process = process_identity(caller_pid) if isinstance(caller_pid, int) and caller_pid > 0 else {}
     queue_path = _resolve_queue_path()
     # Stamp this session's originating checkout so a foreign project's live holder
     # is judged against ITS checkout (machine-global queue). main_checkout_root()
@@ -1072,6 +1109,10 @@ def run_acquire(args: Namespace) -> dict[str, Any]:
             # The per-INVOCATION identity. Two concurrent builds of one plan are
             # two entries from here on, so neither can free the other's slot.
             entry['token'] = token
+        if process:
+            # The process that holds or waits for the slot, so the entry of a
+            # killed build does not outlive it.
+            entry.update(process)
         if len(active) < max_slots:
             entry['active_since'] = ts
             active.append(entry)
@@ -1331,7 +1372,8 @@ def exchange_server_jobs(
     those of an earlier daemon included.
 
     Args:
-        pid: The daemon's process id, stamped on every record.
+        pid: The daemon's process id, stamped on every record together with the time
+            that process started.
         update: Given the builds of the machine, returns the job records (the shape is
             :data:`_build_directory_state.SERVER_JOBS_FIELD`). It does no file I/O.
         guard_timeout: How long to wait for the file's guard (see
@@ -1342,8 +1384,10 @@ def exchange_server_jobs(
         TimeoutError: when the file's guard cannot be taken.
     """
 
+    process = process_identity(pid)
+
     def _mutate(state: dict[str, Any]) -> dict[str, Any]:
-        state[SERVER_JOBS_FIELD] = [{**record, 'pid': pid} for record in update(machine_builds(state, time.time()))]
+        state[SERVER_JOBS_FIELD] = [{**record, **process} for record in update(machine_builds(state, time.time()))]
         return state
 
     rmw_json(_resolve_queue_path(), _mutate, guard_timeout=guard_timeout)
@@ -1364,9 +1408,10 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
     caller — not this function — decides when the wait bound is spent, because
     only the caller knows the bound it was given.
 
-    Liveness is ``pid``-based (:func:`_pid_alive`) rather than plan-directory
-    based: a plan-less holder has no plan directory, so the plan-anchored
-    predicate would declare a running lane build dead and steal its directory.
+    Liveness is by process (:func:`_build_directory_state.record_is_live`: the pid
+    and the time that process started) rather than plan-directory based: a
+    plan-less holder has no plan directory, so the plan-anchored predicate would
+    declare a running lane build dead and steal its directory.
 
     The run-alone rule is decided in the same mutation: a build that runs alone waits
     until no other build runs, and no build is admitted while one that runs alone runs
@@ -1381,9 +1426,10 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
         args: Namespace with ``directory``, ``plan_id``, ``command``, ``pid``,
             ``ticket`` (the caller's per-invocation identity, stable across its
             re-polls), ``no_parallel`` (whether the build runs alone), ``job_id``
-            (the server job this process is the child of, or empty), and ``notation``
-            and ``build_timeout_seconds`` (the build tool and the build's own timeout,
-            recorded for the view of the queue).
+            (the server job this process is the child of, or empty), and ``notation``,
+            ``variant`` and ``build_timeout_seconds`` (the build tool, the working
+            directory and environment its durations are kept under, and the build's
+            own timeout, recorded for the view of the queue).
 
     Returns:
         ``{status, admission, waiting_on, waiting_reason, queue_path}`` where
@@ -1399,11 +1445,12 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
     identity = {
         'plan_id': str(getattr(args, 'plan_id', '') or ''),
         'command': str(getattr(args, 'command', '') or ''),
-        'pid': int(getattr(args, 'pid', 0) or 0),
+        **process_identity(int(getattr(args, 'pid', 0) or 0)),
         'ticket': ticket,
         'job_id': job_id,
         'no_parallel': getattr(args, 'no_parallel', False) is True,
         'notation': str(getattr(args, 'notation', '') or ''),
+        'variant': str(getattr(args, 'variant', '') or ''),
         'build_timeout_seconds': getattr(args, 'build_timeout_seconds', None),
     }
     now = time.time()
@@ -1414,7 +1461,7 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
         locks = _directory_locks(state)
         # Reclaim holders whose process is gone, and waiters whose process died —
         # a crashed build must never block a directory forever.
-        for held_directory in [key for key, holder in locks.items() if not _pid_alive(holder.get('pid'))]:
+        for held_directory in [key for key, holder in locks.items() if not record_is_live(holder)]:
             del locks[held_directory]
         waiters = [waiter for waiter in _directory_waiters(state) if waiter_is_live(waiter, now)]
         builds = machine_builds(state, now)
@@ -1555,7 +1602,7 @@ def run_directory_status(args: Namespace) -> dict[str, Any]:
                 'held_seconds': int(held),
                 'no_parallel': holder.get('no_parallel') is True,
                 'aged': held > DIRECTORY_LOCK_CEILING_SECONDS,
-                'reclaimable': not _pid_alive(holder.get('pid')),
+                'reclaimable': not record_is_live(holder),
             }
         )
     waiters = [
@@ -1613,7 +1660,7 @@ def run_directory_clear(args: Namespace) -> dict[str, Any]:
         holder = locks.get(directory)
         if not isinstance(holder, dict):
             return state
-        if not force and _pid_alive(holder.get('pid')):
+        if not force and record_is_live(holder):
             outcome['action'] = 'refused_live'
             outcome['cleared_holder'] = _holder_view(holder, time.time())
             return state

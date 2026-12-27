@@ -115,8 +115,8 @@ All daemon state lives under the machine-global home root
 | `lifecycle-audit.log` | Append-only start/stop/drain/install/upgrade audit, plus the daemon's own `daemon_exit` / `daemon_uncaught_exception` / `daemon_start_refused` lines and the control verbs' `stale_state_cleaned` lines |
 | `interaction-audit.log` | Append-only per-request interaction audit (`0600`); bounded at runtime — rotated to `interaction-audit.log.1` past an 8 MiB cap and pruned by the seven-day retention pass |
 | `interaction-audit.log.1` | The single retained rotated interaction-audit generation (`0600`) |
-| `journal/` | Durable job specs and results, one file per job |
-| `build-history.json` | Durations of recent successful builds (`0600`), which the estimates of the queue view rest on; filled once from the journal when it is first created, and bounded in builds and in runs per build |
+| `journal/` | Durable job specs and results, one file per job. The record of an ended job is removed seven days after the job ended; a queued or running job keeps its record |
+| `build-history.json` | Durations of recent successful builds (`0600`), which the estimates of the queue view rest on; filled once from the journal when it is first created, and bounded in builds and in runs per build. A build that names a working directory or an environment has runs of its own, and of the environment only a digest is kept |
 
 Per-job build logs are **not** machine-global: each routed job's log is written
 inside the submitting project's own tree, at
@@ -151,11 +151,10 @@ substantiate is recorded and rendered as `unknown`, never a terminal value and
 never `queued`.
 
 The fate is emitted into this log rather than resolved by a read-time join
-against the journal because the two stores have deliberately different retention:
-terminal journal entries are GC'd after an hour, while audit records are kept for
-up to seven days (the 8 MiB size rotation can retire older records sooner). A
-join could therefore answer the fate question only for the first hour of a
-record's life. No record of either kind ever carries a secret-bearing
+against the journal, so the `logs` verb reads one file and a fate never depends
+on a job record that is still there. Both stores keep an entry for seven days:
+the record of an ended job in `journal/`, and an audit record (which the 8 MiB
+size rotation can retire sooner). No record of either kind ever carries a secret-bearing
 spec field — a fate record's attribution copies only `project_root` and `plan_id`
 out of the stored spec.
 
@@ -186,10 +185,16 @@ happened".
   starting daemon's socket or pidfile; it waits on the `daemon.starting` marker.
 - **stop** (forced kill) — send `SIGTERM`, then escalate to `SIGKILL` after a grace
   window, then remove the socket and pidfile. Use `stop` when the daemon is wedged.
+  `forced` says whether the `SIGKILL` was needed.
 - **drain** (graceful) — request a graceful shutdown (`SIGTERM`) and wait for the
-  daemon to exit on its own, never escalating to `SIGKILL`. A job still in flight is
-  recorded in the journal and replayed as `killed` on the next start — never
-  silently lost, never blind-resumed. Prefer `drain` for planned restarts.
+  daemon to exit on its own, never escalating to `SIGKILL`. Prefer `drain` for
+  planned restarts. What the daemon does with its builds on either verb is in
+  **A server that stops** below.
+
+  Both verbs signal only a build server. A pidfile whose pid is alive but belongs to
+  another program (the `stale_pid` state of `status`) gets no signal: the verb
+  removes the stale socket and pidfile and answers `was_running: false` with
+  `reason: stale_pid` and the `pid` it found.
 - **status** — ping the daemon over its socket and report the running version, the
   daemon's in-flight / queued job counts — reported as `unknown` when the daemon
   did not send them (a daemon pinned to a copy predating the counts extension
@@ -219,24 +224,61 @@ happened".
   [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when).
 - **install** — idempotent version-pinned start (a no-op when already running).
 - **upgrade** — drain the running daemon, then start the verified version (S7).
+  A server that runs or holds builds is left alone: the verb sends no signal and
+  writes nothing, and answers `status: error` with the reason `builds_in_flight`,
+  `serving: old`, the counts `in_flight` and `queued`, and the builds of the
+  server in `builds` (`job_id`, `state`, `repository`, `worktree`, `command`). The
+  way on is to run it again when they have ended, or `upgrade --force`, which ends
+  them and upgrades. A server that does not answer or does not report its counts
+  is not known to build and is upgraded. `ended_builds` names the jobs that the
+  stopping server ended — those of a forced upgrade, and a job that was submitted
+  after the verb had looked. `serving` says which server serves afterwards:
+  `new`, `old`, or `none`, and `pid` is its process id. `old` is only ever a server
+  that got no signal. An old server that was told to stop and outlives the drain
+  window is killed, whether it still answers or not (`old_daemon_killed: true`):
+  it takes no build and would exit later, so the new one is started in its place
+  and the result is `serving: new`. The kill goes only to a pid that still is the
+  build server: when another program has the pid by then, it gets no signal, the
+  old server counts as exited (`drain_exited: true`, `old_daemon_killed: false`)
+  and the new one is started. When it cannot be ended, no server is started
+  (`readiness: not_started`) and the result is `serving: none`.
   Reports the two fields that can carry a **failed** upgrade: `drain_exited`
   (whether the old daemon actually exited within the drain grace window — an
-  upgrade with nothing to drain reports `true`) and `already_running` (whether
-  the start half found a daemon still up, which for an upgrade is a failure, not
-  an idempotent no-op, because the drain was supposed to have removed it).
-  Either signal yields `status: error`, so a caller gates on a field that can
-  report failure rather than on the word `success`. The failure payload carries
+  upgrade with nothing to drain reports `true`; beside a `false`,
+  `old_daemon_killed` says whether it was ended afterwards) and `already_running`
+  (whether the start half found a daemon still up, which for an upgrade is a
+  failure, not an idempotent no-op, because the drain was supposed to have removed
+  it). A caller gates on `status`, which is `error` whenever no new server took
+  over, rather than on the word `success` alone. The failure payload carries
   the full shared error shape — `error` (the machine-readable code) and `message`
   (what failed, in words) per `ref-workflow-architecture/standards/manage-contract.md`
-  — alongside the `reason` this verb has always reported, which is retained
-  because `reconcile_daemon` reads it. `error` and `reason` always carry the same
-  value, drawn from the closed set `drain_did_not_exit` (the old daemon outlived
-  the drain grace window) and `already_running_after_drain` (the drain reported a
-  clean exit, yet the start half still found a daemon up). Its `running` is the
+  — alongside `reason`, which `reconcile_daemon` reads. `error` and `reason` always
+  carry the same value, drawn from the closed set `builds_in_flight` (the server
+  builds and was not touched; `reconcile_daemon` defers on it), `drain_did_not_exit`
+  (the old daemon outlived the drain grace window and could not be ended after it;
+  `serving: none`),
+  `already_running_after_drain` (the drain reported a clean exit, yet the start half
+  still found a daemon up) and `no_server_after_upgrade` (the old daemon is gone and
+  the new one does not answer; `serving: none`). Its `running` is the
   start half's readiness verdict — true only once the new daemon answered a ping —
   with `readiness` and `readiness_wait_seconds` beside it. That makes `upgrade` the
   restart path when the daemon is down: a drain of a down daemon is a no-op and the
   start half runs.
+
+**A server that stops.** On `SIGTERM` or `SIGINT` — sent by `stop`, `drain` and
+`upgrade` — the daemon takes no more jobs: a submit is refused with the reason
+`daemon_stopping`, and no queued job starts. Every job gets the end state `killed`
+with the reason `daemon_shutdown`, in its record and in the answer to each client
+that waits for it. A queued job gets it at once. A running job gets it when its
+build has ended: the whole process group of the build receives `SIGTERM` and, when
+it is not empty after six seconds, `SIGKILL`. A job that has still not ended half a
+second later is cancelled, which kills its process group at once, and it is recorded
+as `killed` all the same. Six seconds is longer than the five the build wrapper gives
+its own build. After them the daemon needs at most two seconds more — for the jobs,
+for the cancelled ones, for the answers and for the connections it then closes — so
+its longest shutdown takes eight seconds and ends two seconds before the ten that
+`stop` waits. The daemon has therefore recorded its jobs, answered its clients and
+exited before `stop` would kill it, and no build runs on without a server.
 
 **Crash recovery.** A crashed daemon leaves a stale socket and pidfile; the next
 `start` liveness-probes the recorded pid and, finding it dead, cleans the stale
@@ -245,6 +287,28 @@ survive, and any job that was in flight when the daemon died is marked `killed`
 (never silently resumed). **Log rotation** is automatic — `daemon.log` rotates to
 `daemon.log.1` once it passes its 8 MiB cap, so daemon logging never grows
 unbounded.
+
+**Old job records.** The daemon removes the record of a job that ended more than
+seven days ago. The pass runs in the background, never while a request is answered:
+once after a start, when the socket is bound and the build history has taken the
+durations out of the records, and then once a day. A history that could not be
+filled keeps every record. A record that cannot be read is left alone, and a `wait`
+for a removed job answers `not_found`. The estimates of the queue view rest on
+`build-history.json`, so they do not change when a record goes.
+
+**A job record that cannot be stored.** A job leaves the running set when its build
+has ended, also when the journal, the audit or the history refuses the write (a full
+disk, an I/O error), so it holds back neither its directory nor, when it ran alone,
+the machine. `daemon.log` names the job and the fault as `job_result_not_stored`,
+`job_fate_not_stored` or `job_duration_not_stored`. A result that could not be stored
+is kept in memory: a `wait` for the job answers its end state with the fault in
+`store_fault`, and the daemon stores it when a later job ends and the write works
+again. A daemon that restarts before that reads the job as `killed`. A journal that
+holds no readable record of the job has stored nothing either: the result is kept
+in the same way, and the `job_result_not_stored` line carries `reason: no_record`
+where a refused write carries `reason: write_failed`. A job whose
+start could not be stored (`job_start_not_stored`) starts all the same, as do the
+other jobs admitted with it.
 
 **Death records.** The double fork sends the daemon's stdio to the null device, so
 the daemon writes its own trace to `daemon.log` — JSON lines
@@ -255,14 +319,18 @@ the daemon writes its own trace to `daemon.log` — JSON lines
 an `uncaught_exception` line. An external `SIGKILL` is a death no handler can
 observe, so the control verb that later finds the dead daemon's pidfile or socket
 with no exit record writes a `stale_state_cleaned` lifecycle line naming what it
-removed (`removed`) and that `death_recorded` is `false`.
+removed (`removed`) and that `death_recorded` is `false`. A daemon that `stop`
+itself had to kill is recorded by the `stop` line with `forced: true` and gets no
+such line.
 
 ## What the daemon runs at once, and where
 
 Admission has three rules, and they answer different questions:
 
-- **The machine-global slot cap** (below) — how many builds may run on this host
-  at all. One budget, every registered project.
+- **The machine-global slot cap** (below) — how many jobs the daemon runs at once,
+  over every registered project. The cap is one value for the whole machine; the
+  daemon and the builds that run in process each count their own builds against it
+  (see **One cap, two counts** below).
 - **The per-directory rule** — at most one job per project DIRECTORY. Two builds
   of one worktree write the same `target/`, so running them together produces
   false failures from the shared output tree; the scheduler therefore skips a
@@ -290,10 +358,29 @@ directory block each other too.
 `build.queue.max_slots` has exactly one home: the machine-global
 `machine-config.json` in the daemon state dir, beside `registry.json`. Both
 consumers that must agree resolve it through one shared, **cwd-independent**
-function — the daemon's scheduler and the in-process fallback admission
-(`plan-marshall:manage-locks:build_queue`) — because both admit against the ONE
-machine-global `build-queue.json`. A cap read per caller from that caller's own
-repository is a cap two callers can disagree on while contending for the same slots.
+function — the daemon's scheduler and the in-process admission
+(`plan-marshall:manage-locks:build_queue`) — because both apply it to builds of
+every repository on the machine. A cap read per caller from that caller's own
+repository is a cap two callers can disagree on.
+
+**One cap, two counts.** The cap is one value, and two counters apply it, each to
+its own builds:
+
+- The **daemon's scheduler** counts the jobs it has admitted, in memory, and admits
+  no more than `max_slots` of them. It does not read the slot entries of
+  `build-queue.json`.
+- The **slot entries** of `build-queue.json` (`active` / `waiting`) count the builds
+  that run in process for a real plan, and admit no more than `max_slots` of them.
+  A plan-less build (`NO_PLAN`) takes no slot entry. The child of a daemon job runs
+  the in-process leg, so a job for a real plan holds a slot entry as well as its
+  place in the scheduler; a plan-less job holds only the latter.
+
+Neither counter sees the other's builds. With the daemon serving and other builds
+running in process beside it, more than `max_slots` builds can therefore run on the
+machine: up to `max_slots` jobs of the daemon, up to `max_slots` in-process builds
+of plans, and any number of plan-less in-process builds of different directories.
+What the two routes do share through `build-queue.json` is the per-directory lock and
+the run-alone rule.
 
 Cwd independence is the point, not a side effect: the daemon double-forks and
 `chdir('/')`, so a cwd-relative walk-up finds no repository at all, and a per-repo
@@ -425,7 +512,7 @@ for the queue-side result fields and the separate cap-disagreement report.
 | `drain` | Gracefully stop the daemon (no `SIGKILL`) |
 | `status` | Report running version, in-flight/queued counts (`unknown` when the daemon did not send them — never `0`), one row per build of the machine with its expected start and end, the applied build-slot cap with its source (`unknown` for a daemon predating the fields; a degraded source gets a `max_slots_warning`), and running vs resolved binary provenance (divergence flagged; `unknown` never the resolved path) |
 | `install` | Idempotent version-pinned start |
-| `upgrade` | Drain then start the verified version. Reports `drain_exited` (did the old daemon actually exit?) and `already_running` (did the start find one still up?); when either says the daemon was never replaced it returns `status: error` with `error` + `message` + `reason`, where `error` and `reason` carry the same code (`drain_did_not_exit` or `already_running_after_drain`) |
+| `upgrade [--force]` | Drain then start the verified version. A server with running or queued builds is left alone (`builds_in_flight`) unless `--force` is given, which ends them. Reports `serving` (`new`, `old` or `none`), `ended_builds`, `drain_exited` and `already_running`; a failure returns `status: error` with `error` + `message` + `reason`, where `error` and `reason` carry the same code |
 | `logs` | Read-only, project-scoped view of the daemon's interaction-audit log |
 | `config get` | Report the machine-global `max_slots` with its source, detail and path, plus the caller project's per-repo key (`absent`, or its value with `in_effect: false`). Read-only — writes neither file |
 | `config set --max-slots N` | Set the machine-global cap. The **unconditional** writer, and therefore the only verb that can repair an `invalid` or `unreadable` machine-config value. A running daemon applies it on its next submit |
@@ -467,8 +554,10 @@ python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_s
 python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server drain
 python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server status
 python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server install
-python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server upgrade
+python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server upgrade [--force]
 ```
+
+`--force` lets `upgrade` end the running and the queued builds of the server.
 
 ### logs
 
@@ -503,5 +592,5 @@ discipline as `log_absent` / `log_unreadable`.
 ## Related
 
 - `build-server-client` — the build-consumption surface (submit/wait/queue/ping/preflight); this skill never submits work.
-- `manage-locks` — the machine-global build-queue slot substrate the daemon's scheduler coordinates against.
+- `manage-locks` — the machine-global build-queue file: the per-directory lock and the run-alone rule the daemon shares with the builds that run in process, and the slot entries of those builds.
 - `marshall-steward` — carries a read-only daemon-status pointer into this skill; no daemon logic lives there.

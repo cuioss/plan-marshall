@@ -44,6 +44,9 @@ def _merge_mutex_held_by_this_plan(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+#: The local head and the pull request head of every case: the two are equal here.
+_HEAD = 'c' * 40
+
 _PARTICIPATION_COMPLETE = {
     'status': 'success',
     'participation_complete': True,
@@ -71,9 +74,12 @@ def _merge(route: str, verdict: dict[str, Any], **flags: Any) -> tuple[dict[str,
     # readers spawns its own subprocess. A case that reaches the merge dispatch needs
     # both stubbed to get there at all.
     flags.setdefault('status_reader', lambda _plan_id: None)
-    flags.setdefault('head_reader', lambda _project_dir: None)
+    flags.setdefault('head_reader', lambda _project_dir: _HEAD)
     flags.setdefault('step_sequence_check', lambda _plan_id: None)
-    flags.setdefault('participation_check', lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE))
+    flags.setdefault(
+        'participation_check',
+        lambda _plan_id, _pr, _project_dir: {**_PARTICIPATION_COMPLETE, 'merge_candidate_sha': _HEAD},
+    )
 
     result = gate.merge(
         _PLAN_ID,

@@ -205,6 +205,8 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-fo
     --pr-number 123 --timeout 180
 ```
 
+**Bash tool timeout**: `180` — the value this call passes as `--timeout`, sized against the foreground window ([`automatic-review/SKILL.md`](../../automatic-review/SKILL.md) § "Result-bearing wait calls and the Bash timeout" — the one place the margin and the shortening rule are stated); a call the host backgrounds is a contract violation.
+
 | Flag | Required | Default | Description |
 |------|----------|---------|-------------|
 | `--pr-number` | yes | — | PR number |

@@ -358,6 +358,8 @@ remote_sha: {sha after push}
 
 Checks out `--base` on the main checkout and pulls from `origin` using `git pull origin {base_branch}` (the explicit form; never plain `git pull`). Captures `pre_sha` and `post_sha` and computes `commits_pulled` via `git rev-list --count`.
 
+Two plans that finish together both run this verb on the same main checkout. When the checkout or the pull meets another git process there — a lock, or a ref or `FETCH_HEAD` the other process wrote in the same moment — the verb repeats checkout and pull as a pair, up to `MAX_ATTEMPTS` times with a short wait between; an error after more than one attempt carries `attempts`. Uncommitted changes (`merge_conflict`) and a base branch the remote does not have (`branch_not_found`) are reported at once, with nothing checked out.
+
 Resolution: `--plan-id` validates the plan through `resolve_plan_context` and is a validity gate only; the target is the main checkout root from `marketplace_paths.main_checkout_root` (`git rev-parse --git-common-dir`), which resolves main from inside a linked worktree. See [Resolution Pattern](#resolution-pattern) above for why cwd-relative resolution cannot serve this verb from phase-5 onward.
 
 **Output** (success):

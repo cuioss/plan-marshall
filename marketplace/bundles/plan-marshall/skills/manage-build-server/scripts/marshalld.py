@@ -54,6 +54,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import _marshalld_supervisor
 from _build_directory_state import (
     WAITS_FOR_DIRECTORY,
     WAITS_FOR_SLOT,
@@ -67,7 +68,7 @@ from _build_directory_state import (
     slots_of_unlisted_builds,
 )
 from _build_directory_state import pid_alive as _shared_pid_alive
-from _build_queue_slot import exchange_server_jobs
+from _build_queue_slot import LONGEST_WAIT_BEFORE_BUILD_SECONDS, exchange_server_jobs
 from _build_server_protocol import (
     JOB_TIME_FIELDS,
     JOB_VIEW_FIELDS,
@@ -105,6 +106,7 @@ from _marshalld_queue_view import (
 )
 from _marshalld_scheduler import JobEntry, Scheduler
 from _marshalld_supervisor import (
+    REASON_DAEMON_SHUTDOWN,
     JobLogUnavailable,
     JobProgress,
     job_log_dir,
@@ -138,6 +140,17 @@ to the child's inner bound expires first and turns the child's diagnosable
 ``timeout`` (which names the step that hung) into an opaque outer kill. The
 margin keeps the two ordered. Mirrors the client's ``_WAIT_TIMEOUT_MARGIN_SECONDS``."""
 
+_CHILD_WAIT_ALLOWANCE_SECONDS = LONGEST_WAIT_BEFORE_BUILD_SECONDS
+"""Seconds a job may take beyond its bound, for what its child waits before it builds.
+
+The supervisor times the child as a whole. The child's own bound starts only when its
+build tool does: before that it may wait for its directory, for a build that runs
+alone, and for a slot. Without this allowance a job whose build waited would be ended
+by the daemon although the build was inside its limit. With it the daemon ends a job
+only after the build's own bound has had its full time, so a build that hangs is
+reported by the build itself.
+"""
+
 _DEFAULT_WAIT_BOUND = 300
 _POLL_INTERVAL_SECONDS = 0.5
 
@@ -146,6 +159,42 @@ _FAILED_EXCHANGE_PAUSE = 8
 
 The write runs on the thread that answers the requests, and one that fails has waited for
 the file. The pause keeps that to about a ninth of the thread's time."""
+
+REFUSE_DAEMON_STOPPING = 'daemon_stopping'
+"""``reason`` of the refusal a submit gets from a daemon that has been told to stop."""
+
+_SHUTDOWN_POLL_SECONDS = 0.02
+"""Interval at which a stopping daemon looks whether a job has its result and a client its answer."""
+
+_SHUTDOWN_REAP_SECONDS = 0.5
+"""How long a stopping daemon waits for its jobs beyond the grace their process groups get.
+
+It waits that long twice: once for the jobs that end on the stop, and once more for
+those it then has to cancel."""
+
+_SHUTDOWN_ANSWER_SECONDS = 0.5
+"""How long a stopping daemon keeps its connections open for the answers still to be sent.
+
+It waits that long twice: once for the answers, and once more for the connections it then
+closes. The two waits above and these two are what a shutdown takes after the grace of the
+jobs, and together they are half of ``SHUTDOWN_RESERVE_SECONDS`` of the supervisor. The
+longest shutdown therefore ends that far before the window of ``manage_build_server stop``
+(``STOP_WINDOW_SECONDS``) closes, so a stop needs no ``SIGKILL``."""
+
+_KEPT_RESULTS_MAX = 200
+"""How many results that could not be stored the daemon keeps in memory for waiting clients.
+
+The oldest is dropped first, and the daemon log names it."""
+
+_STORE_FAULT_WRITE = 'write_failed'
+_STORE_FAULT_NO_RECORD = 'no_record'
+"""The two values of ``reason`` in a ``job_result_not_stored`` line of the daemon log."""
+
+_NO_RECORD_FAULT = 'the journal holds no readable record of the job'
+"""``store_fault`` of a kept result whose job has no record the result could be written to."""
+
+_RECORD_RETENTION_INTERVAL_SECONDS: float = 24 * 3600
+"""How long the daemon waits between two passes that remove the records of long-ended jobs."""
 
 _LOG_MAX_BYTES = 8 * 1024 * 1024
 _DIR_MODE = 0o700
@@ -319,8 +368,11 @@ def write_daemon_log(event: str, **detail: Any) -> None:
 
     The double fork sends the daemon's stdio to ``/dev/null``, so without this
     writer an uncaught exception or a clean exit left nothing on disk. The line
-    shape is ``{"timestamp", "event", ...}``; events are ``started``, ``signal``,
-    ``exit``, ``uncaught_exception`` and ``start_refused``. :func:`rotate_log` runs
+    shape is ``{"timestamp", "event", ...}``. The lifecycle events are ``started``,
+    ``signal``, ``exit``, ``uncaught_exception`` and ``start_refused``; a record of a
+    job that could not be stored is named by ``job_start_not_stored``,
+    ``job_result_not_stored``, ``job_fate_not_stored`` or ``job_duration_not_stored``
+    with the job's id. :func:`rotate_log` runs
     before every write, so ``daemon.log`` rotates to ``daemon.log.1`` at append time
     once it passes the cap and never grows unbounded between restarts.
     """
@@ -529,11 +581,15 @@ class Daemon:
         self._poll_interval = poll_interval
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._progress: dict[str, JobProgress] = {}
+        # The results of ended jobs that could not be stored, oldest first.
+        self._kept_results: dict[str, dict[str, Any]] = {}
         # Reference to the off-bind-path retention task, so it is neither garbage
         # collected mid-run nor duplicated on a second serve() call.
         self._retention_task: asyncio.Task[None] | None = None
         # The same for the task that fills the duration history.
         self._history_task: asyncio.Task[None] | None = None
+        # For the one that removes the records of long-ended jobs.
+        self._record_retention_task: asyncio.Task[None] | None = None
         # And for the one that keeps admitting while jobs are queued.
         self._admission_task: asyncio.Task[None] | None = None
         # Whether a job was added, admitted or finished since the queue file was
@@ -542,6 +598,12 @@ class Daemon:
         self._publish_failed = False
         # When the file may be tried again after a write that failed (monotonic).
         self._exchange_not_before = 0.0
+        # Whether the daemon has been told to stop: from then on it admits nothing.
+        self._stopping = False
+        # Set when the running jobs are to be ended.
+        self._stop_jobs = asyncio.Event()
+        # The connections whose request is not answered yet.
+        self._clients: set[asyncio.Task[Any]] = set()
 
     # -- request dispatch --------------------------------------------------
 
@@ -645,8 +707,9 @@ class Daemon:
         Called at the daemon's two terminalization seams — after
         ``journal.record_result`` in :meth:`_execute`, and once per id returned by
         ``journal.replay_on_restart`` in :meth:`serve` — so a job's real outcome
-        is carried into the 7-day audit store while the journal entry that holds
-        it is GC'd after 3600 s.
+        is carried into the audit store, whose readers never open the journal.
+        Both keep an entry for seven days
+        (``_marshalld_journal.DEFAULT_RETENTION_SECONDS``).
 
         Attribution is derived from the job's stored spec: only ``project_path``
         (canonicalised into ``project_root``) and ``plan_id`` are read, never the
@@ -669,8 +732,8 @@ class Daemon:
                 project_root=canonicalize_root(project_path) if project_path else '',
                 plan_id=str(spec.get('plan_id', '')),
             )
-        except Exception:  # fate audit is best-effort, never abort the caller
-            pass
+        except Exception as exc:  # fate audit is best-effort, never abort the caller
+            write_daemon_log('job_fate_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')
 
     @staticmethod
     def _audit_attribution(op: Any, request: dict[str, Any]) -> tuple[str, str]:
@@ -705,6 +768,9 @@ class Daemon:
             spec = JobSpec.from_dict(job_raw)
         except ValueError as exc:
             return {'status': 'error', 'error': 'invalid_job', 'message': str(exc)}
+        if self._stopping:
+            # A job taken now would be ended a moment later; the caller builds elsewhere.
+            return status_payload(STATUS_REFUSED, reason=REFUSE_DAEMON_STOPPING)
 
         registry = read_registry()
         outcome = verify_submit(
@@ -754,6 +820,13 @@ class Daemon:
         while True:
             self._admit_ready()
             entry = self._journal.get(job_id)
+            kept = self._kept_results.get(job_id)
+            if kept is not None:
+                # The job ended and its result could not be stored: the journal still
+                # says `running`, and the client gets the end state with the fault.
+                spec = entry.get('spec') if isinstance(entry, dict) else None
+                command = spec.get('command') if isinstance(spec, dict) else None
+                return {**kept, 'no_parallel': describe_command(command).no_parallel}
             if entry is None:
                 return status_payload(STATUS_NOT_FOUND, job_id=job_id)
             status = entry.get('status', '')
@@ -763,7 +836,8 @@ class Daemon:
                 return {**reply, 'no_parallel': describe_command((entry.get('spec') or {}).get('command')).no_parallel}
             if time.monotonic() >= deadline:
                 break
-            await asyncio.sleep(self._poll_interval)
+            # A stopping daemon ends its jobs at once, and their clients get the answer as soon.
+            await asyncio.sleep(_SHUTDOWN_POLL_SECONDS if self._stopping else self._poll_interval)
 
         # Bound expired without a terminal result — return a LIVE status TOON
         # (never a timeout-shaped body), saying whether the job is still queued
@@ -783,7 +857,11 @@ class Daemon:
             return status_payload(STATUS_NOT_FOUND, job_id=job_id)
         queued_seconds = self._scheduler.queued_seconds(job_id)
         view = self._job_view(job_id)
-        if str(entry.get('status', '')) == STATUS_QUEUED:
+        # The scheduler says whether a job of this daemon was admitted: the journal still
+        # says `queued` for one whose start could not be stored.
+        scheduled = self._scheduler.entry(job_id)
+        admitted = scheduled is not None and scheduled.admitted_at > 0
+        if str(entry.get('status', '')) == STATUS_QUEUED and not admitted:
             return status_payload(STATUS_QUEUED, job_id=job_id, queued_seconds=queued_seconds, **view)
         progress = self._progress.get(job_id)
         return status_payload(
@@ -873,6 +951,9 @@ class Daemon:
         if waiting_reason:
             elapsed = 0.0
         waited_since_admission = admitted_for - elapsed
+        # The build has its whole limit from the moment it runs; only a wait beyond the
+        # allowance of the daemon's own timer takes from it.
+        beyond_allowance = max(0.0, waited_since_admission - _CHILD_WAIT_ALLOWANCE_SECONDS)
         return ViewedBuild(
             build=build,
             route=ROUTE_SERVER,
@@ -882,7 +963,7 @@ class Daemon:
             elapsed=elapsed,
             waited=self._scheduler.queued_seconds(entry.job_id) + waited_since_admission,
             estimate=self._estimate(entry.job_id),
-            bound=self._resolve_job_timeout(entry.spec.get('timeout'))[0] - waited_since_admission,
+            bound=self._resolve_job_timeout(entry.spec.get('timeout'))[0] - beyond_allowance,
             waiting_on=waiting_on,
             waiting_reason=waiting_reason,
             needs_slot=needs_slot,
@@ -929,7 +1010,9 @@ class Daemon:
                     no_parallel=build.no_parallel if 'no_parallel' in record else NOT_REPORTED,
                     elapsed=age if runs else 0.0,
                     waited=None if runs else age,
-                    estimate=self._estimate_of(str(record.get('notation') or ''), repository, command),
+                    estimate=self._estimate_of(
+                        str(record.get('notation') or ''), repository, command, str(record.get('variant') or '')
+                    ),
                     bound=seconds_of(record.get('build_timeout_seconds')),
                     waiting_on=waiting_on,
                     waiting_reason=waiting_reason,
@@ -962,14 +1045,14 @@ class Daemon:
         if entry is None:
             return None
         build = describe_command(entry.spec.get('command'))
-        return self._estimate_of(build.notation, entry.project_root, build.arguments)
+        return self._estimate_of(build.notation, entry.project_root, build.arguments, build.variant)
 
-    def _estimate_of(self, notation: str, repository: str, arguments: str) -> Estimate | None:
+    def _estimate_of(self, notation: str, repository: str, arguments: str, variant: str = '') -> Estimate | None:
         """Return the expected duration of a build, or ``None`` when there is none."""
         if not notation:
             return None
         try:
-            return self._history.estimate(notation, repository, arguments)
+            return self._history.estimate(notation, repository, arguments, variant)
         except Exception:  # an estimate is a convenience, never a reason to fail
             return None
 
@@ -981,9 +1064,13 @@ class Daemon:
             entry = self._scheduler.entry(job_id)
             if entry is not None:
                 build = describe_command(entry.spec.get('command'))
-                self._history.record(build.notation, entry.project_root, build.arguments, seconds_built(payload))
-        except Exception:  # the build has its result; a lost sample must not change it
-            pass
+                recorded = self._history.record(
+                    build.notation, entry.project_root, build.arguments, seconds_built(payload), build.variant
+                )
+                if recorded and self._history.save_error:
+                    write_daemon_log('job_duration_not_stored', job_id=job_id, error=self._history.save_error)
+        except Exception as exc:  # the build has its result; a lost sample must not change it
+            write_daemon_log('job_duration_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')
 
     def _waiting_on(self, directory: str, held: dict[str, dict[str, Any]] | None = None) -> str:
         """Name what a job queued for ``directory`` is waiting on.
@@ -1128,8 +1215,11 @@ class Daemon:
         (:meth:`_exchange`). The file is written only when a job was added, admitted
         or finished: a poll that changes nothing reads at most, and an idle daemon's
         poll touches no disk at all. After a write that failed the next one is put off,
-        and the timer of :meth:`_keep_admitting` makes it.
+        and the timer of :meth:`_keep_admitting` makes it. A daemon that stops admits
+        nothing: :meth:`end_jobs` ends its jobs and :meth:`_withdraw_jobs` unpublishes them.
         """
+        if self._stopping:
+            return
         while time.monotonic() >= self._exchange_not_before and (
             self._jobs_changed or (self._scheduler.available_slots() > 0 and self._scheduler.queued_count > 0)
         ):
@@ -1150,7 +1240,10 @@ class Daemon:
                     self._scheduler.complete(entry.job_id)
                     self._jobs_changed = True
                     continue
-                self._journal.record_status(entry.job_id, STATUS_RUNNING)
+                try:
+                    self._journal.record_status(entry.job_id, STATUS_RUNNING)
+                except Exception as exc:  # the job is admitted, so it starts; the others do too
+                    write_daemon_log('job_start_not_stored', job_id=entry.job_id, error=f'{type(exc).__name__}: {exc}')
                 self._progress[entry.job_id] = JobProgress()
                 self._tasks[entry.job_id] = asyncio.create_task(self._execute(entry.job_id, entry.spec))
             if not admitted:
@@ -1267,12 +1360,15 @@ class Daemon:
         """Return the supervisory bound for a job together with its origin.
 
         A submit that stated no bound (``requested is None``) gets this daemon's
-        configured default unchanged. A submit that DID state one raises the
-        bound to that request plus :data:`_JOB_TIMEOUT_MARGIN_SECONDS`, so the
-        child's own (identical, since the daemon re-runs the same argv) bound is
-        the one that fires and reports. The default still floors the result,
-        because the child already enforces the smaller bound itself and an outer
-        kill underneath it would only destroy the child's diagnosis.
+        configured default unchanged. A submit that DID state one — the routing
+        wrapper states the limit the build itself runs under on every submit —
+        raises the bound to that request plus :data:`_JOB_TIMEOUT_MARGIN_SECONDS`,
+        so the child's own bound is the one that fires and reports. The default
+        still floors the result, because the child already enforces the smaller
+        bound itself and an outer kill underneath it would only destroy the
+        child's diagnosis. The child is ended only
+        :data:`_CHILD_WAIT_ALLOWANCE_SECONDS` after this bound, for what it waits
+        before it builds.
 
         The origin names which of the two produced the returned number:
         :data:`TIMEOUT_SOURCE_DAEMON_DEFAULT` when the daemon's own default is
@@ -1414,6 +1510,8 @@ class Daemon:
                 log_file=log_file,
                 progress=self._progress.get(job_id),
                 job_id=job_id,
+                stop=self._stop_jobs,
+                wait_allowance=_CHILD_WAIT_ALLOWANCE_SECONDS,
             )
         except JobLogUnavailable as exc:
             # A tree that cannot hold the job's log fails the JOB, with the condition
@@ -1429,14 +1527,151 @@ class Daemon:
         # How long this job waited for its directory/slot, carried on the
         # terminal result so the routed client can report the wait it paid.
         payload.setdefault('queued_seconds', self._scheduler.queued_seconds(job_id))
-        self._journal.record_result(job_id, payload)
-        self._audit_job_fate(job_id, str(payload.get('status', '')), spec_dict)
-        self._record_duration(job_id, payload)
-        self._scheduler.complete(job_id)
-        self._jobs_changed = True
-        self._progress.pop(job_id, None)
-        self._tasks.pop(job_id, None)
+        # The build has ended, so the job leaves the running set whatever happens to its
+        # records: a job that stays in it holds back its directory, and one that ran
+        # alone every build of the machine.
+        try:
+            self._store_result(job_id, payload)
+            self._audit_job_fate(job_id, str(payload.get('status', '')), spec_dict)
+            self._record_duration(job_id, payload)
+        finally:
+            self._scheduler.complete(job_id)
+            self._jobs_changed = True
+            self._progress.pop(job_id, None)
+            self._tasks.pop(job_id, None)
+        self._store_kept_results(but=job_id)
         self._admit_ready()
+
+    def _store_result(self, job_id: str, payload: dict[str, Any]) -> bool:
+        """Store the result of an ended job; keep it in memory when that fails.
+
+        A result that cannot be stored (a full disk, an I/O error) is kept for the
+        clients that wait for it, with the fault named in ``store_fault``, and the
+        daemon log names the job. The journal still says ``running`` for it, which a
+        daemon start turns into ``killed``. A journal that holds no readable record of
+        the job has stored nothing either, and its result is kept in the same way.
+
+        Returns:
+            Whether the result was stored.
+        """
+        try:
+            stored = self._journal.record_result(job_id, payload)
+            fault, reason = ('', '') if stored is not None else (_NO_RECORD_FAULT, _STORE_FAULT_NO_RECORD)
+        except Exception as exc:  # the store must not decide whether the job ends
+            fault, reason = f'{type(exc).__name__}: {exc}', _STORE_FAULT_WRITE
+        if not fault:
+            self._kept_results.pop(job_id, None)
+            return True
+        if job_id not in self._kept_results:
+            write_daemon_log('job_result_not_stored', job_id=job_id, reason=reason, error=fault)
+        self._kept_results.pop(job_id, None)
+        self._kept_results[job_id] = {**payload, 'store_fault': fault}
+        while len(self._kept_results) > _KEPT_RESULTS_MAX:
+            dropped = next(iter(self._kept_results))
+            del self._kept_results[dropped]
+            write_daemon_log('job_result_dropped', job_id=dropped)
+        return False
+
+    def _store_kept_results(self, but: str = '') -> None:
+        """Try again to store the results that could not be stored, oldest first.
+
+        Stops at the first write that fails again: the fault is not over, and the next
+        job that ends tries again. A job without a record is passed over, because that
+        fault is its own and says nothing about the others.
+        """
+        for job_id, kept in list(self._kept_results.items()):
+            if job_id == but:
+                continue
+            result = {name: value for name, value in kept.items() if name != 'store_fault'}
+            if self._store_result(job_id, result):
+                continue
+            if self._kept_results.get(job_id, {}).get('store_fault') != _NO_RECORD_FAULT:
+                break
+
+    # -- shutdown ----------------------------------------------------------
+
+    def stop_admitting(self) -> None:
+        """Take no more jobs and start none: every later submit is refused by name."""
+        self._stopping = True
+
+    async def end_jobs(self) -> None:
+        """End every job of a daemon that stops, and give each its ``killed`` result.
+
+        A queued job gets the result at once and never starts. A running job is ended
+        together with its process group by its own :func:`run_job`, which this call
+        waits for. A job whose task has not ended after the grace of its group is
+        cancelled, which kills the group at once, and this call waits for that too,
+        so no build is left running when the daemon exits. The cancelled job gets its
+        ``killed`` result here (:meth:`_end_cancelled_job`), so every job has one when
+        this call returns and every client that waits for one is answered.
+        """
+        self.stop_admitting()
+        for entry in self._scheduler.withdraw_queued():
+            payload = status_payload(
+                STATUS_KILLED,
+                reason=REASON_DAEMON_SHUTDOWN,
+                queued_seconds=max(0, int(time.monotonic() - entry.enqueued_at)),
+            )
+            try:
+                self._store_result(entry.job_id, payload)
+                self._audit_job_fate(entry.job_id, STATUS_KILLED, entry.spec)
+            except Exception as exc:  # one record that fails must not keep the others open
+                write_daemon_log('job_fate_not_stored', job_id=entry.job_id, error=f'{type(exc).__name__}: {exc}')
+        self._jobs_changed = True
+        self._stop_jobs.set()
+        running = dict(self._tasks)
+        if not running:
+            return
+        bound = _marshalld_supervisor._SHUTDOWN_KILL_GRACE_SECONDS + _SHUTDOWN_REAP_SECONDS
+        _done, late = await asyncio.wait(running.values(), timeout=bound)
+        if not late:
+            return
+        for task in late:
+            task.cancel()
+        # The cancellation makes each of these jobs kill its process group; the daemon
+        # must not exit before it has.
+        await asyncio.wait(late, timeout=_SHUTDOWN_REAP_SECONDS)
+        for job_id, task in running.items():
+            if task in late:
+                self._end_cancelled_job(job_id)
+
+    def _end_cancelled_job(self, job_id: str) -> None:
+        """Give a job whose task the shutdown cancelled its ``killed`` result.
+
+        The cancelled task stores nothing, and without a result the client that waits
+        for the job would get no answer before its connection is closed.
+        """
+        entry = self._scheduler.entry(job_id)
+        if entry is None:
+            return
+        progress = self._progress.get(job_id)
+        payload = status_payload(
+            STATUS_KILLED,
+            reason=REASON_DAEMON_SHUTDOWN,
+            duration_seconds=int(progress.elapsed()) if progress else 0,
+            queued_seconds=self._scheduler.queued_seconds(job_id),
+        )
+        try:
+            self._store_result(job_id, payload)
+            self._audit_job_fate(job_id, STATUS_KILLED, entry.spec)
+        except Exception as exc:  # one record that fails must not keep the others open
+            write_daemon_log('job_fate_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')
+        finally:
+            self._scheduler.complete(job_id)
+            self._jobs_changed = True
+            self._progress.pop(job_id, None)
+            self._tasks.pop(job_id, None)
+
+    async def _answer_clients(self) -> None:
+        """Give the open connections a moment to send their answer, then close the rest."""
+        waiting = [task for task in self._clients if not task.done()]
+        if not waiting:
+            return
+        _done, late = await asyncio.wait(waiting, timeout=_SHUTDOWN_ANSWER_SECONDS)
+        for task in late:
+            task.cancel()
+        if late:
+            await asyncio.wait(late, timeout=_SHUTDOWN_ANSWER_SECONDS)
 
     # -- socket server -----------------------------------------------------
 
@@ -1475,6 +1710,7 @@ class Daemon:
 
         def _on_signal(signum: int) -> None:
             write_daemon_log('signal', pid=os.getpid(), signum=int(signum))
+            self.stop_admitting()
             stop_event.set()
 
         for signum in (signal.SIGTERM, signal.SIGINT):
@@ -1530,10 +1766,15 @@ class Daemon:
         # bind never waits on it and a readiness ping is answered meanwhile.
         self._schedule_retention()
         self._history_task = asyncio.create_task(self._fill_history(before=time.time()))
+        self._record_retention_task = asyncio.create_task(self._keep_removing_old_records(self._history_task))
         try:
             async with server:
                 if installed_signals:
                     await stop_event.wait()
+                    # Before the socket closes: no build runs on without a server, and
+                    # every client that waits gets the end state of its job.
+                    await self.end_jobs()
+                    await self._answer_clients()
                 else:
                     await server.serve_forever()
         finally:
@@ -1546,8 +1787,9 @@ class Daemon:
         file that cannot be written keeps the records, and they count for nothing once
         this process is gone.
         """
-        if self._admission_task is not None:
-            self._admission_task.cancel()
+        for task in (self._admission_task, self._record_retention_task):
+            if task is not None:
+                task.cancel()
         with contextlib.suppress(Exception):
             exchange_server_jobs(lambda _builds: [])
 
@@ -1593,6 +1835,30 @@ class Daemon:
         except Exception:  # the history is a convenience; never abort serving
             pass
 
+    async def _keep_removing_old_records(self, history_filled: asyncio.Task[None]) -> None:
+        """Remove the records of long-ended jobs once the history is filled, then once a day.
+
+        The first pass waits for the history: the durations are taken from the
+        records, so a record must not go before its duration is kept. Each pass
+        reads every record of the journal in a worker thread, so requests are
+        answered meanwhile.
+
+        Args:
+            history_filled: The task that fills the history from the records.
+        """
+        await asyncio.gather(history_filled, return_exceptions=True)
+        while True:
+            await self._remove_old_records()
+            await asyncio.sleep(_RECORD_RETENTION_INTERVAL_SECONDS)
+
+    async def _remove_old_records(self) -> None:
+        """Run one pass of :meth:`Journal.gc`; a history that is not filled removes nothing."""
+        try:
+            if self._history.records_merged:
+                await asyncio.to_thread(self._journal.gc)
+        except Exception as exc:  # retention is best-effort; never abort serving
+            write_daemon_log('record_retention_failed', error=f'{type(exc).__name__}: {exc}')
+
     async def _run_retention(self) -> None:
         """Run :meth:`InteractionAudit.gc` in a worker thread, swallowing failures."""
         try:
@@ -1608,6 +1874,10 @@ class Daemon:
             pass
 
     async def _on_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        current = asyncio.current_task()
+        if current is not None:
+            self._clients.add(current)
+            current.add_done_callback(self._clients.discard)
         try:
             request = await read_frame(reader)
             response = await self.handle_request(request)

@@ -7,7 +7,8 @@ terminal result under the machine-global ``~/.plan-marshall/marshalld/journal/``
 directory. It gives the build server two properties the request demands:
 
 * **Bounded retention (S6)** — a terminal result is readable for a bounded
-  window (default 3600 s) after completion, then garbage-collected; a ``wait``
+  window (seven days by default, the window of the request audit) after
+  completion, then garbage-collected by the daemon's retention pass; a ``wait``
   after expiry returns ``not_found`` rather than an unbounded-growth journal.
 * **Restart survival** — on daemon restart the journal REPLAYS: terminal
   results survive (still readable), but any job that was ``queued`` / ``running``
@@ -38,6 +39,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from _marshalld_audit import DEFAULT_AUDIT_RETENTION_SECONDS
 from file_ops import atomic_write_file, now_utc_iso, read_json
 from marketplace_paths import ensure_home_root, home_root
 
@@ -52,8 +54,8 @@ _JOURNAL_SUBDIR = 'journal'
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 
-DEFAULT_RETENTION_SECONDS = 3600
-"""Default terminal-result retention window (S6)."""
+DEFAULT_RETENTION_SECONDS = DEFAULT_AUDIT_RETENTION_SECONDS
+"""Default terminal-result retention window (S6): the window of the request audit."""
 
 
 class Journal:
@@ -222,6 +224,13 @@ class Journal:
         never GC'd out from under a live wait. After removal a ``get`` /
         ``wait`` for that id returns ``None`` (the daemon renders ``not_found``).
 
+        The records are read one at a time, so the pass holds none of them in
+        memory, and it reads every record of the directory, so it is never called
+        to answer a request. A record that cannot be read, or that does not state
+        when it ended, is left alone and the pass goes on. Only the file of a
+        record that was read is removed: nothing else in the directory, and
+        nothing outside it.
+
         Args:
             now: Current epoch seconds; defaults to :func:`time.time`.
 
@@ -230,11 +239,24 @@ class Journal:
         """
         current = time.time() if now is None else now
         removed: list[str] = []
-        for entry in self._iter_entries():
-            if entry.get('status') not in _TERMINAL:
+        try:
+            paths = list(self._dir.glob('*.json'))
+        except OSError:
+            return removed
+        for path in paths:
+            try:
+                entry = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
                 continue
-            updated = entry.get('updated_epoch', 0.0)
-            if current - float(updated) > self._retention_seconds:
-                self._job_path(entry['job_id']).unlink(missing_ok=True)
-                removed.append(entry['job_id'])
+            if not isinstance(entry, dict) or entry.get('status') not in _TERMINAL:
+                continue
+            updated = entry.get('updated_epoch')
+            if isinstance(updated, bool) or not isinstance(updated, (int, float)):
+                continue
+            if current - float(updated) > self._retention_seconds and path.stem == entry.get('job_id'):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    continue
+                removed.append(path.stem)
         return removed

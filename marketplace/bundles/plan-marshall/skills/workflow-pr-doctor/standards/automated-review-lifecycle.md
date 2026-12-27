@@ -27,6 +27,8 @@ python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr wait-fo
   --pr-number {pr_number} --timeout {review_bot_buffer_seconds}
 ```
 
+**Bash tool timeout**: `{review_bot_buffer_seconds}` — the value this call passes as `--timeout`, sized against the foreground window ([`automatic-review/SKILL.md`](../../automatic-review/SKILL.md) § "Result-bearing wait calls and the Bash timeout" — the one place the margin and the shortening rule are stated); a call the host backgrounds is a contract violation.
+
 | Script Output | Action |
 |--------------|--------|
 | `status: success`, `timed_out: false` | Review activity detected — either new comment(s) (`new_count > 0`) or an in-place re-review edit by a `participation_requires_update` bot (`movement_matched_bots[]` non-empty, `new_count` may be 0) — proceed to Step 2 |
@@ -41,7 +43,7 @@ Call the producer-side `fetch_findings` verb once. It fetches PR review comments
 
 Pre-filters applied by `fetch_findings` (in order):
 
-1. **Already-resolved threads** — comments on threads where `isResolved=true` are dropped silently. The thread owner already addressed them; storing them as findings would produce spurious `ACCEPT` work.
+1. **Already-resolved threads** — comments on threads where `isResolved=true` are dropped silently. The thread owner already addressed them; storing them as findings would produce spurious `ACCEPT` work. A review bot's reply in such a thread is the exception: unless the reply only acknowledges the fix (`Addressed in commit <sha>`), or the record shows it was posted before the resolution, it is filed as one pending finding, and a later fetch files no second one. An edit of the bot's opening comment rewrites the finding already stored for it.
 2. **Obvious text noise** — automated/acknowledgment patterns (e.g., "lgtm", bot signatures) matched via the `comment-patterns.json` ignore list.
 
 ```bash

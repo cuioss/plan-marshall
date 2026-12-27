@@ -394,3 +394,19 @@ class Scheduler:
         if entry.fingerprint and self._by_fingerprint.get(entry.fingerprint) == job_id:
             del self._by_fingerprint[entry.fingerprint]
         return entry
+
+    def withdraw_queued(self) -> list[JobEntry]:
+        """Take every queued job out of the queues and free its fingerprint.
+
+        For a daemon that stops: a withdrawn job is never admitted. The running jobs stay.
+
+        Returns:
+            The withdrawn entries, by project and in their order within it.
+        """
+        withdrawn = [entry for queue in self._queues.values() for entry in queue]
+        for queue in self._queues.values():
+            queue.clear()
+        for entry in withdrawn:
+            if entry.fingerprint and self._by_fingerprint.get(entry.fingerprint) == entry.job_id:
+                del self._by_fingerprint[entry.fingerprint]
+        return withdrawn

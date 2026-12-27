@@ -290,12 +290,19 @@ def test_a_child_record_without_a_job_id_counts_as_its_job(machine):
     assert [build.build_id for build in seen] == ['job-server']
 
 
+def _name_by_pid_alone(record: dict, pid: int) -> None:
+    """Let ``record`` name process ``pid`` the way a record without a start time does."""
+    record['pid'] = pid
+    record.pop('pid_started', None)
+
+
 def test_a_killed_process_stops_blocking_at_once(machine):
     """The record of a really killed process, not a pid that never existed."""
     process = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
     try:
         machine.ask('lone', alone=True)
-        machine.edit(lambda state: state['directory_locks'][machine.directory('lone')].update(pid=process.pid))
+        lone = machine.directory('lone')
+        machine.edit(lambda state: _name_by_pid_alone(state['directory_locks'][lone], process.pid))
         assert not machine.starts('other')
     finally:
         process.kill()

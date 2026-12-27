@@ -314,12 +314,18 @@ def cmd_fetch_findings(args):
             detail=mismatch_detail,
         )
 
+    # The head of the merge request, under the field pair the GitHub producer
+    # uses, so a consumer reads one shape from both providers.
+    merge_candidate_sha = _gitlab.fetch_pr_head_sha(pr_number)
+
     result: dict[str, Any] = {
         'status': 'success',
         'operation': 'fetch_findings',
         'provider': 'gitlab',
         'pr_number': pr_number,
         'plan_id': plan_id,
+        'merge_candidate_sha_resolved': bool(merge_candidate_sha),
+        'merge_candidate_sha': merge_candidate_sha,
         'count_fetched': count_fetched,
         'count_skipped_noise': skipped_noise,
         'count_stored': count_stored,

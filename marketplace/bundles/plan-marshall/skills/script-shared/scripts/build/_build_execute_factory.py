@@ -89,6 +89,7 @@ from _build_server_protocol import LIVE_STATUSES as WIRE_LIVE_STATUSES  # noqa: 
 from _build_server_protocol import (  # noqa: E402
     MARSHALLD_JOB_ENV,
     STATUS_SUCCESS,
+    describe_command,
     job_view,
     read_log_verdict,
 )
@@ -126,13 +127,13 @@ ERROR_DIRECTORY_BUSY = 'directory_busy'
 # ---------------------------------------------------------------------------
 # A build is routed to the marshalld daemon when the project is registered AND
 # the daemon answers a verified handshake ("ready"); otherwise it runs in-process
-# under a single machine-global build-queue slot (the fallback). A build takes
-# EXACTLY ONE slot path — never both, never stacked: a routed build's slot is
-# held by the daemon's SCHEDULER (which admits it only when its directory is free
-# and a slot is available), so the routing seam takes no fallback slot. The
-# daemon CHILD re-runs the executor in-process and enters this same in-process
-# leg, where it acquires a slot only when its argv carries a REAL `--plan-id`; a
-# plan-less lane build takes the per-directory lock and no slot.
+# under a machine-global build-queue slot (the fallback). The process that routes
+# a build takes no slot entry: the daemon's SCHEDULER counts the job (and admits
+# it only when its directory is free and one of its own slots is). The daemon
+# CHILD re-runs the executor in-process and enters this same in-process leg, where
+# it acquires a slot entry only when its argv carries a REAL `--plan-id`; a
+# plan-less lane build takes the per-directory lock and no slot entry. The
+# scheduler's count and the slot entries are two separate counts of one cap.
 
 # tool_name -> the executor notation the daemon re-runs (command[2], verified
 # against the project's notation_allowlist by the daemon's S1 check). An unknown
@@ -905,6 +906,11 @@ def _map_daemon_result(waited: dict[str, Any], command_str: str, command_key: st
         daemon_message = waited.get('message')
         if daemon_message:
             result['message'] = str(daemon_message)
+        # Why the daemon ended the job, when it says so: a job that a stopping
+        # server ended must not read like one that an unknown signal ended.
+        daemon_reason = waited.get('reason')
+        if isinstance(daemon_reason, str) and daemon_reason:
+            result['reason'] = daemon_reason
         return result  # type: ignore[return-value]
     if job_status == WIRE_STATUS_FAILURE:
         # A daemon that could not PREPARE or USE the job log reports its own launch
@@ -1413,13 +1419,13 @@ def _route_to_daemon(
     reason (``disabled``, ``socket_absent``, ``not_registered``, …) that the
     caller records so the fallback is never silent.
 
-    ``explicit_timeout`` is the caller's ``--timeout`` (``None`` when unsupplied)
-    and is forwarded onto the job spec. It travels on BOTH legs by construction:
-    the daemon child re-runs this same argv (so the in-process resolution inside
-    the child sees the flag), and the spec field raises the daemon's OWN
-    supervisory bound so that outer bound cannot fire before the child's. Not
-    forwarding it is what made ``--timeout`` a no-op on this leg while the
-    in-process leg honoured it.
+    ``explicit_timeout`` is the caller's ``--timeout`` (``None`` when unsupplied).
+    The job spec states the limit the build itself will run under: that flag, or
+    the limit resolved here for ``command_key`` when the caller gave none. It
+    travels on BOTH legs by construction: the daemon child re-runs this same argv
+    (so the in-process resolution inside the child sees the flag, or resolves the
+    same limit), and the spec field raises the daemon's OWN supervisory bound so
+    that outer bound cannot fire before the child's.
 
     ``command_key`` is the routing client's own run-configuration key for this
     build. The daemon has no notion of it, so it is threaded here and attached to
@@ -1472,13 +1478,18 @@ def _route_to_daemon(
     # submitted as ``NO_PLAN``, never as the empty string, so the daemon's
     # kind=job row matches the kind=build row's never-null contract.
     routing_plan_id = plan_id or NO_PLAN_SENTINEL
+    # The limit the build itself will run under is stated on every submit, so the
+    # server's limit lies above it also when the caller gave none.
+    stated_timeout = explicit_timeout
+    if stated_timeout is None and command_key:
+        stated_timeout = _recorded_timeout(config, command_key, project_dir, None)
     submit = client.run_submit(
         Namespace(
             command=json.dumps(command),
             exec_path=exec_root,
             project_path=exec_root,
             plan_id=routing_plan_id,
-            timeout=explicit_timeout,
+            timeout=stated_timeout,
         )
     )
     if submit.get('status') != 'success':
@@ -2068,6 +2079,9 @@ def create_execute_handlers(
                 job_id=os.environ.get(MARSHALLD_JOB_ENV, ''),
                 notation=notation,
                 build_timeout_seconds=_recorded_timeout(config, command_key, project_dir, explicit_timeout),
+                # What the durations of this build are kept under, read from the
+                # arguments the way the build server reads them from a submitted command.
+                variant=describe_command(['python3', '', notation or '', *sys.argv[1:]]).variant,
             ) as held_lease:
                 lease = held_lease
                 with build_queue_slot(plan_id, token=held_lease.ticket):

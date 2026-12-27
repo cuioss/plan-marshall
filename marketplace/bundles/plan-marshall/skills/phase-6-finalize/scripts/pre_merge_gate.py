@@ -83,6 +83,14 @@ local read whose remedy is local. Any step without a terminal record refuses wit
 refuses too, because a red gate is not a completion. A step the manifest never
 selected is absent from that array and so cannot block.
 
+**The same dispatch also proves the PULL REQUEST IS AT THE CHECKED HEAD.** Every
+check above reads the local head, and the provider merges the head of the pull
+request. The participation read hands that head back
+(``merge_candidate_sha``), and :func:`_pr_head_refusal` refuses with
+:data:`MERGE_PR_HEAD_MISMATCH` when it is not the local head or when either
+cannot be read — on both routes, before the participation refusal, and with no
+authorization consulted.
+
 Two further subcommands keep the merge path's WORDING in this script rather than
 in an agent's hands:
 
@@ -153,6 +161,11 @@ HEAD_BINDING_PHASE = '6-finalize'
 
 #: Refusal code for a merge candidate a head-dependent gate record never saw.
 MERGE_HEAD_NOT_GATED = 'merge_candidate_not_gated'
+
+#: Refusal code for a pull request whose head is not the local head every other
+#: check of the dispatch read, or whose head (or the local one) cannot be read.
+#: The payload's ``reason`` names which of those it is.
+MERGE_PR_HEAD_MISMATCH = 'merge_pr_head_mismatch'
 
 #: Refusal code for a merge candidate whose REQUIRED-bot participation is not
 #: proven. One code for every participation refusal — an unproven bot, a roster
@@ -676,6 +689,17 @@ def _head_binding_refusal(
         offending.append({'step': step_id, 'recorded_head': recorded_sha, 'head': head})
     if not offending:
         return None, evidence
+    # A waiver is offered only when it lets the merge through: it covers completed
+    # steps alone, so beside one step that can only be re-run it would be recorded
+    # and the merge refused again. That step is named instead.
+    needing_run = [item['step'] for item in offending if item['step'] not in waivable]
+    if needing_run:
+        remedy = (
+            f' These steps need a run and cannot be waived: {", ".join(needing_run)}; no waiver is '
+            'offered, because waiving the others would not let this merge through.'
+        )
+    else:
+        remedy = _waiver_remedy(plan_id, waivable, head)
     payload: dict[str, Any] = {
         'status': 'error',
         'error': MERGE_HEAD_NOT_GATED,
@@ -683,11 +707,12 @@ def _head_binding_refusal(
         'phase': HEAD_BINDING_PHASE,
         'head': head,
         'steps': offending,
+        'steps_needing_run': needing_run,
         'dispatched': False,
         'message': (
             'The merge candidate is not the HEAD the head-dependent gates validated '
             f'({", ".join(item["step"] for item in offending)}). Re-run those steps on '
-            f'the current tree.{_waiver_remedy(plan_id, waivable, head)} A merge authorization does '
+            f'the current tree.{remedy} A merge authorization does '
             'NOT cover this gap: it authorizes a review or CI gap, never a tree the gates '
             'never examined.'
         ),
@@ -1498,6 +1523,9 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
             'status': 'error',
             'error': 'participation_unreadable',
             'roster_read': True,
+            # Read and found unreadable: ``merge`` refuses this with the head
+            # refusal's own reason rather than as a participation gap.
+            'merge_candidate_sha': '',
             'required_bots': required,
             'optional_bots': optional,
             'reason': (
@@ -1615,6 +1643,9 @@ def _check_participation(plan_id: str, pr_number: int, project_dir: str) -> dict
         'status': 'success',
         'participation_complete': checked.get('participation_complete') is True,
         'roster_read': True,
+        # The head of the pull request the producer read its observations against.
+        # ``merge`` compares it with the local head (:func:`_pr_head_refusal`).
+        'merge_candidate_sha': fetched.get('merge_candidate_sha'),
         'required_bots': required,
         'optional_bots': optional,
         'unproven_bots': list(checked.get('unproven_bots') or []),
@@ -1769,9 +1800,22 @@ def _participation_verdict(
     never overridden here.
     """
     verdict = (participation_check or _check_participation)(plan_id, pr_number, project_dir)
+    # The head of the pull request as the participation read reported it. An absent
+    # field is a read that never reached the producer; a present one that names no
+    # commit is a producer that could not read the head.
+    reported = verdict.get('merge_candidate_sha')
+    pr_head_read = reported is not None
+    pr_head = reported.strip() if isinstance(reported, str) and reported.strip() else None
+    if pr_head_read and pr_head != head:
+        # The pull request is not provably at the commit every local check read.
+        # No grant is consulted: an authorization covers a review gap at the checked
+        # head, never a commit nothing was checked against.
+        return {'allowed': False, 'pr_head': pr_head, 'pr_head_read': True}
     if verdict.get('status') == 'success' and verdict.get('participation_complete') is True:
         return {
             'allowed': True,
+            'pr_head': pr_head,
+            'pr_head_read': pr_head_read,
             'roster_read': True,
             'participation_complete': True,
             'unproven_bots': [],
@@ -1814,6 +1858,8 @@ def _participation_verdict(
 
     return {
         'allowed': authorization_kind is not None,
+        'pr_head': pr_head,
+        'pr_head_read': pr_head_read,
         'roster_read': bool(verdict.get('roster_read')),
         'participation_complete': False,
         'unproven_bots': list(verdict.get('unproven_bots') or []),
@@ -1831,6 +1877,101 @@ def _participation_verdict(
         'code': code,
         'detail': detail,
         'authorization': authorization,
+    }
+
+
+def _local_head_contains(project_dir: str, commit: str, head: str) -> bool:
+    """Whether ``commit`` is an ancestor of ``head`` in ``project_dir``.
+
+    ``False`` for every answer git does not give as a plain yes: a commit the
+    checkout does not hold, a failed call, a missing directory.
+    """
+    try:
+        completed = subprocess.run(
+            ['git', '-C', project_dir, 'merge-base', '--is-ancestor', commit, head],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return completed.returncode == 0
+
+
+def _pr_head_refusal(
+    plan_id: str,
+    pr_number: int,
+    route: str,
+    project_dir: str,
+    head: str | None,
+    participation: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Refuse a pull request whose head is not the local head, or ``None``.
+
+    Every other check of the dispatch reads the local head, while the provider
+    merges the head of the pull request. The two are the same commit only when
+    the last local commit was pushed and nobody pushed after it, so the gate
+    compares them and refuses with :data:`MERGE_PR_HEAD_MISMATCH` otherwise. The
+    payload's ``reason`` names which case it is, and its ``message`` names both
+    commits and the way on:
+
+    * ``local_commit_not_pushed`` — the pull request head is an ancestor of the
+      local head;
+    * ``pr_head_not_local`` — the pull request carries a commit the local head
+      does not contain;
+    * ``pr_head_unreadable`` — the provider read returned no commit;
+    * ``local_head_unreadable`` — git named no local head to compare with.
+
+    A participation verdict that never reached the provider read and already
+    refuses the merge keeps its own refusal, which names what could not be read.
+    """
+    pr_head = participation.get('pr_head')
+    if not participation.get('pr_head_read') and not participation['allowed']:
+        return None
+    if pr_head and head and pr_head == head:
+        return None
+    local_text = head or 'unreadable'
+    pr_text = pr_head or 'unreadable'
+    if not pr_head:
+        reason = 'pr_head_unreadable'
+        way_on = (
+            'The provider read returned no head commit for the pull request, so nothing shows that it '
+            'is the commit that was checked. Call the merge again once the provider answers.'
+        )
+    elif not head:
+        reason = 'local_head_unreadable'
+        way_on = (
+            f'git named no HEAD for {project_dir}, so the pull request head has nothing to be compared '
+            'with. Call the merge again from the checkout the finalize steps ran in.'
+        )
+    elif _local_head_contains(project_dir, pr_head, head):
+        reason = 'local_commit_not_pushed'
+        way_on = (
+            'The local head holds commits the pull request does not. Push the branch, wait for its '
+            'checks on the pushed commit, then call the merge again.'
+        )
+    else:
+        reason = 'pr_head_not_local'
+        way_on = (
+            'The pull request holds a commit the local head does not contain. Pull the branch into '
+            'this checkout, run the finalize steps again on the pulled commit, then call the merge again.'
+        )
+    return {
+        'status': 'error',
+        'error': MERGE_PR_HEAD_MISMATCH,
+        'plan_id': plan_id,
+        'phase': FINDINGS_PHASE,
+        'pr_number': pr_number,
+        'route': route,
+        'reason': reason,
+        'local_head': head,
+        'pr_head': pr_head,
+        'dispatched': False,
+        'message': (
+            f'The head of pull request {pr_number} ({pr_text}) is not the local head the merge checks '
+            f'read ({local_text}), so nothing was dispatched. {way_on} A merge authorization does NOT '
+            'cover this: it authorizes a review gap at the checked commit, never another commit.'
+        ),
     }
 
 
@@ -2501,10 +2642,11 @@ def merge(
 ) -> dict[str, Any]:
     """Issue the routed merge verb only when every pre-merge invariant is proven.
 
-    Six invariants, in this order: the invocation fits its route, this plan
+    Seven invariants, in this order: the invocation fits its route, this plan
     provably holds the cross-plan merge mutex, the finalize step sequence below this
     step is complete, the blocking-findings store is clean (on both readings), the
-    merge candidate is the HEAD the head-dependent gates validated, and every
+    merge candidate is the HEAD the head-dependent gates validated, the head of the
+    pull request is that same local HEAD (:func:`_pr_head_refusal`), and every
     required reviewer's participation is proven — that last invariant also refuses while a
     decided answer filed for another pull request has never reached it (see
     :func:`_participation_verdict`). The mutex proof runs before every
@@ -2615,6 +2757,12 @@ def merge(
         participation_check=participation_check,
         authorization_check=authorization_check,
     )
+    # The pull request must be at the head every check above read. Asked before the
+    # participation refusal, so a pull request that moved is named as that and not as
+    # the review gap its stale reviews would otherwise look like.
+    refusal_from_pr_head = _pr_head_refusal(plan_id, pr_number, route, project_dir, head, participation)
+    if refusal_from_pr_head is not None:
+        return refusal_from_pr_head
     if not participation['allowed']:
         return _participation_refusal(plan_id, head, participation)
 
@@ -2727,8 +2875,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             'Evaluate the blocking-findings, merge-mutex ownership, finalize-step-sequence, '
-            'head-binding and required-bot participation invariants and, only when all five are '
-            'proven, issue the routed merge verb (ci pr safe-merge or ci pr merge-queue). Also '
+            'head-binding, pull-request-head and required-bot participation invariants and, only when '
+            'every one is proven, issue the routed merge verb (ci pr safe-merge or ci pr merge-queue). Also '
             'renders and writes the merge path wording the pre-merge questions and the '
             'step record carry.'
         ),
@@ -2739,7 +2887,7 @@ def build_parser() -> argparse.ArgumentParser:
         'merge',
         help=(
             'Gate the merge dispatch on a held mutex, a complete step sequence, a clean store, '
-            'a gated head and proven participation'
+            'a gated head, a pull request at that head and proven participation'
         ),
         allow_abbrev=False,
     )

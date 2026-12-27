@@ -87,6 +87,10 @@ _PARTICIPATION_COMPLETE = {
     'bot_states': [{'bot_kind': 'coderabbit', 'state': 'participated'}],
 }
 
+#: The same verdict from a read that found the pull request at :data:`_HEAD`, for a
+#: case that passes its own participation seam and expects the dispatch.
+_PARTICIPATION_COMPLETE_AT_HEAD = {**_PARTICIPATION_COMPLETE, 'merge_candidate_sha': _HEAD}
+
 #: The operator's standing ruling: a quota-LIMITED required bot whose qualifying
 #: review of this head is on record. ``review_completeness`` classifies current-head
 #: participation above an observed refusal, so this resolves ``participated`` and
@@ -194,7 +198,12 @@ def _merge(verdict, runner, *, route='safe-merge', participation=None, authoriza
     flags.setdefault('step_sequence_check', lambda _plan_id: None)
     flags.setdefault(
         'participation_check',
-        lambda _plan_id, _pr, _project_dir: dict(participation or _PARTICIPATION_COMPLETE),
+        # The pull request sits at the head the default reader answers; the head
+        # comparison has its own cases in ``test_pre_merge_gate_pr_head.py``.
+        lambda _plan_id, _pr, _project_dir: {
+            'merge_candidate_sha': _HEAD,
+            **(participation or _PARTICIPATION_COMPLETE),
+        },
     )
     flags.setdefault('authorization_check', lambda _plan_id, _head, _required: dict(authorization or _NO_AUTHORIZATION))
     return gate.merge(
@@ -360,9 +369,9 @@ def test_production_runner_invokes_the_ci_router_through_the_executor(monkeypatc
         # the argv the CI ROUTER receives, and each production reader spawns its own
         # subprocess (the head-binding and participation behaviour have their own cases).
         status_reader=lambda _plan_id: None,
-        head_reader=lambda _dir: None,
+        head_reader=lambda _dir: _HEAD,
         step_sequence_check=lambda _plan_id: None,
-        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE),
+        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE_AT_HEAD),
         **flags,
     )
 
@@ -399,9 +408,9 @@ def test_production_runner_reports_a_silent_verb_as_merge_verb_no_output(monkeyp
         project_dir=_PROJECT_DIR,
         findings_check=lambda _plan_id: dict(_CLEAN_VERDICT),
         status_reader=lambda _plan_id: None,
-        head_reader=lambda _dir: None,
+        head_reader=lambda _dir: _HEAD,
         step_sequence_check=lambda _plan_id: None,
-        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE),
+        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE_AT_HEAD),
     )
 
     assert result['status'] == 'error'
@@ -670,7 +679,9 @@ def test_an_unresolvable_head_reports_that_no_authorization_was_checked():
     result = _merge(
         _CLEAN_VERDICT,
         runner,
-        participation=_PARTICIPATION_ABSENT,
+        # A verdict that carries no pull request head: with one, the head refusal
+        # would name the unreadable local head before this refusal is reached.
+        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_ABSENT),
         head_reader=lambda _project_dir: None,
     )
 
@@ -1275,7 +1286,7 @@ def test_a_comment_filed_by_the_participation_read_blocks_the_merge(monkeypatch)
         status_reader=lambda _plan_id: None,
         head_reader=lambda _project_dir: _HEAD,
         step_sequence_check=lambda _plan_id: None,
-        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE),
+        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE_AT_HEAD),
     )
 
     assert len(checks) == 2, 'the store must be read again after the participation chain ran the producer'
@@ -1303,7 +1314,7 @@ def test_the_produce_then_re_read_order_does_not_block_a_genuinely_clean_store()
         status_reader=lambda _plan_id: None,
         head_reader=lambda _project_dir: _HEAD,
         step_sequence_check=lambda _plan_id: None,
-        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE),
+        participation_check=lambda _plan_id, _pr, _project_dir: dict(_PARTICIPATION_COMPLETE_AT_HEAD),
     )
 
     assert len(checks) == 2

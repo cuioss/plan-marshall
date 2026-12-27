@@ -100,7 +100,10 @@ properties are load-bearing:
   (harness kill, daemon restart) renders `job_status: killed` with the message
   `externally killed — not flaky, do not blind-retry`. It is NEVER folded into
   `failure`, so the caller never blind-retries a harness kill as if it were a
-  flaky build.
+  flaky build. A server that is stopped ends its jobs itself and answers each
+  waiting client with `killed` and the daemon's reason `daemon_shutdown`; a submit
+  that reaches it meanwhile is refused with the reason `daemon_stopping`. See
+  [A server that stops](../manage-build-server/SKILL.md#lifecycle-operations).
 
 Terminal statuses are `success` / `failure` / `timeout` / `killed`; `running` and
 `queued` are non-terminal.
@@ -110,8 +113,8 @@ against, when the daemon knows it:
 
 | Field | Meaning |
 |-------|---------|
-| `timeout_used_seconds` | The bound that was **applied** — never the elapsed time, which is `duration_seconds`. |
-| `timeout_source` | Where that bound came from: `daemon_default` (the daemon's own default) or `explicit` (a submit's `--timeout` raised it) for the daemon's own bound; the inner build wrapper's own source (`explicit` / `learned` / `default` / `floor`) when that wrapper reported the non-finish itself. |
+| `timeout_used_seconds` | The bound that was **applied** — never the elapsed time, which is `duration_seconds`. For the daemon's own bound it includes the allowance for the waits of the build before it starts. |
+| `timeout_source` | Where that bound came from: `daemon_default` (the daemon's own default) or `explicit` (the limit a submit stated raised it; the build wrapper states the limit of its build on every submit) for the daemon's own bound; the inner build wrapper's own source (`explicit` / `learned` / `default` / `floor`) when that wrapper reported the non-finish itself. |
 
 Both fields are **absent** when the daemon does not state a bound — a daemon that
 predates them, or a job log that carried none. A caller must read an absent bound
@@ -153,14 +156,16 @@ restarts nothing.
 | `eta` | The expected **remaining** seconds of a running build. |
 | `overdue` | `true` when a running build has run for as long as expected, or longer. |
 | `expected_start_seconds`, `expected_end_seconds` | The expected start and end, in seconds from now. The start of a running build is negative. |
-| `latest_end_seconds` | The latest end: when the build ends if it and every other build listed now use their whole timeouts. For a job that the daemon has admitted it is the end of the daemon's own bound, which runs from the admission. |
+| `latest_end_seconds` | The latest end: when the build ends if it and every other build listed now use their whole timeouts. For a job that the daemon has admitted it is the end of the daemon's own bound, counted from the start of the build; what the child waited before it builds takes from it only beyond the daemon's allowance for such waits (see [`build-execution.md`](../extension-api/standards/build-execution.md) § R3). |
 | `expected_start_at`, `expected_end_at`, `latest_end_at` | The same three times as local clock time. |
 
 ### How the times are made, and what `n/a` means
 
 The estimate of a build is the median duration of its most recent successful runs: the
 same command arguments, with the same build tool, in the same repository, over all of
-its worktrees. A run counts with what the build itself took; where its result does not
+its worktrees. A job submitted with `--working-dir` or `--env` counts only with the runs
+that named the same working directory and the same variables with the same values, in
+any order, so the same script in two packages has two estimates. A run counts with what the build itself took; where its result does not
 state that, the whole job counts, the waits after its admission included. Only the runs of the build server count: an in-process build gets an
 estimate from them and adds none. A failed run does not count, and `--no-parallel` makes
 no difference to the estimate. The expected start and end of a waiting build follow from

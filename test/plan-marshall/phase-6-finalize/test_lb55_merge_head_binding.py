@@ -46,7 +46,12 @@ def _status(head_by_step: dict[str, str | None]) -> dict:
 
 
 def _participating():
-    """The participation seam payload a head-binding case defaults to."""
+    """The participation seam payload a head-binding case defaults to.
+
+    The helpers add the pull request head to it, equal to the local head of the
+    case: the comparison of the two has its own cases in
+    ``test_pre_merge_gate_pr_head.py``.
+    """
     return {
         'status': 'success',
         'participation_complete': True,
@@ -77,7 +82,7 @@ def _merge(status, head, **kwargs):
     case in this module. Passing ``status_reader=None`` selects the production read.
     """
     flags = {
-        'participation_check': lambda _pid, _pr, _project_dir: _participating(),
+        'participation_check': lambda _pid, _pr, _project_dir: {**_participating(), 'merge_candidate_sha': head},
         'head_dependence_reader': lambda _step: (True, None),
         'classifier': lambda _step, _project_dir, _recorded: {
             'status': 'success',
@@ -114,7 +119,7 @@ def _merge_pre_seam(status, head, **kwargs):
     flags = {
         'status_reader': lambda _pid: status,
         'head_reader': lambda _dir: head,
-        'participation_check': lambda _pid, _pr, _project_dir: _participating(),
+        'participation_check': lambda _pid, _pr, _project_dir: {**_participating(), 'merge_candidate_sha': head},
         'step_sequence_check': lambda _pid: None,
     }
     flags.update(kwargs)
@@ -322,13 +327,19 @@ def test_an_unreadable_or_empty_status_passes(status):
     assert result['dispatched'] is True
 
 
-def test_an_unreadable_local_head_passes():
-    """A candidate that cannot be read is not a candidate that differs."""
+def test_an_unreadable_local_head_is_no_stale_gate_and_merges_nothing():
+    """A candidate that cannot be read is not a stale gate; the head comparison refuses it."""
     status = _status({'functional-review': HEAD_GATED})
 
-    result = _merge(status, None)
+    result = _merge(
+        status,
+        None,
+        participation_check=lambda _pid, _pr, _project_dir: {**_participating(), 'merge_candidate_sha': HEAD_MERGED},
+    )
 
-    assert result['dispatched'] is True
+    assert result['error'] == gate.MERGE_PR_HEAD_MISMATCH
+    assert result['reason'] == 'local_head_unreadable'
+    assert result['dispatched'] is False
 
 
 # ---------------------------------------------------------------------------
@@ -543,6 +554,7 @@ def test_the_production_classifier_is_reached_through_the_executor_seam(monkeypa
             'status': 'success',
             'participation_complete': True,
             'roster_read': True,
+            'merge_candidate_sha': HEAD_MERGED,
             'required_bots': ['coderabbit'],
             'unproven_bots': [],
             'bot_states': [{'bot_kind': 'coderabbit', 'state': 'participated'}],

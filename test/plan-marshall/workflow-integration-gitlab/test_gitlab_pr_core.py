@@ -29,8 +29,14 @@ def _stub_gitlab_auth():
     ``gitlab_ops.check_auth`` first; the default stub returns authenticated so the
     happy-path tests proceed. Tests that need an unauthenticated provider re-patch
     the same target inside a ``with`` block, which takes precedence.
+
+    The head read of fetch_findings is stubbed for the same reason; its cases
+    live in ``test_gitlab_pr_merge_candidate_head.py``.
     """
-    with patch('gitlab_pr._gitlab.check_auth', return_value=(True, '')):
+    with (
+        patch('gitlab_pr._gitlab.check_auth', return_value=(True, '')),
+        patch('gitlab_pr._gitlab.fetch_pr_head_sha', return_value=''),
+    ):
         yield
 
 

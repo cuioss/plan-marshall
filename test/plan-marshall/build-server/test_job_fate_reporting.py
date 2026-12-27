@@ -287,10 +287,12 @@ def test_daemon_died_without_restart_renders_unknown(project, tmp_path):
 
 
 def test_gcd_journal_entry_renders_unknown(project, tmp_path):
-    """The audit row outlives the journal entry (7 days vs 3600 s).
+    """An audit row whose journal entry has been removed has no fate to show.
 
-    Once the journal entry is GC'd there is nothing left to join against, so the
-    fate is undeterminable and renders `unknown` rather than a fabricated value.
+    Both stores keep an entry for seven days, counted from different moments, so
+    the row can be the one that is left. Once the journal entry is GC'd there is
+    nothing left to join against, so the fate is undeterminable and renders
+    `unknown` rather than a fabricated value.
     """
     audit = audit_mod.InteractionAudit()
     journal = Journal(retention_seconds=0)
