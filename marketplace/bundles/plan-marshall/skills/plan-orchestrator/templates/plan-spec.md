@@ -179,7 +179,13 @@ The `- Depends on:` bullet is MACHINE-READ, not prose: the reader parses it into
 and `corpus dependencies` resolves each one's current state. `next` sequences a spec whose
 declared dependency is not yet `shipped` or `landed`, and sequences one whose declaration it
 cannot read or whose dependency has no queue row. Write `none` when there is no dependency;
-an absent bullet and `none` both admit.}
+an absent bullet and `none` both admit.
+
+Write each dependency as its full plan id, in this bullet and nowhere else. A line that opens
+with `Depends on` and names a plan, or carries `Depends on:` anywhere, is read as a declaration
+wherever it stands — under another heading or as a paragraph it is refused as unreadable, and
+`corpus dependencies` names its line. A sentence that only mentions the words beside a plan id
+("this plan depends on PLAN-NN for its reader") is prose and declares nothing.}
 
 - Depends on: {PLAN-NN or none}
 - Overlaps with: {PLAN-NN surfaces or none}
