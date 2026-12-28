@@ -56,6 +56,7 @@ from typing import Any
 
 import _marshalld_supervisor
 from _build_directory_state import (
+    PID_STARTED_FIELD,
     WAITS_FOR_DIRECTORY,
     WAITS_FOR_SLOT,
     MachineBuild,
@@ -65,11 +66,22 @@ from _build_directory_state import (
     lone_reason,
     machine_builds,
     process_identity,
+    record_is_live,
     slot_of,
     slots_of_unlisted_builds,
 )
 from _build_directory_state import pid_alive as _shared_pid_alive
 from _build_queue_slot import LONGEST_WAIT_BEFORE_BUILD_SECONDS, exchange_server_jobs
+from _build_server_handover import (
+    HANDOVER_SUBMIT_FLAG,
+    REASON_HANDOVER_VOID,
+    REFUSE_HANDOVER,
+    STATE_HANDED_OVER,
+    clear_handover,
+    may_be_taken,
+    read_handover,
+    write_handover,
+)
 from _build_server_protocol import (
     JOB_TIME_FIELDS,
     JOB_VIEW_FIELDS,
@@ -164,6 +176,24 @@ the file. The pause keeps that to about a ninth of the thread's time."""
 
 REFUSE_DAEMON_STOPPING = 'daemon_stopping'
 """``reason`` of the refusal a submit gets from a daemon that has been told to stop."""
+
+REFUSE_RECORD_NOT_STORED = 'job_record_not_stored'
+"""``reason`` of the refusal a submit gets when the record of its job cannot be written."""
+
+UPGRADE_PENDING = 'pending'
+"""``status`` of an accepted ``upgrade`` request, and ``upgrade`` in a ``ping`` while it waits."""
+
+REFUSE_NOT_PENDING = 'upgrade_not_pending'
+REFUSE_SUPERSEDED = 'upgrade_superseded'
+REFUSE_BUILDS_OPEN = 'builds_open'
+REFUSE_HANDOVER_NOT_WRITTEN = 'handover_not_written'
+"""The reasons a ``handover`` request is refused with: no upgrade is pending, a later
+``upgrade`` request replaced this one, a build still runs or must run here, and the
+queue could not be written (the upgrade is then off and the server goes on)."""
+
+REASON_NOT_TAKEN_OVER = 'not_taken_over'
+"""``reason`` of the ``killed`` result of a handed-over job the new server does not take;
+``refusal`` beside it names what the registration check said."""
 
 _SHUTDOWN_POLL_SECONDS = 0.02
 """Interval at which a stopping daemon looks whether a job has its result and a client its answer."""
@@ -629,6 +659,19 @@ class Daemon:
         self._stop_jobs = asyncio.Event()
         # The connections whose request is not answered yet.
         self._clients: set[asyncio.Task[Any]] = set()
+        # The process that carries out a pending upgrade (``{pid, pid_started}``), or
+        # ``None`` while none is pending. While it is set, no job that can be handed
+        # over is started.
+        self._upgrade: dict[str, Any] | None = None
+        self._upgrade_task: asyncio.Task[None] | None = None
+        # Whether the queue was handed over: the daemon then exits and ends no job.
+        self._handed_over = False
+        # Set by serve(); what makes it return.
+        self._leave: asyncio.Event | None = None
+        # The queued jobs whose every submit came from a client that waits through a
+        # change of servers, and how many submits stand behind each open job.
+        self._carriable: set[str] = set()
+        self._submits: dict[str, int] = {}
 
     # -- request dispatch --------------------------------------------------
 
@@ -650,6 +693,10 @@ class Daemon:
             response = await self._wait(request)
         elif op == 'queue':
             response = self._queue()
+        elif op == 'upgrade':
+            response = self._request_upgrade(request)
+        elif op == 'handover':
+            response = self._hand_over(request)
         else:
             response = {'status': 'error', 'error': 'unknown_op', 'op': op}
         self._audit_interaction(op, request, response)
@@ -678,6 +725,7 @@ class Daemon:
             'queued': self._scheduler.queued_count,
             'max_slots': self._cap.value,
             'max_slots_source': self._cap.source,
+            **self._upgrade_state(),
         }
         # `detail` exists only to explain a non-nominal source (which value was
         # rejected, which error was hit), so it is sent only when there is a
@@ -793,6 +841,9 @@ class Daemon:
             spec = JobSpec.from_dict(job_raw)
         except ValueError as exc:
             return {'status': 'error', 'error': 'invalid_job', 'message': str(exc)}
+        if self._handed_over:
+            # The queue is with the next server; the caller submits there.
+            return {**status_payload(STATUS_REFUSED, reason=REFUSE_HANDOVER), HANDOVER_SUBMIT_FLAG: True}
         if self._stopping:
             # A job taken now would be ended a moment later; the caller builds elsewhere.
             return status_payload(STATUS_REFUSED, reason=REFUSE_DAEMON_STOPPING)
@@ -810,9 +861,23 @@ class Daemon:
         assert outcome.record is not None  # accepted implies a matched record
         directory = canonicalize_root(spec.project_path)
         result = self._scheduler.submit(spec, outcome.record.get('canonical_root', ''), directory)
+        waits_through = request.get(HANDOVER_SUBMIT_FLAG) is True
         if not result.attached:
-            self._journal.record_spec(result.job_id, spec.to_dict())
+            try:
+                self._journal.record_spec(result.job_id, spec.to_dict())
+            except Exception as exc:
+                # Without its record the job has no result a client could read, and a
+                # caller that is refused builds in process: the job must not run here too.
+                self._scheduler.withdraw(result.job_id)
+                write_daemon_log('job_record_not_stored', job_id=result.job_id, error=f'{type(exc).__name__}: {exc}')
+                return status_payload(STATUS_REFUSED, reason=REFUSE_RECORD_NOT_STORED)
             self._jobs_changed = True
+            if waits_through:
+                self._carriable.add(result.job_id)
+        elif not waits_through:
+            # One of its sessions builds in process when the server goes: the job runs here.
+            self._carriable.discard(result.job_id)
+        self._submits[result.job_id] = self._submits.get(result.job_id, 0) + 1
         # Read the same-directory job BEFORE admitting: after `_admit_ready` this
         # submit's own job may be the one running, and a job is never "queued
         # behind itself". An ATTACHED submit is the running job, so it reads empty
@@ -859,6 +924,9 @@ class Daemon:
                 result = entry.get('result')
                 reply = result if isinstance(result, dict) else status_payload(status, job_id=job_id)
                 return {**reply, 'no_parallel': describe_command((entry.get('spec') or {}).get('command')).no_parallel}
+            if self._handed_over:
+                # The job is with the next server, where the client asks again.
+                return {**self._live_status(job_id), HANDOVER_SUBMIT_FLAG: True}
             if time.monotonic() >= deadline:
                 break
             # A stopping daemon ends its jobs at once, and their clients get the answer as soon.
@@ -915,6 +983,7 @@ class Daemon:
             'in_process': 'listed' if readable else 'unknown',
             'no_parallel_state': lone_state,
             'no_parallel_build': '' if lone is None else lone['job_id'] or self._identity(lone),
+            **self._upgrade_state(),
             'builds': rows,
         }
 
@@ -1249,7 +1318,7 @@ class Daemon:
             self._jobs_changed or (self._scheduler.available_slots() > 0 and self._scheduler.queued_count > 0)
         ):
             if not self._jobs_changed and not self._scheduler.has_admissible(
-                set(self._held_directories()), self._outside_builds()
+                set(self._held_directories()), self._outside_builds(), self._held_jobs()
             ):
                 break
             admitted = self._exchange()
@@ -1295,7 +1364,7 @@ class Daemon:
             decided = True
             others = self._outside(builds)
             busy = held | {build.directory for build in others if build.running}
-            while (entry := self._scheduler.admit_next(busy, others)) is not None:
+            while (entry := self._scheduler.admit_next(busy, others, self._held_jobs())) is not None:
                 admitted.append(entry)
 
         def update(builds: list[MachineBuild]) -> list[dict[str, Any]]:
@@ -1565,8 +1634,14 @@ class Daemon:
             self._jobs_changed = True
             self._progress.pop(job_id, None)
             self._tasks.pop(job_id, None)
+            self._forget(job_id)
         self._store_kept_results(but=job_id)
         self._admit_ready()
+
+    def _forget(self, job_id: str) -> None:
+        """Drop what is kept about a job only while it is open."""
+        self._carriable.discard(job_id)
+        self._submits.pop(job_id, None)
 
     def _record_process(self, job_id: str, pid: int) -> None:
         """Record the process of a started job, so that it can be ended if this server is killed.
@@ -1624,6 +1699,225 @@ class Daemon:
                 continue
             if self._kept_results.get(job_id, {}).get('store_fault') != _NO_RECORD_FAULT:
                 break
+
+    # -- upgrade without ending a build ------------------------------------
+
+    @property
+    def handed_over(self) -> bool:
+        """Whether this daemon gave its queue to the next one and exits for that reason."""
+        return self._handed_over
+
+    def _held_jobs(self) -> set[str]:
+        """Return the ids of the queued jobs a pending upgrade keeps for the next server."""
+        return set(self._carriable) if self._upgrade is not None else set()
+
+    def _open_before_exit(self) -> list[str]:
+        """Return the ids of the jobs that end here before an upgrade: the running ones first.
+
+        A queued job counts when one of its sessions has a client that builds in process
+        as soon as it loses the server (:data:`HANDOVER_SUBMIT_FLAG`).
+        """
+        return [
+            entry.job_id
+            for entry in self._scheduler.entries()
+            if entry.admitted_at > 0 or entry.job_id not in self._carriable
+        ]
+
+    def _upgrade_state(self) -> dict[str, Any]:
+        """Return what ``ping`` and ``queue`` say about a pending upgrade."""
+        if self._upgrade is None:
+            return {'upgrade': 'none'}
+        return {'upgrade': UPGRADE_PENDING, 'upgrade_waits_for': self._open_before_exit()}
+
+    @staticmethod
+    def _carrier_of(request: dict[str, Any]) -> dict[str, int]:
+        """Read the identity of the process that carries an upgrade out: two numbers, nothing else."""
+        stated = request.get('carrier')
+        stated = stated if isinstance(stated, dict) else {}
+        return {
+            name: value
+            for name in ('pid', PID_STARTED_FIELD)
+            if isinstance(value := stated.get(name), int) and not isinstance(value, bool)
+        }
+
+    def _request_upgrade(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Accept an upgrade: start no queued job from now on, and say which builds it waits for.
+
+        The request names the process that will start the new version, and nothing about
+        that version. The newest request wins: the process of an earlier one is refused
+        when it asks for the handover. Nothing is ended and nothing is shortened.
+        """
+        carrier = self._carrier_of(request)
+        if 'pid' not in carrier or not record_is_live(carrier):
+            return {'status': 'error', 'error': 'invalid_carrier'}
+        if self._stopping:
+            return status_payload(STATUS_REFUSED, reason=REFUSE_DAEMON_STOPPING)
+        replaced = self._upgrade is not None
+        self._upgrade = carrier
+        waits_for = self._open_before_exit()
+        write_daemon_log('upgrade_pending', carrier_pid=carrier['pid'], replaced=replaced, waits_for=waits_for)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None and (self._upgrade_task is None or self._upgrade_task.done()):
+            self._upgrade_task = loop.create_task(self._watch_carrier())
+        return {
+            'status': UPGRADE_PENDING,
+            'replaced': replaced,
+            'in_flight': self._scheduler.running_count,
+            'queued': self._scheduler.queued_count,
+            'waits_for': waits_for,
+        }
+
+    async def _watch_carrier(self) -> None:
+        """Take the upgrade back when the process that carries it out is gone."""
+        while self._upgrade is not None and not self._handed_over:
+            if not record_is_live(self._upgrade):
+                self._cancel_upgrade('carrier_gone')
+                return
+            await asyncio.sleep(self._poll_interval)
+
+    def _cancel_upgrade(self, reason: str) -> None:
+        """End a pending upgrade and go on with the queue; ``daemon.log`` says why."""
+        write_daemon_log('upgrade_cancelled', reason=reason, queued=self._scheduler.queued_count)
+        self._upgrade = None
+        self._admit_ready()
+
+    def _hand_over(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Write the queued jobs down for the next server and leave, once no build is open here.
+
+        Asked by the process that carries the pending upgrade out, again and again until
+        the answer is ``ok``. The jobs are named with their arrival, their order and the
+        project whose turn is next; their specs stay in their records. A handover that
+        cannot be written ends the upgrade and not the server.
+        """
+        if self._upgrade is None or self._handed_over:
+            return status_payload(STATUS_REFUSED, reason=REFUSE_NOT_PENDING)
+        if self._carrier_of(request) != self._upgrade:
+            return status_payload(STATUS_REFUSED, reason=REFUSE_SUPERSEDED)
+        waits_for = self._open_before_exit()
+        if waits_for or self._tasks:
+            return status_payload(STATUS_REFUSED, reason=REFUSE_BUILDS_OPEN, waits_for=waits_for)
+        queued = self._scheduler.queued()
+        now = time.monotonic()
+        payload = {
+            'state': STATE_HANDED_OVER,
+            'version': VERSION,
+            'written_epoch': time.time(),
+            'server_pid': os.getpid(),
+            'projects': self._scheduler.project_order(),
+            'next_project': self._scheduler.next_project(),
+            'jobs': [
+                {
+                    'job_id': entry.job_id,
+                    'arrival': entry.arrival,
+                    'waited_seconds': max(0.0, now - entry.enqueued_at),
+                    'submits': self._submits.get(entry.job_id, 1),
+                }
+                for entry in queued
+            ],
+        }
+        try:
+            write_handover(payload)
+        except Exception as exc:  # the queue stays here, and so does the server
+            write_daemon_log('handover_not_written', error=f'{type(exc).__name__}: {exc}')
+            self._cancel_upgrade(REFUSE_HANDOVER_NOT_WRITTEN)
+            return status_payload(STATUS_REFUSED, reason=REFUSE_HANDOVER_NOT_WRITTEN)
+        self._handed_over = True
+        self.stop_admitting()
+        self._scheduler.withdraw_queued()
+        self._jobs_changed = True
+        job_ids = [entry.job_id for entry in queued]
+        write_daemon_log('handed_over', job_ids=job_ids)
+        if self._leave is not None:
+            self._leave.set()
+        return {'status': 'ok', 'handed_over': job_ids}
+
+    def _take_handover(self) -> set[str]:
+        """Queue the jobs the server before this one handed over, and return their ids.
+
+        The file is removed before a job is taken, so a second start finds none. A
+        handover that is too old, of another version or unreadable is void: its jobs
+        are then open jobs like any other and end as ``killed``. Each job is checked
+        against the registration again; one that no longer passes ends as ``killed``
+        with :data:`REASON_NOT_TAKEN_OVER`.
+        """
+        handover = read_handover()
+        if handover is None:
+            if not clear_handover():
+                write_daemon_log('handover_not_removed')
+            return set()
+        if not clear_handover():
+            write_daemon_log('handover_void', reason='not_removed')
+            return set()
+        named = handover.get('jobs')
+        listed = named if isinstance(named, list) else []
+        if not may_be_taken(handover) or handover.get('version') != VERSION:
+            reason = 'version' if may_be_taken(handover) else 'too_old_or_unreadable'
+            write_daemon_log('handover_void', reason=reason)
+            # Nobody built these jobs. Their result says so, and a session that still
+            # asks for one builds it in process.
+            for job in listed:
+                job_id = str(job.get('job_id') or '') if isinstance(job, dict) else ''
+                entry = self._journal.get(job_id) if job_id else None
+                if entry is not None and entry.get('status') == STATUS_QUEUED:
+                    spec = entry.get('spec')
+                    self._store_result(job_id, status_payload(STATUS_KILLED, reason=REASON_HANDOVER_VOID))
+                    self._audit_job_fate(job_id, STATUS_KILLED, spec if isinstance(spec, dict) else {})
+            return set()
+        registry = read_registry()
+        taken: list[str] = []
+        refused: dict[str, str] = {}
+        for job in listed:
+            job_id = str(job.get('job_id') or '') if isinstance(job, dict) else ''
+            entry = self._journal.get(job_id) if job_id else None
+            if entry is None or entry.get('status') != STATUS_QUEUED:
+                continue
+            refusal = self._restore_job(job_id, entry, job, registry)
+            if not refusal:
+                taken.append(job_id)
+                continue
+            refused[job_id] = refusal
+            spec = entry.get('spec')
+            self._store_result(job_id, status_payload(STATUS_KILLED, reason=REASON_NOT_TAKEN_OVER, refusal=refusal))
+            self._audit_job_fate(job_id, STATUS_KILLED, spec if isinstance(spec, dict) else {})
+        self._scheduler.restore_rotation(
+            [str(project) for project in handover.get('projects') or []], str(handover.get('next_project') or '')
+        )
+        write_daemon_log('handover_taken', job_ids=taken, refused=refused)
+        return set(taken)
+
+    def _restore_job(self, job_id: str, entry: dict[str, Any], job: dict[str, Any], registry: dict[str, Any]) -> str:
+        """Queue one handed-over job; return why not, or ``''`` when it is queued."""
+        try:
+            spec = JobSpec.from_dict(entry.get('spec') or {})
+        except ValueError:
+            return 'invalid_job'
+        outcome = verify_submit(
+            spec,
+            registry,
+            baseline_interpreter=self._baseline_interpreter,
+            common_dir_resolver=self._common_dir_resolver,
+        )
+        if not outcome.accepted or outcome.record is None:
+            return str(outcome.reason or 'refused')
+        arrival = seconds_of(job.get('arrival')) or seconds_of(entry.get('created_epoch')) or time.time()
+        restored = self._scheduler.restore(
+            job_id,
+            spec.to_dict(),
+            str(outcome.record.get('canonical_root', '')),
+            canonicalize_root(spec.project_path),
+            arrival,
+            seconds_of(job.get('waited_seconds')) or 0.0,
+        )
+        if not restored:
+            # Named twice in one handover: the job is queued once and nothing is ended.
+            return '' if self._scheduler.entry(job_id) is not None else 'same_build_already_queued'
+        submits = job.get('submits')
+        self._submits[job_id] = submits if isinstance(submits, int) and not isinstance(submits, bool) else 1
+        self._carriable.add(job_id)
+        return ''
 
     # -- shutdown ----------------------------------------------------------
 
@@ -1741,7 +2035,7 @@ class Daemon:
         # Install shutdown handlers BEFORE the pre-bind work, so a SIGTERM that
         # arrives during start-up is observed (logged) rather than taking the
         # process default and leaving no trace.
-        stop_event = asyncio.Event()
+        stop_event = self._leave = asyncio.Event()
         loop = asyncio.get_running_loop()
         installed_signals: list[int] = []
 
@@ -1764,7 +2058,12 @@ class Daemon:
         # jobs are recorded as `killed`, so that state is true of every one of them.
         log_builds_left_behind(self._journal.directory)
         try:
-            replayed = self._journal.replay_on_restart()
+            taken = self._take_handover()
+        except Exception as exc:  # a handover that fails is void, and the start goes on
+            write_daemon_log('handover_void', reason=f'{type(exc).__name__}: {exc}')
+            taken = {entry.job_id for entry in self._scheduler.queued()}
+        try:
+            replayed = self._journal.replay_on_restart(keep=taken)
         except OSError:
             # Journal replay is best-effort — it reads and rewrites the on-disk
             # journal, either of which can raise OSError. A replay failure must
@@ -1812,8 +2111,10 @@ class Daemon:
                 if installed_signals:
                     await stop_event.wait()
                     # Before the socket closes: no build runs on without a server, and
-                    # every client that waits gets the end state of its job.
-                    await self.end_jobs()
+                    # every client that waits gets the end state of its job. A server
+                    # that handed its queue over has no build left and ends none.
+                    if not self._handed_over:
+                        await self.end_jobs()
                     await self._answer_clients()
                 else:
                     await server.serve_forever()
@@ -2016,8 +2317,9 @@ def main(argv: list[str] | None = None) -> int:
             write_lifecycle_audit('daemon_uncaught_exception', pid=pid, error=error)
             raise
         else:
-            write_daemon_log('exit', pid=pid, reason='signal')
-            write_lifecycle_audit('daemon_exit', pid=pid, reason='signal')
+            reason = 'handover' if getattr(daemon, 'handed_over', False) else 'signal'
+            write_daemon_log('exit', pid=pid, reason=reason)
+            write_lifecycle_audit('daemon_exit', pid=pid, reason=reason)
     return 0
 
 

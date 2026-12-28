@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -214,19 +215,23 @@ class Journal:
 
     # -- restart replay / GC ----------------------------------------------
 
-    def replay_on_restart(self) -> list[str]:
+    def replay_on_restart(self, keep: Collection[str] = ()) -> list[str]:
         """Mark every non-terminal job ``killed`` (restart replay).
 
         A job left ``queued`` / ``running`` when the daemon died lost its child
         with the supervisor — it is transitioned to ``killed`` (its own terminal
         state), NEVER silently resumed. Terminal results are untouched.
 
+        Args:
+            keep: The ids of the queued jobs the starting server took over from the
+                one before it. They stay as they are; every other open job is ended.
+
         Returns:
             The job ids that were transitioned to ``killed``.
         """
         killed: list[str] = []
         for entry in self._iter_entries():
-            if entry.get('status') not in _TERMINAL:
+            if entry.get('status') not in _TERMINAL and entry.get('job_id') not in keep:
                 entry['status'] = _STATUS_KILLED
                 if not isinstance(entry.get('result'), dict):
                     entry['result'] = {'status': _STATUS_KILLED}
