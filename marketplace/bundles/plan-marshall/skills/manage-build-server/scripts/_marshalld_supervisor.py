@@ -120,6 +120,7 @@ from _build_result import STATUS_INDETERMINATE as RESULT_STATUS_INDETERMINATE
 from _build_result import STATUS_SUCCESS as RESULT_STATUS_SUCCESS
 from _build_server_protocol import (
     MARSHALLD_JOB_ENV,
+    REASON_CANCELLED,
     STATUS_FAILURE,
     STATUS_KILLED,
     read_log_verdict,
@@ -334,8 +335,10 @@ def _terminal_payload(
     )
 
 
-def _stopped_payload(returncode: int | None, duration: int, log_file: str) -> dict[str, Any]:
-    """Render the ``killed`` result of a job that the stopping daemon ended.
+def _stopped_payload(
+    returncode: int | None, duration: int, log_file: str, reason: str = REASON_DAEMON_SHUTDOWN
+) -> dict[str, Any]:
+    """Render the ``killed`` result of a job that the daemon ended, with the reason it did.
 
     It names no bound: the job was not measured against one.
     """
@@ -344,7 +347,7 @@ def _stopped_payload(returncode: int | None, duration: int, log_file: str) -> di
         duration_seconds=duration,
         log_file=log_file,
         exit_code=returncode if returncode is not None else -1,
-        reason=REASON_DAEMON_SHUTDOWN,
+        reason=reason,
     )
 
 
@@ -462,29 +465,32 @@ def _kill_job_tree(proc: asyncio.subprocess.Process) -> None:
     _signal_job_group(proc.pid, signal.SIGKILL)
 
 
-async def _stopped_before_exit(proc: asyncio.subprocess.Process, timeout: float, stop: asyncio.Event | None) -> bool:
-    """Wait until the child exits or the stop is asked for, whichever comes first.
+async def _stopped_before_exit(proc: asyncio.subprocess.Process, timeout: float, *stops: asyncio.Event | None) -> bool:
+    """Wait until the child exits or one of the stops is asked for, whichever comes first.
 
     Args:
         proc: The build child.
         timeout: The job's wall-clock bound in seconds.
-        stop: Set by the daemon when it stops; ``None`` for a job nothing stops.
+        stops: Each set when the job is to end — by the stopping daemon, by a cancel
+            request; ``None`` for one that nothing sets.
 
     Returns:
-        ``True`` when the stop came while the child still ran.
+        ``True`` when a stop came while the child still ran.
 
     Raises:
         TimeoutError: when the bound passed first.
     """
-    if stop is None:
+    events = [stop for stop in stops if stop is not None]
+    if not events:
         await asyncio.wait_for(proc.wait(), timeout=timeout)
         return False
     exited = asyncio.ensure_future(proc.wait())
-    asked = asyncio.ensure_future(stop.wait())
+    asked = [asyncio.ensure_future(stop.wait()) for stop in events]
     try:
-        done, _pending = await asyncio.wait({exited, asked}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        done, _pending = await asyncio.wait({exited, *asked}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        asked.cancel()
+        for waiting in asked:
+            waiting.cancel()
         exited.cancel()
     if not done:
         raise TimeoutError
@@ -673,6 +679,7 @@ async def run_job(
     stop: asyncio.Event | None = None,
     wait_allowance: int = 0,
     on_spawn: Callable[[int], None] | None = None,
+    cancel: asyncio.Event | None = None,
 ) -> dict[str, Any]:
     """Run one build child and return its terminal status payload.
 
@@ -723,6 +730,9 @@ async def run_job(
         on_spawn: Called once with the pid of the child, which leads the job's
             process group, as soon as the child exists. What it raises is the
             caller's to handle: it must not raise.
+        cancel: Set when this one job is cancelled. It is ended as a stopping daemon
+            ends it, and its ``killed`` result carries the reason
+            :data:`_build_server_protocol.REASON_CANCELLED`.
 
     Returns:
         The terminal status payload (``success | failure | timeout | killed``)
@@ -737,8 +747,13 @@ async def run_job(
     command_str = ' '.join(command)
     if progress is None:
         progress = JobProgress()
-    if stop is not None and stop.is_set():
-        return _stopped_payload(-1, int(progress.elapsed()), log_file)
+
+    def stop_reason() -> str:
+        """Name why the job is ended: the stop of the daemon comes before a cancel."""
+        return REASON_DAEMON_SHUTDOWN if stop is not None and stop.is_set() else REASON_CANCELLED
+
+    if any(event is not None and event.is_set() for event in (stop, cancel)):
+        return _stopped_payload(-1, int(progress.elapsed()), log_file, stop_reason())
 
     # The sink is opened BEFORE the child is spawned, so a tree that cannot hold
     # the job's log fails the job (as a LAUNCH fault) instead of starting a build
@@ -792,7 +807,7 @@ async def run_job(
             ]
             try:
                 try:
-                    stopped = await _stopped_before_exit(proc, timeout + wait_allowance, stop)
+                    stopped = await _stopped_before_exit(proc, timeout + wait_allowance, stop, cancel)
                     if stopped:
                         await _stop_job_tree(proc, _SHUTDOWN_KILL_GRACE_SECONDS)
                 except TimeoutError:
@@ -818,7 +833,7 @@ async def run_job(
     duration = int(progress.elapsed())
     if stopped:
         # The daemon's own verdict, as a timeout is: it outranks what the log says.
-        return _stopped_payload(proc.returncode, duration, log_file)
+        return _stopped_payload(proc.returncode, duration, log_file, stop_reason())
     status = classify_terminal(proc.returncode, timed_out=timed_out)
     returncode = proc.returncode
     observed: dict[str, Any] = {

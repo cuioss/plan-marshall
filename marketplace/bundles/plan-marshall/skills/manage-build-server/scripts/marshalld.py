@@ -87,6 +87,7 @@ from _build_server_protocol import (
     JOB_VIEW_FIELDS,
     NOT_AVAILABLE,
     NOT_REPORTED,
+    REASON_CANCELLED,
     STATUS_KILLED,
     STATUS_NOT_FOUND,
     STATUS_QUEUED,
@@ -190,6 +191,15 @@ REFUSE_HANDOVER_NOT_WRITTEN = 'handover_not_written'
 """The reasons a ``handover`` request is refused with: no upgrade is pending, a later
 ``upgrade`` request replaced this one, a build still runs or must run here, and the
 queue could not be written (the upgrade is then off and the server goes on)."""
+
+REFUSE_OTHER_TREE = 'other_working_tree'
+"""``reason`` of a refused ``cancel`` of a job that another working tree submitted."""
+
+REFUSE_SEVERAL_SUBMITS = 'several_submits'
+"""``reason`` of a refused ``cancel`` of a job that more than one submit waits for."""
+
+REFUSE_IN_PROCESS_BUILD = 'in_process_build'
+"""``reason`` of a refused ``cancel`` of a build that runs in its own session, not in this daemon."""
 
 REASON_NOT_TAKEN_OVER = 'not_taken_over'
 """``reason`` of the ``killed`` result of a handed-over job the new server does not take;
@@ -672,6 +682,8 @@ class Daemon:
         # change of servers, and how many submits stand behind each open job.
         self._carriable: set[str] = set()
         self._submits: dict[str, int] = {}
+        # Per started job, what a cancel request sets to end it.
+        self._cancels: dict[str, asyncio.Event] = {}
 
     # -- request dispatch --------------------------------------------------
 
@@ -697,6 +709,8 @@ class Daemon:
             response = self._request_upgrade(request)
         elif op == 'handover':
             response = self._hand_over(request)
+        elif op == 'cancel':
+            response = self._cancel(request)
         else:
             response = {'status': 'error', 'error': 'unknown_op', 'op': op}
         self._audit_interaction(op, request, response)
@@ -1607,6 +1621,7 @@ class Daemon:
                 stop=self._stop_jobs,
                 wait_allowance=_CHILD_WAIT_ALLOWANCE_SECONDS,
                 on_spawn=lambda pid: self._record_process(job_id, pid),
+                cancel=self._cancels.setdefault(job_id, asyncio.Event()),
             )
         except JobLogUnavailable as exc:
             # A tree that cannot hold the job's log fails the JOB, with the condition
@@ -1642,6 +1657,58 @@ class Daemon:
         """Drop what is kept about a job only while it is open."""
         self._carriable.discard(job_id)
         self._submits.pop(job_id, None)
+        self._cancels.pop(job_id, None)
+
+    # -- cancel one build ----------------------------------------------------
+
+    def _cancel(self, request: dict[str, Any]) -> dict[str, Any]:
+        """End one job of this daemon: a queued one leaves the queue, a running one ends with its group.
+
+        Its result is ``killed`` with the reason :data:`REASON_CANCELLED`, which is what
+        every client that waits for it reads. Without ``force`` only the job of the
+        asking working tree is ended, and only when one submit stands behind it. A job
+        that has ended is left as it is, and so is one that is being ended.
+        """
+        job_id = str(request.get('job_id') or '')
+        entry = self._scheduler.entry(job_id) if job_id else None
+        if entry is None:
+            record = self._journal.get(job_id) if job_id else None
+            if record is not None:
+                return {'status': 'ok', 'job_id': job_id, 'cancelled': False, 'job_status': record.get('status', '')}
+            if any(job_id in (build.build_id, self._identity(build.record)) for build in self._outside_builds()):
+                # A build that runs in its own session is ended there, not here.
+                return status_payload(STATUS_REFUSED, reason=REFUSE_IN_PROCESS_BUILD, job_id=job_id)
+            return status_payload(STATUS_NOT_FOUND, job_id=job_id)
+        running = entry.admitted_at > 0
+        state = STATUS_RUNNING if running else STATUS_QUEUED
+        asked = self._cancels.get(job_id)
+        if asked is not None and asked.is_set():
+            return {'status': 'ok', 'job_id': job_id, 'cancelled': False, 'job_status': state, 'ending': True}
+        forced = request.get('force') is True
+        if not forced:
+            tree = request.get('project_path')
+            try:
+                asking = canonicalize_root(tree) if isinstance(tree, str) and tree else ''
+            except OSError:
+                asking = ''
+            if asking != entry.directory:
+                return status_payload(STATUS_REFUSED, reason=REFUSE_OTHER_TREE, job_id=job_id)
+            submits = self._submits.get(job_id, 1)
+            if submits > 1:
+                return status_payload(STATUS_REFUSED, reason=REFUSE_SEVERAL_SUBMITS, job_id=job_id, submits=submits)
+        if running:
+            # No later submit joins a build that is being ended.
+            self._scheduler.detach(job_id)
+            self._cancels.setdefault(job_id, asyncio.Event()).set()
+        else:
+            self._scheduler.withdraw(job_id)
+            self._store_result(job_id, status_payload(STATUS_KILLED, job_id=job_id, reason=REASON_CANCELLED))
+            self._audit_job_fate(job_id, STATUS_KILLED, entry.spec)
+            self._forget(job_id)
+            self._jobs_changed = True
+            self._admit_ready()
+        write_daemon_log('job_cancelled', job_id=job_id, state=state, forced=forced)
+        return {'status': 'ok', 'job_id': job_id, 'cancelled': True, 'job_status': state}
 
     def _record_process(self, job_id: str, pid: int) -> None:
         """Record the process of a started job, so that it can be ended if this server is killed.

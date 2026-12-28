@@ -499,6 +499,16 @@ class Scheduler:
             del self._by_fingerprint[entry.fingerprint]
         return entry
 
+    def detach(self, job_id: str) -> None:
+        """Free the fingerprint of a job that is being ended, so that no submit joins it.
+
+        The job keeps its slot and its directory until it has ended; an identical
+        submit meanwhile is a job of its own, queued behind it.
+        """
+        entry = self.entry(job_id)
+        if entry is not None and entry.fingerprint and self._by_fingerprint.get(entry.fingerprint) == job_id:
+            del self._by_fingerprint[entry.fingerprint]
+
     def withdraw_queued(self) -> list[JobEntry]:
         """Take every queued job out of the queues and free its fingerprint.
 

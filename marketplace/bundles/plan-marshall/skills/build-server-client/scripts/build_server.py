@@ -68,7 +68,9 @@ from _build_server_protocol import (
     APPLIED_BOUND_WIRE_FIELDS,
     LIVE_STATUSES,
     PROTOCOL_VERSION,
+    REASON_CANCELLED,
     STATUS_KILLED,
+    STATUS_NOT_FOUND,
     STATUS_QUEUED,
     STATUS_REFUSED,
     TERMINAL_STATUSES,
@@ -122,6 +124,7 @@ REASON_VERSION_MISMATCH = 'version_mismatch'
 REASON_HANDSHAKE_FAILED = 'handshake_failed'
 
 _KILLED_MESSAGE = 'externally killed — not flaky, do not blind-retry'
+_CANCELLED_MESSAGE = 'cancelled with `build_server cancel` — the build was ended on request and has no result'
 
 # Fields passed through from a daemon status payload to the client-facing TOON. What a
 # job's reply says about its place in the queue is added by `job_view`.
@@ -395,7 +398,8 @@ def _render_job_status(response: dict[str, Any]) -> dict[str, Any]:
     if 'errors' in response:
         out['errors'] = response['errors']
     if job_status == STATUS_KILLED:
-        out['message'] = _KILLED_MESSAGE
+        cancelled = response.get('reason') == REASON_CANCELLED
+        out['message'] = _CANCELLED_MESSAGE if cancelled else _KILLED_MESSAGE
     return out
 
 
@@ -762,6 +766,91 @@ def run_queue(_args: Namespace) -> dict[str, Any]:
     return {'status': 'success', 'daemon': 'up', **queue_view(reply)}
 
 
+_CANCEL_REFUSALS = {
+    'other_working_tree': 'the build belongs to another working tree',
+    'several_submits': 'more than one submit waits for the build',
+    'in_process_build': 'the build runs in its own session and not in the build server; end it there',
+}
+"""What :func:`run_cancel` says per reason the daemon refuses a cancel with."""
+
+
+def run_cancel(args: Namespace) -> dict[str, Any]:
+    """End one build of the build server: a queued one leaves the queue, a running one is ended.
+
+    Without ``--force`` the daemon ends only a build of this working tree that a single
+    submit waits for. Every session that waits for the build reads ``killed`` with the
+    reason ``cancelled``. A build that has ended is left as it is.
+    """
+    job_id = args.job_id
+    project_path = canonicalize_root(args.project_path or os.getcwd())
+    _, reason = _handshake(_socket_path())
+    response: dict[str, Any] | None = None
+    if reason is None:
+        try:
+            response = _call_daemon(
+                {'op': 'cancel', 'job_id': job_id, 'project_path': project_path, 'force': bool(args.force)},
+                timeout=_CONNECT_TIMEOUT_SECONDS,
+            )
+        except (OSError, FrameError):
+            reason = REASON_UNREACHABLE
+    if response is None:
+        return {
+            'status': 'error',
+            'error': 'build_server_down',
+            'reason': reason,
+            'job_id': job_id,
+            'message': f'no build server answered ({reason}), so nothing was cancelled',
+        }
+    status = str(response.get('status', ''))
+    if response.get('error') == 'unknown_op':
+        return {
+            'status': 'error',
+            'error': 'cancel_not_supported',
+            'job_id': job_id,
+            'message': 'the running build server does not know `cancel`; nothing was cancelled. '
+            'Upgrade it with `manage_build_server upgrade`.',
+        }
+    if status == STATUS_NOT_FOUND:
+        return {
+            'status': 'error',
+            'error': 'job_not_found',
+            'job_id': job_id,
+            'message': f'the build server knows no build {job_id}; nothing was cancelled',
+        }
+    if status == STATUS_REFUSED:
+        refused = str(response.get('reason', ''))
+        way_on = '' if refused == 'in_process_build' else ' Pass --force to cancel it anyway.'
+        return {
+            'status': 'refused',
+            'reason': refused,
+            'job_id': job_id,
+            **({'submits': response['submits']} if 'submits' in response else {}),
+            'message': f'not cancelled: {_CANCEL_REFUSALS.get(refused, refused)}.{way_on}',
+        }
+    if status != 'ok':
+        return {
+            'status': 'error',
+            'error': 'unexpected_answer',
+            'job_id': job_id,
+            'message': 'the build server gave no answer this client can read; whether the build was cancelled is unknown',
+        }
+    cancelled = response.get('cancelled') is True
+    job_status = str(response.get('job_status', ''))
+    _audit_log(
+        str((_job_row(job_id) or {}).get('plan_id') or NO_PLAN_SENTINEL),
+        'INFO',
+        f'build-server cancel: job_id={_sanitize_for_log(job_id)} cancelled={cancelled} '
+        f'job_status={_sanitize_for_log(job_status)} forced={bool(args.force)}',
+    )
+    if cancelled:
+        message = f'cancelled: the {job_status} build ends as killed with the reason {REASON_CANCELLED}'
+    elif response.get('ending') is True:
+        message = 'the build is already being cancelled; nothing was changed'
+    else:
+        message = f'the build has already ended ({job_status}); nothing was changed'
+    return {'status': 'success', 'job_id': job_id, 'cancelled': cancelled, 'job_status': job_status, 'message': message}
+
+
 def run_ping(_args: Namespace) -> dict[str, Any]:
     """Report the daemon identity (version + pid), or ``down`` + a named reason."""
     response, reason = _handshake(_socket_path())
@@ -823,10 +912,10 @@ def run_preflight(args: Namespace) -> dict[str, Any]:
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
-    """Build the client argparse surface (submit / wait / queue / ping / preflight)."""
+    """Build the client argparse surface (submit / wait / queue / cancel / ping / preflight)."""
     parser = argparse.ArgumentParser(
         prog='build_server',
-        description='marshalld build-server client (submit / wait / queue / ping / preflight).',
+        description='marshalld build-server client (submit / wait / queue / cancel / ping / preflight).',
         allow_abbrev=False,
     )
     sub = parser.add_subparsers(dest='command', required=True)
@@ -869,6 +958,20 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     queue.set_defaults(func=run_queue)
+
+    cancel = sub.add_parser(
+        'cancel',
+        help='End one build of the build server; its waiting sessions read killed with the reason cancelled.',
+        allow_abbrev=False,
+    )
+    cancel.add_argument('--job-id', required=True, help='The job to cancel, as `queue` lists it.')
+    cancel.add_argument('--project-path', help='The working tree that asks (default: cwd).')
+    cancel.add_argument(
+        '--force',
+        action='store_true',
+        help='Cancel also a build of another working tree, and one that more than one submit waits for.',
+    )
+    cancel.set_defaults(func=run_cancel)
 
     ping = sub.add_parser('ping', help='Report the daemon identity, or down + reason.', allow_abbrev=False)
     ping.set_defaults(func=run_ping)

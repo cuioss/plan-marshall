@@ -47,7 +47,7 @@ def test_a_cancelled_job_leaves_no_process_of_its_build(tmp_path, monkeypatch, l
         sent.append(signum)
         signal_group(pgid, signum)
 
-    async def the_bound_passes_once_the_build_runs(_proc, _timeout, _stop) -> bool:
+    async def the_bound_passes_once_the_build_runs(_proc, _timeout, *_stops) -> bool:
         while not runs():
             await asyncio.sleep(0.02)
         raise TimeoutError

@@ -115,6 +115,9 @@ comfortably under this bound; the daemon truncates oversized captures upstream.
 # rendered "externally killed — not flaky, do not blind-retry", never folded
 # into ``failure``. Non-terminal and control statuses complete the vocabulary.
 
+REASON_CANCELLED = 'cancelled'
+"""``reason`` of the ``killed`` result of a job that a ``cancel`` request ended."""
+
 STATUS_QUEUED = 'queued'
 """Job accepted, waiting for a scheduler slot (not yet running)."""
 
