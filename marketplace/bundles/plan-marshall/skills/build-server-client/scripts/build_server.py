@@ -326,8 +326,13 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
     answer with, so its reason is :data:`ERROR_SUBMIT_NOT_CONFIRMED`: the one reason after
     which this session must not build.
 
+    That is also the reason when the submit is sent again and the answer names no job. Such
+    an answer speaks of the second try. The first may have been accepted, by this server or
+    by one before it, and the build may have run.
+
     Returns:
-        As :func:`_ask_through_handover`.
+        ``(response, None)`` or ``(None, reason)``, with the reasons of
+        :func:`_ask_through_handover` and the one above.
     """
     waits = request['op'] == 'wait'
     may_be_queued = waits
@@ -337,11 +342,16 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
     asked_again = False
     while True:
         response, reason = _ask_through_handover(
-            request, timeout=timeout, lost_reply='' if waits else REASON_REPLY_LOST, ends=ends if waits else None
+            request, timeout=timeout, lost_reply='' if waits else REASON_REPLY_LOST, ends=ends
         )
         may_be_queued = may_be_queued or reason == REASON_REPLY_LOST
-        if response is not None or not may_be_queued:
-            return response, reason
+        if response is not None:
+            settled = waits or not may_be_queued or response.get('status') == STATUS_QUEUED
+            if settled or response.get('reason') == REFUSE_SUBMIT_TOO_OLD:
+                return response, None
+            return None, ERROR_SUBMIT_NOT_CONFIRMED
+        if not may_be_queued:
+            return None, reason
         found = give_up_handover()
         if not found:
             # The new server removed the handover once it served, so it answers now, or there was none.
@@ -376,26 +386,28 @@ def _ask_through_handover(
     a change is announced is read before the first one.
 
     ``lost_reply`` is for a request that must not count as undone when its answer is lost
-    (:class:`ReplyLost`): it is then the reason, whatever a later try without an answer finds.
+    (:class:`ReplyLost`): it is then the reason, whatever a later try finds.
 
-    ``ends`` is for a ``wait``: the ``time.monotonic()`` at which it is over. Each try asks
-    the server to answer within what is left of it, in whole seconds, and ``timeout`` comes
-    on top. No try follows it, also while the change is still announced.
+    ``ends`` is the ``time.monotonic()`` at which the request is over. No try follows it,
+    also while the change is still announced. Each try of a ``wait`` asks the server to
+    answer within what is left of it, in whole seconds, and ``timeout`` comes on top.
 
     Returns:
         ``(response, None)``, or ``(None, reason)`` with the degraded reason of the last
         try. After a wait for a new server that did not come the reason is
         :data:`REASON_HANDOVER_VOID`: no server is known to be down, the announced one
-        was not there in time, so the fallback record counts no degraded build.
+        was not there in time, so the fallback record counts no degraded build. A response
+        that follows a lost answer comes with ``lost_reply`` as the reason.
     """
     waited = announced_until() is not None
+    waits = request is not None and request['op'] == 'wait'
     last_try = False
     lost = ''
     while True:
         response, reason = _handshake(_socket_path())
         if request is not None and reason is None:
-            bound = 0 if ends is None else max(0, math.ceil(ends - time.monotonic()))
-            asked = request if ends is None else {**request, 'bound': bound}
+            bound = max(0, math.ceil(ends - time.monotonic())) if waits and ends is not None else 0
+            asked = {**request, 'bound': bound} if waits else request
             try:
                 response = _call_daemon(asked, timeout=timeout + bound)
             except (OSError, FrameError) as exc:
@@ -403,11 +415,11 @@ def _ask_through_handover(
                 if isinstance(exc, ReplyLost):
                     lost = lost_reply
         if response is not None and response.get(HANDOVER_SUBMIT_FLAG) is not True:
-            return response, None
+            return response, lost or None
         until = announced_until()
         if until is None:
             if response is not None:
-                return response, None
+                return response, lost or None
             if waited and not last_try:
                 # The announcement ended while this try ran: the new server may have
                 # taken it a moment ago, so it is asked once more.
@@ -416,7 +428,7 @@ def _ask_through_handover(
             return None, lost or (REASON_HANDOVER_VOID if waited else reason)
         waited = True
         if ends is not None and time.monotonic() >= ends:
-            return None, REASON_HANDOVER_VOID
+            return None, lost or REASON_HANDOVER_VOID
         time.sleep(max(0.0, min(HANDOVER_RETRY_SECONDS, until - time.time())))
 
 
@@ -702,8 +714,10 @@ def _submit_not_confirmed(plan_id: str, notation: str, reason: str) -> dict[str,
         'error': ERROR_SUBMIT_NOT_CONFIRMED,
         'reason': reason,
         'message': f'a build server may have accepted this build without this session getting its answer ({reason}), '
-        'so whether it runs or has run there is unknown. This session built nothing. Read `build_server queue`, '
-        'then run the build again: it joins the job while that is queued or running.',
+        'so whether it runs or has run there is unknown. This session built nothing. Find out what became of it '
+        'before you run the build again, which may build it a second time: `build_server queue` lists it while it '
+        'is queued or running, and `manage_build_server logs` shows the submits the server accepted and how '
+        'their jobs ended.',
     }
 
 

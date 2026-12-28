@@ -941,6 +941,14 @@ class Daemon:
         if self._handed_over:
             # The queue is with the next server; the caller submits there.
             return {**status_payload(STATUS_REFUSED, reason=REFUSE_HANDOVER), HANDOVER_SUBMIT_FLAG: True}
+        # Before every refusal that sends the caller to build elsewhere: a submit that comes
+        # again has its job, and the registration may have changed since.
+        known = self._answered_submits.find(request, spec.fingerprint)
+        if known is not None:
+            # Its first answer was lost. The job has it counted already, and may have ended.
+            return self._accepted(known.job_id, known.attached, canonicalize_root(spec.project_path))
+        if may_be_forgotten(request):
+            return status_payload(STATUS_REFUSED, reason=REFUSE_SUBMIT_TOO_OLD)
         if self._stopping:
             # A job taken now would be ended a moment later; the caller builds elsewhere.
             return status_payload(STATUS_REFUSED, reason=REFUSE_DAEMON_STOPPING)
@@ -957,12 +965,6 @@ class Daemon:
 
         assert outcome.record is not None  # accepted implies a matched record
         directory = canonicalize_root(spec.project_path)
-        known = self._answered_submits.find(request, spec.fingerprint)
-        if known is not None:
-            # Its first answer was lost. The job has it counted already, and may have ended.
-            return self._accepted(known.job_id, known.attached, directory)
-        if may_be_forgotten(request):
-            return status_payload(STATUS_REFUSED, reason=REFUSE_SUBMIT_TOO_OLD)
         result = self._scheduler.submit(spec, outcome.record.get('canonical_root', ''), directory)
         waits_through = request.get(HANDOVER_SUBMIT_FLAG) is True
         if not result.attached:

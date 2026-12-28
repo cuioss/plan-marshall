@@ -251,18 +251,32 @@ It carries the same id each time. The server that answered it, and the one that 
 server's queue, recognise the id for ten minutes: the caller gets the job it already had, also
 when that job has ended, and the job counts no second submit. A session that was paused can come
 later than that. Its submit states when it was first sent, so the server refuses it
-(`submit_too_old`) instead of queueing a second job.
+(`submit_too_old`) instead of queueing a second job. The server looks at the id and the time
+before it checks the registration, so a project that was unregistered meanwhile changes neither
+answer.
 
 **When nobody can tell whether a server has the job**, `submit` returns `status: error` with
 `error: submit_not_confirmed`. That is no `degraded` return, and the caller must not build in
 process: the job may run on the server at any moment, or have run there. The `reason` is
 
-- `reply_lost`: a change of servers was announced, and the server that may have the job lives and
-  answered nobody for 90 seconds; or
+- `reply_lost`: the answer to the submit was lost. Then either the server refused it when it was
+  sent again, which does not say what became of the first try; or a change of servers was announced,
+  and the server that may have the job lives and answered nobody for 90 seconds; or
 - `submit_too_old`: the refusal above.
 
-The build wrapper then reports `status: indeterminate` and builds nothing. Read
-`build_server queue`, then run the build again: it joins the job while that is queued or running.
+The build wrapper then reports `status: indeterminate` and builds nothing. Do not simply run the
+build again: a new run is a new submit, and it starts a second build when the first has ended or the
+server cannot be reached. Find out what became of the first one:
+
+1. `build_server queue` lists the job while it is queued or running. Only a reply with
+   `queue_view: listed` says anything about it.
+2. `manage_build_server logs --root` with the directory of the build lists each submit the server
+   accepted there, with its `job_id` and how the job ended. `build_server wait --job-id` then returns
+   the result.
+
+Run the build again when neither names it on a server that answers, or when a second build of the
+same tree does no harm.
+
 A submit whose answer is lost twice without an announced handover is `degraded` with
 `unreachable`; when that server is still up and has the job, the lock of the directory keeps the two
 builds apart.

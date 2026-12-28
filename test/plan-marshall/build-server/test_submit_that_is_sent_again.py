@@ -15,12 +15,14 @@ import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import _build_execute_factory as factory
 import _build_server_handover as handover
 import _ledger_core as ledger_core
 import _marshalld_submits
+import marshalld
 import pytest
 from _build_daemon_fixtures import NOTATION, Server
 from _build_directory_state import process_identity
@@ -40,7 +42,6 @@ _COMMAND = json.dumps(['python3', '/tree/.plan/execute-script.py', NOTATION, 'ru
 _SUBMIT_ARGS = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'submit', '--command', _COMMAND, register=False)
 _QUEUED = {'status': 'queued', 'job_id': 'job-1'}
 _LOST = 'lost'
-_ROW = {'submit_id': 's1', 'fingerprint': 'f', 'job_id': 'j', 'attached': False, 'at': time.time()}
 
 _SAME = pytest.mark.parametrize('same', [True, False], ids=['the-same-submit', 'control-another-submit'])
 _HANDED_ON = pytest.mark.parametrize('handed_on', [False, True], ids=['the-same-server', 'the-next-server'])
@@ -172,7 +173,46 @@ def test_a_submit_that_comes_again_after_it_was_forgotten_is_refused(server, mon
     server.run(scenario, slots=1)
 
 
-@pytest.mark.parametrize('first_sent', [None, 'x', True, time.time() + 60], ids=['none', 'text', 'a-flag', 'later'])
+@pytest.mark.parametrize('refuses', ['not_registered', 'daemon_stopping'])
+@pytest.mark.parametrize(
+    ('again_as', 'late', 'reason'),
+    [('s1', False, None), ('s1', True, 'submit_too_old'), ('s2', False, 'the-server')],
+    ids=['the-same-submit', 'the-same-submit-too-late', 'control-another-submit'],
+)
+@_HANDED_ON
+def test_a_submit_that_comes_again_is_recognised_before_a_new_one_is_refused(
+    server, monkeypatch, handed_on, again_as, late, reason, refuses
+):
+    """Its build has run. A plain refusal would tell the session to build it a second time."""
+
+    async def scenario(server):
+        sent = time.time() - 1.0
+        first = await server.submit_reply('a/w1', waits_through=True, submit_id='s1', first_sent=sent)
+        await server.finish('a/w1')
+        if handed_on:
+            await _change_servers(server)
+        if late:
+            monkeypatch.setattr(_marshalld_submits, 'SUBMIT_MEMORY_SECONDS', 0.0)
+        if refuses == 'not_registered':
+            refusal = SimpleNamespace(accepted=False, reason=refuses, record=None)
+            monkeypatch.setattr(marshalld, 'verify_submit', lambda *_args, **_kwargs: refusal)
+        else:
+            server.daemon.stop_admitting()
+
+        again_sent = sent if again_as == 's1' else time.time()
+        again = await server.submit_reply('a/w1', waits_through=True, submit_id=again_as, first_sent=again_sent)
+
+        await asyncio.sleep(0.05)
+        assert len(server.job_env) == 1
+        if reason is None:
+            assert (again['status'], again['job_id']) == ('queued', first['job_id'])
+        else:
+            assert (again['status'], again['reason']) == ('refused', refuses if reason == 'the-server' else reason)
+
+    server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize('first_sent', [None, 'x', True, 2.0**40], ids=['none', 'text', 'a-flag', 'later'])
 def test_a_submit_that_states_no_time_it_could_have_been_sent_at_is_taken(server, first_sent):
     """The time only bounds how late a submit may come again."""
 
@@ -183,8 +223,16 @@ def test_a_submit_that_states_no_time_it_could_have_been_sent_at_is_taken(server
 
 
 @pytest.mark.parametrize(
-    'rows',
-    [None, 'x', [None], [{'submit_id': 's1'}], [{**_ROW, 'job_id': 7}], [{**_ROW, 'at': 'x'}], [{**_ROW, 'more': 1}]],
+    ('written', 'kept'),
+    [
+        (lambda row: [row], 1),
+        (lambda _row: 'x', 0),
+        (lambda _row: [None], 0),
+        (lambda _row: [{'submit_id': 's1'}], 0),
+        (lambda row: [{**row, 'job_id': 7}], 0),
+        (lambda row: [{**row, 'at': 'x'}], 0),
+        (lambda row: [{**row, 'more': 1}], 0),
+    ],
     ids=[
         'control-its-own-shape',
         'no-list',
@@ -195,12 +243,13 @@ def test_a_submit_that_states_no_time_it_could_have_been_sent_at_is_taken(server
         'a-row-too-long',
     ],
 )
-def test_a_submit_the_old_server_wrote_in_another_shape_is_passed_over(rows):
+def test_a_submit_the_old_server_wrote_in_another_shape_is_passed_over(written, kept):
+    row = {'submit_id': 's1', 'fingerprint': 'f', 'job_id': 'j', 'attached': False, 'at': time.time()}
     known = _marshalld_submits.AnsweredSubmits()
 
-    known.take_over([_ROW] if rows is None else rows)
+    known.take_over(written(row))
 
-    assert len(known.to_hand_over()) == (1 if rows is None else 0)
+    assert len(known.to_hand_over()) == kept
 
 
 @pytest.mark.parametrize('held', [True, False], ids=['a-session-changes-it', 'control-nobody-does'])
@@ -351,6 +400,54 @@ def test_a_submit_that_came_again_too_late_is_not_confirmed(home, monkeypatch, r
     result = _submit(home)
 
     assert (result['status'], result.get('error')) == (status, error)
+
+
+@pytest.mark.parametrize(
+    ('answer', 'plain'),
+    [
+        ({'status': 'refused', 'reason': 'not_registered'}, ('refused', 'not_registered')),
+        ({'status': 'refused', 'reason': 'server_changing', 'handover': True}, ('refused', 'server_changing')),
+        ({'status': 'error', 'error': 'invalid_job'}, ('degraded', 'unreachable')),
+    ],
+    ids=['refused', 'refused-by-a-leaving-server', 'an-answer-without-a-job'],
+)
+@pytest.mark.parametrize('announced', [True, False], ids=['during-a-change-of-servers', 'without-one'])
+@pytest.mark.parametrize('lost', [True, False], ids=['its-first-answer-was-lost', 'control-it-was-not'])
+def test_an_answer_that_gives_no_job_does_not_undo_a_submit_whose_answer_was_lost(
+    home, monkeypatch, lost, announced, answer, plain
+):
+    """The first try may have been accepted, and its build may have run since."""
+    if announced:
+        _announce()
+        if answer.get('handover'):
+            monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 0.01)
+    _answers(monkeypatch, *([_LOST] if lost else []), *[answer] * 40)
+
+    result = _submit(home)
+
+    if lost:
+        assert (result['status'], result['error'], result['reason']) == ('error', 'submit_not_confirmed', 'reply_lost')
+    else:
+        assert (result['status'], result['reason']) == plain
+
+
+@pytest.mark.parametrize(
+    ('first', 'outcome'),
+    [(_LOST, ('error', 'reply_lost')), (None, ('degraded', 'handover_void'))],
+    ids=['its-answer-was-lost', 'it-reached-no-server'],
+)
+def test_a_submit_keeps_its_own_limit_while_a_change_of_servers_stays_announced(home, monkeypatch, first, outcome):
+    """Another upgrade announces the change anew, so the announcement alone would never end it."""
+    monkeypatch.setattr(client, '_LOST_SUBMIT_SECONDS', 0.2)
+    monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 4.0)
+    _announce()
+    _answers(monkeypatch, first)
+    started = time.monotonic()
+
+    result = _submit(home)
+
+    assert time.monotonic() - started < 2.0
+    assert (result['status'], result['reason']) == outcome
 
 
 @pytest.mark.parametrize('lives', [True, False], ids=['it-lives', 'control-it-is-gone'])
