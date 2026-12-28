@@ -217,6 +217,9 @@ def isolated_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     # prune judges liveness under main_repo/.plan/local (== base). Subprocess
     # tests instead pass cwd=main_repo so the real git resolver lands there.
     monkeypatch.setattr(build_queue, 'main_checkout_root', lambda: main_repo)
+    # No verdict depends on the memory of the machine that runs the tests: the reading
+    # is absent unless a test gives one.
+    monkeypatch.setattr(_sys.modules['_build_memory'], 'read_memory', lambda _path=None: None)
 
     return {
         'base': base,

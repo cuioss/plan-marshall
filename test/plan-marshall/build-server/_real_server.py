@@ -74,6 +74,12 @@ class Site:
         # A Unix socket path is short, so the home is not below pytest's own directory.
         self.home = Path(tempfile.mkdtemp(prefix='mld-'))
         monkeypatch.setenv('PLAN_MARSHALL_HOME', str(self.home))
+        # The server is a process of its own and reads the memory of the machine that runs
+        # the tests, so the rule over it is off here: no verdict depends on that reading.
+        (self.home / 'marshalld').mkdir(mode=0o700)
+        (self.home / 'marshalld' / 'machine-config.json').write_text(
+            json.dumps({'version': 1, 'build': {'queue': {'memory_reserve_mb': 0}}}), encoding='utf-8'
+        )
         self._trees: list[Path] = []
         self.tree = self.add_tree('repo')
         self._servers: set[int] = set()

@@ -108,14 +108,20 @@ class JobEntry:
     arrival: float = 0.0
 
     def as_build(self) -> MachineBuild:
-        """Return the job as one of the machine's builds."""
+        """Return the job as one of the machine's builds.
+
+        The record of an admitted job states when it was admitted (``acquired_at``, in
+        epoch seconds), as its record in the queue file does.
+        """
+        running = self.admitted_at > 0
+        since = {'acquired_at': time.time() - (time.monotonic() - self.admitted_at)} if running else {}
         return MachineBuild(
             build_id=self.job_id,
             directory=self.directory,
-            running=self.admitted_at > 0,
+            running=running,
             no_parallel=self.no_parallel,
             arrival=self.arrival,
-            record={'job_id': self.job_id, 'plan_id': self.plan_id},
+            record={'job_id': self.job_id, 'plan_id': self.plan_id, **since},
         )
 
 
@@ -397,6 +403,20 @@ class Scheduler:
     ) -> bool:
         """Return whether :meth:`admit_next` would admit a job, without admitting it."""
         return self._next_admissible(busy_directories, others, held) is not None
+
+    def peek_next(
+        self,
+        busy_directories: Collection[str] = (),
+        others: Collection[MachineBuild] = (),
+        held: Collection[str] = (),
+    ) -> JobEntry | None:
+        """Return the job :meth:`admit_next` would admit, without admitting it, or ``None``.
+
+        For a caller with a rule of its own to ask before the job starts: a job it does
+        not admit keeps its place, and no later job is offered in its stead.
+        """
+        found = self._next_admissible(busy_directories, others, held)
+        return None if found is None else found[1]
 
     def _next_admissible(
         self, busy_directories: Collection[str], others: Collection[MachineBuild], held: Collection[str] = ()

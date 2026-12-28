@@ -17,6 +17,7 @@ from argparse import Namespace
 from types import SimpleNamespace
 from typing import Any
 
+import _build_memory
 import _build_queue_slot
 import marshalld
 import pytest
@@ -63,6 +64,18 @@ class Server:
         monkeypatch.setattr(marshalld, 'run_job', run_job)
         monkeypatch.setattr(marshalld, 'read_registry', lambda: self._registry)
         monkeypatch.setattr(marshalld, 'verify_submit', verify)
+        self._monkeypatch = monkeypatch
+        self.memory(None)
+
+    def memory(self, available_mb: int | None, *, total_mb: int = 10_000) -> None:
+        """Give the reading of the machine's memory; ``None`` is a machine that offers none.
+
+        No verdict depends on the memory of the machine that runs the tests. With the
+        default total the reserve is 1000 MiB unless a test sets another.
+        """
+        mib = 1024 * 1024
+        reading = None if available_mb is None else _build_memory.MemoryReading(available_mb * mib, total_mb * mib)
+        self._monkeypatch.setattr(_build_memory, 'read_memory', lambda _path=None: reading)
 
     def run(self, scenario, *, slots: int = 3) -> None:
         """Run ``scenario(self)`` against a fresh daemon and end every job it left."""
@@ -87,8 +100,14 @@ class Server:
 
     def configure_slots(self, slots: int) -> None:
         """Set the machine's slot cap, which the daemon reads at the next submit."""
-        config = {'version': 1, 'build': {'queue': {'max_slots': slots}}}
-        (self.home / 'marshalld' / 'machine-config.json').write_text(json.dumps(config), encoding='utf-8')
+        self.configure(max_slots=slots)
+
+    def configure(self, **settings: Any) -> None:
+        """Set keys of ``build.queue`` in the machine's config and keep the others."""
+        path = self.home / 'marshalld' / 'machine-config.json'
+        config = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'version': 1}
+        config.setdefault('build', {}).setdefault('queue', {}).update(settings)
+        path.write_text(json.dumps(config), encoding='utf-8')
 
     def tree(self, name: str) -> str:
         return str(self._tmp_path / name)

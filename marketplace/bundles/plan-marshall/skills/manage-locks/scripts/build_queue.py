@@ -306,6 +306,7 @@ from _build_directory_state import (
     record_is_live,
     waiter_is_live,
 )
+from _build_memory import MEMORY_AMOUNTS_FIELD, WAITS_FOR_FIELD, WAITS_FOR_MEMORY, memory_rule, memory_shortage
 from _locks_core import holder_is_dead, log_lock_event, read_json_guarded, rmw_json
 from _machine_config import (
     SOURCE_MACHINE_CONFIG,
@@ -1422,6 +1423,12 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
     back keeps nobody from the directory: a child that found one ahead would wait for it
     while it waits for the child's own job.
 
+    Memory is asked last, through :func:`_build_memory.memory_shortage`, the function the
+    server's admission asks too: a build that nothing else holds back still waits while the
+    machine is short of memory and another build runs. Its waiter record then says so, which
+    keeps a later build from passing it. The child of a server job is not asked again, and
+    ``args.ignore_memory`` leaves the rule out for a caller whose wait bound has run out.
+
     Args:
         args: Namespace with ``directory``, ``plan_id``, ``command``, ``pid``,
             ``ticket`` (the caller's per-invocation identity, stable across its
@@ -1436,7 +1443,9 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
         ``admission`` is ``admitted`` or ``blocked``, ``waiting_on`` describes the
         build that blocks this one (its ``running`` tells whether that build runs or
         waits itself) and ``waiting_reason`` why (``directory``,
-        ``no_parallel`` or ``run_alone``; empty when admitted). The CALLER measures
+        ``no_parallel``, ``run_alone`` or ``memory``; empty when admitted). A build that
+        memory holds back has an empty ``waiting_on`` and a ``memory`` field with
+        ``available_mb`` and ``required_mb``. The CALLER measures
         its own wait — this function has no notion of when the caller started waiting.
     """
     directory = str(args.directory)
@@ -1456,6 +1465,9 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
     now = time.time()
     queue_path = _resolve_queue_path()
     outcome: dict[str, Any] = {'admission': 'blocked', 'waiting_on': {}, 'waiting_reason': ''}
+    # The child of a server job was asked when the server admitted the job. The reading
+    # is taken before the mutation, which does no I/O of its own.
+    rule = None if job_id or getattr(args, 'ignore_memory', False) is True else memory_rule()
 
     def _mutate(state: dict[str, Any]) -> dict[str, Any]:
         locks = _directory_locks(state)
@@ -1499,14 +1511,25 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
         # job, which must not count as another build for it.
         asking = own_job or build_of_record(waiter, directory, running=False, in_process=not job_id)
         blocker = lone_block(asking, [build for build in builds if build.running] if asking.running else builds)
-        if holder is None and ahead is None and blocker is None:
+        free = holder is None and ahead is None and blocker is None
+        # Memory is asked last: a build that something else holds back would not start
+        # with more memory either, and must keep no later build waiting for it.
+        shortage = memory_shortage(asking.build_id, asking.arrival, builds, now, rule) if free and rule else None
+        waiter.pop(WAITS_FOR_FIELD, None)
+        waiter.pop(MEMORY_AMOUNTS_FIELD, None)
+        if free and shortage is None:
             locks[directory] = {**identity, 'acquired_at': now}
             waiters = [entry for entry in waiters if entry['ticket'] != ticket]
             outcome['admission'] = 'admitted'
         else:
             if our_place is None:
                 waiters.append(waiter)
-            if blocker is not None:
+            if shortage is not None:
+                waiter[WAITS_FOR_FIELD] = WAITS_FOR_MEMORY
+                waiter[MEMORY_AMOUNTS_FIELD] = shortage.as_fields()
+                outcome['waiting_reason'] = WAITS_FOR_MEMORY
+                outcome['memory'] = shortage.as_fields()
+            elif blocker is not None:
                 outcome['waiting_reason'] = lone_reason(blocker)
                 outcome['waiting_on'] = {**_holder_view(blocker.record, now), 'running': blocker.running}
             else:
@@ -1523,6 +1546,7 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
         'admission': outcome['admission'],
         'waiting_on': outcome['waiting_on'] or {},
         'waiting_reason': outcome['waiting_reason'],
+        **({'memory': outcome['memory']} if 'memory' in outcome else {}),
         'queue_path': str(queue_path),
     }
 

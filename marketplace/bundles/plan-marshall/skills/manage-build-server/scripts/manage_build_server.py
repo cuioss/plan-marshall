@@ -102,6 +102,7 @@ from typing import Any
 import marshalld
 from _build_directory_state import process_identity
 from _build_execute_factory import routable_notations
+from _build_memory import memory_rule
 from _build_server_protocol import FrameError, queue_view, recv_frame, send_frame
 from _build_server_registry import (
     canonicalize_root,
@@ -123,6 +124,7 @@ from _machine_config import (
     resolve_max_slots,
     write_max_slots,
     write_max_slots_if_unset,
+    write_memory_reserve,
 )
 from _marshalld_audit import (
     FATE_UNKNOWN,
@@ -1677,6 +1679,12 @@ def run_status(_args: Namespace) -> dict[str, Any]:
             # question. An older daemon sends neither and both read `unknown`.
             'max_slots': _reported_int(response, 'max_slots'),
             'max_slots_source': _reported_text(response, 'max_slots_source'),
+            # The memory rule as the RUNNING daemon applies it: whether it holds builds
+            # back, the reserve and the reading. `not_in_effect` says that the available
+            # memory cannot be read here; an older daemon sends none and all read `unknown`.
+            'memory_rule': _reported_text(response, 'memory_rule'),
+            'memory_reserve_mb': _reported_int(response, 'memory_reserve_mb'),
+            'memory_available_mb': _reported_int(response, 'memory_available_mb'),
             'socket_path': str(marshalld.socket_path()),
             'caller_root': caller_root,
             'registered': registered,
@@ -1704,6 +1712,8 @@ def run_status(_args: Namespace) -> dict[str, Any]:
         'reason': reason,
         # A live daemon that does not answer has to be replaced; a start would find it.
         **_queue_fields(queue_view(None, remedy='upgrade' if reason == 'unreachable' else 'start')),
+        # What a build in process applies while no server answers.
+        **_memory_report(),
         # No running process to read provenance from — report only the resolve-now
         # path, explicitly named so it is never misread as the running binary.
         'resolved_binary_path': resolved_binary_path,
@@ -1918,12 +1928,45 @@ def run_config_get(_args: Namespace) -> dict[str, Any]:
         'status': 'success',
         'action': 'config get',
         **_cap_report(resolve_max_slots()),
+        **_memory_report(),
         **_per_repo_report(),
     }
 
 
+def _memory_report() -> dict[str, Any]:
+    """Report the memory rule as it stands: its state, the reserve and where it comes from.
+
+    ``memory_rule`` is ``in_effect``, ``off`` for a reserve of ``0``, or ``not_in_effect``
+    where the available memory cannot be read. A setting that is invalid or unreadable is
+    named with its detail, and the default share applies in its place.
+    """
+    rule = memory_rule()
+    report = rule.report()
+    if rule.setting.detail:
+        report['memory_reserve_detail'] = rule.setting.detail
+    return report
+
+
+def _set_memory_reserve(megabytes: int) -> dict[str, Any] | None:
+    """Store the memory reserve; return an error payload when it could not be stored."""
+    try:
+        write_memory_reserve(megabytes)
+    except ValueError as exc:
+        return make_error(str(exc), code=ErrorCode.INVALID_INPUT, action='config set')
+    except TimeoutError as exc:
+        return make_error(str(exc), code=ErrorCode.TIMEOUT, action='config set')
+    except OSError as exc:
+        return make_error(str(exc), action='config set', reason='machine_config_write_failed')
+    return None
+
+
 def run_config_set(args: Namespace) -> dict[str, Any]:
-    """Set the machine-global build-slot cap to ``--max-slots N``.
+    """Set the machine-global build-slot cap (``--max-slots``), the memory reserve, or both.
+
+    ``--memory-reserve-mb N`` is the memory that must stay available before one more build
+    starts, in MiB; ``0`` turns the rule off. It is validated before anything is written,
+    so a call that names an invalid reserve changes neither setting. A running daemon and
+    every in-process build read it again at each start.
 
     Rejects anything that cannot be a cap — a non-positive int, a non-int, and a
     ``bool`` (argparse ``type=int`` already excludes the latter two from the CLI,
@@ -1935,8 +1978,31 @@ def run_config_set(args: Namespace) -> dict[str, Any]:
     The reported resolution is re-read from disk after the write, so the operator
     sees what was actually persisted rather than what was requested.
     """
+    max_slots = getattr(args, 'max_slots', None)
+    reserve = getattr(args, 'memory_reserve_mb', None)
+    if reserve is not None and (isinstance(reserve, bool) or not isinstance(reserve, int) or reserve < 0):
+        return make_error(
+            f'memory_reserve_mb must be a non-negative integer, got {reserve!r}',
+            code=ErrorCode.INVALID_INPUT,
+            action='config set',
+        )
+    if max_slots is None:
+        if reserve is None:
+            return make_error(
+                'config set needs --max-slots, --memory-reserve-mb, or both',
+                code=ErrorCode.INVALID_INPUT,
+                action='config set',
+            )
+        failed = _set_memory_reserve(reserve)
+        return failed or {
+            'status': 'success',
+            'action': 'config set',
+            **_cap_report(resolve_max_slots()),
+            **_memory_report(),
+            'note': 'Every build start reads the reserve again, so no restart is required.',
+        }
     try:
-        cap = write_max_slots(args.max_slots)
+        cap = write_max_slots(max_slots)
     except ValueError as exc:
         return make_error(str(exc), code=ErrorCode.INVALID_INPUT, action='config set')
     except TimeoutError as exc:
@@ -1961,10 +2027,15 @@ def run_config_set(args: Namespace) -> dict[str, Any]:
         # specific arm must be reachable, or every guard timeout would be
         # reclassified as a write failure and lose its ``TIMEOUT`` code.
         return make_error(str(exc), action='config set', reason='machine_config_write_failed')
+    if reserve is not None:
+        failed = _set_memory_reserve(reserve)
+        if failed is not None:
+            return {**failed, 'max_slots_written': True}
     return {
         'status': 'success',
         'action': 'config set',
         **_cap_report(cap),
+        **_memory_report(),
         'note': (
             'A running daemon applies the new cap on its next submit — it re-resolves '
             'the cap per submit, so no restart is required.'
@@ -2615,14 +2686,21 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ).set_defaults(func=run_config_get)
     config_set = config_sub.add_parser(
         'set',
-        help='Set the machine-global max_slots (a running daemon applies it on its next submit).',
+        help='Set the machine-global max_slots, the memory reserve, or both (no restart is required).',
         allow_abbrev=False,
     )
     config_set.add_argument(
         '--max-slots',
         type=int,
-        required=True,
         help='The machine-global build-slot cap — a positive integer.',
+    )
+    config_set.add_argument(
+        '--memory-reserve-mb',
+        type=int,
+        help=(
+            'The memory that must stay available before one more build starts, in MiB; '
+            '0 turns the rule off. Unset, it is a tenth of the memory of the machine.'
+        ),
     )
     config_set.set_defaults(func=run_config_set)
     config_sub.add_parser(

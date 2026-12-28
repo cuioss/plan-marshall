@@ -71,6 +71,14 @@ from _build_directory_state import (
     slots_of_unlisted_builds,
 )
 from _build_directory_state import pid_alive as _shared_pid_alive
+from _build_memory import (
+    WAITS_FOR_FIELD,
+    WAITS_FOR_MEMORY,
+    MemoryRule,
+    MemoryShortage,
+    memory_rule,
+    memory_shortage,
+)
 from _build_queue_slot import LONGEST_WAIT_BEFORE_BUILD_SECONDS, exchange_server_jobs
 from _build_server_handover import (
     HANDOVER_SUBMIT_FLAG,
@@ -684,6 +692,10 @@ class Daemon:
         self._submits: dict[str, int] = {}
         # Per started job, what a cancel request sets to end it.
         self._cancels: dict[str, asyncio.Event] = {}
+        # The queued job that would start next but for the memory of the machine, and
+        # the two amounts that keep it waiting. No later job passes it.
+        self._memory_held = ''
+        self._memory_shortage: MemoryShortage | None = None
 
     # -- request dispatch --------------------------------------------------
 
@@ -740,6 +752,7 @@ class Daemon:
             'max_slots': self._cap.value,
             'max_slots_source': self._cap.source,
             **self._upgrade_state(),
+            **memory_rule().report(),
         }
         # `detail` exists only to explain a non-nominal source (which value was
         # rejected, which error was hit), so it is sent only when there is a
@@ -998,6 +1011,7 @@ class Daemon:
             'no_parallel_state': lone_state,
             'no_parallel_build': '' if lone is None else lone['job_id'] or self._identity(lone),
             **self._upgrade_state(),
+            **memory_rule().report(),
             'builds': rows,
         }
 
@@ -1219,7 +1233,12 @@ class Daemon:
         directory = self._waiting_on(self._scheduler.directory_of(job_id), held)
         if directory:
             return directory, WAITS_FOR_DIRECTORY
-        return '', WAITS_FOR_SLOT if self._scheduler.available_slots() == 0 else ''
+        if self._scheduler.available_slots() == 0:
+            return '', WAITS_FOR_SLOT
+        if self._memory_shortage is not None and job_id not in self._held_jobs():
+            # The job that memory holds back, and every job behind it: none passes it.
+            return self._memory_shortage.describe(), WAITS_FOR_MEMORY
+        return '', ''
 
     def _child_wait_cause(self, build: MachineBuild, outside: list[MachineBuild]) -> tuple[str, str]:
         """Return what the child of an admitted job waits for and why, like :meth:`_wait_cause`.
@@ -1331,9 +1350,7 @@ class Daemon:
         while time.monotonic() >= self._exchange_not_before and (
             self._jobs_changed or (self._scheduler.available_slots() > 0 and self._scheduler.queued_count > 0)
         ):
-            if not self._jobs_changed and not self._scheduler.has_admissible(
-                set(self._held_directories()), self._outside_builds(), self._held_jobs()
-            ):
+            if not self._jobs_changed and not self._would_change():
                 break
             admitted = self._exchange()
             for entry in admitted:
@@ -1372,18 +1389,34 @@ class Daemon:
         held = set(self._held_directories())
         admitted: list[JobEntry] = []
         decided = False
+        rule = memory_rule()  # read here: the mutation below does no I/O of its own
 
         def admit(builds: list[MachineBuild]) -> None:
             nonlocal decided
             decided = True
             others = self._outside(builds)
             busy = held | {build.directory for build in others if build.running}
-            while (entry := self._scheduler.admit_next(busy, others, self._held_jobs())) is not None:
+            kept = self._held_jobs()
+            waiting, shortage = '', None
+            while (entry := self._scheduler.peek_next(busy, others, kept)) is not None:
+                # Asked again for each job: one that was admitted a moment ago has not
+                # taken its memory yet and adds a reserve for the next.
+                shortage = self._memory_shortage_of(entry, others, rule)
+                if shortage is not None:
+                    waiting = entry.job_id
+                    break
+                if self._scheduler.admit_next(busy, others, kept) is None:
+                    break
                 admitted.append(entry)
+            self._memory_held, self._memory_shortage = waiting, shortage
 
         def update(builds: list[MachineBuild]) -> list[dict[str, Any]]:
             admit(builds)
-            return [self._job_record(entry) for entry in self._scheduler.entries()]
+            memory = {WAITS_FOR_FIELD: WAITS_FOR_MEMORY}
+            return [
+                {**self._job_record(entry), **(memory if self._waits_for_memory(entry) else {})}
+                for entry in self._scheduler.entries()
+            ]
 
         started = time.monotonic()
         try:
@@ -1400,6 +1433,39 @@ class Daemon:
         else:
             self._publish_failed = False
         return admitted
+
+    def _memory_shortage_of(
+        self, entry: JobEntry, others: list[MachineBuild], rule: MemoryRule | None = None
+    ) -> MemoryShortage | None:
+        """Return why memory keeps a queued job from starting, or ``None``.
+
+        Asked through :func:`_build_memory.memory_shortage`, the function the per-directory
+        lock of the in-process builds asks too.
+        """
+        builds = [*others, *(other.as_build() for other in self._scheduler.entries())]
+        return memory_shortage(entry.job_id, entry.arrival, builds, time.time(), rule or memory_rule())
+
+    def _waits_for_memory(self, entry: JobEntry) -> bool:
+        """Return whether ``entry`` is the job that memory alone holds back."""
+        return bool(self._memory_held) and entry.job_id == self._memory_held and self._memory_shortage is not None
+
+    def _would_change(self) -> bool:
+        """Return whether an exchange would admit a job or change what the file says.
+
+        A job that memory holds back is asked about on every pass and written only once:
+        the pass after memory came back admits it.
+        """
+        others = self._outside_builds()
+        entry = self._scheduler.peek_next(set(self._held_directories()), others, self._held_jobs())
+        if entry is None:
+            return bool(self._memory_held)
+        shortage = self._memory_shortage_of(entry, others)
+        if shortage is None:
+            return True
+        published = self._memory_held == entry.job_id
+        if published:
+            self._memory_shortage = shortage  # the amounts a waiting session is told
+        return not published
 
     @staticmethod
     def _job_record(entry: JobEntry) -> dict[str, Any]:

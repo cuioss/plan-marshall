@@ -12,6 +12,9 @@ rule and not a second statement of it. It also plays what comes after the admiss
 turn at the directory and the slots of the plans, which the builds outside the server use
 too. Nothing here admits, reorders or ends a job.
 
+While memory holds a build back, no build that has not started has a time: nobody knows
+when memory comes back.
+
 A build without an estimate, or past it, has no expected end. The queue is played forward
 until such an end could change which build starts next; what starts from there on depends
 on it and gets no time. The latest end comes from the same play over the timeout bounds:
@@ -34,6 +37,7 @@ from datetime import datetime
 from typing import Any
 
 from _build_directory_state import WAITS_FOR_DIRECTORY, WAITS_FOR_SLOT, MachineBuild, lone_block, lone_reason
+from _build_memory import MEMORY_AMOUNTS_FIELD, WAITS_FOR_FIELD, WAITS_FOR_MEMORY, describe_amounts
 from _build_server_protocol import NOT_AVAILABLE, STATUS_QUEUED, STATUS_RUNNING
 from _machine_config import report_safe
 from _marshalld_history import Estimate
@@ -265,7 +269,11 @@ def outside_wait_cause(
     holder = next((other for other in same if other.running), None)
     if holder is None and same and same[0].build_id != build.build_id:
         holder = same[0]
-    return (name(holder), WAITS_FOR_DIRECTORY) if holder is not None else ('', '')
+    if holder is not None:
+        return name(holder), WAITS_FOR_DIRECTORY
+    if build.record.get(WAITS_FOR_FIELD) == WAITS_FOR_MEMORY:
+        return describe_amounts(build.record.get(MEMORY_AMOUNTS_FIELD)), WAITS_FOR_MEMORY
+    return '', ''
 
 
 def queue_rows(
@@ -307,6 +315,10 @@ def queue_rows(
         latest = spans(lambda viewed: viewed.latest_remaining)
     except Exception:  # the times are a convenience, never a reason to fail a request
         expected = order = latest = {}
+    if any(viewed.waiting_reason == WAITS_FOR_MEMORY for viewed in builds):
+        # Nobody knows when memory comes back, so no build that has not started yet has
+        # a time. The order stays: memory delays a start and changes no order.
+        expected = latest = {}
 
     def place(viewed: ViewedBuild) -> tuple[bool, float]:
         if viewed.runs:

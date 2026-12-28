@@ -346,6 +346,70 @@ def resolve_max_slots() -> CapResolution:
 
 
 # =============================================================================
+# Memory reserve resolution
+# =============================================================================
+
+MEMORY_RESERVE_KEY = 'memory_reserve_mb'
+"""Key under ``build.queue``: the memory that must stay available, in MiB.
+
+``0`` turns the rule off; an absent key means a share of the machine's memory, which
+``_build_memory`` works out from the reading.
+"""
+
+
+@dataclass(frozen=True)
+class ReserveResolution:
+    """One resolution of the machine-global memory reserve.
+
+    Attributes:
+        megabytes: The reserve that is set, in MiB; ``0`` turns the rule off, and
+            ``None`` means nothing usable is set, so the default share applies.
+        source: :data:`SOURCE_MACHINE_CONFIG`, :data:`SOURCE_DEFAULT`,
+            :data:`SOURCE_INVALID` or :data:`SOURCE_UNREADABLE`, as for the cap.
+        path: The machine-global config path that was consulted.
+        detail: Why a non-nominal source was reached, else ``None``.
+    """
+
+    megabytes: int | None
+    source: str
+    path: str
+    detail: str | None = None
+
+
+def resolve_memory_reserve() -> ReserveResolution:
+    """Resolve the machine-global memory reserve, naming its source.
+
+    Reads ``build.queue.memory_reserve_mb`` of the same file the cap lives in, with the
+    same partition of sources as :func:`resolve_max_slots`. A value that is not a
+    non-negative ``int`` (a ``bool`` included) is :data:`SOURCE_INVALID`, and the default
+    share applies in its place. Never raises: it sits on the path of every build start.
+    """
+    try:
+        path = machine_config_path()
+    except Exception as exc:  # home-root resolution is the only raise site left
+        return ReserveResolution(None, SOURCE_UNREADABLE, '', f'cannot resolve the machine-global config path: {exc}')
+
+    path_str = str(path)
+    payload, unreadable_detail = _read_machine_config(path)
+    if unreadable_detail is not None:
+        return ReserveResolution(None, SOURCE_UNREADABLE, path_str, unreadable_detail)
+    build = payload.get('build') if payload is not None else None
+    queue = build.get('queue') if isinstance(build, dict) else None
+    if not isinstance(queue, dict) or MEMORY_RESERVE_KEY not in queue:
+        return ReserveResolution(None, SOURCE_DEFAULT, path_str)
+
+    raw = queue.get(MEMORY_RESERVE_KEY)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return ReserveResolution(
+            None,
+            SOURCE_INVALID,
+            path_str,
+            f'build.queue.{MEMORY_RESERVE_KEY} is not a non-negative integer: {raw!r}',
+        )
+    return ReserveResolution(raw, SOURCE_MACHINE_CONFIG, path_str)
+
+
+# =============================================================================
 # Per-repo demotion (report only — never a cap source)
 # =============================================================================
 
@@ -586,8 +650,10 @@ class MachineConfigPostCommitError(OSError):
     """
 
 
-def _write_cap_unguarded(value: int) -> None:
+def _write_cap_unguarded(value: int, key: str = 'max_slots') -> None:
     """Persist ``value`` to the machine config. Caller MUST hold the write guard.
+
+    ``key`` names the setting under ``build.queue``; the cap when omitted.
 
     Split out so both writers share one payload-merge-and-commit path while the
     guard is acquired by each of them at its own scope — the conditional writer
@@ -620,7 +686,7 @@ def _write_cap_unguarded(value: int) -> None:
     if not isinstance(queue, dict):
         queue = {}
         build['queue'] = queue
-    queue['max_slots'] = value
+    queue[key] = value
 
     atomic_write_file(path, json.dumps(payload, indent=2))
     # Everything below this line runs AFTER the atomic replace committed, so the
@@ -633,8 +699,7 @@ def _write_cap_unguarded(value: int) -> None:
             os.chmod(path, _FILE_MODE)
     except OSError as exc:
         raise MachineConfigPostCommitError(
-            f'build.queue.max_slots={value} was COMMITTED to {path}, but the post-commit '
-            f'housekeeping then failed: {exc}'
+            f'build.queue.{key}={value} was COMMITTED to {path}, but the post-commit housekeeping then failed: {exc}'
         ) from exc
 
 
@@ -751,5 +816,35 @@ def write_max_slots(value: int) -> CapResolution:
     try:
         _write_cap_unguarded(value)
         return resolve_max_slots()
+    finally:
+        _release_guard(fd, guard_path)
+
+
+def write_memory_reserve(megabytes: int) -> ReserveResolution:
+    """Persist ``build.queue.memory_reserve_mb`` machine-wide, preserving sibling keys.
+
+    Takes the write guard of the cap writers and their commit path, so the two settings
+    of one file never overwrite each other.
+
+    Args:
+        megabytes: The reserve in MiB, ``0`` to turn the rule off. A ``bool`` is rejected.
+
+    Returns:
+        The stored state, resolved again from disk.
+
+    Raises:
+        ValueError: when ``megabytes`` is not a non-negative, non-``bool`` ``int``.
+        TimeoutError: when the write guard cannot be acquired.
+        MachineConfigPostCommitError: when the write committed and its housekeeping failed.
+    """
+    if isinstance(megabytes, bool) or not isinstance(megabytes, int) or megabytes < 0:
+        raise ValueError(f'{MEMORY_RESERVE_KEY} must be a non-negative integer, got {megabytes!r}')
+
+    ensure_machine_config_dir()
+    guard_path = machine_config_guard_path()
+    fd = _acquire_guard(guard_path)
+    try:
+        _write_cap_unguarded(megabytes, MEMORY_RESERVE_KEY)
+        return resolve_memory_reserve()
     finally:
         _release_guard(fd, guard_path)
