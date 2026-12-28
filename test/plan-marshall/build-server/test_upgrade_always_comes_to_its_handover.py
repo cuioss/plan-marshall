@@ -115,6 +115,40 @@ def test_the_same_process_gets_the_same_answer_when_it_asks_for_the_handover_aga
     server.run(scenario)
 
 
+@pytest.mark.parametrize(
+    ('asked', 'refusal'),
+    [
+        ({'op': 'upgrade'}, 'invalid_carrier'),
+        ({'op': 'upgrade', 'carrier': {'pid': 'x'}}, 'invalid_carrier'),
+        ({'op': 'upgrade', 'carrier': None, 'server_pid': 1}, 'other_server'),
+        ({'op': 'handover', 'carrier': None}, 'upgrade_not_pending'),
+        ({'op': 'upgrade', 'carrier': None, 'server_pid': None}, ''),
+    ],
+    ids=[
+        'an-upgrade-nobody-carries',
+        'an-upgrade-of-a-carrier-without-a-pid',
+        'an-upgrade-meant-for-another-server',
+        'a-handover-without-an-upgrade',
+        'control-an-upgrade-of-this-server',
+    ],
+)
+def test_a_refused_request_makes_no_upgrade_pending(server, asked, refusal):
+    """Each refusal has its own name, and the server goes on as if it had not been asked."""
+
+    async def scenario(server):
+        assert server.in_process('a/w1')
+        await server.submit('a/w1', waits_through=True)
+        me = {'carrier': process_identity(os.getpid()), 'server_pid': os.getpid()}
+
+        answer = server.answer({name: me[name] if value is None else value for name, value in asked.items()})
+
+        assert (answer.get('reason') or answer.get('error') or '') == refusal
+        assert server.answer({'op': 'ping'})['upgrade'] == ('none' if refusal else 'pending')
+        assert not handover.handover_path().exists()
+
+    server.run(scenario)
+
+
 @pytest.mark.parametrize('in_place', [True, False], ids=['after-the-file-is-there', 'before-it-is-there'])
 def test_a_handover_that_fails_leaves_no_file_a_server_could_take(server, monkeypatch, in_place):
     """The server keeps its queue, so nothing may announce or offer it."""

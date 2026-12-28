@@ -237,6 +237,9 @@ REFUSE_RECORD_NOT_STORED = 'job_record_not_stored'
 UPGRADE_PENDING = 'pending'
 """``status`` of an accepted ``upgrade`` request, and ``upgrade`` in a ``ping`` while it waits."""
 
+REFUSE_OTHER_SERVER = 'other_server'
+"""``reason`` of a refused ``upgrade`` request that was meant for the server before this one."""
+
 REFUSE_NOT_PENDING = 'upgrade_not_pending'
 REFUSE_SUPERSEDED = 'upgrade_superseded'
 REFUSE_BUILDS_OPEN = 'builds_open'
@@ -1966,7 +1969,13 @@ class Daemon:
         The request names the process that will start the new version, and nothing about
         that version. The newest request wins: the process of an earlier one is refused
         when it asks for the handover. Nothing is ended and nothing is shortened.
+
+        ``server_pid`` says which server the request is for. That process waits for the
+        exit of the server it names, so one that names another is refused: this server
+        would leave and nobody would start the next one.
         """
+        if request.get('server_pid', os.getpid()) != os.getpid():
+            return status_payload(STATUS_REFUSED, reason=REFUSE_OTHER_SERVER)
         carrier = self._carrier_of(request)
         if 'pid' not in carrier or not record_is_live(carrier):
             return {'status': 'error', 'error': 'invalid_carrier'}
