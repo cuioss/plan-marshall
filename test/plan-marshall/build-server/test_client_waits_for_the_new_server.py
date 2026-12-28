@@ -355,8 +355,8 @@ def test_a_cancel_whose_answer_was_lost_takes_the_answer_of_the_next_try(tmp_pat
 
 
 def test_a_submit_whose_answer_is_lost_is_built_in_process(tmp_path, wire):
-    """CONTROL: only a cancel tells a lost answer from a server that is not there."""
-    served = wire(_PING, None)
+    """It is sent once more, because the server may have its job; the second answer is lost as well."""
+    served = wire(_PING, None, _PING, None)
 
     result = _submit(tmp_path)
 

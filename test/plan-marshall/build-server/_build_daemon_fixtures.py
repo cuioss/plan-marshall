@@ -129,16 +129,50 @@ class Server:
         return str(reply['job_id'])
 
     async def submit_reply(
-        self, name: str, *extra: str, args: str = 'verify', timeout: int | None = None, waits_through: bool = False
+        self,
+        name: str,
+        *extra: str,
+        args: str = 'verify',
+        timeout: int | None = None,
+        waits_through: bool = False,
+        submit_id: Any = None,
     ) -> dict[str, Any]:
-        """Submit a build; ``waits_through`` is a session that waits through a change of servers."""
+        """Submit a build; ``waits_through`` is a session that waits through a change of servers.
+
+        A session that sends the same submit again sends the same ``submit_id``.
+        """
         tree = self.tree(name)
         os.makedirs(tree, exist_ok=True)
         command = ['python3', f'{tree}/.plan/execute-script.py', NOTATION, 'run', '--command-args', args, *extra]
         spec = make_job_spec(command, tree, tree, f'plan-{os.path.basename(name)}', timeout=timeout)
         request = {'op': 'submit', 'job': spec.to_dict(), **({HANDOVER_SUBMIT_FLAG: True} if waits_through else {})}
+        if submit_id is not None:
+            request['submit_id'] = submit_id
         reply: dict[str, Any] = await self.daemon.handle_request(request)
         return reply
+
+    def hand_over(self) -> dict[str, Any]:
+        """Ask for the handover of the upgrade that :meth:`upgrade` made pending."""
+        return self.answer({'op': 'handover', 'carrier': process_identity(os.getpid())})
+
+    def next_server(self, slots: int, *, serves: bool = True) -> set[str]:
+        """Start the next server over the same records and return the ids of the jobs it took.
+
+        One that does not serve was killed between its take of the queue and its first answer.
+        """
+        daemon = marshalld.Daemon(
+            scheduler=Scheduler(max_slots=slots),
+            journal=Journal(),
+            log_dir=self.home / 'job-logs',
+            poll_interval=0.01,
+        )
+        taken: set[str] = daemon._take_handover()
+        daemon._journal.replay_on_restart(keep=taken)
+        daemon._claim_queue(taken)
+        if serves:
+            daemon._end_handover()
+        self.daemon = daemon
+        return taken
 
     async def upgrade(self) -> dict[str, Any]:
         """Ask for an upgrade that this test process would carry out."""

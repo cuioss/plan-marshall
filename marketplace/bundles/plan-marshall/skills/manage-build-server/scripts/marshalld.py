@@ -90,19 +90,23 @@ from _build_server_handover import (
     REASON_HANDOVER_VOID,
     REFUSE_HANDOVER,
     STATE_HANDED_OVER,
+    announce_handover,
     clear_handover,
     mark_served,
     mark_taken,
     may_be_taken,
     read_handover,
-    write_handover,
 )
 from _build_server_protocol import (
+    CANCEL_FORCIBLE,
     JOB_TIME_FIELDS,
     JOB_VIEW_FIELDS,
     NOT_AVAILABLE,
     NOT_REPORTED,
     REASON_CANCELLED,
+    REFUSE_IN_PROCESS_BUILD,
+    REFUSE_OTHER_TREE,
+    REFUSE_SEVERAL_SUBMITS,
     STATUS_KILLED,
     STATUS_NOT_FOUND,
     STATUS_QUEUED,
@@ -136,6 +140,7 @@ from _marshalld_queue_view import (
     seconds_of,
 )
 from _marshalld_scheduler import JobEntry, Scheduler
+from _marshalld_submits import AnsweredSubmits
 from _marshalld_supervisor import (
     REASON_DAEMON_SHUTDOWN,
     JobLogUnavailable,
@@ -254,15 +259,6 @@ REFUSE_HANDOVER_NOT_WRITTEN = 'handover_not_written'
 """The reasons a ``handover`` request is refused with: no upgrade is pending, a later
 ``upgrade`` request replaced this one, a build still runs or must run here, and the
 queue could not be written (the upgrade is then off and the server goes on)."""
-
-REFUSE_OTHER_TREE = 'other_working_tree'
-"""``reason`` of a refused ``cancel`` of a job that another working tree submitted."""
-
-REFUSE_SEVERAL_SUBMITS = 'several_submits'
-"""``reason`` of a refused ``cancel`` of a job that more than one submit waits for."""
-
-REFUSE_IN_PROCESS_BUILD = 'in_process_build'
-"""``reason`` of a refused ``cancel`` of a build that runs in its own session, not in this daemon."""
 
 REASON_NOT_TAKEN_OVER = 'not_taken_over'
 """``reason`` of the ``killed`` result of a handed-over job the new server does not take;
@@ -748,6 +744,8 @@ class Daemon:
         # change of servers, and how many submits stand behind each open job.
         self._carriable: set[str] = set()
         self._submits: dict[str, int] = {}
+        # The job each submit got, for one that comes again because its answer was lost.
+        self._answered_submits = AnsweredSubmits()
         # Per started job, what a cancel request sets to end it.
         self._cancels: dict[str, asyncio.Event] = {}
         # The queued job that would start next but for the memory of the machine, and
@@ -958,6 +956,10 @@ class Daemon:
 
         assert outcome.record is not None  # accepted implies a matched record
         directory = canonicalize_root(spec.project_path)
+        known = self._answered_submits.find(request, spec.fingerprint)
+        if known is not None:
+            # Its first answer was lost. The job has it counted already, and may have ended.
+            return self._accepted(known.job_id, known.attached, directory)
         result = self._scheduler.submit(spec, outcome.record.get('canonical_root', ''), directory)
         waits_through = request.get(HANDOVER_SUBMIT_FLAG) is True
         if not result.attached:
@@ -976,24 +978,29 @@ class Daemon:
             # One of its sessions builds in process when the server goes: the job runs here.
             self._carriable.discard(result.job_id)
         self._submits[result.job_id] = self._submits.get(result.job_id, 0) + 1
+        self._answered_submits.remember(request, spec.fingerprint, result.job_id, result.attached)
+        return self._accepted(result.job_id, result.attached, directory)
+
+    def _accepted(self, job_id: str, attached: bool, directory: str) -> dict[str, Any]:
+        """Start what may start, and return the answer to the submit that got this job."""
         # Read the same-directory job BEFORE admitting: after `_admit_ready` this
         # submit's own job may be the one running, and a job is never "queued
         # behind itself". An ATTACHED submit is the running job, so it reads empty
         # for the same reason.
         running = self._scheduler.running_in_directory(directory)
-        queued_behind = '' if running == result.job_id else running
+        queued_behind = '' if running == job_id else running
         self._apply_current_cap()
         self._admit_ready()
         return {
             'status': STATUS_QUEUED,
-            'job_id': result.job_id,
-            'attached': result.attached,
+            'job_id': job_id,
+            'attached': attached,
             # The id of the job running in the SAME directory, empty when there
             # is none. A caller that is about to wait on a busy directory learns
             # here what it is waiting for, instead of inferring it from a
             # `queued` wait a poll later.
             'queued_behind': queued_behind,
-            **self._job_view(result.job_id),
+            **self._job_view(job_id),
         }
 
     async def _wait(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -1853,17 +1860,9 @@ class Daemon:
         if asked is not None and asked.is_set():
             return {'status': 'ok', 'job_id': job_id, 'cancelled': False, 'job_status': state, 'ending': True}
         forced = request.get('force') is True
-        if not forced:
-            tree = request.get('project_path')
-            try:
-                asking = canonicalize_root(tree) if isinstance(tree, str) and tree else ''
-            except OSError:
-                asking = ''
-            if asking != entry.directory:
-                return status_payload(STATUS_REFUSED, reason=REFUSE_OTHER_TREE, job_id=job_id)
-            submits = self._submits.get(job_id, 1)
-            if submits > 1:
-                return status_payload(STATUS_REFUSED, reason=REFUSE_SEVERAL_SUBMITS, job_id=job_id, submits=submits)
+        refusal = self._cancel_refusal(entry, request)
+        if refusal and not (forced and refusal['reason'] in CANCEL_FORCIBLE):
+            return status_payload(STATUS_REFUSED, job_id=job_id, **refusal)
         if running:
             # No later submit joins a build that is being ended.
             self._scheduler.detach(job_id)
@@ -1877,6 +1876,18 @@ class Daemon:
             self._admit_ready()
         write_daemon_log('job_cancelled', job_id=job_id, state=state, forced=forced)
         return {'status': 'ok', 'job_id': job_id, 'cancelled': True, 'job_status': state}
+
+    def _cancel_refusal(self, entry: JobEntry, request: dict[str, Any]) -> dict[str, Any]:
+        """Return why the asking session may not end this job by itself, or ``{}`` when it may."""
+        tree = request.get('project_path')
+        try:
+            asking = canonicalize_root(tree) if isinstance(tree, str) and tree else ''
+        except OSError:
+            asking = ''
+        if asking != entry.directory:
+            return {'reason': REFUSE_OTHER_TREE}
+        submits = self._submits.get(entry.job_id, 1)
+        return {'reason': REFUSE_SEVERAL_SUBMITS, 'submits': submits} if submits > 1 else {}
 
     def _record_process(self, job_id: str, pid: int) -> None:
         """Record the process of a started job, so that it can be ended if this server is killed.
@@ -2067,9 +2078,10 @@ class Daemon:
                 }
                 for entry in queued
             ],
+            'answered_submits': self._answered_submits.to_hand_over(),
         }
         try:
-            write_handover(payload)
+            announce_handover(payload)
         except Exception as exc:  # the queue stays here, and so does the server
             clear_handover()  # the write may have failed after the file was in its place
             write_daemon_log('handover_not_written', error=f'{type(exc).__name__}: {exc}')
@@ -2100,6 +2112,8 @@ class Daemon:
             return set()
         named = handover.get('jobs')
         listed = named if isinstance(named, list) else []
+        # Also of a void handover: a submit that comes again then reads how its job ended.
+        self._answered_submits.take_over(handover.get('answered_submits'))
         if not may_be_taken(handover):
             void = 'too_old_or_taken'
         elif handover.get('version') != VERSION:

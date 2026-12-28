@@ -54,6 +54,9 @@ STATE_SERVED = 'served'
 STATE_VOID = 'void'
 """``state`` of a queue whose jobs no server builds: a session that waited for one gave up."""
 
+STATE_UNREADABLE = 'unreadable'
+"""``state`` a session reads while the file is there and cannot be read. It is never written."""
+
 _LOCK_FILENAME = 'handover.lock'
 
 _LOCK_WAIT_SECONDS: float = 2.0
@@ -65,6 +68,12 @@ HANDOVER_SUBMIT_FLAG = 'handover'
 Only a job whose every submit carried it is handed over: the session of an older client
 builds in process as soon as it loses the server, so its job runs before the server
 exits. The same key marks the ``wait`` answer of a job that was handed over."""
+
+SUBMIT_ID_FIELD = 'submit_id'
+"""Key of a ``submit`` request that names the submit, the same for every time it is sent.
+
+A client whose answer was lost sends it again, and the server that has answered it already,
+or took the queue of the one that did, gives the same job."""
 
 REFUSE_HANDOVER = 'server_changing'
 """``reason`` of the refusal a submit gets between the handover and the exit."""
@@ -104,10 +113,46 @@ def handover_path() -> Path:
 def read_handover() -> dict[str, Any] | None:
     """Return the content of the handover file, or ``None`` when there is none to read."""
     try:
+        return _content()
+    except OSError:
+        return None
+
+
+def look_at_handover() -> dict[str, Any]:
+    """Return the handover for a session that must know whether there is one.
+
+    Empty when there is none, or one of a shape that no server can take. A file that
+    cannot be read right now may name a server that builds the jobs, so it is no missing
+    one: the state is then :data:`STATE_UNREADABLE`.
+    """
+    try:
+        return _content() or {}
+    except OSError:
+        return {'state': STATE_UNREADABLE}
+
+
+def _content() -> dict[str, Any] | None:
+    """Return the content of the handover file, or ``None`` when there is no file or no handover in it.
+
+    Raises:
+        OSError: when the file is there and cannot be read.
+    """
+    try:
         payload = json.loads(handover_path().read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def announce_handover(payload: dict[str, Any]) -> None:
+    """Write the handover of a server that leaves, while no other process changes the file.
+
+    Raises:
+        OSError: when the file cannot be written, or another process does not finish its
+            change. The caller then hands nothing over.
+    """
+    with _alone():
+        write_handover(payload)
 
 
 def write_handover(payload: dict[str, Any]) -> None:
@@ -194,13 +239,14 @@ def give_up_handover() -> dict[str, Any]:
     The state is written under the lock. Where that is not possible, or a server has the
     jobs already, :func:`_as_it_counts` decides from what is there.
     """
-    if read_handover() is None:
+    if not look_at_handover():
         return {}
     with contextlib.suppress(OSError), _alone():
-        found = read_handover()
-        if found is None:
+        found = look_at_handover()
+        if not found:
             return {}
-        if found.get('state') not in (STATE_SERVED, STATE_VOID) and _announced_until(found, time.time()) is None:
+        decided = found.get('state') in (STATE_SERVED, STATE_VOID, STATE_UNREADABLE)
+        if not decided and _announced_until(found, time.time()) is None:
             void = {**found, 'state': STATE_VOID}
             write_handover(void)
             return void
@@ -213,20 +259,26 @@ def _as_it_counts() -> dict[str, Any]:
     Needs no lock, because the file is read after the fact that decides:
 
     * The time to take the queue is over, and the file read then says that nobody took it.
-      A server that writes later finds its own write too late (:func:`mark_taken`).
+      A server that writes later finds its own write too late (:func:`mark_taken`). A queue
+      written after the time was read is a new one, whose own time is not over.
     * The process that has the queue is gone, and the file read then is still the one that
       names it. A server that hands its jobs on writes that before it ends.
+
+    A file that cannot be read decides nothing.
     """
     now = time.time()
-    found = read_handover()
-    if found is None:
-        return {}
-    if found.get('state') in (STATE_TAKEN, STATE_SERVED):
+    found = look_at_handover()
+    state = found.get('state')
+    if not found or state == STATE_UNREADABLE:
+        return found
+    if state in (STATE_TAKEN, STATE_SERVED):
         server = found.get('server')
         if (isinstance(server, dict) and record_is_live(server)) or read_handover() != found:
             return found
-    elif _announced_until(found, now) is not None:
-        return found
+    else:
+        written = written_at(found)
+        if written is not None and now < written + HANDOVER_WAIT_SECONDS:
+            return found
     return {**found, 'state': STATE_VOID}
 
 

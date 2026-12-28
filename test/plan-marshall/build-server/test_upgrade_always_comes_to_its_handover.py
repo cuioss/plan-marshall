@@ -183,7 +183,7 @@ def test_a_handover_that_fails_leaves_no_file_a_server_could_take(server, monkey
             write(payload)
         raise OSError('disk full')
 
-    monkeypatch.setattr(marshalld, 'write_handover', fail)
+    monkeypatch.setattr(handover, 'write_handover', fail)
 
     async def scenario(server):
         assert server.in_process('a/w1')

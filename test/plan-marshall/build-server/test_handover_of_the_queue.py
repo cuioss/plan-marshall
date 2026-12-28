@@ -17,7 +17,6 @@ import marshalld
 import pytest
 from _build_daemon_fixtures import Server
 from _build_directory_state import process_identity
-from _marshalld_journal import Journal
 from _marshalld_scheduler import Scheduler
 
 
@@ -36,24 +35,7 @@ def _status(server: Server, job_id: str) -> str:
     return str(record['status'])
 
 
-def _next_server(server: Server, slots: int, *, serves: bool = True) -> set[str]:
-    """Start the next server over the same records and return the ids of the jobs it took.
-
-    One that does not serve was killed between its take of the queue and its first answer.
-    """
-    daemon = marshalld.Daemon(
-        scheduler=Scheduler(max_slots=slots),
-        journal=Journal(),
-        log_dir=server.home / 'job-logs',
-        poll_interval=0.01,
-    )
-    taken: set[str] = daemon._take_handover()
-    daemon._journal.replay_on_restart(keep=taken)
-    daemon._claim_queue(taken)
-    if serves:
-        daemon._end_handover()
-    server.daemon = daemon
-    return taken
+_next_server = Server.next_server
 
 
 async def _finish_all(server: Server, names: dict[str, str]) -> list[str]:
@@ -233,7 +215,7 @@ def test_a_handover_that_cannot_be_written_ends_the_upgrade_and_not_the_queue(se
         raise OSError('disk full')
 
     if not written:
-        monkeypatch.setattr(marshalld, 'write_handover', fail)
+        monkeypatch.setattr(handover, 'write_handover', fail)
 
     async def scenario(server):
         await server.submit('a/w1', waits_through=True)

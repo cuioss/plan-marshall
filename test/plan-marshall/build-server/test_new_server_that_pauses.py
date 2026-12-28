@@ -100,15 +100,22 @@ def _wait() -> dict[str, Any]:
     return result
 
 
+#: The session read the result of its own job, and the session builds the job itself.
+_DONE = ('success', 'success', 'job-1', None)
+_BUILDS = ('degraded', None, None, 'handover_void')
+
+
+def _outcome(result: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(result.get(name) for name in ('status', 'job_status', 'job_id', 'reason'))
+
+
 @_LIVES
 def test_a_session_asks_on_until_the_server_answers_or_is_gone(monkeypatch, lives):
     """Its waiting time is over, but the job is the server's."""
     _claimed(lives=lives)
     _server_answers(monkeypatch, None, None, None, _ENDED)
 
-    result = _wait()
-
-    assert (result['status'], result.get('reason')) == (('success', None) if lives else ('degraded', 'handover_void'))
+    assert _outcome(_wait()) == (_DONE if lives else _BUILDS)
 
 
 @_LIVES
@@ -170,9 +177,7 @@ def test_a_server_that_serves_right_after_the_look_at_the_file_is_not_gone(monke
 
     monkeypatch.setattr(client, 'give_up_handover', look_and_then_serve)
 
-    result = _wait()
-
-    assert (result['status'], result.get('reason')) == (('success', None) if lives else ('degraded', 'handover_void'))
+    assert _outcome(_wait()) == (_DONE if lives else _BUILDS)
 
 
 @pytest.mark.parametrize('claimed', [True, False], ids=['it-has-the-jobs', 'control-there-is-no-handover'])
@@ -190,9 +195,7 @@ def test_a_server_that_serves_during_the_only_try_is_asked_again(monkeypatch, cl
 
     monkeypatch.setattr(client, '_handshake', try_and_then_serve)
 
-    result = _wait()
-
-    assert (result['status'], result.get('reason')) == (('success', None) if claimed else ('degraded', 'socket_absent'))
+    assert _outcome(_wait()) == (_DONE if claimed else ('degraded', None, None, 'socket_absent'))
 
 
 @pytest.mark.parametrize('held', [True, False], ids=['it-pauses-in-its-claim', 'control-it-does-not'])
@@ -213,24 +216,37 @@ def test_a_session_that_cannot_say_that_it_gave_up_does_not_build(monkeypatch, h
         assert not handover.mark_served(process_identity(os.getpid()))
 
 
+def _out_of_reach(monkeypatch) -> None:
+    """Let no session open the lock."""
+    monkeypatch.setattr(handover, '_LOCK_FILENAME', 'no-such-directory/handover.lock')
+
+
 @_LIVES
 @pytest.mark.parametrize('state', [handover.STATE_TAKEN, handover.STATE_SERVED])
-def test_a_session_that_cannot_write_builds_only_without_a_server_that_has_the_jobs(monkeypatch, state, lives):
-    """What keeps the session from writing may be over when the server writes."""
+def test_a_session_that_cannot_open_the_lock_builds_only_without_a_server_that_has_the_jobs(monkeypatch, state, lives):
+    """What keeps the session from the lock may be over when the server writes."""
     _claimed(lives=lives, state=state)
     _server_answers(monkeypatch)
+    _out_of_reach(monkeypatch)
 
-    def refuse(*_args: Any, **_kwargs: Any) -> int:
+    assert _outcome(_wait()) == (('success', 'queued', 'job-1', None) if lives else _BUILDS)
+
+
+@_LIVES
+def test_a_session_that_cannot_write_builds_only_without_a_server_that_has_the_jobs(monkeypatch, lives):
+    """It has the lock and the disk is full, which may be over when the server writes."""
+    _claimed(lives=lives, state=handover.STATE_TAKEN)
+    _server_answers(monkeypatch)
+    refused: list[str] = []
+
+    def refuse(payload: dict[str, Any]) -> None:
+        refused.append(payload['state'])
         raise OSError('disk full')
 
-    with monkeypatch.context() as moment:
-        moment.setattr(handover, 'write_handover', refuse)
-        moment.setattr(handover, '_LOCK_FILENAME', 'no-such-directory/handover.lock')
-        result = _wait()
+    monkeypatch.setattr(handover, 'write_handover', refuse)
 
-    assert (result['status'], result.get('job_status'), result.get('reason')) == (
-        ('success', 'queued', None) if lives else ('degraded', None, 'handover_void')
-    )
+    assert _outcome(_wait()) == (('success', 'queued', 'job-1', None) if lives else _BUILDS)
+    assert set(refused) == {handover.STATE_VOID}
 
 
 @pytest.mark.parametrize('taken', [True, False], ids=['a-server-takes-it-meanwhile', 'control-none-does'])
@@ -267,11 +283,60 @@ def test_a_server_that_handed_the_job_on_before_it_ended_is_not_the_last_one(mon
 
     monkeypatch.setattr(handover, 'record_is_live', look)
 
-    result = _wait()
+    assert _outcome(_wait()) == (_DONE if hands_on else _BUILDS)
 
-    assert (result['status'], result.get('reason')) == (
-        ('success', None) if hands_on else ('degraded', 'handover_void')
-    )
+
+@pytest.mark.parametrize('replaced', [True, False], ids=['a-new-queue-is-written', 'control-nothing-changes'])
+def test_a_queue_written_after_the_look_at_the_clock_is_no_old_one(monkeypatch, replaced):
+    """The session read the time and paused; the queue it reads then is younger than that time."""
+    _claimed(lives=False, state=handover.STATE_HANDED_OVER)
+    _out_of_reach(monkeypatch)
+    write = handover.write_handover
+
+    class _Pause:
+        def time(self) -> float:
+            now = time.time()
+            if replaced:
+                write({'state': handover.STATE_HANDED_OVER, 'written_epoch': now + 1})
+            return now
+
+    monkeypatch.setattr(handover, 'time', _Pause())
+
+    assert handover.give_up_handover()['state'] == (handover.STATE_HANDED_OVER if replaced else handover.STATE_VOID)
+
+
+@pytest.mark.parametrize(
+    ('content', 'expected'),
+    [
+        ('unreadable', ('success', 'queued', 'job-1', None)),
+        ('absent', ('degraded', None, None, 'socket_absent')),
+        ('corrupt', ('degraded', None, None, 'socket_absent')),
+    ],
+    ids=['it-cannot-be-read', 'control-there-is-none', 'control-no-server-can-take-it'],
+)
+def test_a_handover_that_cannot_be_read_does_not_say_that_there_is_none(tmp_path, monkeypatch, content, expected):
+    """A server may have the job, so the session does not build it. A read of a directory fails for every user."""
+    path = tmp_path / content
+    if content == 'unreadable':
+        path.mkdir()
+    elif content == 'corrupt':
+        path.write_text('{"state": "taken"', encoding='utf-8')
+    monkeypatch.setattr(handover, 'handover_path', lambda: path)
+    _server_answers(monkeypatch)
+
+    assert _outcome(_wait()) == expected
+
+
+def test_a_handover_that_cannot_be_read_for_a_moment_leaves_the_job_to_the_server(tmp_path, monkeypatch):
+    """The server that has the job answers when the session asks again."""
+    _claimed(lives=True)
+    _server_answers(monkeypatch, None, None, _ENDED)
+    (tmp_path / 'unreadable').mkdir()
+    there = handover.handover_path()
+    looks = iter([there, there])
+    monkeypatch.setattr(handover, 'handover_path', lambda: next(looks, tmp_path / 'unreadable'))
+
+    assert _outcome(_wait()) == _DONE
 
 
 @_LIVES

@@ -341,8 +341,10 @@ new server that is about to serve both want the same job. The first of them to s
 handover file has it: the server says that it builds the jobs before it opens its socket, and
 the session says that it gave up before it builds in process. A server that comes second
 builds none of the jobs, and they end as `killed` with the reason `handover_void`. A session
-that comes second asks the server on for as long as its process lives, however long that server
-pauses, and builds in process only when the process is gone.
+that waits for a job and comes second asks the server on for as long as its process lives, however
+long that server pauses, and builds in process only when the process is gone. For a session whose
+submit got no answer that has a limit, stated with the rest of
+[how a session waits through a change of servers](../build-server-client/SKILL.md).
 
 **What shows it.** `status` and [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when)
 report `upgrade: pending` with `upgrade_waits_for`, and the expected start of a kept

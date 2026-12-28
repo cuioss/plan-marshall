@@ -57,6 +57,7 @@ import os
 import re
 import socket
 import time
+import uuid
 from argparse import Namespace
 from pathlib import Path
 from typing import Any
@@ -67,15 +68,20 @@ from _build_server_handover import (
     REASON_HANDOVER_VOID,
     REFUSE_HANDOVER,
     STATE_VOID,
+    SUBMIT_ID_FIELD,
     announced_until,
     give_up_handover,
-    read_handover,
+    look_at_handover,
 )
 from _build_server_protocol import (
     APPLIED_BOUND_WIRE_FIELDS,
+    CANCEL_FORCIBLE,
     LIVE_STATUSES,
     PROTOCOL_VERSION,
     REASON_CANCELLED,
+    REFUSE_IN_PROCESS_BUILD,
+    REFUSE_OTHER_TREE,
+    REFUSE_SEVERAL_SUBMITS,
     STATUS_KILLED,
     STATUS_NOT_FOUND,
     STATUS_QUEUED,
@@ -131,7 +137,16 @@ REASON_VERSION_MISMATCH = 'version_mismatch'
 REASON_HANDSHAKE_FAILED = 'handshake_failed'
 
 REASON_REPLY_LOST = 'reply_lost'
-"""``reason`` of a cancel that was sent and whose answer did not arrive. No build falls back on it."""
+"""``reason`` of a cancel or a submit that was sent and whose answer did not arrive.
+
+It is not one of the fallback reasons: a submit that falls back after it names
+:data:`REASON_UNREACHABLE`."""
+
+_LOST_SUBMIT_SECONDS = 90.0
+"""How long a submit whose answer was lost asks a server that may have its job.
+
+A server that lives and answers nobody for that long is not waited for: the session then
+builds in process, behind the lock of the directory."""
 
 _KILLED_MESSAGE = 'externally killed — not flaky, do not blind-retry'
 _CANCELLED_MESSAGE = 'cancelled with `build_server cancel` — the build was ended on request and has no result'
@@ -291,33 +306,41 @@ def _handshake(sock_path: Path) -> tuple[dict[str, Any] | None, str | None]:
     return response, None
 
 
-def _ask_for_handed_over_job(job_id: str, bound: float) -> tuple[dict[str, Any] | None, str | None]:
-    """Wait for a job a server has queued, and return without an answer only when this session may build it.
+def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tuple[dict[str, Any] | None, str | None]:
+    """Ask for a job a server has or may have, and return without an answer only when this session may build it.
+
+    The request is a ``wait``, whose job a server has queued, or a ``submit``. A submit that
+    was sent and whose answer was lost may be queued too, so it is sent again: its id makes
+    it the same one. A submit that reached no server has no job there.
 
     :func:`_ask_through_handover` ends when the announced time is over. The new server may
     have the job by then and serve a moment later, so this session first says that it takes
     the job back (:func:`_build_server_handover.give_up_handover`). When the server was
     faster the job is the server's for as long as its process lives, because it may go on
     at any moment and build it. The same holds while nobody has said yet who builds it. The
-    server is asked on until ``bound`` seconds have passed, and the answer is then that the
-    job is queued, as from a server that has not started it.
+    server is asked on until ``bound`` seconds have passed. A ``wait`` is then answered that
+    its job is queued, as by a server that has not started it.
 
     Returns:
         As :func:`_ask_through_handover`.
     """
-    request = {'op': 'wait', 'job_id': job_id}
+    waits = request['op'] == 'wait'
+    may_be_queued = waits
     ends = time.monotonic() + bound
     # Read before the first try, because a server that serves during it removes the file.
-    handed_over = read_handover() is not None
+    handed_over = bool(look_at_handover())
     asked_again = False
     while True:
-        response, reason = _ask_through_handover(request, timeout=_WAIT_TIMEOUT_MARGIN_SECONDS, ends=ends)
-        if response is not None:
-            return response, None
+        response, reason = _ask_through_handover(
+            request, timeout=timeout, lost_reply='' if waits else REASON_REPLY_LOST, ends=ends if waits else None
+        )
+        may_be_queued = may_be_queued or reason == REASON_REPLY_LOST
+        if response is not None or not may_be_queued:
+            return response, reason
         found = give_up_handover()
         if not found:
             # The new server removed the handover once it served, so it answers now, or there was none.
-            if asked_again or not (handed_over or reason == REASON_HANDOVER_VOID):
+            if asked_again or not (handed_over or reason in (REASON_HANDOVER_VOID, REASON_REPLY_LOST)):
                 return None, reason
             asked_again = True
             continue
@@ -325,7 +348,11 @@ def _ask_for_handed_over_job(job_id: str, bound: float) -> tuple[dict[str, Any] 
         if found.get('state') == STATE_VOID:
             return None, REASON_HANDOVER_VOID
         if time.monotonic() >= ends:
-            return {'status': STATUS_QUEUED, 'job_id': job_id}, None
+            return (
+                ({'status': STATUS_QUEUED, 'job_id': request['job_id']}, None)
+                if waits
+                else (None, REASON_HANDOVER_VOID)
+            )
         time.sleep(HANDOVER_RETRY_SECONDS)
 
 
@@ -696,10 +723,11 @@ def run_submit(args: Namespace) -> dict[str, Any]:
     )
 
     # The flag says that this session waits through a change of servers, so the job
-    # may be handed to the next one.
-    response, reason = _ask_through_handover(
-        {'op': 'submit', 'job': spec.to_dict(), HANDOVER_SUBMIT_FLAG: True}, timeout=_CONNECT_TIMEOUT_SECONDS
-    )
+    # may be handed to the next one. The id is the same each time this submit is sent.
+    request = {'op': 'submit', 'job': spec.to_dict(), HANDOVER_SUBMIT_FLAG: True, SUBMIT_ID_FIELD: uuid.uuid4().hex}
+    response, reason = _ask_for_job(request, timeout=_CONNECT_TIMEOUT_SECONDS, bound=_LOST_SUBMIT_SECONDS)
+    if reason == REASON_REPLY_LOST:
+        reason = REASON_UNREACHABLE
     if response is None:
         _audit_log(
             plan_id,
@@ -789,7 +817,7 @@ def run_wait(args: Namespace) -> dict[str, Any]:
     plan_id = record_plan_id if isinstance(record_plan_id, str) and record_plan_id.strip() else requested_plan_id
 
     bound = args.bound if args.bound is not None else _DEFAULT_WAIT_BOUND
-    response, reason = _ask_for_handed_over_job(job_id, bound)
+    response, reason = _ask_for_job({'op': 'wait', 'job_id': job_id}, timeout=_WAIT_TIMEOUT_MARGIN_SECONDS, bound=bound)
     if response is not None and (response.get('status'), response.get('reason')) == (
         STATUS_KILLED,
         REASON_HANDOVER_VOID,
@@ -851,15 +879,12 @@ def run_queue(_args: Namespace) -> dict[str, Any]:
 
 
 _CANCEL_REFUSALS = {
-    'other_working_tree': 'the build belongs to another working tree',
-    'several_submits': 'more than one submit waits for the build',
-    'in_process_build': 'the build runs in its own session and not in the build server; end it there',
+    REFUSE_OTHER_TREE: 'the build belongs to another working tree',
+    REFUSE_SEVERAL_SUBMITS: 'more than one submit waits for the build',
+    REFUSE_IN_PROCESS_BUILD: 'the build runs in its own session and not in the build server; end it there',
     REFUSE_HANDOVER: 'the server that had the build is being replaced; ask again when the new one serves',
 }
 """What :func:`run_cancel` says per reason the daemon refuses a cancel with."""
-
-_CANCEL_FORCIBLE = frozenset({'other_working_tree', 'several_submits'})
-"""The refusals of a cancel that ``--force`` overrides."""
 
 
 def run_cancel(args: Namespace) -> dict[str, Any]:
@@ -913,7 +938,7 @@ def run_cancel(args: Namespace) -> dict[str, Any]:
         }
     if status == STATUS_REFUSED:
         refused = str(response.get('reason', ''))
-        way_on = ' Pass --force to cancel it anyway.' if refused in _CANCEL_FORCIBLE else ''
+        way_on = ' Pass --force to cancel it anyway.' if refused in CANCEL_FORCIBLE else ''
         return {
             'status': 'refused',
             'reason': refused,

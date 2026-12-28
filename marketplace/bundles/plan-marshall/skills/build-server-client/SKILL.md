@@ -244,6 +244,14 @@ first returns `job_status: queued`
 (see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)). Those seconds count as no degraded build in the fallback record.
 Without an announced handover every reason above falls back at once.
 
+A `submit` whose answer is lost may have reached a server, so it is sent once more also without
+an announced handover, and during a change of servers it takes its job back as a `wait` does.
+It carries the same id each time. The server that answered it, and the one that took that
+server's queue, recognise the id for ten minutes: the caller gets the job it already had, also
+when that job has ended, and the job counts no second submit. A server that has the job,
+lives and answers nobody for 90 seconds is not waited for any longer; the session then builds in
+process, and the lock of the directory keeps the two builds apart.
+
 ## Cancelling one build
 
 `build_server cancel --job-id ID` ends one job of the server and never the server
