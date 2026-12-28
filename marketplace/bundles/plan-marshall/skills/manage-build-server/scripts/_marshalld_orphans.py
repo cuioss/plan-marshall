@@ -97,7 +97,7 @@ def _group_of(entry: dict[str, Any]) -> tuple[int | None, str]:
     if not isinstance(process, dict):
         return None, DOUBT_NOT_RECORDED if entry.get('status') == _STATUS_RUNNING else ''
     pid = process.get('pid')
-    if not pid_alive(pid):
+    if not isinstance(pid, int) or not pid_alive(pid):
         return None, ''
     recorded = process.get(PID_STARTED_FIELD)
     started = process_start(pid)
