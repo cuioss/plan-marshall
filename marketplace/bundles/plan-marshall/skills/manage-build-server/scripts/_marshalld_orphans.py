@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from _build_directory_state import PID_STARTED_FIELD, pid_alive, process_start
+from _build_server_protocol import TERMINAL_STATUSES
 
 PROCESS_FIELD = 'process'
 """Field of a job record: ``{pid, pid_started}`` of the leader of the job's process group."""
@@ -42,7 +43,6 @@ the wrapper has ended a build that ignores ``SIGTERM`` before it is killed itsel
 
 _GROUP_POLL_SECONDS = 0.05
 
-_TERMINAL = frozenset({'success', 'failure', 'timeout', 'killed'})
 _STATUS_RUNNING = 'running'
 
 DOUBT_NOT_RECORDED = 'process_not_recorded'
@@ -86,7 +86,9 @@ def _open_records(journal_dir: Path) -> list[dict[str, Any]]:
             entry = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
-        if isinstance(entry, dict) and isinstance(entry.get('job_id'), str) and entry.get('status') not in _TERMINAL:
+        if not isinstance(entry, dict) or not isinstance(entry.get('job_id'), str):
+            continue
+        if entry.get('status') not in TERMINAL_STATUSES:
             records.append(entry)
     return sorted(records, key=lambda entry: float(entry.get('created_epoch') or 0.0))
 
