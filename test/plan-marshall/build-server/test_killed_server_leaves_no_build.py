@@ -155,6 +155,26 @@ def test_a_started_server_ends_only_the_builds_it_can_identify(site, change, end
         assert _events(site, _ENDED_AFTER_KILL) == []
 
 
+def test_the_child_of_a_build_whose_own_process_is_gone_is_named_and_left(site):
+    """Without the recorded process nothing tells whose the group is, so it is not ended and the log says so.
+
+    The control is the test below, where the whole group is gone.
+    """
+    server = site.start()
+    (job,), (leader, child) = _run_builds(site, ['one'])
+    os.kill(server, signal.SIGKILL)
+    poll_until(lambda: gone([server]), timeout_seconds=10, description='the killed server to be gone')
+    os.kill(leader, signal.SIGKILL)
+    poll_until(lambda: gone([leader]), timeout_seconds=10, description='the process of the build to be gone')
+
+    site.start()
+
+    assert site.record(job)['status'] == 'killed'
+    assert [(line['job_id'], line['reason']) for line in _events(site, _LEFT_RUNNING)] == [(job, 'leader_gone')]
+    assert _events(site, _ENDED_AFTER_KILL) == []
+    assert not gone([child])
+
+
 def test_a_build_that_had_just_ended_is_neither_ended_nor_doubted(site):
     """A recorded process that is gone is no build any more: nothing is signalled and nothing is logged."""
     server = site.start()

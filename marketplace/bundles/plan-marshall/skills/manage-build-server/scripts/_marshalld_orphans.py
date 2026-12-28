@@ -57,6 +57,9 @@ DOUBT_PID_REUSED = 'pid_reused'
 DOUBT_NOT_GROUP_LEADER = 'not_group_leader'
 """The process of the recorded pid does not lead a group of its own."""
 
+DOUBT_LEADER_GONE = 'leader_gone'
+"""The recorded process has ended and its group still has members: nothing tells whose they are."""
+
 
 @dataclass(frozen=True)
 class LeftBuilds:
@@ -91,14 +94,16 @@ def _open_records(journal_dir: Path) -> list[dict[str, Any]]:
 def _group_of(entry: dict[str, Any]) -> tuple[int | None, str]:
     """Return the process group to end for one open job, or ``None`` with the doubt.
 
-    Both are empty for a job that needs nothing: it never started, or its process is gone.
+    Both are empty for a job that needs nothing: it never started, or its whole group is gone.
     """
     process = entry.get(PROCESS_FIELD)
     if not isinstance(process, dict):
         return None, DOUBT_NOT_RECORDED if entry.get('status') == _STATUS_RUNNING else ''
     pid = process.get('pid')
-    if not isinstance(pid, int) or not pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
         return None, ''
+    if not pid_alive(pid):
+        return None, '' if _group_is_empty(pid) else DOUBT_LEADER_GONE
     recorded = process.get(PID_STARTED_FIELD)
     started = process_start(pid)
     if isinstance(recorded, bool) or not isinstance(recorded, int) or started is None:
