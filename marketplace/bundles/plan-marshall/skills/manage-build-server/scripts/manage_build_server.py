@@ -12,9 +12,9 @@ never in a dispatch's ``skills[]``, so a plan can never launder itself onto the
 served set. The daemon is strictly opt-in: registration IS the enable signal —
 there is no config knob that turns the daemon on and nothing git-tracked that
 does. That statement is about the ENABLE signal specifically; the build-slot cap
-does have a machine-wide setting, reached through the ``config`` verbs below and
-stored in the machine-global ``machine-config.json`` (host state, still nothing
-git-tracked).
+and the memory reserve do have a machine-wide setting, reached through the
+``config`` verbs below and stored in the machine-global ``machine-config.json``
+(host state, still nothing git-tracked).
 
 Verbs:
 
@@ -62,11 +62,15 @@ Verbs:
   carries its request-scoped ``request_status`` and the job's ``fate`` as two
   separate columns, so a per-request row can never be misread as a job record.
 * ``config get`` — report the machine-global build-slot cap with its source and
-  path, plus the caller project's per-repo ``build.queue.max_slots``: ``absent``,
-  or its value together with ``in_effect: false``. Read-only.
+  path, the memory rule with its reserve, plus the caller project's per-repo
+  ``build.queue.max_slots``: ``absent``, or its value together with
+  ``in_effect: false``. Read-only.
 * ``config set --max-slots N`` — set the machine-global cap. The unconditional
   writer, and therefore the only verb that can repair an invalid or unreadable
   machine-config value. A running daemon applies it on its next submit.
+* ``config set --memory-reserve-mb N`` — set the memory that must stay available
+  before one more build starts; ``0`` turns the rule off. Alone or with
+  ``--max-slots``.
 * ``config migrate`` — move the caller repository's ``build.queue.max_slots`` to
   its machine-global home in one step. It copies the value ONLY when nothing is
   set machine-wide, then removes the per-repo key; when the two values differ it
@@ -105,6 +109,7 @@ import marshalld
 from _build_directory_state import process_identity
 from _build_execute_factory import routable_notations
 from _build_memory import memory_rule
+from _build_server_handover import read_handover
 from _build_server_protocol import FrameError, queue_view, recv_frame, send_frame
 from _build_server_registry import (
     canonicalize_root,
@@ -931,7 +936,7 @@ def run_unregister(args: Namespace) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _start_daemon() -> dict[str, Any]:
+def _start_daemon(*, record_death: bool = True) -> dict[str, Any]:
     """Start the version-pinned daemon, or report it already running / starting.
 
     Shared by ``start``, ``install`` and ``upgrade``. It no longer reports
@@ -946,6 +951,9 @@ def _start_daemon() -> dict[str, Any]:
     the verb waits for that daemon instead. A live pidfile whose pid is
     positively a non-marshalld process (a reused pid) is treated as stale state,
     never as a running daemon.
+
+    ``record_death=False`` is for a caller that ended the old daemon itself and
+    records that (:func:`_cleanup_stale_state`).
     """
     existing = _running_pid()
     if existing is not None:
@@ -1039,7 +1047,7 @@ def _start_daemon() -> dict[str, Any]:
                     pid=starting_pid,
                 )
         marshalld.clear_starting_marker()
-        _cleanup_stale_state()
+        _cleanup_stale_state(record_death=record_death)
         command, env, binary_path = _resolve_daemon_command()
         _spawn_detached(command, env)
         _append_lifecycle_audit('start', binary_path=binary_path, version=marshalld.VERSION)
@@ -1392,29 +1400,46 @@ def run_carry_upgrade(args: Namespace) -> dict[str, Any]:
     outcome: dict[str, Any] = {'status': 'success', 'action': _CARRIER_VERB, 'started': False}
     if reply.get('status') != UPGRADE_PENDING:
         return {**outcome, 'reason': 'not_accepted'}
+    reason = _await_handover(server_pid, me)
+    if reason:
+        return {**outcome, 'reason': reason}
+    return {**outcome, **_start_after_handover(server_pid)}
+
+
+def _await_handover(server_pid: int, me: dict[str, Any]) -> str:
+    """Ask the server for its queue until it hands it over; return ``''``, or why no server is to be started."""
     while True:
         state = _ping()
         if state is None:
             if not marshalld.pid_alive(server_pid) or _is_foreign_pid(server_pid):
-                return {**outcome, 'reason': 'server_gone'}
+                handed_over = (read_handover() or {}).get('server_pid') == server_pid
+                return '' if handed_over else 'server_gone'
         elif state.get('upgrade') != UPGRADE_PENDING:
-            return {**outcome, 'reason': 'upgrade_taken_back'}
+            return 'upgrade_taken_back'
         elif not state.get('upgrade_waits_for'):
             if _new_version_problem():
-                return {**outcome, 'reason': REASON_NEW_VERSION_CANNOT_START}
-            granted = _ask('handover', carrier=me) or {}
-            if granted.get('status') == 'ok':
-                break
-            if granted.get('reason') != marshalld.REFUSE_BUILDS_OPEN:
-                return {**outcome, 'reason': str(granted.get('reason') or 'handover_refused')}
+                return REASON_NEW_VERSION_CANNOT_START
+            granted = _ask('handover', carrier=me)
+            # No answer says nothing: the server may have handed its queue over all the
+            # same. It is asked again, or found gone with its handover written.
+            if granted is not None:
+                if granted.get('status') == 'ok':
+                    return ''
+                if granted.get('reason') != marshalld.REFUSE_BUILDS_OPEN:
+                    return str(granted.get('reason') or 'handover_refused')
         time.sleep(_HANDOVER_POLL_SECONDS)
+
+
+def _start_after_handover(server_pid: int) -> dict[str, Any]:
+    """Start the new version once the server that handed its queue over is gone; return what serves."""
     killed = False
     if not _wait_for_exit(server_pid, _DRAIN_GRACE_SECONDS) and not _is_foreign_pid(server_pid):
         # It handed its queue over and holds no build; left alone it would keep the new one out.
         _signal(server_pid, signal.SIGKILL)
         killed = _wait_for_exit(server_pid, _STOP_GRACE_SECONDS)
-    _cleanup_stale_state(record_death=False)
-    started = _start_daemon()
+    # The start cleans up after the old server under its lock: another start may already
+    # have a server up. A server this process killed has its record in the line below.
+    started = _start_daemon(record_death=not killed)
     serving = _SERVING_NEW if started.get('running') and started.get('pid') != server_pid else _SERVING_NONE
     _append_lifecycle_audit(
         'upgrade',
@@ -1424,7 +1449,7 @@ def run_carry_upgrade(args: Namespace) -> dict[str, Any]:
         pending=True,
         **({'old_daemon_killed': True} if killed else {}),
     )
-    return {**outcome, 'started': serving == _SERVING_NEW, 'serving': serving, 'pid': started.get('pid')}
+    return {'started': serving == _SERVING_NEW, 'serving': serving, 'pid': started.get('pid')}
 
 
 def _builds_ended_by_shutdown(since: float) -> list[str]:
@@ -1961,9 +1986,9 @@ def _per_repo_report() -> dict[str, Any]:
 
 
 def run_config_get(_args: Namespace) -> dict[str, Any]:
-    """Report the machine-global build-slot cap and the caller's demoted key.
+    """Report the machine-global build-slot cap, the memory rule and the caller's demoted key.
 
-    Read-only: it writes neither file. The two halves are reported together
+    Read-only: it writes neither file. The cap and the demoted key are reported together
     because that pairing IS the operator's question — "what cap am I running
     under, and is the key in my repository doing anything?" — and answering only
     one half is what leaves an operator editing an inert key.
@@ -2009,8 +2034,9 @@ def run_config_set(args: Namespace) -> dict[str, Any]:
 
     ``--memory-reserve-mb N`` is the memory that must stay available before one more build
     starts, in MiB; ``0`` turns the rule off. It is validated before anything is written,
-    so a call that names an invalid reserve changes neither setting. A running daemon and
-    every in-process build read it again at each start.
+    so a call that names an invalid reserve changes neither setting. When the cap was
+    stored and the reserve then could not be, the error carries ``max_slots_written: true``.
+    A running daemon and every in-process build read the reserve again at each start.
 
     Rejects anything that cannot be a cap — a non-positive int, a non-int, and a
     ``bool`` (argparse ``type=int`` already excludes the latter two from the CLI,
@@ -2716,14 +2742,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     config = sub.add_parser(
         'config',
-        help='Read, set, or migrate the machine-global build-slot cap.',
+        help='Read or set the machine-global build-slot cap and memory reserve, or migrate the cap.',
         allow_abbrev=False,
     )
     config_sub = config.add_subparsers(dest='config_command', required=True)
     config_sub.add_parser(
         'get',
         help=(
-            'Report the machine-global max_slots with its source and path, plus this '
+            'Report the machine-global max_slots with its source and path, the memory rule, plus this '
             "project's per-repo key (absent, or its value with in_effect: false)."
         ),
         allow_abbrev=False,

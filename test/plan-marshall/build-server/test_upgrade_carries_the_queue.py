@@ -165,10 +165,11 @@ def test_a_pending_upgrade_whose_process_is_gone_is_taken_back(site, carrier_sta
 
 @pytest.mark.parametrize('missing', [True, False], ids=['the-new-version-is-missing', 'control-it-is-there'])
 def test_a_busy_server_is_not_asked_to_leave_for_a_version_that_cannot_start(site, monkeypatch, missing):
-    """An upgrade to a version that is not there changes nothing; the server builds on."""
+    """An upgrade to a version that is not there changes nothing; the server builds on and runs its queue."""
     old = site.start()
     job = site.submit('one:held', waits_through=True)
     poll_until(lambda: site.started('one'), timeout_seconds=20, description='the build to run')
+    queued = site.submit('two:brief', waits_through=True)
     if missing:
         resolved = control._resolve_daemon_command()
         monkeypatch.setattr(
@@ -185,6 +186,11 @@ def test_a_busy_server_is_not_asked_to_leave_for_a_version_that_cannot_start(sit
     else:
         assert result.get('upgrade') == 'pending'
     assert (site.serving(), site.record(job)['status']) == (old, 'running')
+    site.release('one')
+    if not missing:
+        assert _new_server(site, old) != old
+    poll_until(lambda: site.record(queued)['status'] == 'success', timeout_seconds=40, description='the queued build')
+    assert (site.serving() == old, site.runs('two')) == (missing, 1)
 
 
 @pytest.mark.parametrize('answers', [False, True], ids=['a-server-that-does-not-answer', 'control-one-that-answers'])

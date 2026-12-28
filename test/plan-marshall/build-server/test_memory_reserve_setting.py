@@ -87,6 +87,22 @@ def test_a_negative_reserve_is_refused_and_neither_setting_changes(config):
     assert config.read_bytes() != before
 
 
+@pytest.mark.parametrize('flags', [('--max-slots', '4'), ()], ids=['with-the-cap', 'control-the-reserve-alone'])
+def test_a_reserve_that_cannot_be_stored_says_whether_the_cap_was(config, monkeypatch, flags):
+    """The cap is written first, so the error of a call that set both names it as stored."""
+
+    def fail(_megabytes: int) -> None:
+        raise OSError('disk full')
+
+    monkeypatch.setattr(mbs, 'write_memory_reserve', fail)
+
+    report = _set(*flags, '--memory-reserve-mb', '2500')
+
+    assert (report['status'], report['reason']) == ('error', 'machine_config_write_failed')
+    assert report.get('max_slots_written') is (True if flags else None)
+    assert _machine_config.resolve_max_slots().source == ('machine_config' if flags else 'default')
+
+
 def test_a_call_that_names_no_setting_is_refused_and_writes_nothing(config):
     report = _set()
 
