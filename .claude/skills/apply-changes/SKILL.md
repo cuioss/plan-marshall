@@ -106,10 +106,13 @@ python3 marketplace/targets/claude/reconcile_daemon.py
 
 Under the same `cache_status: success` gate as Step 3. The cache bump is what
 makes a running `marshalld` stale: the daemon is pinned to the previous bundle
-copy. An idle stale daemon is upgraded to the verified pin, a busy one is left
-running with the deferral recorded in a `reconcile-owed` marker, and an absent or
-disabled build server is a silent no-op. Read the TOON `action` and
-`display_detail` and surface them; a deferral is reported, never swallowed.
+copy. An idle stale daemon is upgraded to the verified pin. A busy one accepts
+the upgrade, ends no build and changes to the new version when its builds have
+ended; the run reports that as deferred (`upgrade_pending`) and records it in a
+`reconcile-owed` marker. An absent or disabled build server is a silent no-op.
+Read the TOON `action` and `display_detail` and surface them; a deferral is
+reported, never swallowed. The cases are stated in
+`.claude/skills/sync-harnesses/SKILL.md` § Step 4.
 
 ### Step 5: Pin the plugin registry
 

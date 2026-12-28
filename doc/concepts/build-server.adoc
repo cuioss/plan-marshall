@@ -31,7 +31,7 @@ There is no config knob and nothing git-tracked that turns the build server on. 
 Two skills split cleanly along the operator/session line:
 
 * **The control skill** (`manage-build-server`) is user-invocable only — the operator drives `register` / `unregister` / `start` / `stop` / `drain` / `status` / `install` / `upgrade`. It is the *only* place registration and lifecycle happen, and it is never resolved into a dispatch's `skills[]` (the anti-laundering wall): a session can never enrol itself or silently start the daemon.
-* **The client skill** (`build-server-client`) is the tiny consumption surface a build-dispatching context uses — `submit` / `wait` / `queue` / `ping` / `preflight`, and nothing else. It never provisions, starts, or registers anything.
+* **The client skill** (`build-server-client`) is the tiny consumption surface a build-dispatching context uses — `submit` / `wait` / `queue` / `cancel` / `ping` / `preflight`, and nothing else. It never provisions, starts, or registers anything.
 
 At the start of a planning session the xref:planning-workflow.adoc[phase-1-init] build-server preflight makes one deterministic `preflight` call — `disabled` (unregistered), `ready` (daemon answered a verified handshake), or `down` + a named reason. An unregistered or ready project proceeds with no prompt; a `down` daemon (registered but not answering) asks the operator whether to start it, continue on the fallback, or unregister. The daemon is never auto-started silently.
 
@@ -53,6 +53,10 @@ The machine is shared, so a session needs to know who builds before it starts or
 
 The slots treat all builds alike, but two heavy builds at once can exhaust the memory of the machine. Only the caller knows that a build is heavy, so the caller says it: a build called with `--no-parallel` runs alone on the machine, over all repositories and whether or not the daemon serves it. What the flag guarantees, and what it does not reach, is specified in link:../../marketplace/bundles/plan-marshall/skills/extension-api/standards/build-api-reference.md[`build-api-reference.md`].
 
+== Upgrading without ending a build
+
+A server that builds is upgraded without ending a build. `upgrade` returns at once; the server finishes what runs, hands the jobs that still wait to the new version with their ids and their order, and exits. The sessions that wait for those jobs wait through the change and get the result of the same job, so no build runs twice. A single build is ended with `build_server cancel`, which leaves the server and every other build as they are. The upgrade is specified in link:../../marketplace/bundles/plan-marshall/skills/manage-build-server/SKILL.md[`manage-build-server/SKILL.md`] § Upgrading a server that builds, and the cancel in link:../../marketplace/bundles/plan-marshall/skills/build-server-client/SKILL.md[`build-server-client/SKILL.md`] § Cancelling one build.
+
 == The fallback path
 
 The build server is optional, so every build must still run when the daemon is absent. When a project is unregistered, or registered but the daemon is `down`, the build-execute routing seam falls back to an *in-process* build under a machine-global build-queue slot, and records the degradation reason so the fallback is never silent.
@@ -69,7 +73,7 @@ The build server is a POSIX daemon (a Unix domain socket, a double-forked proces
 
 == Related
 
-* link:../../marketplace/bundles/plan-marshall/skills/build-server-client/SKILL.md[`build-server-client/SKILL.md`] — the consumption client: `submit` / `wait` / `queue` / `ping` / `preflight`, the status-TOON guarantees, the queue view, and the fallback semantics.
+* link:../../marketplace/bundles/plan-marshall/skills/build-server-client/SKILL.md[`build-server-client/SKILL.md`] — the consumption client: `submit` / `wait` / `queue` / `cancel` / `ping` / `preflight`, the status-TOON guarantees, the queue view, and the fallback semantics.
 * link:../../marketplace/bundles/plan-marshall/skills/manage-build-server/SKILL.md[`manage-build-server/SKILL.md`] — the user-invocable control skill: `register` / `unregister` / lifecycle, and the anti-laundering wall.
 * xref:build-management.adoc[Concepts › Build Management] — the canonical-command build abstraction the build server runs; the daemon changes *where* a build runs, not the command vocabulary.
 * xref:parallelism-and-locking.adoc[Concepts › Parallelism and Locking] — the machine-global slot cap and its two counts, and the per-directory lock and run-alone rule both paths share.

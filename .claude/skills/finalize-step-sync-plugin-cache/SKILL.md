@@ -245,18 +245,22 @@ running `marshalld` stale: the daemon is version-pinned to the OLD
 bundle copy while the fresh cache now carries a newer one. When the
 `claude:` result block reports `cache_status: success` (and after the
 executor regen above), run the meta-project-only reconcile so an **idle** stale daemon
-is upgraded to the verified pin and a **busy** one is left running with
-the deferral recorded:
+is upgraded to the verified pin and a **busy** one accepts the upgrade and
+changes to the new version when its builds have ended:
 
 ```bash
 python3 marketplace/targets/claude/reconcile_daemon.py
 ```
 
-The script queries `manage-build-server status` and applies the idle-conditional
-contract: idle-and-stale → `upgrade` (drain-then-start-verified); busy-and-stale
-(anything in flight or queued) or an undeterminable running provenance →
-**defer** (never drain a live build), leaving a readable `reconcile-owed` marker;
-down-but-enrolled → plain `start`; already-current → no-op. An absent/disabled
+The script queries `manage-build-server status` and decides from it:
+idle-and-stale → `upgrade` (drain-then-start-verified); busy-and-stale (anything
+in flight or queued) → `upgrade` as well, which ends no build — the server
+accepts it, and the run reports `reconcile_result: deferred` with the reason
+`upgrade_pending` and leaves a readable `reconcile-owed` marker; an upgrade that
+is already pending, an undeterminable running provenance, unreadable build counts
+or a server of unknown age → **defer**, with the same marker; down-but-enrolled →
+plain `start`; already-current → no-op. The cases are stated in
+`.claude/skills/sync-harnesses/SKILL.md` § Step 4. An absent/disabled
 build server (or a session without the executor) is a **silent no-op** via the
 script's fail-open adapters, so this changes no shared-daemon behaviour and a
 repository not using marshalld is unaffected.
@@ -379,7 +383,9 @@ each count is read from that harness's result block. The segments are:
   reconcile's `reconcile_result` is `failed` — its `action` still reads
   `upgrade` or `start` in that case, so the action alone would report a
   failed reconcile as a confirmed one — and otherwise the reconcile's
-  `action` token: `daemon upgrade`, `daemon defer` or `daemon start`.
+  `action` token: `daemon upgrade`, `daemon defer` or `daemon start`. An
+  upgrade a busy server accepted reads `daemon upgrade` too; that it is
+  pending is in the reconcile's `display_detail`.
 - `pin {pin}` — the pin token above.
 
 Form 1 is used with `outcome=done`, and also with `outcome=failed` when

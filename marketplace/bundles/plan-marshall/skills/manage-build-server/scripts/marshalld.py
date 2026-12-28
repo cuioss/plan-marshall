@@ -25,8 +25,11 @@ handshake, which also reports the slot cap the daemon is applying AND where that
 value came from), ``submit`` (verify → schedule → journal, re-resolving the cap so
 an operator's ``config set`` takes effect without a restart), ``wait``
 (server-side bounded long-poll returning a terminal result OR a live
-running-status TOON on bound expiry), and ``queue`` (every build of the machine in
-expected start order, read-only). The socket is ``0600`` inside a ``0700``
+running-status TOON on bound expiry), ``queue`` (every build of the machine in
+expected start order, read-only), ``cancel`` (end one job, never the server), and
+``upgrade`` and ``handover`` (accept an upgrade while builds run, and hand the queue
+to the next server when they have ended; both name only the process that carries the
+upgrade out, never a path or a command). The socket is ``0600`` inside a ``0700``
 directory; a stale socket is taken over only after liveness-probing the previous
 pidfile.
 

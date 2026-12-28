@@ -1457,9 +1457,12 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     launch the verified bundle copy. When no daemon is running the drain is a
     no-op and this reduces to a plain start.
 
-    A server that runs or holds builds is not upgraded unless ``--force`` is given:
-    the verb answers ``builds_in_flight``, names the builds and changes nothing
-    (:func:`_busy_upgrade_refusal`). With ``--force``, and for a build that arrives
+    A server that runs or holds builds ends none of them unless ``--force`` is given
+    (:func:`_busy_upgrade_refusal`): it accepts the upgrade and the verb answers
+    ``upgrade: pending`` at once, or the verb changes nothing and answers
+    ``builds_in_flight`` (a server that cannot accept one), ``server_state_unknown``
+    (a live server that does not say what it builds) or ``new_version_cannot_start``.
+    With ``--force``, and for a build that arrives
     after that check, the stopping server ends the builds and ``ended_builds`` names
     them. ``serving`` says which server serves afterwards — ``new``, ``old`` or
     ``none`` — and ``none`` is an error. ``old`` is only ever a server that got no

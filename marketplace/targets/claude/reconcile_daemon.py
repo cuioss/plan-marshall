@@ -18,10 +18,15 @@ status`` (through the executor) and applies the D1 idle-conditional contract:
 
 * **idle-and-stale** (running an older binary than the fresh pin, with nothing in
   flight or queued) → ``upgrade`` (drain-then-start-verified);
-* **busy-and-stale** (something in flight or queued) → **defer**: leave the daemon
-  running, record a readable ``reconcile-owed`` marker, and NEVER drain — the
-  in-flight job must survive (draining a live build is the one outcome this gate
-  exists to prevent);
+* **busy-and-stale** (something in flight or queued) → ``upgrade`` as well: the
+  verb never ends a build of a busy server. The server accepts the upgrade and
+  replaces itself when its builds have ended, and the reconcile is reported as
+  deferred (``reason='upgrade_pending'``) with a readable ``reconcile-owed``
+  marker, because the new version does not serve yet;
+* **upgrade pending** (``status`` shows an accepted upgrade) → **defer**: nothing
+  is to be asked twice;
+* **age unknown** (the server reports no digest of its code, so whether it is the
+  present code cannot be said) → **defer**, never read as current;
 * **provenance unknown** (the running binary cannot be determined) → **defer**,
   fail-closed: never drain on a guessed-idle signal;
 * **counts unknown** (the daemon reported no in-flight / queued counts — a daemon
@@ -41,10 +46,12 @@ A reconcile verb that RAN is not a verb that WORKED. The result of ``upgrade`` /
 than on the verb's own ``status`` word, and only a confirmed success clears the
 owed marker. A failed or unverifiable reconcile
 writes the marker at ``reason='reconcile_failed'``, so a daemon that was never
-actually replaced stays visible instead of being recorded as discharged. One
-answer of ``upgrade`` is neither: ``builds_in_flight`` says that a build arrived
-after the status was read and that the verb touched nothing, so the reconcile is
-deferred (``reconcile_result: deferred``, marker ``reason='busy'``), not failed.
+actually replaced stays visible instead of being recorded as discharged. Two
+answers of ``upgrade`` are neither: ``upgrade: pending`` says that a busy server
+accepted the upgrade, and ``builds_in_flight`` that it builds and cannot accept
+one (an older server), and that the verb touched nothing. Either way the
+reconcile is deferred (``reconcile_result: deferred``, marker
+``reason='upgrade_pending'`` or ``'busy'``), not failed.
 
 The reconcile action verbs live in the shared ``manage-build-server`` control
 skill; this script only READS ``status`` and CALLS ``upgrade`` / ``start`` — it

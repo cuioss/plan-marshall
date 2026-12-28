@@ -73,8 +73,10 @@ When this skill is invoked:
 
 4. Under the same `cache_status: success` gate, reconcile the build daemon. The
    cache bump is what makes a running `marshalld` stale: an idle stale daemon is
-   upgraded to the verified pin, a busy one is left running with the deferral
-   recorded, and an absent or disabled build server is a silent no-op:
+   upgraded to the verified pin, a busy one accepts the upgrade, ends no build
+   and changes to the new version when its builds have ended (reported as
+   deferred, `upgrade_pending`), and an absent or disabled build server is a
+   silent no-op:
    ```bash
    python3 marketplace/targets/claude/reconcile_daemon.py
    ```
