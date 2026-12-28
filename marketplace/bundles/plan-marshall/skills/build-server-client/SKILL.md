@@ -237,7 +237,8 @@ old server between its handover and its exit is refused with `server_changing` a
 tried again in the same way. When no new server comes in that
 time the session builds in process once, and its job is void (`killed`, reason
 `handover_void`). A `wait` first takes the job back, so that a server that comes later does
-not build it too; when the new server was faster, the `wait` asks it on for up to 15 seconds
+not build it too. When the new server was faster, the job is that server's while its process
+lives: the `wait` asks it on, and one that reaches its `bound` first returns `job_status: queued`
 (see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)). Those seconds count as no degraded build in the fallback record.
 Without an announced handover every reason above falls back at once.
 

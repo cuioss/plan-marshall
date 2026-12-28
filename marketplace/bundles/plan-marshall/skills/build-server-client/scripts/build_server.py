@@ -123,12 +123,6 @@ _CONNECT_TIMEOUT_SECONDS = 5.0
 _WAIT_TIMEOUT_MARGIN_SECONDS = 30
 """Extra socket-read budget over the wait bound (the daemon holds up to `bound`)."""
 
-_SERVED_WAIT_SECONDS = 15.0
-"""How long a session asks on for a job the new server has said it builds.
-
-The server says so right before it opens its socket, so a server that lives answers long
-before this. One that does not has a fault, and the session then builds in process."""
-
 # Degraded (fallback) reasons — the caller reads `reason` and falls back to an
 # in-process build; NONE of these is a hard failure.
 REASON_SOCKET_ABSENT = 'socket_absent'
@@ -304,36 +298,39 @@ def _server_is_coming() -> bool:
     return isinstance(server, dict) and record_is_live(server)
 
 
-def _ask_for_handed_over_job(request: dict[str, Any], *, timeout: float) -> tuple[dict[str, Any] | None, str | None]:
-    """Ask for a job a server has queued, and return without an answer only when this session may build it.
+def _ask_for_handed_over_job(job_id: str, bound: float) -> tuple[dict[str, Any] | None, str | None]:
+    """Wait for a job a server has queued, and return without an answer only when this session may build it.
 
     :func:`_ask_through_handover` ends when the announced time is over. The new server may
     have the job by then and serve a moment later, so this session first says that it takes
     the job back (:func:`_build_server_handover.give_up_handover`). When the server was
-    faster the job is the server's, and it is asked on while its process lives, for
-    :data:`_SERVED_WAIT_SECONDS`.
+    faster the job is the server's for as long as its process lives, because it may go on
+    at any moment and build it. It is asked on until ``bound`` seconds have passed, and the
+    answer is then that the job is queued, as from a server that has not started it.
 
     Returns:
         As :func:`_ask_through_handover`.
     """
-    served_until: float | None = None
-    removed = False
+    request = {'op': 'wait', 'job_id': job_id, 'bound': bound}
+    ends = time.monotonic() + bound
+    claimed = removed = False
     while True:
-        response, reason = _ask_through_handover(request, timeout=timeout)
+        response, reason = _ask_through_handover(request, timeout=float(bound) + _WAIT_TIMEOUT_MARGIN_SECONDS)
         if response is not None:
             return response, None
         state = give_up_handover()
         if state == STATE_VOID:
             return None, REASON_HANDOVER_VOID
         if state == STATE_SERVED:
-            now = time.monotonic()
-            served_until = now + _SERVED_WAIT_SECONDS if served_until is None else served_until
-            if now >= served_until or not _server_is_coming():
+            claimed = True
+            if not _server_is_coming():
                 return None, REASON_HANDOVER_VOID
+            if time.monotonic() >= ends:
+                return {'status': STATUS_QUEUED, 'job_id': job_id}, None
             time.sleep(HANDOVER_RETRY_SECONDS)
         elif not state:
             # No handover: the new server removed it once it served, or there was none.
-            if removed or (served_until is None and reason != REASON_HANDOVER_VOID):
+            if removed or (not claimed and reason != REASON_HANDOVER_VOID):
                 return None, reason
             removed = True
 
@@ -790,9 +787,7 @@ def run_wait(args: Namespace) -> dict[str, Any]:
     plan_id = record_plan_id if isinstance(record_plan_id, str) and record_plan_id.strip() else requested_plan_id
 
     bound = args.bound if args.bound is not None else _DEFAULT_WAIT_BOUND
-    response, reason = _ask_for_handed_over_job(
-        {'op': 'wait', 'job_id': job_id, 'bound': bound}, timeout=float(bound) + _WAIT_TIMEOUT_MARGIN_SECONDS
-    )
+    response, reason = _ask_for_handed_over_job(job_id, bound)
     if response is not None and (response.get('status'), response.get('reason')) == (
         STATUS_KILLED,
         REASON_HANDOVER_VOID,

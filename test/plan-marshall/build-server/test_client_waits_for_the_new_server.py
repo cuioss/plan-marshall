@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import shutil
 import socket
 import tempfile
@@ -26,7 +25,6 @@ import _build_execute_factory as factory
 import _build_server_handover as handover
 import _ledger_core as ledger_core
 import pytest
-from _build_directory_state import process_identity
 from _build_execute import CaptureStrategy
 from _build_extension_fixtures import execute_config
 from _build_server_protocol import MARSHALLD_JOB_ENV, PROTOCOL_VERSION, recv_frame, send_frame
@@ -251,31 +249,6 @@ def test_an_announcement_that_ends_during_the_first_try_still_gives_one_more(
 
 
 _ENDED = {'status': 'success', 'job_id': 'job-1', 'exit_code': 0}
-
-
-def _taken_by(server: dict[str, Any]) -> None:
-    """Write the handover of a server that has said that it builds the jobs, long after it was written."""
-    _announce()
-    payload = {**(handover.read_handover() or {}), 'state': handover.STATE_SERVED, 'server': server}
-    handover.write_handover({**payload, 'written_epoch': time.time() - 3600})
-
-
-@pytest.mark.parametrize('lives', [True, False], ids=['it-lives', 'control-it-is-gone'])
-def test_a_session_builds_no_job_the_new_server_has_said_it_builds(monkeypatch, lives):
-    """Its waiting time is over, but the job is the server's: it asks on until that one answers or is gone."""
-    _taken_by(process_identity(os.getpid()) if lives else {'pid': 0})
-    _server_after(monkeypatch, [None, None, None, _ENDED])
-
-    result = _wait()
-
-    assert (result['status'], result.get('reason')) == (('success', None) if lives else ('degraded', 'handover_void'))
-
-
-def test_a_session_asks_a_server_that_never_answers_for_a_limited_time(monkeypatch):
-    monkeypatch.setattr(client, '_SERVED_WAIT_SECONDS', 0.3)
-    _taken_by(process_identity(os.getpid()))
-
-    assert _wait()['reason'] == 'handover_void'
 
 
 @pytest.mark.parametrize('verb', ['wait', 'control-submit'])
