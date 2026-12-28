@@ -11,8 +11,13 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
+import socket
+import tempfile
 import time
 from argparse import Namespace
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +27,7 @@ import _ledger_core as ledger_core
 import pytest
 from _build_execute import CaptureStrategy
 from _build_extension_fixtures import execute_config
-from _build_server_protocol import MARSHALLD_JOB_ENV
+from _build_server_protocol import MARSHALLD_JOB_ENV, PROTOCOL_VERSION, recv_frame, send_frame
 from _build_server_registry import register_project
 
 from conftest import load_script_module, parse_ns
@@ -213,6 +218,116 @@ def test_a_cancel_the_leaving_server_refuses_is_sent_to_the_new_one(tmp_path, mo
         assert (result['status'], result['reason'], len(sent)) == ('refused', handover.REFUSE_HANDOVER, 1)
         assert 'being replaced' in result['message']
         assert '--force' not in result['message']
+
+
+@pytest.mark.parametrize(
+    ('announced', 'comes', 'expected'),
+    [
+        (True, True, ('success', None)),
+        (True, False, ('degraded', 'handover_void')),
+        (False, True, ('degraded', 'socket_absent')),
+    ],
+    ids=['the-new-server-is-there', 'it-does-not-come', 'control-nothing-announced'],
+)
+def test_an_announcement_that_ends_during_the_first_try_still_gives_one_more(
+    tmp_path, monkeypatch, announced, comes, expected
+):
+    if announced:
+        _announce()
+    _server_after(monkeypatch, [None, _QUEUED] if comes else [None, None])
+    handshake = client._handshake
+
+    def slow(path: Path) -> Any:
+        time.sleep(_ANNOUNCED_SECONDS + 0.1)
+        return handshake(path)
+
+    monkeypatch.setattr(client, '_handshake', slow)
+
+    result = _submit(tmp_path)
+
+    assert (result['status'], result.get('reason')) == expected
+
+
+@pytest.fixture
+def wire(monkeypatch) -> Iterator[Any]:
+    """Serve the given answers on a real socket, one per connection; ``None`` closes it after the request."""
+    # A Unix socket path is short, so this home is not below pytest's own directory.
+    home = Path(tempfile.mkdtemp(prefix='mld-'))
+    monkeypatch.setenv('PLAN_MARSHALL_HOME', str(home))
+    client._socket_path().parent.mkdir(mode=0o700)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(client._socket_path()))
+    listener.listen()
+    listener.settimeout(5)
+
+    def answer_all(answers: list[dict[str, Any] | None]) -> None:
+        for answer in answers:
+            connection, _ = listener.accept()
+            with connection:
+                recv_frame(connection)
+                if answer is not None:
+                    send_frame(connection, answer)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            yield lambda *answers: pool.submit(answer_all, list(answers))
+        finally:
+            listener.close()
+            shutil.rmtree(home, ignore_errors=True)
+
+
+_PING = {'status': 'ok', 'version': PROTOCOL_VERSION}
+
+
+def _cancel(tmp_path: Path) -> dict[str, Any]:
+    args = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'cancel', '--job-id', 'job-1', register=False)
+    args.project_path = str(tmp_path)
+    result: dict[str, Any] = client.run_cancel(args)
+    return result
+
+
+def test_a_cancel_whose_answer_is_lost_does_not_say_that_nothing_was_cancelled(tmp_path, wire):
+    """The server may have carried it out; the control is a cancel that reached no server."""
+    served = wire(_PING, None)
+
+    result = _cancel(tmp_path)
+
+    served.result(timeout=5)
+    assert (result['status'], result['error']) == ('error', 'cancel_not_confirmed')
+    assert 'unknown' in result['message'] and 'nothing was cancelled' not in result['message']
+
+
+def test_a_lost_answer_stays_lost_when_the_announced_server_does_not_come(tmp_path, wire, monkeypatch):
+    """A later try that finds no server says nothing about the first one."""
+    _announce()
+    tries = iter([({}, None)])
+    monkeypatch.setattr(client, '_handshake', lambda _path: next(tries, (None, 'socket_absent')))
+    served = wire(None)
+
+    result = _cancel(tmp_path)
+
+    served.result(timeout=5)
+    assert result['error'] == 'cancel_not_confirmed'
+
+
+def test_a_cancel_whose_answer_was_lost_takes_the_answer_of_the_next_try(tmp_path, wire):
+    _announce()
+    served = wire(_PING, None, _PING, {'status': 'ok', 'cancelled': True, 'job_status': 'queued'})
+
+    result = _cancel(tmp_path)
+
+    served.result(timeout=5)
+    assert (result['status'], result['cancelled']) == ('success', True)
+
+
+def test_a_submit_whose_answer_is_lost_is_built_in_process(tmp_path, wire):
+    """CONTROL: only a cancel tells a lost answer from a server that is not there."""
+    served = wire(_PING, None)
+
+    result = _submit(tmp_path)
+
+    served.result(timeout=5)
+    assert (result['status'], result['reason']) == ('degraded', 'unreachable')
 
 
 def test_a_handover_whose_time_has_passed_is_no_announcement(tmp_path):

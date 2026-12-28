@@ -126,6 +126,9 @@ REASON_UNREACHABLE = 'unreachable'
 REASON_VERSION_MISMATCH = 'version_mismatch'
 REASON_HANDSHAKE_FAILED = 'handshake_failed'
 
+REASON_REPLY_LOST = 'reply_lost'
+"""``reason`` of a cancel that was sent and whose answer did not arrive. No build falls back on it."""
+
 _KILLED_MESSAGE = 'externally killed — not flaky, do not blind-retry'
 _CANCELLED_MESSAGE = 'cancelled with `build_server cancel` — the build was ended on request and has no result'
 
@@ -223,6 +226,10 @@ def _socket_owner_reason(sock_path: Path) -> str | None:
     return None
 
 
+class ReplyLost(FrameError):
+    """The daemon got the request and its answer did not arrive: it may have carried the request out."""
+
+
 def _call_daemon(request: dict[str, Any], *, timeout: float) -> dict[str, Any]:
     """Open a short-lived connection, send one request frame, return the response.
 
@@ -237,15 +244,18 @@ def _call_daemon(request: dict[str, Any], *, timeout: float) -> dict[str, Any]:
         The decoded response payload.
 
     Raises:
-        OSError: on connect / I/O failure.
-        FrameError: on a truncated or malformed response frame.
+        OSError: on connect / send failure; the daemon has not read the request.
+        ReplyLost: when the request was sent and no readable answer came back.
     """
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
     try:
         sock.connect(str(_socket_path()))
         send_frame(sock, request)
-        return recv_frame(sock)
+        try:
+            return recv_frame(sock)
+        except (OSError, FrameError) as exc:
+            raise ReplyLost(str(exc)) from exc
     finally:
         sock.close()
 
@@ -278,7 +288,7 @@ def _handshake(sock_path: Path) -> tuple[dict[str, Any] | None, str | None]:
 
 
 def _ask_through_handover(
-    request: dict[str, Any] | None, *, timeout: float
+    request: dict[str, Any] | None, *, timeout: float, lost_reply: str = ''
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Hand the daemon one request after the handshake, and wait through a change of servers.
 
@@ -288,7 +298,11 @@ def _ask_through_handover(
     (:func:`_build_server_handover.announced_until`), a request that finds no server, or
     that the leaving server answers with the handover mark, is tried again until the
     announced time has passed. Without an announcement nothing is tried twice, so a
-    server that is only down costs the caller no time.
+    server that is only down costs the caller no time. A try may take long, so whether
+    a change is announced is read before the first one.
+
+    ``lost_reply`` is for a request that must not count as undone when its answer is lost
+    (:class:`ReplyLost`): it is then the reason, whatever a later try without an answer finds.
 
     Returns:
         ``(response, None)``, or ``(None, reason)`` with the degraded reason of the last
@@ -296,14 +310,18 @@ def _ask_through_handover(
         :data:`REASON_HANDOVER_VOID`: no server is known to be down, the announced one
         was not there in time, so the fallback record counts no degraded build.
     """
-    waited = last_try = False
+    waited = announced_until() is not None
+    last_try = False
+    lost = ''
     while True:
         response, reason = _handshake(_socket_path())
         if request is not None and reason is None:
             try:
                 response = _call_daemon(request, timeout=timeout)
-            except (OSError, FrameError):
+            except (OSError, FrameError) as exc:
                 response, reason = None, REASON_UNREACHABLE
+                if isinstance(exc, ReplyLost):
+                    lost = lost_reply
         if response is not None and response.get(HANDOVER_SUBMIT_FLAG) is not True:
             return response, None
         until = announced_until()
@@ -315,7 +333,7 @@ def _ask_through_handover(
                 # taken it a moment ago, so it is asked once more.
                 last_try = True
                 continue
-            return None, REASON_HANDOVER_VOID if waited else reason
+            return None, lost or (REASON_HANDOVER_VOID if waited else reason)
         waited = True
         time.sleep(max(0.0, min(HANDOVER_RETRY_SECONDS, until - time.time())))
 
@@ -801,14 +819,26 @@ def run_cancel(args: Namespace) -> dict[str, Any]:
 
     Without ``--force`` the daemon ends only a build of this working tree that a single
     submit waits for. Every session that waits for the build reads ``killed`` with the
-    reason ``cancelled``. A build that has ended is left as it is.
+    reason ``cancelled``. A build that has ended is left as it is. ``cancelled: true`` for a
+    running build says that its end was requested; ``wait`` tells when it has ended. A cancel
+    whose answer is lost is reported as not confirmed, because the daemon may have done it.
     """
     job_id = args.job_id
     project_path = canonicalize_root(args.project_path or os.getcwd())
     response, reason = _ask_through_handover(
         {'op': 'cancel', 'job_id': job_id, 'project_path': project_path, 'force': bool(args.force)},
         timeout=_CONNECT_TIMEOUT_SECONDS,
+        lost_reply=REASON_REPLY_LOST,
     )
+    if response is None and reason == REASON_REPLY_LOST:
+        return {
+            'status': 'error',
+            'error': 'cancel_not_confirmed',
+            'reason': reason,
+            'job_id': job_id,
+            'message': 'the build server got the request and its answer was lost, so whether the build was '
+            'cancelled is unknown. Read `wait --job-id` or `queue`, or run `cancel` again.',
+        }
     if response is None:
         return {
             'status': 'error',
@@ -858,8 +888,13 @@ def run_cancel(args: Namespace) -> dict[str, Any]:
         f'build-server cancel: job_id={_sanitize_for_log(job_id)} cancelled={cancelled} '
         f'job_status={_sanitize_for_log(job_status)} forced={bool(args.force)}',
     )
-    if cancelled:
-        message = f'cancelled: the {job_status} build ends as killed with the reason {REASON_CANCELLED}'
+    if cancelled and job_status == STATUS_QUEUED:
+        message = f'cancelled: the queued build has ended as killed with the reason {REASON_CANCELLED}'
+    elif cancelled:
+        message = (
+            f'the end of the running build was requested: it ends as killed with the reason {REASON_CANCELLED}, '
+            'and `wait` tells when it has ended'
+        )
     elif response.get('ending') is True:
         message = 'the build is already being cancelled; nothing was changed'
     else:

@@ -76,6 +76,8 @@ def test_a_cancelled_build_ends_as_killed_with_the_reason_and_no_session_builds_
     result = _cancel(cancelled, site.tree)
 
     assert (result['status'], result['cancelled'], result['job_status']) == ('success', True, state)
+    # A running build is only told to end, and the message names what says that it has.
+    assert ('`wait`' in result['message']) is (state == 'running')
     waited = _waited(cancelled)
     assert (waited['status'], waited['job_status'], waited['reason']) == ('success', 'killed', 'cancelled')
     assert 'cancelled' in waited['message']
