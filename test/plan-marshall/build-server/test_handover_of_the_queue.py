@@ -312,19 +312,28 @@ def test_a_second_start_does_not_take_the_same_handover_again(server):
     server.run(scenario, slots=1)
 
 
-@pytest.mark.parametrize('upgraded', [True, False], ids=['handed-over', 'control-one-server'])
-def test_the_builds_of_two_projects_start_in_the_order_they_would_have_had(server, upgraded):
-    """The turn of the projects and the order within each go to the next server with the jobs."""
+@pytest.mark.parametrize(
+    'ended',
+    [1, 2, None],
+    ids=['while-the-first-project-is-next', 'while-the-second-project-is-next', 'control-one-server'],
+)
+def test_the_builds_of_two_projects_start_in_the_order_they_would_have_had(server, ended):
+    """The turn of the projects and the order within each go to the next server with the jobs.
+
+    ``ended`` builds have ended at the handover, which decides whose turn is next.
+    """
     names = ('a/w1', 'a/w2', 'a/w3', 'b/w1', 'b/w2')
     order: list[str] = []
 
     async def scenario(server):
         jobs = {await server.submit(name, waits_through=True): name for name in names}
-        if upgraded:
+        if ended is not None:
+            for name in names[: ended - 1]:
+                await server.finish(name)
             await server.upgrade()
-            await server.finish(names[0])
-            assert len(_ask_handover(server)['handed_over']) == len(names) - 1
-            assert len(_next_server(server, 1)) == len(names) - 1
+            await server.finish(names[ended - 1])
+            assert len(_ask_handover(server)['handed_over']) == len(names) - ended
+            assert len(_next_server(server, 1)) == len(names) - ended
             server.daemon._admit_ready()
             await asyncio.sleep(0.05)
         order.extend(await _finish_all(server, jobs))
