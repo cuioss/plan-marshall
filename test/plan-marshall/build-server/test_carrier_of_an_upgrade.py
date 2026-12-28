@@ -128,6 +128,70 @@ def test_a_server_stopped_after_its_handover_stays_stopped(site, verb):
         assert (outcome['started'], site.serving() != old, starts) == (True, True, 2)
 
 
+@pytest.mark.parametrize('verb', ['stop', 'drain', 'control-no-verb'])
+def test_a_handover_written_after_the_signal_starts_no_server_either(site, monkeypatch, verb):
+    """The process that waits for the exit is as fast as it can be: it looks before the verb has cleaned up."""
+    old = site.start()
+    monkeypatch.setattr(control, '_READINESS_WAIT_SECONDS', 0.5)
+    wait_for_exit, outcomes = control._wait_for_exit, []
+
+    def exits(pid: int, grace: float) -> bool:
+        monkeypatch.setattr(control, '_wait_for_exit', wait_for_exit)
+        _write_handover(pid)
+        gone_in_time: bool = wait_for_exit(pid, grace)
+        outcomes.append(control._start_after_handover(pid))
+        return gone_in_time
+
+    if verb == 'control-no-verb':
+        os.kill(old, signal.SIGTERM)
+        monkeypatch.setattr(control, '_READINESS_WAIT_SECONDS', 30.0)
+        exits(old, 20.0)
+    else:
+        monkeypatch.setattr(control, '_wait_for_exit', exits)
+        assert getattr(control, f'run_{verb}')(Namespace())['was_running'] is True
+
+    starts = len([line for line in site.daemon_log() if line['event'] == 'started'])
+    stopped = verb != 'control-no-verb'
+    assert ([outcome['started'] for outcome in outcomes], starts) == ([not stopped], 1 if stopped else 2)
+    assert not handover.handover_path().exists()
+
+
+@pytest.mark.parametrize('verb', ['stop', 'drain', 'control-no-verb'])
+def test_a_stop_between_the_two_servers_leaves_none(site, verb):
+    """The old server is gone and the new one is not started yet: the queue is taken back all the same."""
+    old = site.start()
+    _write_handover(old)
+    os.kill(old, signal.SIGTERM)
+    poll_until(lambda: gone([old]), timeout_seconds=10, description='the old server to be gone')
+    stopped = verb != 'control-no-verb'
+    if stopped:
+        assert getattr(control, f'run_{verb}')(Namespace())['was_running'] is False
+
+    outcome = control._start_after_handover(old)
+
+    starts = len([line for line in site.daemon_log() if line['event'] == 'started'])
+    assert (outcome['started'], starts) == ((False, 1) if stopped else (True, 2))
+
+
+@pytest.mark.parametrize('starting', [True, False], ids=['a-server-is-being-started', 'control-none-is'])
+@pytest.mark.parametrize('verb', ['stop', 'drain'])
+def test_a_stop_touches_nothing_of_a_server_that_is_being_started(monkeypatch, tmp_path, verb, starting):
+    """Without a pid file it cannot be stopped: its socket and its queue stay, and the answer says so."""
+    monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
+    control.marshalld.ensure_daemon_dir()
+    control.marshalld.socket_path().touch()
+    _write_handover(_SERVER_PID)
+    held = control._acquire_start_lock() if starting else None
+    try:
+        result = getattr(control, f'run_{verb}')(Namespace())
+    finally:
+        control._release_start_lock(held)
+
+    assert (result['was_running'], result.get('reason')) == (False, 'server_changing' if starting else None)
+    assert control.marshalld.socket_path().exists() is starting
+    assert handover.handover_path().exists() is starting
+
+
 @pytest.mark.parametrize('killed_by', ['the-carrier', 'control-somebody-else'])
 def test_a_server_the_carrier_had_to_kill_is_no_unrecorded_death(site, monkeypatch, killed_by):
     """Its own kill is in the line of the upgrade; a death nobody recorded gets a line of its own."""

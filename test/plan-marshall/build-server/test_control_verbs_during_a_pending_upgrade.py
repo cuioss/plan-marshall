@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import copy
+import os
 import shutil
+import signal
 from argparse import Namespace
 from collections.abc import Callable
 from pathlib import Path
@@ -14,7 +16,7 @@ from typing import Any
 import pytest
 from _machine_config import write_max_slots
 from _poll_until import poll_until
-from _real_server import NO_ANSWER, Site, control
+from _real_server import NO_ANSWER, Site, control, gone
 
 from conftest import parse_ns
 from marketplace.targets.claude import reconcile_daemon as rd
@@ -103,6 +105,35 @@ def test_a_second_upgrade_replaces_the_pending_one_and_one_new_server_starts(sit
     poll_until(_carriers_ended, timeout_seconds=20, description='both upgrade processes to end')
     assert (site.serving(), _starts(site)) == (new, 2)
     assert (site.record(running)['status'], site.runs('one'), site.runs('two')) == ('success', 1, 1)
+
+
+@pytest.mark.parametrize('changes', [True, False], ids=['another-server-came-meanwhile', 'control-the-same-server'])
+def test_an_upgrade_is_carried_out_on_the_server_that_accepted_it(site, monkeypatch, changes):
+    """The server changes between the question whether it builds and the request: a new one still follows."""
+    first = site.start()
+    site.submit('one:held', waits_through=True)
+    poll_until(lambda: site.started('one'), timeout_seconds=20, description='the first build to run')
+    looked: list[int] = []
+
+    def look() -> str:
+        if changes and not looked:
+            os.kill(first, signal.SIGKILL)
+            poll_until(lambda: gone([first]), timeout_seconds=10, description='the first server to be gone')
+            site.start()
+            site.submit('two:held', waits_through=True)
+            poll_until(lambda: site.started('two'), timeout_seconds=20, description='the second build to run')
+        looked.append(1)
+        return ''
+
+    monkeypatch.setattr(control, '_new_version_problem', look)
+
+    result = _upgrade()
+
+    asked = site.serving()
+    assert (result.get('upgrade'), result['pid'], asked != first) == ('pending', asked, changes)
+    site.release('one')
+    site.release('two')
+    assert _new_server(site, asked) not in (first, asked)
 
 
 def _run_from_a_copy(site: Site, monkeypatch, name: str) -> Path:
