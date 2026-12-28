@@ -39,7 +39,8 @@ The build server is three skills plus a shared protocol library, over a machine-
 
  ~/.plan-marshall/  marshalld/{socket, daemon.pid, daemon.log, registry.json,
                               machine-config.json, registry-audit.log,
-                              build-history.json, journal/}
+                              build-history.json, journal/,
+                              handover.json (only between two servers)}
                     build-queue.json  (the single machine-global build substrate:
                                        the slot entries + the top-level
                                        upper_limit_seconds reap threshold, AND
@@ -221,4 +222,4 @@ The design leaves several things intentionally unbuilt. They are recorded here s
 * link:../../marketplace/bundles/plan-marshall/skills/manage-build-server/SKILL.md[`manage-build-server/SKILL.md`] — the operator control-surface contract (register / lifecycle / the `config get|set|migrate` cap verbs), including every `config migrate` outcome and all six refusal reasons.
 * link:../../marketplace/bundles/plan-marshall/skills/build-server-client/SKILL.md[`build-server-client/SKILL.md`] — the submit / wait / queue / cancel / ping / preflight client contract, the fields of the queue view included.
 * link:../../marketplace/bundles/plan-marshall/skills/manage-locks/SKILL.md[`manage-locks/SKILL.md`] — the queue side of the shared cap: the `acquire` / `release` result fields (the cap reports and the disagreement verdict ride an admission, not a release), the `admitted_under_max_slots` stamp, and the `limit get|set` threshold verbs.
-* xref:../user/parallelism-and-locking.adoc[User Guide › Parallelism and Locking] — the operator-facing view of the same two machine-global settings and the leftover-per-repo-key migration.
+* xref:../user/parallelism-and-locking.adoc[User Guide › Parallelism and Locking] — the operator-facing view of the machine-global settings (the cap, the memory reserve and the stale-slot threshold) and the leftover-per-repo-key migration.

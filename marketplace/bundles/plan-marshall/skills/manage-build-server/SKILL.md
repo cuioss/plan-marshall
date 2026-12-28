@@ -202,7 +202,9 @@ happened".
   Both verbs signal only a build server. A pidfile whose pid is alive but belongs to
   another program (the `stale_pid` state of `status`) gets no signal: the verb
   removes the stale socket and pidfile and answers `was_running: false` with
-  `reason: stale_pid` and the `pid` it found.
+  `reason: stale_pid` and the `pid` it found. While a server is being started, or another
+  control verb starts or stops one, there may be none to signal: the verb then changes
+  nothing and answers `was_running: false` with `reason: server_changing`. Run it again.
 - **status** — ping the daemon over its socket and report the running version, the
   daemon's in-flight / queued job counts — reported as `unknown` when the daemon
   did not send them (a daemon pinned to a copy predating the counts extension
@@ -305,8 +307,9 @@ build runs twice.
 
 The new version is the copy beside the control script that was called. A detached
 process of that script carries the upgrade out; the server is told its process id
-and start time and nothing else, so no request over the socket names a path or a
-command. A second `upgrade` while one is pending replaces it
+and start time and which server is meant, so no request over the socket names a path or
+a command, and a server that came meanwhile does not leave for an upgrade of the one
+before it. A second `upgrade` while one is pending replaces it
 (`replaced_pending_upgrade: true`): the newest wins and one server starts.
 
 **When it does not go through.** The server takes the upgrade back and goes on with
@@ -314,13 +317,14 @@ its queue when the carrying process is gone — it exits when the new version no
 longer loads — or when the handover cannot be written. `daemon.log` says so as
 `upgrade_cancelled` with the reason `carrier_gone` or `handover_not_written`. `stop`, `drain`
 and `upgrade --force` do to a server with a pending upgrade what they do to any
-other. A `stop` or a `drain` that reaches the server between its handover and its exit
-takes the handover back: no new version starts, and the sessions of the queued jobs
-build in process, as after any server that is down. A handover that no server takes
-within 40 seconds is void, and so is one whose taker ended before it served: its jobs
-end as `killed` with the reason `handover_void`, the sessions that waited build in
-process once, and a server started later builds none of them. After a crash or a kill
-nothing is handed over, and every open job is `killed`.
+other. A `stop` or a `drain` that comes before the new version is being started also
+takes a written handover back: no new version starts, and the sessions of the queued jobs
+build in process, as after any server that is down. One that comes while the new server is
+being started answers `server_changing`. A handover that no server takes within 40
+seconds is void, and so is one whose taker ended before it served: its jobs end as
+`killed` with the reason `handover_void`, the sessions that waited build in process once,
+and a server started later builds none of them. After a crash or a kill nothing is handed
+over, and every open job is `killed`.
 
 **What shows it.** `status` and [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when)
 report `upgrade: pending` with `upgrade_waits_for`, and the expected start of a kept
@@ -710,5 +714,5 @@ discipline as `log_absent` / `log_unreadable`.
 ## Related
 
 - `build-server-client` — the build-consumption surface (submit/wait/queue/cancel/ping/preflight); this skill never submits work.
-- `manage-locks` — the machine-global build-queue file: the per-directory lock and the run-alone rule the daemon shares with the builds that run in process, and the slot entries of those builds.
+- `manage-locks` — the machine-global build-queue file: the per-directory lock, the run-alone rule and the memory rule the daemon shares with the builds that run in process, and the slot entries of those builds.
 - `marshall-steward` — carries a read-only daemon-status pointer into this skill; no daemon logic lives there.
