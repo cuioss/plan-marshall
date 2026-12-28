@@ -94,8 +94,14 @@ _CONFIG_SET_ARGS = _verb_args('config', 'set', '--max-slots', '7')
 
 @pytest.fixture
 def home(tmp_path, monkeypatch) -> Path:
-    """Point the machine-global home root at an isolated tmp dir."""
+    """Point the machine-global home root at an isolated tmp dir.
+
+    The server pids of these tests are made up, and on a busy machine such a pid can
+    belong to a live program. So the process table is not asked whose a pid is; a test
+    about another program's pid says so itself.
+    """
     monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: False)
     return Path(tmp_path)
 
 
