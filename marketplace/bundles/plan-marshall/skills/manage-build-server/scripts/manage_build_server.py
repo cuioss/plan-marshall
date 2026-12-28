@@ -713,10 +713,24 @@ def _release_start_lock(descriptor: int | None) -> None:
         os.close(descriptor)
 
 
+_START_LOCK_WAIT_SECONDS = 35.0
+"""How long ``stop`` waits for another control verb. A start holds the lock for up to 30 seconds."""
+
+_START_LOCK_POLL_SECONDS = 0.1
+
+
 @contextlib.contextmanager
-def _holding_start_lock() -> Iterator[bool]:
-    """Keep every start out while the block runs; yields ``False`` when another control verb has the lock."""
+def _holding_start_lock(*, wait_seconds: float = 0.0) -> Iterator[bool]:
+    """Keep every start out while the block runs; yields ``False`` when another control verb has the lock.
+
+    Without the lock another server may be there at any moment, so a caller that got
+    ``False`` kills no server and ends no build.
+    """
+    deadline = time.monotonic() + wait_seconds
     descriptor = _acquire_start_lock()
+    while descriptor is None and time.monotonic() < deadline:
+        time.sleep(_START_LOCK_POLL_SECONDS)
+        descriptor = _acquire_start_lock()
     try:
         yield descriptor is not None
     finally:
@@ -1099,9 +1113,10 @@ def run_install(_args: Namespace) -> dict[str, Any]:
 
 
 REASON_SERVER_CHANGING = 'server_changing'
-"""``reason`` of a ``stop`` or a ``drain`` that found no server to signal and changed nothing.
+"""``reason`` of a verb that signalled nothing because the server is changing at that moment.
 
-A server is being started, or another control verb is starting or stopping one."""
+A server is being started, or another control verb is starting or stopping one. ``stop``
+and ``upgrade`` answer it as an error when a server lives that they left alone."""
 
 REASON_HANDOVER_NOT_REMOVED = 'handover_not_removed'
 """``reason`` of a ``stop`` or a ``drain`` that left a handed-over queue behind."""
@@ -1130,6 +1145,22 @@ def _nothing_to_stop(action: str, pid: int | None, *, ends_upgrade: bool, starts
     return _with_kept_handover(result) if kept else result
 
 
+def _left_to_other_verb(action: str, pid: int) -> dict[str, Any]:
+    """Return the answer of a verb that left a live server alone because another verb has the start lock."""
+    return {
+        'status': 'error',
+        'action': action,
+        'was_running': True,
+        'pid': pid,
+        'reason': REASON_SERVER_CHANGING,
+        'error': REASON_SERVER_CHANGING,
+        'message': (
+            f'Another control verb is starting or stopping the build server (pid {pid}), so nothing was '
+            f'changed. Run `{action}` again in a moment.'
+        ),
+    }
+
+
 def _with_kept_handover(result: dict[str, Any]) -> dict[str, Any]:
     """Return the answer of a ``stop`` or a ``drain`` that could not take a handed-over queue back."""
     return {
@@ -1156,13 +1187,20 @@ def run_stop(_args: Namespace) -> dict[str, Any]:
     false``), and so is a pidfile whose pid belongs to another program: nothing is
     signalled, the stale socket and pidfile are removed, and the result carries
     ``reason: stale_pid``. A server that is being started cannot be stopped yet: nothing
-    is changed and the reason is :data:`REASON_SERVER_CHANGING`. A handover that cannot be
+    is changed and the reason is :data:`REASON_SERVER_CHANGING`. A running server is
+    stopped only while every start is kept out, because the builds that are ended after a
+    kill could otherwise be those of a new server: this verb waits for another control
+    verb, and one that takes too long makes the same reason an error. A handover that cannot be
     removed is an error (:data:`REASON_HANDOVER_NOT_REMOVED`): a server may still follow.
     """
-    with _holding_start_lock() as starts_kept_out:
+    found = _running_pid()
+    lives = found is not None and not _is_foreign_pid(found)
+    with _holding_start_lock(wait_seconds=_START_LOCK_WAIT_SECONDS if lives else 0.0) as starts_kept_out:
         pid = _running_pid()
         if pid is None or _is_foreign_pid(pid):
             return _nothing_to_stop('stop', pid, ends_upgrade=True, starts_kept_out=starts_kept_out)
+        if not starts_kept_out:
+            return _left_to_other_verb('stop', pid)
 
         _signal(pid, signal.SIGTERM)
         forced = False
@@ -1216,11 +1254,15 @@ def run_drain(_args: Namespace) -> dict[str, Any]:
 def _drain(*, ends_upgrade: bool, starts_kept_out: bool) -> dict[str, Any]:
     """Carry :func:`run_drain` out; an ``upgrade`` that drains leaves a handed-over queue to the new server.
 
-    Called inside :func:`_holding_start_lock`, whose answer is ``starts_kept_out``.
+    Called inside :func:`_holding_start_lock`, whose answer is ``starts_kept_out``. An
+    ``upgrade`` kills a server that outlives the drain and ends its builds, so without the
+    lock it signals nothing (:func:`_left_to_other_verb`). A ``drain`` does neither.
     """
     pid = _running_pid()
     if pid is None or _is_foreign_pid(pid):
         return _nothing_to_stop('drain', pid, ends_upgrade=ends_upgrade, starts_kept_out=starts_kept_out)
+    if not ends_upgrade and not starts_kept_out:
+        return _left_to_other_verb('upgrade', pid)
 
     _signal(pid, signal.SIGTERM)
     exited = _wait_for_exit(pid, _DRAIN_GRACE_SECONDS)
@@ -1588,6 +1630,8 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     ``upgrade: pending`` at once, or the verb changes nothing and answers
     ``builds_in_flight`` (a server that cannot accept one), ``server_state_unknown``
     (a live server that does not say what it builds) or ``new_version_cannot_start``.
+    Forced or not, it changes nothing and answers ``server_changing`` while another
+    control verb starts or stops a server.
     With ``--force``, and for a build that arrives
     after that check, the stopping server ends the builds and ``ended_builds`` names
     them. ``serving`` says which server serves afterwards — ``new``, ``old`` or
@@ -1640,6 +1684,8 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     # follows here would end the builds of the server that start had brought up.
     with _holding_start_lock() as starts_kept_out:
         drain_result = _drain(ends_upgrade=False, starts_kept_out=starts_kept_out)
+        if drain_result.get('error') == REASON_SERVER_CHANGING:
+            return {**drain_result, 'serving': _SERVING_OLD, 'running': True, 'version': marshalld.VERSION}
         # Absent `exited` means the drain had no daemon to wait for, which is not a
         # failure — nothing was left running.
         drain_exited = bool(drain_result.get('exited', True))

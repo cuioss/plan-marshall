@@ -205,6 +205,11 @@ happened".
   `reason: stale_pid` and the `pid` it found. While a server is being started, or another
   control verb starts or stops one, there may be none to signal: the verb then changes
   nothing and answers `was_running: false` with `reason: server_changing`. Run it again.
+
+  `stop` signals a running server only while no other control verb can start one, because
+  the builds it ends after a kill could otherwise be those of a new server. It waits up to
+  35 seconds for the other verb. After that it changes nothing and answers `status: error`
+  with the reason `server_changing`. Run it again.
 - **status** — ping the daemon over its socket and report the running version, the
   daemon's in-flight / queued job counts — reported as `unknown` when the daemon
   did not send them (a daemon pinned to a copy predating the counts extension
@@ -267,7 +272,8 @@ happened".
   — alongside `reason`, which `reconcile_daemon` reads. `error` and `reason` always
   carry the same value, drawn from the closed set `builds_in_flight`,
   `server_state_unknown` and `new_version_cannot_start` (the server was not touched;
-  **Upgrading a server that builds** states each), `drain_did_not_exit`
+  **Upgrading a server that builds** states each), `server_changing` (another control verb
+  starts or stops a server, so the server was not touched, forced or not; run it again), `drain_did_not_exit`
   (the old daemon outlived the drain grace window and could not be ended after it;
   `serving: none`),
   `already_running_after_drain` (the start half found a daemon up that is not known to
@@ -335,7 +341,8 @@ new server that is about to serve both want the same job. The first of them to s
 handover file has it: the server says that it builds the jobs before it opens its socket, and
 the session says that it gave up before it builds in process. A server that comes second
 builds none of the jobs, and they end as `killed` with the reason `handover_void`. A session
-that comes second asks the server on for up to 15 seconds.
+that comes second asks the server on for as long as its process lives, however long that server
+pauses, and builds in process only when the process is gone.
 
 **What shows it.** `status` and [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when)
 report `upgrade: pending` with `upgrade_waits_for`, and the expected start of a kept
