@@ -32,10 +32,8 @@ Verbs:
 * ``stop`` — forced stop: ``SIGTERM`` then ``SIGKILL`` after a grace window, then
   clean up the socket / pidfile.
 * ``drain`` — graceful stop: request the daemon to shut down (``SIGTERM``) and
-  wait for it to exit on its own, without escalating to ``SIGKILL``. In-flight
-  jobs are recorded in the journal and replayed as ``killed`` on the next start
-  (never silently lost), so a drained-then-restarted daemon reports them
-  truthfully rather than resuming them.
+  wait for it to exit on its own, without escalating to ``SIGKILL``. The daemon
+  ends its running and its queued jobs as ``killed``, as it does on ``stop``.
 * ``status`` — ping the daemon over its ``0600`` socket and report the running
   version, the daemon's in-flight / queued job counts (``unknown`` when the
   daemon did not send them — never ``0``, which would read as idle), the builds
@@ -46,14 +44,18 @@ Verbs:
   executing (``running_binary_path``, read from the live process) alongside the
   resolve-now path (``resolved_binary_path``); ``binary_diverges`` flags
   a stale daemon and an undeterminable running provenance is ``unknown``, never
-  the resolved path (S5, D4). Reports ``down`` with a named reason when the
-  daemon is unreachable.
+  the resolved path (S5, D4). ``stale`` and ``code_changed`` say whether the
+  server is the present code, and ``upgrade`` names a pending upgrade. Reports
+  ``down`` with a named reason when the daemon is unreachable.
 * ``install`` — idempotent version-pinned start (a no-op when already running).
-* ``upgrade`` — drain the running daemon then start the verified version (S7).
-  Reports ``drain_exited`` and ``already_running`` — the two fields that can
-  carry a FAILED upgrade — and sets ``status: error`` with a ``reason`` when
-  either says the old daemon was never replaced, so a caller never has to read
-  success out of the word alone.
+* ``upgrade`` — replace the running daemon by the verified version (S7). An idle
+  daemon is drained and the new one started. A daemon that runs or holds builds
+  ends none of them: the verb answers ``upgrade: pending`` and starts the detached
+  ``carry-upgrade`` process, which carries the upgrade out when the builds have
+  ended. ``--force`` ends the builds and upgrades now. Reports ``drain_exited``
+  and ``already_running`` — the two fields that can carry a FAILED upgrade — and
+  sets ``status: error`` with a ``reason`` when no new daemon took over, so a
+  caller never has to read success out of the word alone.
 * ``logs`` — read-only, project-scoped inspection of the daemon's central
   ``interaction-audit.log`` (the derived per-project view); never mutates it.
   Each row is rendered with an explicit ``kind`` label, and an interaction row
