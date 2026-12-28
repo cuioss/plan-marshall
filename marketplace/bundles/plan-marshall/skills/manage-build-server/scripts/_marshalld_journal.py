@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from _marshalld_audit import DEFAULT_AUDIT_RETENTION_SECONDS
+from _marshalld_orphans import PROCESS_FIELD
 from file_ops import atomic_write_file, now_utc_iso, read_json
 from marketplace_paths import ensure_home_root, home_root
 
@@ -140,6 +141,25 @@ class Journal:
         if entry is None:
             return None
         entry['status'] = status
+        entry['updated_epoch'] = time.time()
+        self._write_entry(entry)
+        return entry
+
+    def record_process(self, job_id: str, process: dict[str, int]) -> dict[str, Any] | None:
+        """Record the process that runs a job, for whoever finds this server gone.
+
+        Args:
+            job_id: The job identifier.
+            process: ``{pid, pid_started}`` of the leader of the job's process group
+                (:func:`_build_directory_state.process_identity`).
+
+        Returns:
+            The updated entry, or ``None`` when the job is unknown.
+        """
+        entry = self.get(job_id)
+        if entry is None:
+            return None
+        entry[PROCESS_FIELD] = process
         entry['updated_epoch'] = time.time()
         self._write_entry(entry)
         return entry

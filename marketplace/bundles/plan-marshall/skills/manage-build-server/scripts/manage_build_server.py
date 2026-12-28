@@ -1090,20 +1090,34 @@ def run_stop(_args: Namespace) -> dict[str, Any]:
 
     _signal(pid, signal.SIGTERM)
     forced = False
+    killed_builds: list[str] = []
     if not _wait_for_exit(pid, _STOP_GRACE_SECONDS):
         _signal(pid, signal.SIGKILL)
-        _wait_for_exit(pid, _STOP_GRACE_SECONDS)
         forced = True
+        if _wait_for_exit(pid, _STOP_GRACE_SECONDS):
+            killed_builds = _end_builds_of_killed_server()
     # A daemon this verb killed has its record in the `stop` line below.
     _cleanup_stale_state(record_death=not forced)
-    _append_lifecycle_audit('stop', pid=pid, forced=forced)
+    _append_lifecycle_audit('stop', pid=pid, forced=forced, **({'killed_builds': killed_builds} if forced else {}))
     return {
         'status': 'success',
         'action': 'stop',
         'was_running': True,
         'pid': pid,
         'forced': forced,
+        'killed_builds': killed_builds,
     }
+
+
+def _end_builds_of_killed_server() -> list[str]:
+    """End the builds of a server this verb killed, and return the ids of their jobs.
+
+    A killed server ends nothing itself, and its builds run in process groups of their
+    own. Only a group whose recorded pid and start time match is ended
+    (:func:`marshalld.log_builds_left_behind`); ``daemon.log`` names every other job.
+    Called only once the server is gone: a server that still lives may be ending them.
+    """
+    return marshalld.log_builds_left_behind(marshalld.Journal().directory)
 
 
 def run_drain(_args: Namespace) -> dict[str, Any]:
@@ -1281,6 +1295,7 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     old_pid = drain_result.get('pid')
     signalled = isinstance(old_pid, int) and bool(drain_result.get('was_running'))
     old_daemon_killed = False
+    killed_builds: list[str] = []
     if not drain_exited and isinstance(old_pid, int) and _is_foreign_pid(old_pid):
         # The pid was the server's when the drain signalled it and is another program's
         # now: the server exited and its pid was given away. That program gets no signal.
@@ -1293,6 +1308,7 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         _signal(old_pid, signal.SIGKILL)
         old_daemon_killed = _wait_for_exit(old_pid, _STOP_GRACE_SECONDS)
         if old_daemon_killed:
+            killed_builds = _end_builds_of_killed_server()
             _cleanup_stale_state(record_death=False)
     old_daemon_stays = not drain_exited and not old_daemon_killed
     if old_daemon_stays:
@@ -1333,6 +1349,8 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         'serving': serving,
         'pid': answering_pid,
         'ended_builds': _builds_ended_by_shutdown(signalled_at),
+        # The builds of an old server that had to be killed: it ended none itself.
+        'killed_builds': killed_builds,
         # The start half is a readiness WAIT now, so `running` is true only when
         # the new daemon answered a ping; a bound the new daemon missed surfaces
         # as `readiness: starting` with `running: false` rather than as a start

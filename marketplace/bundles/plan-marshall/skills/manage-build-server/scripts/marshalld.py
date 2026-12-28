@@ -64,6 +64,7 @@ from _build_directory_state import (
     lone_block,
     lone_reason,
     machine_builds,
+    process_identity,
     slot_of,
     slots_of_unlisted_builds,
 )
@@ -95,6 +96,7 @@ from _machine_config import SOURCE_MACHINE_CONFIG, CapResolution, report_safe, r
 from _marshalld_audit import InteractionAudit
 from _marshalld_history import BuildHistory, Estimate, samples_from_records, seconds_built
 from _marshalld_journal import Journal
+from _marshalld_orphans import end_builds_left_behind
 from _marshalld_queue_view import (
     ROUTE_IN_PROCESS,
     ROUTE_SERVER,
@@ -394,6 +396,29 @@ def ensure_daemon_dir() -> Path:
     if (directory.stat().st_mode & 0o777) != _DIR_MODE:
         os.chmod(directory, _DIR_MODE)
     return directory
+
+
+def log_builds_left_behind(journal_dir: Path) -> list[str]:
+    """End the builds a killed server left behind and name them in ``daemon.log``.
+
+    Called by a server that starts, and by the control verbs after they killed one. The
+    jobs that were ended are named in one ``builds_ended_after_kill`` line; each job
+    that may still run and could not be identified gets a ``build_left_running`` line
+    with the reason (:mod:`_marshalld_orphans`). A fault ends nothing and is logged.
+
+    Returns:
+        The ids of the jobs whose builds were ended, oldest first.
+    """
+    try:
+        left = end_builds_left_behind(journal_dir)
+    except Exception as exc:  # a fault here must stop neither a start nor a stop
+        write_daemon_log('builds_left_behind_not_checked', error=f'{type(exc).__name__}: {exc}')
+        return []
+    if left.ended:
+        write_daemon_log('builds_ended_after_kill', job_ids=left.ended)
+    for job_id, reason in left.doubted.items():
+        write_daemon_log('build_left_running', job_id=job_id, reason=reason)
+    return left.ended
 
 
 # =============================================================================
@@ -1512,6 +1537,7 @@ class Daemon:
                 job_id=job_id,
                 stop=self._stop_jobs,
                 wait_allowance=_CHILD_WAIT_ALLOWANCE_SECONDS,
+                on_spawn=lambda pid: self._record_process(job_id, pid),
             )
         except JobLogUnavailable as exc:
             # A tree that cannot hold the job's log fails the JOB, with the condition
@@ -1541,6 +1567,17 @@ class Daemon:
             self._tasks.pop(job_id, None)
         self._store_kept_results(but=job_id)
         self._admit_ready()
+
+    def _record_process(self, job_id: str, pid: int) -> None:
+        """Record the process of a started job, so that it can be ended if this server is killed.
+
+        A record that cannot be written costs the job nothing: the build runs, and the
+        log names the job, whose process nobody could end after a kill.
+        """
+        try:
+            self._journal.record_process(job_id, process_identity(pid))
+        except Exception as exc:  # the build has started; its record must not end it
+            write_daemon_log('job_process_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')
 
     def _store_result(self, job_id: str, payload: dict[str, Any]) -> bool:
         """Store the result of an ended job; keep it in memory when that fails.
@@ -1723,6 +1760,9 @@ class Daemon:
                 pass
         rotate_log(log_path())
         stale_socket_takeover(socket_path(), pidfile_path())
+        # A server that was killed left its builds running. They are ended before their
+        # jobs are recorded as `killed`, so that state is true of every one of them.
+        log_builds_left_behind(self._journal.directory)
         try:
             replayed = self._journal.replay_on_restart()
         except OSError:

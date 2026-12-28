@@ -104,6 +104,7 @@ import os
 import signal
 import stat
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
@@ -671,6 +672,7 @@ async def run_job(
     job_id: str = '1',
     stop: asyncio.Event | None = None,
     wait_allowance: int = 0,
+    on_spawn: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Run one build child and return its terminal status payload.
 
@@ -718,6 +720,9 @@ async def run_job(
             before its build starts — for its directory, a build that runs alone,
             a slot. The supervisor times the child as a whole and cannot see that
             wait, while the build's own bound starts only after it.
+        on_spawn: Called once with the pid of the child, which leads the job's
+            process group, as soon as the child exists. What it raises is the
+            caller's to handle: it must not raise.
 
     Returns:
         The terminal status payload (``success | failure | timeout | killed``)
@@ -773,6 +778,8 @@ async def run_job(
         with contextlib.suppress(OSError):
             Path(log_file).unlink()
         raise
+    if on_spawn is not None:
+        on_spawn(proc.pid)
 
     timed_out = stopped = False
     pump_results: list[Any] = []
