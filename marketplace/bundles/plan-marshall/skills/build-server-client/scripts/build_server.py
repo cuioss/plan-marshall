@@ -284,8 +284,12 @@ def _ask_through_handover(request: dict[str, Any], *, timeout: float) -> tuple[d
     server that is only down costs the caller no time.
 
     Returns:
-        ``(response, None)``, or ``(None, reason)`` with the degraded reason of the last try.
+        ``(response, None)``, or ``(None, reason)`` with the degraded reason of the last
+        try. After a wait for a new server that did not come the reason is
+        :data:`REASON_HANDOVER_VOID`: no server is known to be down, the announced one
+        was not there in time, so the fallback record counts no degraded build.
     """
+    waited = last_try = False
     while True:
         _, reason = _handshake(_socket_path())
         response: dict[str, Any] | None = None
@@ -298,7 +302,15 @@ def _ask_through_handover(request: dict[str, Any], *, timeout: float) -> tuple[d
             return response, None
         until = announced_until()
         if until is None:
-            return (response, None) if response is not None else (None, reason)
+            if response is not None:
+                return response, None
+            if waited and not last_try:
+                # The announcement ended while this try ran: the new server may have
+                # taken it a moment ago, so it is asked once more.
+                last_try = True
+                continue
+            return None, REASON_HANDOVER_VOID if waited else reason
+        waited = True
         time.sleep(max(0.0, min(HANDOVER_RETRY_SECONDS, until - time.time())))
 
 

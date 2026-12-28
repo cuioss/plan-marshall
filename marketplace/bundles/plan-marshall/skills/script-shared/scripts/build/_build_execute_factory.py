@@ -270,7 +270,8 @@ ERROR transition replaces the repeats."""
 # The daemon-unreachable degradation reasons that count toward the streak. A
 # by-design in-process routing (``disabled`` / ``not_registered`` / ``no_notation``
 # / ``in_daemon_job``) is NOT a degradation — it neither increments nor resets the
-# streak. Mirrors build_server's REASON_* degraded set (the daemon was expected to
+# streak. Neither is ``handover_void``: the session waited for an announced new server
+# through a change of servers and built itself, so no server is known to be down. Mirrors build_server's REASON_* degraded set (the daemon was expected to
 # serve but did not answer).
 _DEGRADED_ROUTING_REASONS = frozenset(
     {'socket_absent', 'unreachable', 'impostor_socket', 'handshake_failed', 'version_mismatch'}
