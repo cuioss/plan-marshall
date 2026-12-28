@@ -19,7 +19,7 @@ The build server is three skills plus a shared protocol library, over a machine-
  operator (human)                     Claude session (orchestrator / leaf)
       │                                        │
       │ manage-build-server                    │ build-server-client
-      │ (register/unregister/                  │ (submit/wait/queue/ping/preflight)
+      │ (register/unregister/                  │ (submit/wait/queue/cancel/ping/preflight)
       │  start/stop/drain/status/              │        │
       │  install/upgrade)                      │        │ change-ledger: job_id
       ▼                                        ▼        ▼
@@ -111,7 +111,7 @@ Whichever branch fires, the process that resolved the route takes a slot entry o
 
 === F7 — Kill detection and restart replay
 
-A child the supervisor did not itself terminate — a `SIGKILL`, a harness reap, a daemon crash — is classified `killed`, its own terminal status ("externally killed — not flaky, do not blind-retry"), never folded into `failure`. On a daemon restart the journal replays: terminal results that are still within the retention window remain readable, while any job that was in-flight when the old daemon died is marked `killed` — never silently resumed. The child of a killed daemon can outlive it, so the starting daemon first ends those that are still alive. The one exception to the replay is a job the old daemon handed over by name in an upgrade: the new daemon takes it with its job id (link:../../marketplace/bundles/plan-marshall/skills/manage-build-server/SKILL.md[`manage-build-server`] § Upgrading a server that builds).
+A child the supervisor did not itself terminate — a `SIGKILL`, a harness reap, a daemon crash — is classified `killed`, its own terminal status ("externally killed — not flaky, do not blind-retry"), never folded into `failure`. A job that `build_server cancel` ends is `killed` too, with the reason `cancelled`. On a daemon restart the journal replays: terminal results that are still within the retention window remain readable, while any job that was in-flight when the old daemon died is marked `killed` — never silently resumed. The child of a killed daemon can outlive it, so the starting daemon first ends those that are still alive. The one exception to the replay is a job the old daemon handed over by name in an upgrade: the new daemon takes it with its job id (link:../../marketplace/bundles/plan-marshall/skills/manage-build-server/SKILL.md[`manage-build-server`] § Upgrading a server that builds).
 
 === F8 — Daemon lifecycle
 

@@ -255,9 +255,10 @@ happened".
   (whether the old daemon actually exited within the drain grace window — an
   upgrade with nothing to drain reports `true`; beside a `false`,
   `old_daemon_killed` says whether it was ended afterwards) and `already_running`
-  (whether the start half found a daemon still up, which for an upgrade is a
-  failure, not an idempotent no-op, because the drain was supposed to have removed
-  it). A caller gates on `status`, which is `error` whenever no new server took
+  (whether the start half found a daemon up that is not the new one, which for an
+  upgrade is a failure, not an idempotent no-op, because the version it was to start
+  does not serve; a daemon that another process started in place of the old one from
+  the same code is the new one). A caller gates on `status`, which is `error` whenever no new server took
   over, rather than on the word `success` alone. The failure payload carries
   the full shared error shape — `error` (the machine-readable code) and `message`
   (what failed, in words) per `ref-workflow-architecture/standards/manage-contract.md`
@@ -267,8 +268,8 @@ happened".
   **Upgrading a server that builds** states each), `drain_did_not_exit`
   (the old daemon outlived the drain grace window and could not be ended after it;
   `serving: none`),
-  `already_running_after_drain` (the drain reported a clean exit, yet the start half
-  still found a daemon up) and `no_server_after_upgrade` (the old daemon is gone and
+  `already_running_after_drain` (the start half found a daemon up that is not known to
+  run the new code) and `no_server_after_upgrade` (the old daemon is gone and
   the new one does not answer; `serving: none`). Its `running` is the
   start half's readiness verdict — true only once the new daemon answered a ping —
   with `readiness` and `readiness_wait_seconds` beside it. That makes `upgrade` the
@@ -284,6 +285,7 @@ what the server answers:
 |------------|---------------------|--------------|
 | reports no running and no queued build | the drain-and-start result | the new version serves |
 | runs or holds builds, and knows the request | `status: success`, `upgrade: pending`, `serving: old`, with `waits_for`, `carrier_pid` and `replaced_pending_upgrade` | see below |
+| has an upgrade pending, and its last build has ended | the same answer; without `carrier_pid` when the server has already handed its queue over | this upgrade replaces the pending one, or nothing when the queue is already handed over |
 | runs or holds builds, and does not know the request or has another protocol version | `status: error`, reason `builds_in_flight`, with the counts and the `builds` of the server | nothing |
 | is alive and does not answer, or does not report its counts | `status: error`, reason `server_state_unknown` | nothing |
 | runs or holds builds, and the new version is missing or does not load | `status: error`, reason `new_version_cannot_start` | nothing |
@@ -312,10 +314,12 @@ its queue when the carrying process is gone — it exits when the new version no
 longer loads — or when the handover cannot be written. `daemon.log` says so as
 `upgrade_cancelled` with the reason `carrier_gone` or `handover_not_written`. `stop`, `drain`
 and `upgrade --force` do to a server with a pending upgrade what they do to any
-other. A handover that no server takes within 40 seconds is void, and so is
-one whose taker ended before it served: its jobs end as
-`killed` with the reason `handover_void`, the sessions that waited build in process
-once, and a server started later builds none of them. After a crash or a kill
+other. A `stop` or a `drain` that reaches the server between its handover and its exit
+takes the handover back: no new version starts, and the sessions of the queued jobs
+build in process, as after any server that is down. A handover that no server takes
+within 40 seconds is void, and so is one whose taker ended before it served: its jobs
+end as `killed` with the reason `handover_void`, the sessions that waited build in
+process once, and a server started later builds none of them. After a crash or a kill
 nothing is handed over, and every open job is `killed`.
 
 **What shows it.** `status` and [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when)

@@ -173,7 +173,8 @@ def decide(status: dict) -> ReconcileDecision:
         return ReconcileDecision(ACTION_DEFER, 'provenance_unknown')
     if str(status.get('upgrade', '') or '') == UPGRADE_PENDING:
         # The server already has the request and replaces itself when its builds have
-        # ended. A second request would change nothing, so none is sent.
+        # ended, so no second one is sent. When a newer copy was synced meanwhile, the
+        # reconcile stays owed and the next one finds the new server stale.
         return ReconcileDecision(ACTION_DEFER, 'upgrade_pending')
     code_changed = _as_bool(status.get('code_changed'))
     if not bool(status.get('binary_diverges')) and code_changed is not True:

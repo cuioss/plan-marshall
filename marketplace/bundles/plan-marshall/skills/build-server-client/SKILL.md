@@ -254,7 +254,7 @@ session that submits its own build again is counted twice, and never too low.
 | Answer | Meaning |
 |--------|---------|
 | `status: success`, `cancelled: true` | The job was ended; `job_status` says whether it was `queued` or `running`. |
-| `status: success`, `cancelled: false` | The job had already ended, and its result stands; or it is already being cancelled. Nothing was changed. |
+| `status: success`, `cancelled: false` | The job had already ended, and its result stands (`message` names its end state and the reason, `killed: cancelled` for a job that a cancel ended); or it is already being cancelled. Nothing was changed. |
 | `status: refused`, reason `several_submits` | More than one submit stands behind the job (`submits` states how many). Nothing was changed. |
 | `status: refused`, reason `other_working_tree` | The job belongs to another working tree than `--project-path`. Nothing was changed. |
 | `status: refused`, reason `in_process_build` | The build runs in its own session and is no job of the server. `--force` does not change that. |

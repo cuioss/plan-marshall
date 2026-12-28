@@ -189,8 +189,8 @@ the daemon is reconciled against.
 
 A successful Claude sync is what makes a running `marshalld` stale: the daemon
 is pinned to the previous bundle copy, or runs code that changed at its own
-path. The reconcile reads `stale` from the server's `status` and runs `upgrade`
-on a stale server, whether it builds or not:
+path. The reconcile reads both from the server's `status` (`binary_diverges` and
+`code_changed`) and runs `upgrade` on a stale server, whether it builds or not:
 
 - An **idle** stale server is replaced at once.
 - A **busy** stale server accepts the upgrade and ends no build. The reconcile
