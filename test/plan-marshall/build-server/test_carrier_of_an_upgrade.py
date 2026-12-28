@@ -192,6 +192,26 @@ def test_a_stop_touches_nothing_of_a_server_that_is_being_started(monkeypatch, t
     assert handover.handover_path().exists() is starting
 
 
+@pytest.mark.parametrize('stays', [True, False], ids=['the-handover-stays', 'control-it-is-removed'])
+@pytest.mark.parametrize('running', [True, False], ids=['a-server-runs', 'between-the-two-servers'])
+@pytest.mark.parametrize('verb', ['stop', 'drain'])
+def test_a_stop_that_cannot_take_the_queue_back_is_no_success(site, monkeypatch, verb, running, stays):
+    """The process that carries the upgrade may still start a server, and the answer says so."""
+    pid = site.start() if running else _SERVER_PID
+    _write_handover(pid)
+    if stays:
+        monkeypatch.setattr(control, 'clear_handover', lambda: False)
+
+    result = getattr(control, f'run_{verb}')(Namespace())
+
+    assert result['was_running'] is running
+    if stays:
+        assert (result['status'], result['reason'], result['error']) == ('error', *['handover_not_removed'] * 2)
+        assert 'may still start' in result['message']
+    else:
+        assert (result['status'], 'error' in result) == ('success', False)
+
+
 @pytest.mark.parametrize('killed_by', ['the-carrier', 'control-somebody-else'])
 def test_a_server_the_carrier_had_to_kill_is_no_unrecorded_death(site, monkeypatch, killed_by):
     """Its own kill is in the line of the upgrade; a death nobody recorded gets a line of its own."""

@@ -25,8 +25,11 @@ def status_of(tmp_path, monkeypatch):
     monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
     monkeypatch.setattr(mbs, '_running_binary_path', lambda _pid: mbs._resolve_daemon_command()[2])
 
+    own_code = [str(path) for path in mbs.marshalld.code_directories()]
+
     def report(**fields) -> dict:
-        monkeypatch.setattr(mbs, '_ping', lambda: {'status': 'ok', 'pid': 1, 'version': '1', **fields})
+        answer = {'status': 'ok', 'pid': 1, 'version': '1', 'code_directories': own_code, **fields}
+        monkeypatch.setattr(mbs, '_ping', lambda: answer)
         return dict(mbs.run_status(STATUS))
 
     return report
@@ -56,6 +59,24 @@ def test_a_server_that_runs_the_present_code_is_current(status_of):
     assert 'note' not in report
 
 
+@pytest.mark.parametrize('changed', [True, False], ids=['changed', 'control-as-it-was'])
+def test_the_code_is_compared_where_the_server_runs_it(status_of, tmp_path, changed):
+    """The control script may come from another copy, whose files say nothing about the server's."""
+    code = tmp_path / 'code'
+    code.mkdir()
+    (code / 'a.py').write_text('x = 1\n', encoding='utf-8')
+    digest = mbs.marshalld.code_digest([code])
+    if changed:
+        (code / 'a.py').write_text('x = 2\n', encoding='utf-8')
+
+    assert status_of(code_digest=digest, code_directories=[str(code)])['code_changed'] is changed
+
+
+@pytest.mark.parametrize('stated', [None, [], 'text', [1], ['']], ids=['none', 'empty', 'no-list', 'no-text', 'blank'])
+def test_a_server_that_does_not_say_where_its_code_is_leaves_the_age_unknown(status_of, stated):
+    assert status_of(code_digest=_present_digest(), code_directories=stated)['code_changed'] == 'unknown'
+
+
 def test_another_path_is_stale_whatever_the_digest_says(status_of, monkeypatch):
     monkeypatch.setattr(mbs, '_running_binary_path', lambda _pid: '/elsewhere/marshalld.py')
 
@@ -66,7 +87,7 @@ def test_another_path_is_stale_whatever_the_digest_says(status_of, monkeypatch):
 
 def test_files_that_cannot_be_read_now_leave_the_age_unknown(status_of, monkeypatch):
     digest = _present_digest()
-    monkeypatch.setattr(mbs.marshalld, 'code_digest', lambda: '')
+    monkeypatch.setattr(mbs.marshalld, 'code_digest', lambda _directories: '')
 
     report = status_of(code_digest=digest)
 

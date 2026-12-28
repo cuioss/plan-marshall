@@ -91,7 +91,9 @@ def test_a_kept_job_behind_a_build_without_history_states_no_start(server):
 
 def test_ping_carries_the_digest_of_the_code_the_server_started_with(server):
     async def scenario(server):
-        assert server.answer({'op': 'ping'})[marshalld.CODE_DIGEST_FIELD] == marshalld.code_digest()
+        answer = server.answer({'op': 'ping'})
+        assert answer[marshalld.CODE_DIGEST_FIELD] == marshalld.code_digest()
+        assert answer['code_directories'] == [str(path) for path in marshalld.code_directories()]
 
     server.run(scenario)
 

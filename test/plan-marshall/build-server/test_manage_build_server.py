@@ -701,7 +701,9 @@ def _argv_for(binary_path: str) -> list[str]:
 def test_status_running_reports_running_provenance_when_current(home, monkeypatch):
     # A daemon executing the resolve-now binary is NOT stale: running provenance
     # equals the resolved path, its code is the present one, and the divergence flag is false.
-    current = {**_fake_ping()(), mbs.marshalld.CODE_DIGEST_FIELD: mbs.marshalld.code_digest()}
+    own_code = [str(path) for path in mbs.marshalld.code_directories()]
+    digest = {mbs.marshalld.CODE_DIGEST_FIELD: mbs.marshalld.code_digest(), 'code_directories': own_code}
+    current = {**_fake_ping()(), **digest}
     monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: current)
     monkeypatch.setattr(mbs, '_read_process_argv', lambda pid: _argv_for(_resolved_binary()))
 

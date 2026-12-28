@@ -196,9 +196,10 @@ path. The reconcile reads both from the server's `status` (`binary_diverges` and
 - A **busy** stale server accepts the upgrade and ends no build. The reconcile
   reports that as `reconcile_result: deferred` with the reason `upgrade_pending`
   and records it in the `reconcile-owed` marker; the server changes to the new
-  version by itself when its builds have ended. A later reconcile finds the
-  upgrade still pending (`defer`, `upgrade_pending`) or the new version serving,
-  and then clears the marker.
+  version by itself when its builds have ended. A later reconcile that finds the
+  upgrade still pending answers `defer` with `upgrade_pending`, keeps the marker
+  and counts the deferral in it. One that finds the new version serving clears
+  the marker.
 - A server of **unknown age** — one that reports no code digest, or whose build
   counts cannot be read — is left alone (`defer`, reason `age_unknown` for the
   first); the operator's `upgrade` settles it.

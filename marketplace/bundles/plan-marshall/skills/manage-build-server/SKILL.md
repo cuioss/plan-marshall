@@ -280,8 +280,10 @@ happened".
 
 ### Upgrading a server that builds
 
-`upgrade` without `--force` never ends or shortens a build. What it does depends on
-what the server answers:
+`upgrade` without `--force` never ends or shortens a build the server reports, with one
+exception: a build that an idle server accepts in the moment between the answer that it
+has none and its `SIGTERM` is ended with that server and named in `ended_builds`. What the
+verb does depends on what the server answers:
 
 | The server | Answer of `upgrade` | What changes |
 |------------|---------------------|--------------|
@@ -320,11 +322,20 @@ and `upgrade --force` do to a server with a pending upgrade what they do to any
 other. A `stop` or a `drain` that comes before the new version is being started also
 takes a written handover back: no new version starts, and the sessions of the queued jobs
 build in process, as after any server that is down. One that comes while the new server is
-being started answers `server_changing`. A handover that no server takes within 40
-seconds is void, and so is one whose taker ended before it served: its jobs end as
+being started answers `server_changing`. When either verb cannot remove the handover file, it
+answers `status: error` with the reason `handover_not_removed`: the process that carries
+the upgrade may still start a server, so run the verb again. A handover that no server takes
+within 40 seconds is void, and so is one whose taker ended before it served: its jobs end as
 `killed` with the reason `handover_void`, the sessions that waited build in process once,
 and a server started later builds none of them. After a crash or a kill nothing is handed
 over, and every open job is `killed`.
+
+**Who builds a job when the time runs out.** A session that has waited its whole time and the
+new server that is about to serve both want the same job. The first of them to say so in the
+handover file has it: the server says that it builds the jobs before it opens its socket, and
+the session says that it gave up before it builds in process. A server that comes second
+builds none of the jobs, and they end as `killed` with the reason `handover_void`. A session
+that comes second asks the server on for up to 15 seconds.
 
 **What shows it.** `status` and [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when)
 report `upgrade: pending` with `upgrade_waits_for`, and the expected start of a kept
@@ -342,9 +353,10 @@ either of two reasons: `binary_diverges` (it runs another copy than a fresh star
 would launch) and `code_changed` (the code at its own path changed after it
 started, which is the case in a checkout that runs the server from its source
 tree). The server takes a digest of its own Python files and of the shared build
-modules when it starts and reports it on `ping`; `status` compares it with the same
-files now. A server that reports no digest is of unknown age: `code_changed` and
-`stale` are `unknown`, never `false`.
+modules when it starts and reports it on `ping` together with the directories it read;
+`status` compares it with the files in those directories now, also when the control script
+is another copy. A server that does not report both is of unknown age, and so is one whose
+directories cannot be read: `code_changed` and `stale` are `unknown`, never `false`.
 
 ### A server that stops
 
@@ -590,7 +602,7 @@ What the rule holds back, and what it never does, is stated once at
 available memory cannot be read), `memory_reserve_mb`, `memory_reserve_source` (the
 four values of `max_slots_source`), `memory_available_mb`, and
 `memory_reserve_detail` when the stored value is invalid or unreadable. `ping` carries
-the first, second and fourth, and `status` renders the daemon's values: a daemon that
+the same fields, and `status` renders the daemon's values: a daemon that
 predates them renders `unknown`, and with no daemon running `status` reports the local
 rule, which is the one an in-process build meets.
 

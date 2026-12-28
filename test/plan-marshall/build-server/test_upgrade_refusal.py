@@ -341,6 +341,24 @@ def test_an_upgrade_kills_only_a_pid_that_still_is_the_server(home, monkeypatch,
     assert (machine.spawned, result['serving'], result['status'], result['pid']) == (1, 'new', 'success', _NEW)
 
 
+@pytest.mark.parametrize('exits', [False, True], ids=['it-has-to-be-killed', 'control-it-exits'])
+def test_no_other_start_gets_through_until_the_old_server_is_gone(home, monkeypatch, exits):
+    """The kill and what follows it would hit the server another process had started meanwhile."""
+    machine = Machine(monkeypatch, exits=exits)
+    kept_out: list[bool] = []
+    send = machine._signal
+
+    def look(pid: int, signum: int) -> None:
+        with control._holding_start_lock() as free:
+            kept_out.append(not free)
+        send(pid, signum)
+
+    monkeypatch.setattr(control, '_signal', look)
+
+    assert _upgrade()['serving'] == 'new'
+    assert kept_out == ([True] if exits else [True, True])
+
+
 @pytest.mark.parametrize('submitted', [True, False], ids=['a-build-submitted-after-the-check', 'control-none'])
 def test_an_upgrade_names_the_build_its_signal_ended(home, monkeypatch, submitted):
     """A build that arrives between the check and the signal is ended by the server and named in the result."""

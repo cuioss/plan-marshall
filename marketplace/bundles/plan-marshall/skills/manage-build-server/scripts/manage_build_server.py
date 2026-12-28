@@ -111,7 +111,7 @@ import marshalld
 from _build_directory_state import process_identity
 from _build_execute_factory import routable_notations
 from _build_memory import memory_rule
-from _build_server_handover import clear_handover, read_handover
+from _build_server_handover import clear_handover, handover_path, read_handover
 from _build_server_protocol import FrameError, queue_view, recv_frame, send_frame
 from _build_server_registry import (
     canonicalize_root,
@@ -1103,6 +1103,9 @@ REASON_SERVER_CHANGING = 'server_changing'
 
 A server is being started, or another control verb is starting or stopping one."""
 
+REASON_HANDOVER_NOT_REMOVED = 'handover_not_removed'
+"""``reason`` of a ``stop`` or a ``drain`` that left a handed-over queue behind."""
+
 
 def _was_handed_over_by(server_pid: int) -> bool:
     """Tell whether the handover that is there now is the one of ``server_pid``."""
@@ -1120,10 +1123,25 @@ def _nothing_to_stop(action: str, pid: int | None, *, ends_upgrade: bool, starts
     result: dict[str, Any] = {'status': 'success', 'action': action, 'was_running': False}
     if not starts_kept_out or _running_pid() not in (None, pid) or _live_starting_pid() is not None:
         return {**result, 'reason': REASON_SERVER_CHANGING}
-    if ends_upgrade:
-        clear_handover()
+    kept = ends_upgrade and not clear_handover()
     _cleanup_stale_state()
-    return result if pid is None else {**result, 'reason': 'stale_pid', 'pid': pid}
+    if pid is not None:
+        result = {**result, 'reason': 'stale_pid', 'pid': pid}
+    return _with_kept_handover(result) if kept else result
+
+
+def _with_kept_handover(result: dict[str, Any]) -> dict[str, Any]:
+    """Return the answer of a ``stop`` or a ``drain`` that could not take a handed-over queue back."""
+    return {
+        **result,
+        'status': 'error',
+        'reason': REASON_HANDOVER_NOT_REMOVED,
+        'error': REASON_HANDOVER_NOT_REMOVED,
+        'message': (
+            f'The queue handed over for an upgrade could not be removed ({handover_path()}), so the process '
+            f'of that upgrade may still start a server. Run `{result["action"]}` again.'
+        ),
+    }
 
 
 def run_stop(_args: Namespace) -> dict[str, Any]:
@@ -1138,7 +1156,8 @@ def run_stop(_args: Namespace) -> dict[str, Any]:
     false``), and so is a pidfile whose pid belongs to another program: nothing is
     signalled, the stale socket and pidfile are removed, and the result carries
     ``reason: stale_pid``. A server that is being started cannot be stopped yet: nothing
-    is changed and the reason is :data:`REASON_SERVER_CHANGING`.
+    is changed and the reason is :data:`REASON_SERVER_CHANGING`. A handover that cannot be
+    removed is an error (:data:`REASON_HANDOVER_NOT_REMOVED`): a server may still follow.
     """
     with _holding_start_lock() as starts_kept_out:
         pid = _running_pid()
@@ -1153,12 +1172,11 @@ def run_stop(_args: Namespace) -> dict[str, Any]:
             forced = True
             if _wait_for_exit(pid, _STOP_GRACE_SECONDS):
                 killed_builds = _end_builds_of_killed_server()
-        if _was_handed_over_by(pid):
-            clear_handover()
+        kept = _was_handed_over_by(pid) and not clear_handover()
         # A daemon this verb killed has its record in the `stop` line below.
         _cleanup_stale_state(record_death=not forced, exited=pid)
     _append_lifecycle_audit('stop', pid=pid, forced=forced, **({'killed_builds': killed_builds} if forced else {}))
-    return {
+    result = {
         'status': 'success',
         'action': 'stop',
         'was_running': True,
@@ -1166,6 +1184,7 @@ def run_stop(_args: Namespace) -> dict[str, Any]:
         'forced': forced,
         'killed_builds': killed_builds,
     }
+    return _with_kept_handover(result) if kept else result
 
 
 def _end_builds_of_killed_server() -> list[str]:
@@ -1190,30 +1209,33 @@ def run_drain(_args: Namespace) -> dict[str, Any]:
     to another program, a server that is being started and a queue that was handed over
     are handled as :func:`run_stop` handles them.
     """
-    return _drain(ends_upgrade=True)
-
-
-def _drain(*, ends_upgrade: bool) -> dict[str, Any]:
-    """Carry :func:`run_drain` out; an ``upgrade`` that drains leaves a handed-over queue to the new server."""
     with _holding_start_lock() as starts_kept_out:
-        pid = _running_pid()
-        if pid is None or _is_foreign_pid(pid):
-            return _nothing_to_stop('drain', pid, ends_upgrade=ends_upgrade, starts_kept_out=starts_kept_out)
+        return _drain(ends_upgrade=True, starts_kept_out=starts_kept_out)
 
-        _signal(pid, signal.SIGTERM)
-        exited = _wait_for_exit(pid, _DRAIN_GRACE_SECONDS)
-        if ends_upgrade and _was_handed_over_by(pid):
-            clear_handover()
-        if exited:
-            _cleanup_stale_state(exited=pid)
+
+def _drain(*, ends_upgrade: bool, starts_kept_out: bool) -> dict[str, Any]:
+    """Carry :func:`run_drain` out; an ``upgrade`` that drains leaves a handed-over queue to the new server.
+
+    Called inside :func:`_holding_start_lock`, whose answer is ``starts_kept_out``.
+    """
+    pid = _running_pid()
+    if pid is None or _is_foreign_pid(pid):
+        return _nothing_to_stop('drain', pid, ends_upgrade=ends_upgrade, starts_kept_out=starts_kept_out)
+
+    _signal(pid, signal.SIGTERM)
+    exited = _wait_for_exit(pid, _DRAIN_GRACE_SECONDS)
+    kept = ends_upgrade and _was_handed_over_by(pid) and not clear_handover()
+    if exited:
+        _cleanup_stale_state(exited=pid)
     _append_lifecycle_audit('drain', pid=pid, exited=exited)
-    return {
+    result = {
         'status': 'success',
         'action': 'drain',
         'was_running': True,
         'pid': pid,
         'exited': exited,
     }
+    return _with_kept_handover(result) if kept else result
 
 
 _SERVING_NEW, _SERVING_OLD, _SERVING_NONE = 'new', 'old', 'none'
@@ -1612,28 +1634,31 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         if refusal is not None:
             return refusal
     signalled_at = time.time()
-    drain_result = _drain(ends_upgrade=False)
-    # Absent `exited` means the drain had no daemon to wait for, which is not a
-    # failure — nothing was left running.
-    drain_exited = bool(drain_result.get('exited', True))
-    old_pid = drain_result.get('pid')
-    signalled = isinstance(old_pid, int) and bool(drain_result.get('was_running'))
     old_daemon_killed = False
     killed_builds: list[str] = []
-    if not drain_exited and isinstance(old_pid, int) and _is_foreign_pid(old_pid):
-        # The pid was the server's when the drain signalled it and is another program's
-        # now: the server exited and its pid was given away. That program gets no signal.
-        _cleanup_stale_state(exited=old_pid)
-        drain_exited = True
-    if not drain_exited and isinstance(old_pid, int):
-        # It was told to stop: whether it still answers or not, it takes no build and
-        # exits at a moment of its own, and until then it keeps the new server from
-        # starting. Left alone it would leave the machine without a server.
-        _signal(old_pid, signal.SIGKILL)
-        old_daemon_killed = _wait_for_exit(old_pid, _STOP_GRACE_SECONDS)
-        if old_daemon_killed:
-            killed_builds = _end_builds_of_killed_server()
-            _cleanup_stale_state(record_death=False, exited=old_pid)
+    # No other start gets through until the old server and its builds are gone: what
+    # follows here would end the builds of the server that start had brought up.
+    with _holding_start_lock() as starts_kept_out:
+        drain_result = _drain(ends_upgrade=False, starts_kept_out=starts_kept_out)
+        # Absent `exited` means the drain had no daemon to wait for, which is not a
+        # failure — nothing was left running.
+        drain_exited = bool(drain_result.get('exited', True))
+        old_pid = drain_result.get('pid')
+        signalled = isinstance(old_pid, int) and bool(drain_result.get('was_running'))
+        if not drain_exited and isinstance(old_pid, int) and _is_foreign_pid(old_pid):
+            # The pid was the server's when the drain signalled it and is another program's
+            # now: the server exited and its pid was given away. That program gets no signal.
+            _cleanup_stale_state(exited=old_pid)
+            drain_exited = True
+        if not drain_exited and isinstance(old_pid, int):
+            # It was told to stop: whether it still answers or not, it takes no build and
+            # exits at a moment of its own, and until then it keeps the new server from
+            # starting. Left alone it would leave the machine without a server.
+            _signal(old_pid, signal.SIGKILL)
+            old_daemon_killed = _wait_for_exit(old_pid, _STOP_GRACE_SECONDS)
+            if old_daemon_killed:
+                killed_builds = _end_builds_of_killed_server()
+                _cleanup_stale_state(record_death=False, exited=old_pid)
     old_daemon_stays = not drain_exited and not old_daemon_killed
     if old_daemon_stays:
         # A start would only wait for the server that is stopping, and report it.
@@ -1727,13 +1752,19 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
 def _code_changed(response: dict[str, Any]) -> bool | str:
     """Return whether the daemon's code changed on disk since it started, or ``unknown``.
 
-    The daemon reports the digest of its code as it started; it is compared with the
-    digest of the same files now. A daemon that reports none, and files that cannot be
-    read now, give ``unknown``: neither is evidence of a current daemon.
+    The daemon reports the digest of its code as it started and the directories it was
+    taken of; it is compared with the digest of those directories now. This script may be
+    another copy, so its own files say nothing about the daemon's. A daemon that reports
+    either not, and files that cannot be read now, give ``unknown``: neither is evidence
+    of a current daemon.
     """
     reported = response.get(marshalld.CODE_DIGEST_FIELD)
-    present = marshalld.code_digest()
-    if not isinstance(reported, str) or not reported or not present:
+    stated = response.get(marshalld.CODE_DIRECTORIES_FIELD)
+    directories = [Path(name) for name in stated if isinstance(name, str) and name] if isinstance(stated, list) else []
+    if not isinstance(reported, str) or not reported or not directories:
+        return _UNREPORTED
+    present = marshalld.code_digest(directories)
+    if not present:
         return _UNREPORTED
     return reported != present
 
