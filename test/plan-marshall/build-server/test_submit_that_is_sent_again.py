@@ -470,13 +470,13 @@ def test_a_submit_whose_answer_was_lost_is_not_built_in_process_without_a_change
     assert (result['status'], result.get('reason')) == outcome
 
 
-def _route_build(monkeypatch, directory: str) -> tuple[dict[str, Any] | None, str]:
+def _route_build(monkeypatch, directory: str) -> tuple[Any, str]:
     """Route one build as the wrapper does; without a result the wrapper builds in process."""
     monkeypatch.delenv(MARSHALLD_JOB_ENV, raising=False)
     monkeypatch.setattr(factory, '_load_build_server', lambda: client)
     monkeypatch.setattr(client, 'run_preflight', lambda _args: {'preflight': 'ready'})
     config = execute_config(factory, CaptureStrategy.TOOL_LOG_FLAG)
-    routed: tuple[dict[str, Any] | None, str] = factory._route_to_daemon(config, directory, 'plan-x')
+    routed: tuple[Any, str] = factory._route_to_daemon(config, directory, 'plan-x')
     return routed
 
 
