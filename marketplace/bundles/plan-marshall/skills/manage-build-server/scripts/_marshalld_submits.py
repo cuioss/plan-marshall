@@ -8,7 +8,9 @@ the next server. The server answers it with the job it got the first time: no se
 started, and the job counts no second session.
 
 The ids go to the next server in the handover. They are kept for
-:data:`SUBMIT_MEMORY_SECONDS`, which is far longer than a client goes on trying.
+:data:`SUBMIT_MEMORY_SECONDS`, which is far longer than a client goes on trying. A client
+that was paused can come later than that. Its submit states when it was sent the first time,
+so the server refuses it instead of taking it for a new one.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from _build_server_handover import SUBMIT_ID_FIELD
+from _build_server_handover import SUBMIT_FIRST_SENT_FIELD, SUBMIT_ID_FIELD
 
 SUBMIT_MEMORY_SECONDS: float = 600.0
 """How long the server recognises a submit that comes again."""
@@ -89,6 +91,19 @@ class AnsweredSubmits:
 
 def _is_old(known: AnsweredSubmit) -> bool:
     return time.time() - known.at > SUBMIT_MEMORY_SECONDS
+
+
+def may_be_forgotten(request: dict[str, Any]) -> bool:
+    """Tell whether a submit that :meth:`AnsweredSubmits.find` does not know may have been answered.
+
+    Ask only after ``find``. An answer is never older than the first sending, so every submit
+    that this accepts would still be known if it had been answered. One that states no
+    usable time comes from a client that does not state it, and is new.
+    """
+    sent = request.get(SUBMIT_FIRST_SENT_FIELD)
+    if isinstance(sent, bool) or not isinstance(sent, (int, float)):
+        return False
+    return time.time() - sent > SUBMIT_MEMORY_SECONDS
 
 
 def _id_of(request: dict[str, Any]) -> str:

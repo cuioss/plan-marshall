@@ -75,6 +75,15 @@ SUBMIT_ID_FIELD = 'submit_id'
 A client whose answer was lost sends it again, and the server that has answered it already,
 or took the queue of the one that did, gives the same job."""
 
+SUBMIT_FIRST_SENT_FIELD = 'submit_first_sent'
+"""Key of a ``submit`` request that states, as ``time.time()``, when it was sent the first time.
+
+A server knows the submits it answered for a limited time. One that is older than that and
+that it does not know may have been answered and forgotten, so it is refused."""
+
+REFUSE_SUBMIT_TOO_OLD = 'submit_too_old'
+"""``reason`` of that refusal. The build may run or have run, so the client does not start it itself."""
+
 REFUSE_HANDOVER = 'server_changing'
 """``reason`` of the refusal a submit gets between the handover and the exit."""
 

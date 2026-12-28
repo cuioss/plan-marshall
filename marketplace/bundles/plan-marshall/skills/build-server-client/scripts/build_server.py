@@ -67,7 +67,9 @@ from _build_server_handover import (
     HANDOVER_SUBMIT_FLAG,
     REASON_HANDOVER_VOID,
     REFUSE_HANDOVER,
+    REFUSE_SUBMIT_TOO_OLD,
     STATE_VOID,
+    SUBMIT_FIRST_SENT_FIELD,
     SUBMIT_ID_FIELD,
     announced_until,
     give_up_handover,
@@ -76,6 +78,7 @@ from _build_server_handover import (
 from _build_server_protocol import (
     APPLIED_BOUND_WIRE_FIELDS,
     CANCEL_FORCIBLE,
+    ERROR_SUBMIT_NOT_CONFIRMED,
     LIVE_STATUSES,
     PROTOCOL_VERSION,
     REASON_CANCELLED,
@@ -145,8 +148,8 @@ It is not one of the fallback reasons: a submit that falls back after it names
 _LOST_SUBMIT_SECONDS = 90.0
 """How long a submit whose answer was lost asks a server that may have its job.
 
-A server that lives and answers nobody for that long is not waited for: the session then
-builds in process, behind the lock of the directory."""
+A server that lives and answers nobody for that long is not waited for. It may still go on and
+build the job, so the session reports :data:`ERROR_SUBMIT_NOT_CONFIRMED` and builds nothing."""
 
 _KILLED_MESSAGE = 'externally killed — not flaky, do not blind-retry'
 _CANCELLED_MESSAGE = 'cancelled with `build_server cancel` — the build was ended on request and has no result'
@@ -319,7 +322,9 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
     faster the job is the server's for as long as its process lives, because it may go on
     at any moment and build it. The same holds while nobody has said yet who builds it. The
     server is asked on until ``bound`` seconds have passed. A ``wait`` is then answered that
-    its job is queued, as by a server that has not started it.
+    its job is queued, as by a server that has not started it. A submit has no job id to
+    answer with, so its reason is :data:`ERROR_SUBMIT_NOT_CONFIRMED`: the one reason after
+    which this session must not build.
 
     Returns:
         As :func:`_ask_through_handover`.
@@ -351,7 +356,7 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
             return (
                 ({'status': STATUS_QUEUED, 'job_id': request['job_id']}, None)
                 if waits
-                else (None, REASON_HANDOVER_VOID)
+                else (None, ERROR_SUBMIT_NOT_CONFIRMED)
             )
         time.sleep(HANDOVER_RETRY_SECONDS)
 
@@ -685,6 +690,23 @@ def _notation_from_command(command: list[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _submit_not_confirmed(plan_id: str, notation: str, reason: str) -> dict[str, Any]:
+    """Report a submit that a server may have accepted; it is no reason to build in process."""
+    _audit_log(
+        plan_id,
+        'WARNING',
+        f'build-server submit not confirmed: reason={reason} notation={notation}; nothing was built in this session',
+    )
+    return {
+        'status': 'error',
+        'error': ERROR_SUBMIT_NOT_CONFIRMED,
+        'reason': reason,
+        'message': f'a build server may have accepted this build without this session getting its answer ({reason}), '
+        'so whether it runs or has run there is unknown. This session built nothing. Read `build_server queue`, '
+        'then run the build again: it joins the job while that is queued or running.',
+    }
+
+
 def run_submit(args: Namespace) -> dict[str, Any]:
     """Verify the daemon, submit a job, and record the ``job_id`` for re-attach."""
     try:
@@ -723,9 +745,19 @@ def run_submit(args: Namespace) -> dict[str, Any]:
     )
 
     # The flag says that this session waits through a change of servers, so the job
-    # may be handed to the next one. The id is the same each time this submit is sent.
-    request = {'op': 'submit', 'job': spec.to_dict(), HANDOVER_SUBMIT_FLAG: True, SUBMIT_ID_FIELD: uuid.uuid4().hex}
+    # may be handed to the next one. The id and the time are the same each time this submit is sent.
+    request = {
+        'op': 'submit',
+        'job': spec.to_dict(),
+        HANDOVER_SUBMIT_FLAG: True,
+        SUBMIT_ID_FIELD: uuid.uuid4().hex,
+        SUBMIT_FIRST_SENT_FIELD: time.time(),
+    }
     response, reason = _ask_for_job(request, timeout=_CONNECT_TIMEOUT_SECONDS, bound=_LOST_SUBMIT_SECONDS)
+    if reason == ERROR_SUBMIT_NOT_CONFIRMED:
+        return _submit_not_confirmed(plan_id, notation, REASON_REPLY_LOST)
+    if response is not None and response.get('reason') == REFUSE_SUBMIT_TOO_OLD:
+        return _submit_not_confirmed(plan_id, notation, REFUSE_SUBMIT_TOO_OLD)
     if reason == REASON_REPLY_LOST:
         reason = REASON_UNREACHABLE
     if response is None:

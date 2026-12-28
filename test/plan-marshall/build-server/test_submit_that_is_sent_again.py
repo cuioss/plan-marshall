@@ -17,12 +17,16 @@ import time
 from pathlib import Path
 from typing import Any
 
+import _build_execute_factory as factory
 import _build_server_handover as handover
 import _ledger_core as ledger_core
 import _marshalld_submits
 import pytest
 from _build_daemon_fixtures import NOTATION, Server
 from _build_directory_state import process_identity
+from _build_execute import CaptureStrategy
+from _build_extension_fixtures import execute_config
+from _build_server_protocol import MARSHALLD_JOB_ENV
 
 from conftest import load_script_module, parse_ns
 
@@ -118,7 +122,7 @@ def test_only_the_id_of_the_same_build_makes_a_submit_the_same(server, submit_id
 @pytest.mark.parametrize('old', [True, False], ids=['it-is-old', 'control-it-is-not'])
 @_HANDED_ON
 def test_an_old_submit_is_forgotten(server, monkeypatch, handed_on, old):
-    """No client sends one again after that time, so the ids do not add up."""
+    """The ids do not add up. This client does not state when it sent the submit first."""
 
     async def scenario(server):
         first = await server.submit_reply('a/w1', waits_through=True, submit_id='s1')
@@ -135,6 +139,47 @@ def test_an_old_submit_is_forgotten(server, monkeypatch, handed_on, old):
         assert len(server.daemon._answered_submits.to_hand_over()) == (0 if old else 1)
 
     server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize('ended', [True, False], ids=['its-build-ended', 'its-build-is-queued'])
+@pytest.mark.parametrize('late', [True, False], ids=['too-late', 'control-in-time'])
+@_HANDED_ON
+def test_a_submit_that_comes_again_after_it_was_forgotten_is_refused(server, monkeypatch, handed_on, late, ended):
+    """The session paused. The server cannot tell any more whether it has the job, so it takes no new one."""
+
+    async def scenario(server):
+        if not ended:
+            assert server.in_process('a/w1')
+        sent = time.time() - 1.0
+        first = await server.submit_reply('a/w1', waits_through=True, submit_id='s1', first_sent=sent)
+        if ended:
+            await server.finish('a/w1')
+        if late:
+            monkeypatch.setattr(_marshalld_submits, 'SUBMIT_MEMORY_SECONDS', 0.0)
+        if handed_on:
+            await _change_servers(server)
+
+        again = await server.submit_reply('a/w1', waits_through=True, submit_id='s1', first_sent=sent)
+
+        await asyncio.sleep(0.05)
+        assert len(server.job_env) == (1 if ended else 0)
+        assert server.daemon._submits.get(first['job_id'], 1) == 1
+        if late:
+            assert (again['status'], again['reason']) == ('refused', 'submit_too_old')
+        else:
+            assert (again['status'], again['job_id']) == ('queued', first['job_id'])
+
+    server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize('first_sent', [None, 'x', True, time.time() + 60], ids=['none', 'text', 'a-flag', 'later'])
+def test_a_submit_that_states_no_time_it_could_have_been_sent_at_is_taken(server, first_sent):
+    """The time only bounds how late a submit may come again."""
+
+    async def scenario(server):
+        assert (await server.submit_reply('a/w1', submit_id='s1', first_sent=first_sent))['status'] == 'queued'
+
+    server.run(scenario)
 
 
 @pytest.mark.parametrize(
@@ -238,6 +283,8 @@ def test_every_try_of_one_submit_has_the_same_id_and_the_next_submit_another(hom
 
     first, again, other = (request['submit_id'] for request in sent)
     assert first and first == again != other
+    first, again, other = (request['submit_first_sent'] for request in sent)
+    assert first == again < other
 
 
 @pytest.mark.parametrize(
@@ -269,3 +316,58 @@ def test_a_session_whose_submit_may_be_queued_leaves_the_job_to_a_server_that_pa
         assert (result['status'], result.get('job_id'), len(sent)) == ('success', 'job-1', 2)
     else:
         assert (result['status'], result['reason'], sent) == ('degraded', 'handover_void', [])
+
+
+def _server_that_pauses_on(monkeypatch, *, lives: bool) -> None:
+    """The submit's answer is lost, and the server that has the jobs answers nobody after that."""
+    monkeypatch.setattr(client, '_LOST_SUBMIT_SECONDS', 0.4)
+    _announce(handover.STATE_SERVED, server=process_identity(os.getpid()) if lives else {'pid': 0})
+    _answers(monkeypatch, _LOST)
+
+
+@pytest.mark.parametrize('lives', [True, False], ids=['it-lives', 'control-it-is-gone'])
+def test_a_session_whose_submit_may_be_queued_never_builds_while_the_server_pauses(home, monkeypatch, lives):
+    """The server may go on after the session stopped asking, and then builds the job."""
+    _server_that_pauses_on(monkeypatch, lives=lives)
+
+    result = _submit(home)
+
+    if lives:
+        assert (result['status'], result['error']) == ('error', 'submit_not_confirmed')
+        assert (handover.read_handover() or {})['state'] == handover.STATE_SERVED
+    else:
+        assert (result['status'], result['reason']) == ('degraded', 'handover_void')
+
+
+@pytest.mark.parametrize(
+    ('reason', 'status', 'error'),
+    [('submit_too_old', 'error', 'submit_not_confirmed'), ('not_registered', 'refused', None)],
+    ids=['it-came-too-late', 'control-another-refusal'],
+)
+def test_a_submit_that_came_again_too_late_is_not_confirmed(home, monkeypatch, reason, status, error):
+    """The server may have built the job already, so a session that is refused for that does not build."""
+    _answers(monkeypatch, {'status': 'refused', 'reason': reason})
+
+    result = _submit(home)
+
+    assert (result['status'], result.get('error')) == (status, error)
+
+
+@pytest.mark.parametrize('lives', [True, False], ids=['it-lives', 'control-it-is-gone'])
+def test_the_build_wrapper_builds_nothing_for_a_submit_that_is_not_confirmed(home, monkeypatch, capsys, lives):
+    """It reports that the outcome is not known: neither a red build nor a second one."""
+    monkeypatch.delenv(MARSHALLD_JOB_ENV, raising=False)
+    monkeypatch.setattr(factory, '_load_build_server', lambda: client)
+    monkeypatch.setattr(client, 'run_preflight', lambda _args: {'preflight': 'ready'})
+    _server_that_pauses_on(monkeypatch, lives=lives)
+    config = execute_config(factory, CaptureStrategy.TOOL_LOG_FLAG)
+
+    result, reason = factory._route_to_daemon(config, str(home), 'plan-x')
+
+    if not lives:
+        assert (result, reason) == (None, 'handover_void')
+        return
+    assert result is not None and reason == ''
+    factory.cmd_run_common(result=result, parser_fn=lambda _log: pytest.fail('no log to parse'), tool_name='python')
+    printed = capsys.readouterr().out
+    assert 'status: indeterminate' in printed and 'submit_not_confirmed' in printed

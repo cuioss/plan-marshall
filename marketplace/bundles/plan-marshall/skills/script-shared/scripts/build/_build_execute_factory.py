@@ -85,14 +85,15 @@ from _build_result import STATUS_ERROR as RESULT_STATUS_ERROR  # noqa: E402
 from _build_result import STATUS_KILLED as RESULT_STATUS_KILLED  # noqa: E402
 from _build_result import STATUS_RUNNING as RESULT_STATUS_RUNNING  # noqa: E402
 from _build_result import STATUS_SUCCESS as RESULT_STATUS_SUCCESS  # noqa: E402
-from _build_server_protocol import LIVE_STATUSES as WIRE_LIVE_STATUSES  # noqa: E402
 from _build_server_protocol import (  # noqa: E402
+    ERROR_SUBMIT_NOT_CONFIRMED,
     MARSHALLD_JOB_ENV,
     STATUS_SUCCESS,
     describe_command,
     job_view,
     read_log_verdict,
 )
+from _build_server_protocol import LIVE_STATUSES as WIRE_LIVE_STATUSES  # noqa: E402
 from _build_server_protocol import STATUS_FAILURE as WIRE_STATUS_FAILURE  # noqa: E402
 from _build_server_protocol import STATUS_KILLED as WIRE_STATUS_KILLED  # noqa: E402
 from _build_server_protocol import STATUS_TIMEOUT as WIRE_STATUS_TIMEOUT  # noqa: E402
@@ -1414,7 +1415,8 @@ def _route_to_daemon(
     """Route a build to marshalld when registered AND ready; else signal fallback.
 
     Returns ``(result, '')`` when the daemon ran the build to a terminal status
-    (the caller renders that result and takes NO fallback slot). Returns
+    (the caller renders that result and takes NO fallback slot), and when the daemon may
+    have the job although its answer never came (an ``indeterminate`` result). Returns
     ``(None, reason)`` when routing did not happen and the caller must build
     in-process, where ``reason`` names why: ``in_daemon_job`` (re-entrancy guard),
     ``no_notation`` (unroutable tool), or a preflight / submit / wait degradation
@@ -1494,6 +1496,15 @@ def _route_to_daemon(
             timeout=stated_timeout,
         )
     )
+    if submit.get('error') == ERROR_SUBMIT_NOT_CONFIRMED:
+        # A server may have the job and build it at any moment, so this process does not:
+        # the outcome is unknown, which is neither a red build nor a reason to fall back.
+        return indeterminate_result(  # type: ignore[return-value]
+            f'{ERROR_SUBMIT_NOT_CONFIRMED}: {submit.get("message", "")}',
+            duration_seconds=0,
+            log_file='',
+            command=command_str,
+        ), ''
     if submit.get('status') != 'success':
         # refused (verifier) or degraded (unreachable) → in-process fallback.
         return None, str(submit.get('reason') or submit.get('status') or 'submit_failed')

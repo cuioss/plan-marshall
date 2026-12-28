@@ -118,6 +118,11 @@ comfortably under this bound; the daemon truncates oversized captures upstream.
 REASON_CANCELLED = 'cancelled'
 """``reason`` of the ``killed`` result of a job that a ``cancel`` request ended."""
 
+ERROR_SUBMIT_NOT_CONFIRMED = 'submit_not_confirmed'
+"""``error`` of a submit that a server may have accepted without the client getting to know it.
+
+The build may run or have run there, so whoever submitted it must not build it itself."""
+
 REFUSE_OTHER_TREE = 'other_working_tree'
 """``reason`` of a refused ``cancel`` of a job that another working tree submitted."""
 

@@ -89,6 +89,7 @@ from _build_server_handover import (
     HANDOVER_SUBMIT_FLAG,
     REASON_HANDOVER_VOID,
     REFUSE_HANDOVER,
+    REFUSE_SUBMIT_TOO_OLD,
     STATE_HANDED_OVER,
     announce_handover,
     clear_handover,
@@ -140,7 +141,7 @@ from _marshalld_queue_view import (
     seconds_of,
 )
 from _marshalld_scheduler import JobEntry, Scheduler
-from _marshalld_submits import AnsweredSubmits
+from _marshalld_submits import AnsweredSubmits, may_be_forgotten
 from _marshalld_supervisor import (
     REASON_DAEMON_SHUTDOWN,
     JobLogUnavailable,
@@ -960,6 +961,8 @@ class Daemon:
         if known is not None:
             # Its first answer was lost. The job has it counted already, and may have ended.
             return self._accepted(known.job_id, known.attached, directory)
+        if may_be_forgotten(request):
+            return status_payload(STATUS_REFUSED, reason=REFUSE_SUBMIT_TOO_OLD)
         result = self._scheduler.submit(spec, outcome.record.get('canonical_root', ''), directory)
         waits_through = request.get(HANDOVER_SUBMIT_FLAG) is True
         if not result.attached:

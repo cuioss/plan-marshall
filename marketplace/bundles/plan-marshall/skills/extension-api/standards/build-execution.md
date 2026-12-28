@@ -74,7 +74,10 @@ either into `error` manufactures a failure the build never reported; folding
 `killed` into `timeout` blames a bound that never fired.
 
 `indeterminate` is the value for a case no branch resolves — a producer reported
-something this layer cannot interpret. It exists so that "I could not tell" has
+something this layer cannot interpret, or a build server may have accepted the build
+without the wrapper getting its answer
+([`submit_not_confirmed`](../../build-server-client/SKILL.md#waiting-through-a-change-of-servers)).
+It exists so that "I could not tell" has
 somewhere to go **other than a neighbour**. Reaching for `error` there claims a
 failure nobody observed; reaching for `success` claims a green nothing
 substantiates.

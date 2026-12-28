@@ -136,10 +136,12 @@ class Server:
         timeout: int | None = None,
         waits_through: bool = False,
         submit_id: Any = None,
+        first_sent: Any = None,
     ) -> dict[str, Any]:
         """Submit a build; ``waits_through`` is a session that waits through a change of servers.
 
-        A session that sends the same submit again sends the same ``submit_id``.
+        A session that sends the same submit again sends the same ``submit_id``, and states
+        when it sent it the first time.
         """
         tree = self.tree(name)
         os.makedirs(tree, exist_ok=True)
@@ -148,6 +150,8 @@ class Server:
         request = {'op': 'submit', 'job': spec.to_dict(), **({HANDOVER_SUBMIT_FLAG: True} if waits_through else {})}
         if submit_id is not None:
             request['submit_id'] = submit_id
+        if first_sent is not None:
+            request['submit_first_sent'] = first_sent
         reply: dict[str, Any] = await self.daemon.handle_request(request)
         return reply
 

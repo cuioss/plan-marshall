@@ -215,7 +215,8 @@ What the flag guarantees and when to pass it is stated once, at
 `submit` is fail-soft. Every reason that leaves it without a trusted daemon is a
 `degraded` return with a named `reason` and `fallback: in_process`, so the caller
 falls back to an in-process build (and records the degradation) rather than
-failing the build:
+failing the build. The one answer after which it must not is
+[`submit_not_confirmed`](#waiting-through-a-change-of-servers):
 
 | `reason` | Meaning |
 |----------|---------|
@@ -248,9 +249,23 @@ A `submit` whose answer is lost may have reached a server, so it is sent once mo
 an announced handover, and during a change of servers it takes its job back as a `wait` does.
 It carries the same id each time. The server that answered it, and the one that took that
 server's queue, recognise the id for ten minutes: the caller gets the job it already had, also
-when that job has ended, and the job counts no second submit. A server that has the job,
-lives and answers nobody for 90 seconds is not waited for any longer; the session then builds in
-process, and the lock of the directory keeps the two builds apart.
+when that job has ended, and the job counts no second submit. A session that was paused can come
+later than that. Its submit states when it was first sent, so the server refuses it
+(`submit_too_old`) instead of queueing a second job.
+
+**When nobody can tell whether a server has the job**, `submit` returns `status: error` with
+`error: submit_not_confirmed`. That is no `degraded` return, and the caller must not build in
+process: the job may run on the server at any moment, or have run there. The `reason` is
+
+- `reply_lost`: a change of servers was announced, and the server that may have the job lives and
+  answered nobody for 90 seconds; or
+- `submit_too_old`: the refusal above.
+
+The build wrapper then reports `status: indeterminate` and builds nothing. Read
+`build_server queue`, then run the build again: it joins the job while that is queued or running.
+A submit whose answer is lost twice without an announced handover is `degraded` with
+`unreachable`; when that server is still up and has the job, the lock of the directory keeps the two
+builds apart.
 
 ## Cancelling one build
 
