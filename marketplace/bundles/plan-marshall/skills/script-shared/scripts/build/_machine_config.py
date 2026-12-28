@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Machine-global build configuration (the build-slot cap's single home).
+"""Machine-global build configuration: the single home of the build-slot cap and the memory reserve.
 
 This module is the single reader/writer of the machine-global
 ``machine-config.json`` under ``~/.plan-marshall/marshalld/`` — the same
@@ -40,13 +40,17 @@ Config layout (``machine-config.json``)::
       "version": 1,
       "build": {
         "queue": {
-          "max_slots": 5
+          "max_slots": 5,
+          "memory_reserve_mb": 4096
         }
       }
     }
 
-The key path mirrors ``marshal.json``'s ``build.queue.max_slots`` exactly, so a
-message about the cap names an identical path whichever file it came from.
+Both keys are optional. ``memory_reserve_mb`` is the memory in MiB that must stay
+available before one more build starts (:func:`resolve_memory_reserve`); it has no
+per-repo counterpart. The key path of the cap mirrors ``marshal.json``'s
+``build.queue.max_slots`` exactly, so a message about the cap names an identical path
+whichever file it came from.
 
 **A surviving per-repo key never takes effect, and says so.**
 :func:`read_per_repo_max_slots` reads a repository's demoted
@@ -60,9 +64,9 @@ per-repo value creeps back into the admitted budget.
 
 **Concurrency correctness.** Writes go through
 :func:`file_ops.atomic_write_file` (temp file + ``os.replace``), so a concurrent
-reader observes either the old or the new file and never a torn one. Both
-writers — :func:`write_max_slots` and :func:`write_max_slots_if_unset` —
-additionally serialize on ONE ``O_EXCL`` guard file
+reader observes either the old or the new file and never a torn one. The
+writers — :func:`write_max_slots`, :func:`write_memory_reserve` and
+:func:`write_max_slots_if_unset` — additionally serialize on ONE ``O_EXCL`` guard file
 (``machine-config.json.lock``, with the stale-guard reclaim ``_locks_core`` uses),
 because :func:`write_max_slots_if_unset` is a check-then-act: its "is the cap
 unset?" test and its write must not be separable, or two repositories migrating
@@ -85,8 +89,8 @@ Usage:
     from _machine_config import (
         CapResolution, DEFAULT_MAX_SLOTS, MachineConfigPostCommitError,
         machine_config_path, per_repo_max_slots_warning,
-        read_per_repo_max_slots, resolve_max_slots, write_max_slots,
-        write_max_slots_if_unset,
+        read_per_repo_max_slots, resolve_max_slots, resolve_memory_reserve,
+        write_max_slots, write_max_slots_if_unset, write_memory_reserve,
     )
 
     resolution = resolve_max_slots()
@@ -176,9 +180,9 @@ def machine_config_path() -> Path:
 def machine_config_guard_path() -> Path:
     """Return the write-serialization guard path beside the machine config.
 
-    ONE guard for BOTH writers (:func:`write_max_slots` and
+    ONE guard for every writer (:func:`write_max_slots`, :func:`write_memory_reserve` and
     :func:`write_max_slots_if_unset`), because they contend for the same file and
-    a guard each would serialize neither against the other.
+    a guard each would serialize none against the others.
     """
     path = machine_config_path()
     return path.with_name(f'{path.name}{_GUARD_SUFFIX}')

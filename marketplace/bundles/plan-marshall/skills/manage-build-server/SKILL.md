@@ -1,6 +1,6 @@
 ---
 name: manage-build-server
-description: Operator control surface for the marshalld build server — enrol/drop a project in the machine-global registry (the opt-in enable signal and anti-laundering wall), manage the daemon lifecycle (start, stop, drain, status, install, upgrade) version-pinned to the verified bundle copy, read/set/migrate the machine-global build-slot cap held in machine-config.json, and inspect the daemon's per-project interaction-audit log (read-only)
+description: Operator control surface for the marshalld build server — enrol/drop a project in the machine-global registry (the opt-in enable signal and anti-laundering wall), manage the daemon lifecycle (start, stop, drain, status, install, upgrade) version-pinned to the verified bundle copy, read/set/migrate the machine-global build-slot cap and read/set the memory reserve held in machine-config.json, and inspect the daemon's per-project interaction-audit log (read-only)
 user-invocable: true
 mode: script-executor
 scope: global
@@ -12,8 +12,9 @@ The operator's control surface for `marshalld`, the machine-global plan-marshall
 build server. This skill is `script-deterministic` — every verb is a deterministic
 executor script call, no LLM judgement. It owns three responsibilities: **project
 enrolment** (the opt-in registry), the **daemon lifecycle** (start/stop/drain/
-status/install/upgrade), and the **machine-global build-slot cap** (`config
-get`/`set`/`migrate`). Build *consumption* (submit/wait/queue/ping/preflight) lives in
+status/install/upgrade), and the **machine-global build settings**, the build-slot
+cap and the memory reserve (`config get`/`set`/`migrate`). Build *consumption*
+(submit/wait/queue/cancel/ping/preflight) lives in
 the separate `build-server-client` skill — this skill never submits work.
 
 `marshalld` is strictly opt-in: **registration IS the enable signal.** There is no
@@ -22,11 +23,11 @@ is served by the daemon only after an operator runs `register` here; an
 unregistered project's builds never touch the daemon or its socket and behave
 byte-identically to a machine with no build server.
 
-That statement is about the **enable signal** specifically. The build-slot cap DOES
-have a machine-wide setting — reached through the `config` verbs below and stored in
-the machine-global `machine-config.json` — but it is host state, so still nothing
-git-tracked, and it governs how many builds run at once, never whether the daemon
-serves a project.
+That statement is about the **enable signal** specifically. The build-slot cap and the
+memory reserve DO have a machine-wide setting — reached through the `config` verbs
+below and stored in the machine-global `machine-config.json` — but it is host state, so
+still nothing git-tracked, and it governs how many builds run at once and when one more
+may start, never whether the daemon serves a project.
 
 ## Enforcement
 
@@ -108,10 +109,10 @@ All daemon state lives under the machine-global home root
 | `socket` | Unix domain socket (`0600`, owner-only) |
 | `daemon.pid` | Running daemon pid |
 | `daemon.starting` | Readiness marker: the starting daemon's pid, present only until the socket is bound and the pidfile written |
-| `daemon.log` | The daemon's own log (`0600`): `started` / `signal` / `exit` / `uncaught_exception` / `start_refused` JSON lines, and the lines of an upgrade (`upgrade_pending`, `upgrade_cancelled`, `handed_over`, `handover_taken`, `handover_void`), of a cancelled job (`job_cancelled`) and of builds a killed server left behind (`builds_ended_after_kill`, `build_left_running`). Rotated to `daemon.log.1` past an 8 MiB cap |
-| `handover.json` | The queue a server hands to the version that replaces it (`0600`); present only between the exit of the old server and the start of the new one. See **Upgrading a server that builds** |
+| `daemon.log` | The daemon's own log (`0600`): `started` / `signal` / `exit` / `uncaught_exception` / `start_refused` JSON lines, and the lines of an upgrade (`upgrade_pending`, `upgrade_cancelled`, `handed_over`, `handover_not_written`, `handover_taken`, `handover_void`, `handover_not_removed`), of a cancelled job (`job_cancelled`) and of builds a killed server left behind (`builds_ended_after_kill`, `build_left_running`). Rotated to `daemon.log.1` past an 8 MiB cap |
+| `handover.json` | The queue a server hands to the version that replaces it (`0600`); written before the old server exits, marked as taken by the new one, and removed once that one serves. See **Upgrading a server that builds** |
 | `registry.json` | Machine-global project registry (`0600`) |
-| `machine-config.json` | Machine-global build configuration — the build-slot cap's single home (`0600`); written only by `config set` / `config migrate`, serialized on a `machine-config.json.lock` guard |
+| `machine-config.json` | Machine-global build configuration — the single home of the build-slot cap and the memory reserve (`0600`); written only by `config set` / `config migrate`, serialized on a `machine-config.json.lock` guard |
 | `registry-audit.log` | Append-only registration audit |
 | `lifecycle-audit.log` | Append-only start/stop/drain/install/upgrade audit, plus the daemon's own `daemon_exit` / `daemon_uncaught_exception` / `daemon_start_refused` lines and the control verbs' `stale_state_cleaned` lines |
 | `interaction-audit.log` | Append-only per-request interaction audit (`0600`); bounded at runtime — rotated to `interaction-audit.log.1` past an 8 MiB cap and pruned by the seven-day retention pass |
@@ -191,6 +192,8 @@ happened".
   itself, as `upgrade` does when it has to kill the old server, and names them in
   `killed_builds`. A group is ended only when the process id and the start time
   recorded for the job both match; in doubt nothing is ended and the log names the job.
+  A group whose first process is gone while others of it live is such a doubt
+  (`leader_gone`).
 - **drain** (graceful) — request a graceful shutdown (`SIGTERM`) and wait for the
   daemon to exit on its own, never escalating to `SIGKILL`. Prefer `drain` for
   planned restarts. What the daemon does with its builds on either verb is in
@@ -309,7 +312,8 @@ its queue when the carrying process is gone — it exits when the new version no
 longer loads — or when the handover cannot be written. `daemon.log` says so as
 `upgrade_cancelled` with the reason `carrier_gone` or `handover_not_written`. `stop`, `drain`
 and `upgrade --force` do to a server with a pending upgrade what they do to any
-other. A handover that no server takes within 40 seconds is void: its jobs end as
+other. A handover that no server takes within 40 seconds is void, and so is
+one whose taker ended before it served: its jobs end as
 `killed` with the reason `handover_void`, the sessions that waited build in process
 once, and a server started later builds none of them. After a crash or a kill
 nothing is handed over, and every open job is `killed`.
@@ -608,9 +612,9 @@ for the queue-side result fields and the separate cap-disagreement report.
 | `install` | Idempotent version-pinned start |
 | `upgrade [--force]` | Replace the server by the verified version. A server with running or queued builds ends none of them: it accepts the upgrade (`upgrade: pending`) and hands its queue to the new version when they have ended — see [Upgrading a server that builds](#upgrading-a-server-that-builds). `--force` ends them and upgrades now. Reports `serving` (`new`, `old` or `none`), `ended_builds`, `drain_exited` and `already_running`; a failure returns `status: error` with `error` + `message` + `reason`, where `error` and `reason` carry the same code |
 | `logs` | Read-only, project-scoped view of the daemon's interaction-audit log |
-| `config get` | Report the machine-global `max_slots` with its source, detail and path, plus the caller project's per-repo key (`absent`, or its value with `in_effect: false`). Read-only — writes neither file |
+| `config get` | Report the machine-global `max_slots` with its source, detail and path, the memory rule with its reserve, plus the caller project's per-repo key (`absent`, or its value with `in_effect: false`). Read-only — writes neither file |
 | `config set --max-slots N` | Set the machine-global cap. The **unconditional** writer, and therefore the only verb that can repair an `invalid` or `unreadable` machine-config value. A running daemon applies it on its next submit |
-| `config set --memory-reserve-mb N` | Set the memory that must stay available before one more build starts, in MiB; `0` turns the rule off. Alone or together with `--max-slots`; an invalid reserve changes neither setting. Read again at every build start — see [The memory reserve](#the-memory-reserve) |
+| `config set --memory-reserve-mb N` | Set the memory that must stay available before one more build starts, in MiB; `0` turns the rule off. Alone or together with `--max-slots`; an invalid reserve changes neither setting. When the cap was stored and the reserve then could not be, the error carries `max_slots_written: true`. Read again at every build start — see [The memory reserve](#the-memory-reserve) |
 | `config migrate` | Move the caller repository's `build.queue.max_slots` machine-wide in one step. Copies the value **only when nothing is set machine-wide**, then removes the per-repo key; when the two values differ it changes **neither** file and reports both. Takes no flags |
 
 **Script**: `plan-marshall:manage-build-server:marshalld` — the daemon binary,

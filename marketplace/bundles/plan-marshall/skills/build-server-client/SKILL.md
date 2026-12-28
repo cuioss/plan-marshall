@@ -193,7 +193,7 @@ a plan, at the slots that the builds of all plans share.
 The times describe the queue at the moment of the call. A build submitted later by
 another project takes its turn and can move them. They also assume that every build
 listed keeps waiting until its turn comes, although a build gives up when its own wait
-limit ends.
+limit ends. A build that waits for memory does not give up: it starts at that limit.
 
 ### The caller's own job
 
@@ -210,7 +210,7 @@ What the flag guarantees and when to pass it is stated once, at
 
 ## Fallback semantics
 
-`submit` is fail-soft. Every reason that prevents reaching a trusted daemon is a
+`submit` is fail-soft. Every reason that leaves it without a trusted daemon is a
 `degraded` return with a named `reason` and `fallback: in_process`, so the caller
 falls back to an in-process build (and records the degradation) rather than
 failing the build:
@@ -222,16 +222,18 @@ failing the build:
 | `unreachable` | Connect / I/O failed, or a malformed response frame. |
 | `version_mismatch` | The daemon answered a different protocol version. |
 | `handshake_failed` | The daemon did not answer a clean `ping`. |
+| `handover_void` | A change of servers was announced and no new server came in time (see below). |
 
 ### Waiting through a change of servers
 
 A server that is upgraded while it holds queued jobs hands them to the new version
 (see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)).
-While that handover is announced, a `submit` or a `wait` that finds no server does
-not fall back: it tries again every half second, for up to 45 seconds from the
-moment the old server wrote the handover, and then goes on with the same job id. A
-submit that reaches the old server between its handover and its exit is refused with
-`server_changing` and tried again in the same way. When no new server comes in that
+While that handover is announced, a `submit`, `wait`, `cancel` or `preflight` that
+finds no server does not fall back: it tries again every half second, for up to 45
+seconds from the moment the old server wrote the handover, and a job keeps its id. The
+announcement stands until the new server serves. A submit or a cancel that reaches the
+old server between its handover and its exit is refused with `server_changing` and
+tried again in the same way. When no new server comes in that
 time the session builds in process once, and its job is void (`killed`, reason
 `handover_void`). Those seconds count as no degraded build in the fallback record.
 Without an announced handover every reason above falls back at once.
@@ -256,6 +258,7 @@ session that submits its own build again is counted twice, and never too low.
 | `status: refused`, reason `several_submits` | More than one submit stands behind the job (`submits` states how many). Nothing was changed. |
 | `status: refused`, reason `other_working_tree` | The job belongs to another working tree than `--project-path`. Nothing was changed. |
 | `status: refused`, reason `in_process_build` | The build runs in its own session and is no job of the server. `--force` does not change that. |
+| `status: refused`, reason `server_changing` | The server had handed its queue over, and the cancel did not reach the new one. Nothing was changed; ask again. `--force` does not change that. |
 | `status: error`, `job_not_found` | The server knows no such job. |
 | `status: error`, `cancel_not_supported` | The running server predates the request. |
 | `status: error`, `build_server_down` | No trusted server answered. |
@@ -317,6 +320,9 @@ of three outcomes, doing NO daemon round-trip when the project is unregistered:
 - `ready` — the project is registered AND a verified handshake succeeded.
 - `down` — the project is registered but the daemon is unreachable; carries the
   named `reason` (same vocabulary as the fallback table).
+
+During an announced change of servers it waits for the new one before it answers (see
+[Waiting through a change of servers](#waiting-through-a-change-of-servers)).
 
 ## Scripts
 

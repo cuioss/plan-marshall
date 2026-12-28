@@ -84,9 +84,10 @@ partial log as findings and **must not** synthesise an `errors[]` row for any of
 them — both are reserved for the `error` path, which asserts the build ran and
 failed.
 
-A `killed` result additionally carries the no-blind-retry `message`
-(`externally killed — not flaky, do not blind-retry`); a consumer must not
-re-dispatch the identical command as a retry on it.
+A `killed` result additionally carries a `message`: the no-blind-retry sentence
+(`externally killed — not flaky, do not blind-retry`), or, for a build ended with
+`build_server cancel` (`reason: cancelled`), that it was ended on request. On either,
+a consumer must not re-dispatch the identical command as a retry.
 
 #### Error Context (Conditional)
 
@@ -95,7 +96,7 @@ Present when `status` is `error`, `timeout`, `killed`, or `indeterminate`.
 | Field | Type | Description |
 |-------|------|-------------|
 | `error` | string | Error type identifier (e.g., `build_failed`, `timeout`, `killed`, `indeterminate`, `execution_failed`) |
-| `message` | string | Operator-facing detail. On `killed` it carries the no-blind-retry sentence; on `indeterminate` it is the **only** actionable content the result has, naming why nothing could be concluded |
+| `message` | string | Operator-facing detail. On `killed` it carries the no-blind-retry sentence, or that the build was cancelled on request; on `indeterminate` it is the **only** actionable content the result has, naming why nothing could be concluded |
 | `reason` | string | Why a launch fault could not run the build: the wrapper-not-found leg's `python wrapper not found: pwx`, or the `log_file_failed` leg's own reason (the tree that cannot hold the log, the directory that could not be created, the log that vanished). A routed result carries the daemon's stated reason on the same key. The launch-fault leg is keyed on the `error` CLASS (`LAUNCH_FAULT_ERRORS`), not on `exit_code == -1`, because a log fault detected after the child ran carries the child's observed code: such a result is still a launch fault, never a `build_failed`. The same key also appears on a `daemon_required` envelope, where it names why routing was unavailable — that is a routing refusal, not a launch fault |
 | `project_dir` | string | On a wrapper-not-found fault: the absolute project directory the wrapper was looked for in. Paired with `wrapper` and `reason`, it is what separates a missing wrapper from a daemon fault. (Other error envelopes reuse the key for the caller's raw `--project-dir` value) |
 
@@ -284,7 +285,7 @@ timeout_set(
 
 The tool's own floor binds every case. `timeout_get` itself, the safety margin and the persisted duration are unchanged by this rule, and so is every other reader of `timeout_get`: the announced Bash timeout, the choice of where a build runs, and the CI waits.
 
-**What counts against the limit.** The limit starts with the build tool's process. The time a build waits before that — for its directory, for a build that runs alone, for a slot — counts against no limit of the build.
+**What counts against the limit.** The limit starts with the build tool's process. The time a build waits before that — for its directory, for a build that runs alone, for a slot, for memory — counts against no limit of the build.
 
 **The build daemon's limit lies above the build's own.** A routed build states the limit it resolved to the daemon in its submit, also when the caller gave no `--timeout`. The daemon times a job from the start of its child, which includes the child's wait, so it ends a job only after the stated limit (or its default of 1800 s, whichever is larger) plus a margin of 30 s plus an allowance for the longest wait before a build (the directory wait bound plus the default slot wait). A build that hangs is therefore stopped and reported by the build wrapper itself, with the step that hung; the daemon's limit is the backstop for a wrapper that does not report. The allowance is sized for the default `build.queue.max_retries`; a repository that raises it lets a slot wait outlast the allowance.
 
@@ -499,7 +500,7 @@ All `execute_direct()` implementations return `DirectCommandResult` (TypedDict f
 | `timeout_source` | string | Origin of that bound (on timeout/killed): `explicit`, `learned`, `default`, `floor` or `daemon_default` — see [Execution Metadata](#execution-metadata-optional) |
 | `command_key` | string | Key the learned bound is stored under (on timeout/killed) |
 | `error` | string | Error type identifier (on error/timeout/killed/indeterminate only) |
-| `message` | string | Operator-facing detail (on `killed`: the no-blind-retry sentence; on `indeterminate`: why nothing could be concluded) |
+| `message` | string | Operator-facing detail (on `killed`: the no-blind-retry sentence, or that the build was cancelled on request; on `indeterminate`: why nothing could be concluded) |
 
 ### Implementation
 
