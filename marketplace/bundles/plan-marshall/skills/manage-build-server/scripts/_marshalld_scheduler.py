@@ -381,7 +381,7 @@ class Scheduler:
                 running and waiting, for the run-alone rule.
             held: The ids of the queued jobs that must not start now, whatever else
                 is free: the jobs a server keeps for the one that replaces it. A held
-                job keeps its place, and it still counts for the run-alone rule.
+                job keeps its place and holds back no other job (:meth:`_rivals`).
         """
         found = self._next_admissible(busy_directories, others, held)
         if found is None:
@@ -425,7 +425,7 @@ class Scheduler:
         if self.available_slots() == 0:
             return None
         busy = set(busy_directories) | self._running_directories()
-        builds = [*others, *(entry.as_build() for entry in self.entries())]
+        builds = self._rivals(others, held)
         for offset in range(len(self._order)):
             idx = (self._rotation + offset) % len(self._order)
             for entry in self._queues.get(self._order[idx], ()):
@@ -434,6 +434,17 @@ class Scheduler:
                 if entry.directory not in busy and lone_block(entry.as_build(), builds) is None:
                     return idx, entry
         return None
+
+    def _rivals(self, others: Iterable[MachineBuild], held: Collection[str]) -> list[MachineBuild]:
+        """Return the builds the run-alone rule compares a job with that is not held.
+
+        While jobs are held, only what runs or what must start before them counts. A held
+        job starts when the jobs that are not held have ended, so none of those may wait
+        for it. A build outside this scheduler that waits may itself wait for a held job,
+        and is left out for the same reason.
+        """
+        own = [entry.as_build() for entry in self.entries() if entry.job_id not in held]
+        return [*(build for build in others if build.running or not held), *own]
 
     def copy(self) -> Scheduler:
         """Return an independent scheduler in the same state, for a caller that looks ahead.
@@ -452,12 +463,17 @@ class Scheduler:
         """Return the running jobs in admission order, then the queued ones by project."""
         return [*self._running.values(), *(entry for queue in self._queues.values() for entry in queue)]
 
-    def lone_blocker(self, job_id: str, others: Iterable[MachineBuild] = ()) -> MachineBuild | None:
-        """Return the build the run-alone rule makes a queued job wait for, or ``None``."""
+    def lone_blocker(
+        self, job_id: str, others: Iterable[MachineBuild] = (), held: Collection[str] = ()
+    ) -> MachineBuild | None:
+        """Return the build the run-alone rule makes a queued job wait for, or ``None``.
+
+        A job that is itself ``held`` keeps its place among all builds.
+        """
         entry = self.entry(job_id)
         if entry is None or entry.admitted_at:
             return None
-        return lone_block(entry.as_build(), [*others, *(other.as_build() for other in self.entries())])
+        return lone_block(entry.as_build(), self._rivals(others, () if job_id in held else held))
 
     # -- directory queries (what a waiting client is told) -----------------
 

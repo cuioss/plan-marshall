@@ -91,6 +91,7 @@ from _build_server_handover import (
     REFUSE_HANDOVER,
     STATE_HANDED_OVER,
     clear_handover,
+    mark_taken,
     may_be_taken,
     read_handover,
     write_handover,
@@ -730,6 +731,7 @@ class Daemon:
         self._upgrade_task: asyncio.Task[None] | None = None
         # Whether the queue was handed over: the daemon then exits and ends no job.
         self._handed_over = False
+        self._handed_over_jobs: list[str] = []
         # Set by serve(); what makes it return.
         self._leave: asyncio.Event | None = None
         # The queued jobs whose every submit came from a client that waits through a
@@ -905,10 +907,10 @@ class Daemon:
 
     @staticmethod
     def _audit_job_id(op: Any, request: dict[str, Any], response: dict[str, Any]) -> str:
-        """Return the ``job_id`` attribution: from the response on ``submit``, the request on ``wait``."""
+        """Return the ``job_id`` attribution: from the response on ``submit``, else from the request."""
         if op == 'submit':
             return str(response.get('job_id', ''))
-        if op == 'wait':
+        if op in ('wait', 'cancel'):
             return str(request.get('job_id', ''))
         return ''
 
@@ -1282,7 +1284,7 @@ class Daemon:
         slots, because a job held back by the first starts no sooner when the others
         are free. Both are empty for a job that nothing holds back.
         """
-        blocker = self._scheduler.lone_blocker(job_id, outside)
+        blocker = self._scheduler.lone_blocker(job_id, outside, self._held_jobs())
         if blocker is not None:
             return self._name_of(blocker), lone_reason(blocker)
         directory = self._waiting_on(self._scheduler.directory_of(job_id), held)
@@ -1755,6 +1757,17 @@ class Daemon:
             )
         except Exception as exc:  # any failure becomes a terminal result
             payload = status_payload('failure', error=str(exc))
+        asked = self._cancels.get(job_id)
+        if asked is not None and asked.is_set() and payload.get('status') != STATUS_KILLED:
+            # The build ended by itself while it was cancelled. The caller was told that it
+            # is cancelled, and its session must read the same.
+            payload = status_payload(
+                STATUS_KILLED,
+                reason=REASON_CANCELLED,
+                duration_seconds=payload.get('duration_seconds', 0),
+                log_file=payload.get('log_file', ''),
+                exit_code=-1,
+            )
         # How long this job waited for its directory/slot, carried on the
         # terminal result so the routed client can report the wait it paid.
         payload.setdefault('queued_seconds', self._scheduler.queued_seconds(job_id))
@@ -1791,6 +1804,12 @@ class Daemon:
         that has ended is left as it is, and so is one that is being ended.
         """
         job_id = str(request.get('job_id') or '')
+        if self._handed_over:
+            # The queue is with the next server; the caller asks there.
+            return {
+                **status_payload(STATUS_REFUSED, reason=REFUSE_HANDOVER, job_id=job_id),
+                HANDOVER_SUBMIT_FLAG: True,
+            }
         entry = self._scheduler.entry(job_id) if job_id else None
         if entry is None:
             record = self._journal.get(job_id) if job_id else None
@@ -1978,12 +1997,18 @@ class Daemon:
         Asked by the process that carries the pending upgrade out, again and again until
         the answer is ``ok``. The jobs are named with their arrival, their order and the
         project whose turn is next; their specs stay in their records. A handover that
-        cannot be written ends the upgrade and not the server.
+        cannot be written ends the upgrade and not the server, and a server that is told to
+        stop hands nothing over. Asked again after the handover, the same process gets the
+        same answer, because the first one may not have reached it.
         """
-        if self._upgrade is None or self._handed_over:
+        if self._upgrade is None:
             return status_payload(STATUS_REFUSED, reason=REFUSE_NOT_PENDING)
         if self._carrier_of(request) != self._upgrade:
             return status_payload(STATUS_REFUSED, reason=REFUSE_SUPERSEDED)
+        if self._handed_over:
+            return {'status': 'ok', 'handed_over': list(self._handed_over_jobs)}
+        if self._stopping:
+            return status_payload(STATUS_REFUSED, reason=REFUSE_DAEMON_STOPPING)
         waits_for = self._open_before_exit()
         if waits_for or self._tasks:
             return status_payload(STATUS_REFUSED, reason=REFUSE_BUILDS_OPEN, waits_for=waits_for)
@@ -2009,6 +2034,7 @@ class Daemon:
         try:
             write_handover(payload)
         except Exception as exc:  # the queue stays here, and so does the server
+            clear_handover()  # the write may have failed after the file was in its place
             write_daemon_log('handover_not_written', error=f'{type(exc).__name__}: {exc}')
             self._cancel_upgrade(REFUSE_HANDOVER_NOT_WRITTEN)
             return status_payload(STATUS_REFUSED, reason=REFUSE_HANDOVER_NOT_WRITTEN)
@@ -2016,7 +2042,7 @@ class Daemon:
         self.stop_admitting()
         self._scheduler.withdraw_queued()
         self._jobs_changed = True
-        job_ids = [entry.job_id for entry in queued]
+        self._handed_over_jobs = job_ids = [entry.job_id for entry in queued]
         write_daemon_log('handed_over', job_ids=job_ids)
         if self._leave is not None:
             self._leave.set()
@@ -2025,25 +2051,26 @@ class Daemon:
     def _take_handover(self) -> set[str]:
         """Queue the jobs the server before this one handed over, and return their ids.
 
-        The file is removed before a job is taken, so a second start finds none. A
-        handover that is too old, of another version or unreadable is void: its jobs
-        are then open jobs like any other and end as ``killed``. Each job is checked
-        against the registration again; one that no longer passes ends as ``killed``
-        with :data:`REASON_NOT_TAKEN_OVER`.
+        The file is marked as taken before a job is, so a second start takes none, and it
+        stays until this server serves (:meth:`_end_handover`): the clients that find no
+        server meanwhile go on waiting. A handover that is too old, already taken, of
+        another version or cannot be marked is void: its jobs end as ``killed`` with
+        :data:`REASON_HANDOVER_VOID`. Each job is checked against the registration again;
+        one that no longer passes ends as ``killed`` with :data:`REASON_NOT_TAKEN_OVER`.
         """
         handover = read_handover()
         if handover is None:
-            if not clear_handover():
-                write_daemon_log('handover_not_removed')
-            return set()
-        if not clear_handover():
-            write_daemon_log('handover_void', reason='not_removed')
             return set()
         named = handover.get('jobs')
         listed = named if isinstance(named, list) else []
-        if not may_be_taken(handover) or handover.get('version') != VERSION:
-            reason = 'version' if may_be_taken(handover) else 'too_old_or_unreadable'
-            write_daemon_log('handover_void', reason=reason)
+        if not may_be_taken(handover):
+            void = 'too_old_or_taken'
+        elif handover.get('version') != VERSION:
+            void = 'version'
+        else:
+            void = '' if mark_taken(handover) else 'not_marked'
+        if void:
+            write_daemon_log('handover_void', reason=void)
             # Nobody built these jobs. Their result says so, and a session that still
             # asks for one builds it in process.
             for job in listed:
@@ -2075,6 +2102,12 @@ class Daemon:
         )
         write_daemon_log('handover_taken', job_ids=taken, refused=refused)
         return set(taken)
+
+    @staticmethod
+    def _end_handover() -> None:
+        """Remove the handover, once this server answers the clients that waited for it."""
+        if not clear_handover():
+            write_daemon_log('handover_not_removed')
 
     def _restore_job(self, job_id: str, entry: dict[str, Any], job: dict[str, Any], registry: dict[str, Any]) -> str:
         """Queue one handed-over job; return why not, or ``''`` when it is queued."""
@@ -2286,6 +2319,7 @@ class Daemon:
         # the readiness marker NOW (the finally below is only the crash/unwind
         # safety net), so its presence means exactly "still starting".
         clear_starting_marker()
+        self._end_handover()
         # Drop the job records of an earlier daemon: their process id may meanwhile
         # belong to another live process, which would make them count. The write may
         # wait for the file's guard, so the bind does not wait for it.

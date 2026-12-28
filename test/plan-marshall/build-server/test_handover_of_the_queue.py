@@ -36,8 +36,11 @@ def _status(server: Server, job_id: str) -> str:
     return str(record['status'])
 
 
-def _next_server(server: Server, slots: int) -> set[str]:
-    """Start the next server over the same records and return the ids of the jobs it took."""
+def _next_server(server: Server, slots: int, *, serves: bool = True) -> set[str]:
+    """Start the next server over the same records and return the ids of the jobs it took.
+
+    One that does not serve was killed between its take of the queue and its first answer.
+    """
     daemon = marshalld.Daemon(
         scheduler=Scheduler(max_slots=slots),
         journal=Journal(),
@@ -46,6 +49,8 @@ def _next_server(server: Server, slots: int) -> set[str]:
     )
     taken: set[str] = daemon._take_handover()
     daemon._journal.replay_on_restart(keep=taken)
+    if serves:
+        daemon._end_handover()
     server.daemon = daemon
     return taken
 
@@ -293,8 +298,9 @@ def test_a_handover_that_cannot_be_taken_starts_no_build(server, spoil, reason):
     server.run(scenario, slots=1)
 
 
-def test_a_second_start_does_not_take_the_same_handover_again(server):
-    """The server that took the queue is killed: the one after it finds no handover and runs none of it."""
+@pytest.mark.parametrize('served', [True, False], ids=['after-it-served', 'before-it-served'])
+def test_a_second_start_does_not_take_the_same_handover_again(server, served):
+    """The server that took the queue is killed: the one after it runs none of it."""
 
     async def scenario(server):
         await server.submit('a/w1', waits_through=True)
@@ -303,7 +309,8 @@ def test_a_second_start_does_not_take_the_same_handover_again(server):
         await server.finish('a/w1')
         _ask_handover(server)
 
-        assert _next_server(server, 1) == {queued}
+        assert _next_server(server, 1, serves=served) == {queued}
+        assert handover.handover_path().exists() is (not served)
         assert _next_server(server, 1) == set()
         server.daemon._admit_ready()
 

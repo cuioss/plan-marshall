@@ -9,6 +9,10 @@ the jobs with their ids, their arrival times and their order. The file states
 jobs for :data:`HANDOVER_TAKE_SECONDS`, and a client whose request finds no server tries
 again until :data:`HANDOVER_WAIT_SECONDS` have passed.
 
+The new server has the jobs before it answers on its socket. It therefore marks the file
+:data:`STATE_TAKEN` first, which offers the jobs to no other server and still announces
+the change to the clients, and removes it once it serves.
+
 The daemon writes and takes the file and the client reads the announcement, so the
 names and the two bounds live here and nowhere else. Reading never raises: a file that
 is absent, unreadable or of another shape announces nothing, and the reader then
@@ -29,6 +33,10 @@ from file_ops import atomic_write_file
 HANDOVER_FILENAME = 'handover.json'
 
 STATE_HANDED_OVER = 'handed_over'
+"""``state`` of a queue that the next server may take."""
+
+STATE_TAKEN = 'taken'
+"""``state`` of a queue that a starting server took and does not serve yet."""
 
 HANDOVER_SUBMIT_FLAG = 'handover'
 """Key of a ``submit`` request whose client waits through a change of servers.
@@ -93,6 +101,15 @@ def write_handover(payload: dict[str, Any]) -> None:
         os.chmod(path, _FILE_MODE)
 
 
+def mark_taken(payload: dict[str, Any]) -> bool:
+    """Offer the handover to no other server, and keep it announced; return whether that worked."""
+    try:
+        write_handover({**payload, 'state': STATE_TAKEN})
+    except OSError:
+        return False
+    return True
+
+
 def clear_handover() -> bool:
     """Remove the handover file; return whether none is left."""
     try:
@@ -103,8 +120,8 @@ def clear_handover() -> bool:
 
 
 def written_at(payload: dict[str, Any] | None) -> float | None:
-    """Return when a handed-over queue was written, or ``None`` for anything else."""
-    if not isinstance(payload, dict) or payload.get('state') != STATE_HANDED_OVER:
+    """Return when a queue was handed over, taken since or not, or ``None`` for anything else."""
+    if not isinstance(payload, dict) or payload.get('state') not in (STATE_HANDED_OVER, STATE_TAKEN):
         return None
     written = payload.get('written_epoch')
     if isinstance(written, bool) or not isinstance(written, (int, float)):
@@ -115,7 +132,7 @@ def written_at(payload: dict[str, Any] | None) -> float | None:
 def may_be_taken(payload: dict[str, Any] | None, now: float | None = None) -> bool:
     """Return whether a new server may still take the jobs of this handover."""
     written = written_at(payload)
-    if written is None:
+    if written is None or payload is None or payload['state'] == STATE_TAKEN:
         return False
     age = (time.time() if now is None else now) - written
     return 0 <= age <= HANDOVER_TAKE_SECONDS
