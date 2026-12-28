@@ -183,43 +183,50 @@ def mark_served(server: dict[str, Any]) -> bool:
     return _change_state(lambda found: found.get('state') == STATE_TAKEN, STATE_SERVED, server=server)
 
 
-def its_server_lives(payload: dict[str, Any]) -> bool:
-    """Return whether the process that took the queue of this handover still lives."""
-    server = payload.get('server')
-    return isinstance(server, dict) and record_is_live(server)
-
-
 def give_up_handover() -> dict[str, Any]:
     """Say that no server builds the jobs of the handover; return the handover as it is afterwards.
 
-    For a session that waited for one of the jobs and whose time is over. With the state
-    :data:`STATE_VOID` it builds the job itself. With :data:`STATE_SERVED` the job is that of
-    the process under ``server``, which is in the same answer because the file may be gone
-    a moment later. With any other state nobody has said yet who builds the job: the
-    handover is still announced, or a server may be about to say so. An empty answer means
-    that there is no handover.
+    For a session that waited for one of the jobs and whose time is over. It builds the job
+    itself with the state :data:`STATE_VOID` and with no other. Any other state means that
+    a server builds the job or may still say that it does. An empty answer means that there
+    is no handover.
 
-    When the session cannot write, the handover counts as void only if no server can claim
-    the jobs any more: none took them in time, or the one that did is gone. What kept the
-    session from writing may be over when a server writes.
+    The state is written under the lock. Where that is not possible, or a server has the
+    jobs already, :func:`_as_it_counts` decides from what is there.
     """
+    if read_handover() is None:
+        return {}
+    with contextlib.suppress(OSError), _alone():
+        found = read_handover()
+        if found is None:
+            return {}
+        if found.get('state') not in (STATE_SERVED, STATE_VOID) and _announced_until(found, time.time()) is None:
+            void = {**found, 'state': STATE_VOID}
+            write_handover(void)
+            return void
+    return _as_it_counts()
+
+
+def _as_it_counts() -> dict[str, Any]:
+    """Return the handover, with the state :data:`STATE_VOID` if no server can build its jobs any more.
+
+    Needs no lock, because the file is read after the fact that decides:
+
+    * The time to take the queue is over, and the file read then says that nobody took it.
+      A server that writes later finds its own write too late (:func:`mark_taken`).
+    * The process that has the queue is gone, and the file read then is still the one that
+      names it. A server that hands its jobs on writes that before it ends.
+    """
+    now = time.time()
     found = read_handover()
     if found is None:
         return {}
-    try:
-        with _alone():
-            current = read_handover()
-            if current is None:
-                return {}
-            found = current
-            if found.get('state') in (STATE_SERVED, STATE_VOID) or announced_until() is not None:
-                return found
-            write_handover({**found, 'state': STATE_VOID})
-    except BlockingIOError:
-        return found
-    except OSError:
-        if found.get('state') == STATE_SERVED or its_server_lives(found) or announced_until() is not None:
+    if found.get('state') in (STATE_TAKEN, STATE_SERVED):
+        server = found.get('server')
+        if (isinstance(server, dict) and record_is_live(server)) or read_handover() != found:
             return found
+    elif _announced_until(found, now) is not None:
+        return found
     return {**found, 'state': STATE_VOID}
 
 
@@ -267,9 +274,13 @@ def announced_until(now: float | None = None) -> float | None:
     The time is in epoch seconds. ``None`` means that no handover was written, or that
     its time has passed: the client then behaves as with a server that is only down.
     """
-    written = written_at(read_handover())
+    return _announced_until(read_handover(), time.time() if now is None else now)
+
+
+def _announced_until(payload: dict[str, Any] | None, now: float) -> float | None:
+    """Return until when this handover is announced, or ``None`` when it is not at ``now``."""
+    written = written_at(payload)
     if written is None:
         return None
-    current = time.time() if now is None else now
     deadline = written + HANDOVER_WAIT_SECONDS
-    return deadline if written <= current < deadline else None
+    return deadline if written <= now < deadline else None

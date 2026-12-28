@@ -180,6 +180,47 @@ def test_a_session_that_cannot_write_builds_only_without_a_server_that_has_the_j
     )
 
 
+@pytest.mark.parametrize('taken', [True, False], ids=['a-server-takes-it-meanwhile', 'control-none-does'])
+def test_a_session_that_pauses_before_the_lock_decides_from_what_is_there_afterwards(monkeypatch, taken):
+    """It read a queue nobody had taken; its time is over and the lock is out of reach when it goes on."""
+    _claimed(lives=False, state=handover.STATE_HANDED_OVER)
+    handover.write_handover({**(handover.read_handover() or {}), 'written_epoch': time.time()})
+    alone = handover._alone
+
+    @contextlib.contextmanager
+    def pause_and_fail() -> Any:
+        monkeypatch.setattr(handover, '_alone', alone)
+        if taken:
+            assert handover.mark_taken(process_identity(os.getpid()))
+        monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 0.0)
+        raise PermissionError('no lock')
+        yield
+
+    monkeypatch.setattr(handover, '_alone', pause_and_fail)
+
+    assert handover.give_up_handover()['state'] == (handover.STATE_TAKEN if taken else handover.STATE_VOID)
+
+
+@pytest.mark.parametrize('hands_on', [True, False], ids=['it-hands-the-job-on', 'control-it-only-ends'])
+def test_a_server_that_handed_the_job_on_before_it_ended_is_not_the_last_one(monkeypatch, hands_on):
+    """The session looks whether the process lives after the server served, was replaced and is gone."""
+    _claimed(lives=False)
+    _server_answers(monkeypatch, None, None, _ENDED)
+
+    def look(_server: dict[str, Any]) -> bool:
+        if hands_on:
+            handover.write_handover({'state': handover.STATE_HANDED_OVER, 'written_epoch': time.time()})
+        return False
+
+    monkeypatch.setattr(handover, 'record_is_live', look)
+
+    result = _wait()
+
+    assert (result['status'], result.get('reason')) == (
+        ('success', None) if hands_on else ('degraded', 'handover_void')
+    )
+
+
 @_LIVES
 def test_a_routed_build_is_handed_back_and_not_built_during_the_pause(tmp_path, monkeypatch, lives):
     """The build wrapper returns the job to wait for; only without the server does it build in process."""

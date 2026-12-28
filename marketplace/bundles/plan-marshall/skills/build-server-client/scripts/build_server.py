@@ -65,11 +65,9 @@ from _build_server_handover import (
     HANDOVER_SUBMIT_FLAG,
     REASON_HANDOVER_VOID,
     REFUSE_HANDOVER,
-    STATE_SERVED,
     STATE_VOID,
     announced_until,
     give_up_handover,
-    its_server_lives,
     read_handover,
 )
 from _build_server_protocol import (
@@ -323,8 +321,7 @@ def _ask_for_handed_over_job(job_id: str, bound: float) -> tuple[dict[str, Any] 
             asked_again = True
             continue
         handed_over = True
-        gone = found.get('state') == STATE_SERVED and not its_server_lives(found)
-        if gone or found.get('state') == STATE_VOID:
+        if found.get('state') == STATE_VOID:
             return None, REASON_HANDOVER_VOID
         if time.monotonic() >= ends:
             return {'status': STATUS_QUEUED, 'job_id': job_id}, None
