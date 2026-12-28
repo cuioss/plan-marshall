@@ -863,7 +863,8 @@ def run_cancel(args: Namespace) -> dict[str, Any]:
     elif response.get('ending') is True:
         message = 'the build is already being cancelled; nothing was changed'
     else:
-        message = f'the build has already ended ({job_status}); nothing was changed'
+        why = str(response.get('job_reason') or '')
+        message = f'the build has already ended ({job_status}{f": {why}" if why else ""}); nothing was changed'
     return {'status': 'success', 'job_id': job_id, 'cancelled': cancelled, 'job_status': job_status, 'message': message}
 
 

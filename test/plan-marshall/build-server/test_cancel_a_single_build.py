@@ -79,6 +79,9 @@ def test_a_cancelled_build_ends_as_killed_with_the_reason_and_no_session_builds_
     waited = _waited(cancelled)
     assert (waited['status'], waited['job_status'], waited['reason']) == ('success', 'killed', 'cancelled')
     assert 'cancelled' in waited['message']
+    # A cancel whose first answer was lost is sent again, and still reads what ended the build.
+    again = _cancel(cancelled, site.tree)
+    assert (again['cancelled'], 'already ended (killed: cancelled)' in again['message']) == (False, True)
     assert site.fates()[cancelled] == 'killed'
     if state == 'queued':
         assert (site.runs('two'), site.record(other)['status'], gone(processes)) == (0, 'running', False)
@@ -271,6 +274,33 @@ def test_a_build_that_runs_in_its_own_session_is_refused_by_name(tmp_path, monke
         assert (answer['status'], answer.get('reason')) == expected
         assert server.queue_file.read_bytes() == before
         assert (await server.status(job))['status'] == 'running'
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('stored', [False, True], ids=['its-result-could-not-be-stored', 'control-it-was-stored'])
+def test_a_cancel_of_an_ended_build_names_its_end_state_and_is_audited_for_the_asking_tree(
+    tmp_path, monkeypatch, stored
+):
+    """The record of a build whose result the disk refused still says running; its result does not."""
+    server = Server(tmp_path, monkeypatch)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError(28, 'No space left on device')
+
+    async def scenario(server: Server) -> None:
+        job = await server.submit('a/w1')
+        if not stored:
+            monkeypatch.setattr(server.daemon._journal, 'record_result', refuse)
+        await server.finish('a/w1')
+
+        answer = await server.daemon.handle_request(
+            {'op': 'cancel', 'job_id': job, 'project_path': server.tree('a/w1')}
+        )
+
+        assert (answer['cancelled'], answer['job_status']) == (False, 'success')
+        rows = [row for row in server.daemon._interaction_audit.read_all() if row.get('op') == 'cancel']
+        assert [(row['job_id'], row['project_root']) for row in rows] == [(job, server.tree('a/w1'))]
 
     server.run(scenario)
 

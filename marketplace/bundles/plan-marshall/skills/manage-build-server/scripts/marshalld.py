@@ -893,10 +893,15 @@ class Daemon:
     def _audit_attribution(op: Any, request: dict[str, Any]) -> tuple[str, str]:
         """Return the ``(project_root, plan_id)`` attribution for a request.
 
-        Only a ``submit`` carries a job spec; ``ping`` / ``wait`` / ``queue`` carry
-        none, so both fields are empty for them. ``project_root`` is canonicalised so
-        it matches the caller-canonical root the operator ``logs`` verb filters on.
+        A ``submit`` carries a job spec, and a ``cancel`` names the tree it was asked
+        from, which with ``--force`` need not be the tree of the build. Every other
+        request carries neither, so both fields are empty for it. ``project_root`` is
+        canonicalised so it matches the caller-canonical root the operator ``logs`` verb
+        filters on.
         """
+        if op == 'cancel':
+            asked_from = request.get('project_path')
+            return canonicalize_root(asked_from) if isinstance(asked_from, str) and asked_from else '', ''
         if op == 'submit':
             job_raw = request.get('job')
             if isinstance(job_raw, dict):
@@ -1813,8 +1818,16 @@ class Daemon:
         entry = self._scheduler.entry(job_id) if job_id else None
         if entry is None:
             record = self._journal.get(job_id) if job_id else None
-            if record is not None:
-                return {'status': 'ok', 'job_id': job_id, 'cancelled': False, 'job_status': record.get('status', '')}
+            # A result that could not be stored is kept here; the record then still says `running`.
+            ended = self._kept_results.get(job_id) or (record or {}).get('result') or {}
+            if ended or record is not None:
+                return {
+                    'status': 'ok',
+                    'job_id': job_id,
+                    'cancelled': False,
+                    'job_status': str(ended.get('status') or (record or {}).get('status', '')),
+                    'job_reason': str(ended.get('reason') or ''),
+                }
             if any(job_id in (build.build_id, self._identity(build.record)) for build in self._outside_builds()):
                 # A build that runs in its own session is ended there, not here.
                 return status_payload(STATUS_REFUSED, reason=REFUSE_IN_PROCESS_BUILD, job_id=job_id)
