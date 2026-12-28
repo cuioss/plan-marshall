@@ -354,14 +354,16 @@ def test_a_cancel_whose_answer_was_lost_takes_the_answer_of_the_next_try(tmp_pat
     assert (result['status'], result['cancelled']) == ('success', True)
 
 
-def test_a_submit_whose_answer_is_lost_is_built_in_process(tmp_path, wire):
-    """It is sent once more, because the server may have its job; the second answer is lost as well."""
+def test_a_submit_whose_answer_is_lost_twice_is_not_built_in_process(tmp_path, wire, monkeypatch):
+    """The server got it both times, so it may have the job. It is sent again also when its time is over."""
+    monkeypatch.setattr(client, '_LOST_SUBMIT_SECONDS', 0.0)
     served = wire(_PING, None, _PING, None)
 
     result = _submit(tmp_path)
 
     served.result(timeout=5)
-    assert (result['status'], result['reason']) == ('degraded', 'unreachable')
+    assert (result['status'], result.get('error')) == ('error', 'submit_not_confirmed')
+    assert result['reason'] == 'reply_lost'
 
 
 def test_a_handover_whose_time_has_passed_is_no_announcement(tmp_path):

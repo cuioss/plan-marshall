@@ -450,16 +450,81 @@ def test_a_submit_keeps_its_own_limit_while_a_change_of_servers_stays_announced(
     assert (result['status'], result['reason']) == outcome
 
 
-@pytest.mark.parametrize('lives', [True, False], ids=['it-lives', 'control-it-is-gone'])
-def test_the_build_wrapper_builds_nothing_for_a_submit_that_is_not_confirmed(home, monkeypatch, capsys, lives):
-    """It reports that the outcome is not known: neither a red build nor a second one."""
+@pytest.mark.parametrize(
+    ('answers', 'outcome'),
+    [
+        ([_LOST, None], ('error', 'reply_lost')),
+        ([_LOST, _LOST, _LOST, _QUEUED], ('success', None)),
+        ([None, _QUEUED], ('degraded', 'socket_absent')),
+    ],
+    ids=['then-no-server-is-there', 'then-the-slow-server-answers', 'control-it-reached-no-server'],
+)
+def test_a_submit_whose_answer_was_lost_is_not_built_in_process_without_a_change_of_servers(
+    home, monkeypatch, answers, outcome
+):
+    """The server may have built the job. While it takes requests, it is asked on for its answer."""
+    _answers(monkeypatch, *answers)
+
+    result = _submit(home)
+
+    assert (result['status'], result.get('reason')) == outcome
+
+
+def _route_build(monkeypatch, directory: str) -> tuple[dict[str, Any] | None, str]:
+    """Route one build as the wrapper does; without a result the wrapper builds in process."""
     monkeypatch.delenv(MARSHALLD_JOB_ENV, raising=False)
     monkeypatch.setattr(factory, '_load_build_server', lambda: client)
     monkeypatch.setattr(client, 'run_preflight', lambda _args: {'preflight': 'ready'})
-    _server_that_pauses_on(monkeypatch, lives=lives)
     config = execute_config(factory, CaptureStrategy.TOOL_LOG_FLAG)
+    routed: tuple[dict[str, Any] | None, str] = factory._route_to_daemon(config, directory, 'plan-x')
+    return routed
 
-    result, reason = factory._route_to_daemon(config, str(home), 'plan-x')
+
+@_HANDED_ON
+def test_a_server_that_goes_on_after_the_session_gave_up_makes_the_only_build(home, server, monkeypatch, handed_on):
+    """The paused server got every try and reads them only when it goes on."""
+    monkeypatch.setattr(client, '_LOST_SUBMIT_SECONDS', 0.3)
+    tree = Path(server.tree('a/w1'))
+    tree.mkdir(parents=True)
+    unread: list[dict[str, Any]] = []
+
+    def pauses(request: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+        unread.append(request)
+        raise client.ReplyLost('timed out')
+
+    monkeypatch.setattr(client, '_handshake', lambda _path: ({'status': 'ok'}, None))
+    monkeypatch.setattr(client, '_call_daemon', pauses)
+
+    async def scenario(server):
+        if handed_on:
+            assert server.in_process('b/w1')
+            await server.submit('b/w1', waits_through=True)
+            await server.upgrade()
+            assert server.hand_over()['status'] == 'ok'
+            assert len(server.next_server(1, serves=False)) == 1
+            assert (handover.read_handover() or {})['state'] == handover.STATE_SERVED
+
+        result, _reason = _route_build(monkeypatch, str(tree))
+        built_in_process = result is None
+
+        replies = [await server.daemon.handle_request(request) for request in unread]
+        await server.finish('a/w1')
+
+        assert len(replies) > 1
+        assert {reply['status'] for reply in replies} == {'queued'}
+        assert len({reply['job_id'] for reply in replies}) == 1
+        assert (len(server.job_env), built_in_process) == (1, False)
+        assert (await server.status(replies[0]['job_id']))['status'] == 'success'
+
+    server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize('lives', [True, False], ids=['it-lives', 'control-it-is-gone'])
+def test_the_build_wrapper_builds_nothing_for_a_submit_that_is_not_confirmed(home, monkeypatch, capsys, lives):
+    """It reports that the outcome is not known: neither a red build nor a second one."""
+    _server_that_pauses_on(monkeypatch, lives=lives)
+
+    result, reason = _route_build(monkeypatch, str(home))
 
     if not lives:
         assert (result, reason) == (None, 'handover_void')

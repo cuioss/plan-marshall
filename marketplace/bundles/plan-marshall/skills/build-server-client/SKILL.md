@@ -245,8 +245,9 @@ first returns `job_status: queued`
 (see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)). Those seconds count as no degraded build in the fallback record.
 Without an announced handover every reason above falls back at once.
 
-A `submit` whose answer is lost may have reached a server, so it is sent once more also without
-an announced handover, and during a change of servers it takes its job back as a `wait` does.
+A `submit` whose answer is lost may have reached a server, so it is sent again also without
+an announced handover, for up to 90 seconds while a server takes it and the answer is lost again.
+During a change of servers it takes its job back as a `wait` does.
 It carries the same id each time. The server that answered it, and the one that took that
 server's queue, recognise the id for ten minutes: the caller gets the job it already had, also
 when that job has ended, and the job counts no second submit. A session that was paused can come
@@ -259,9 +260,10 @@ answer.
 `error: submit_not_confirmed`. That is no `degraded` return, and the caller must not build in
 process: the job may run on the server at any moment, or have run there. The `reason` is
 
-- `reply_lost`: the answer to the submit was lost. Then either the server refused it when it was
-  sent again, which does not say what became of the first try; or a change of servers was announced,
-  and the server that may have the job lives and answered nobody for 90 seconds; or
+- `reply_lost`: the answer to the submit was lost, and sending it again brought no job either: it
+  was refused, its answer was lost again, or no server was there. None of these says what became
+  of the first try. The one exception is a change of servers in which the session took the job
+  back: that is `degraded` with `handover_void`; or
 - `submit_too_old`: the refusal above.
 
 The build wrapper then reports `status: indeterminate` and builds nothing. Do not simply run the
@@ -270,16 +272,14 @@ server cannot be reached. Find out what became of the first one:
 
 1. `build_server queue` lists the job while it is queued or running. Only a reply with
    `queue_view: listed` says anything about it.
-2. `manage_build_server logs --root` with the directory of the build lists each submit the server
-   accepted there, with its `job_id` and how the job ended. `build_server wait --job-id` then returns
-   the result.
+2. `manage_build_server logs --root` with the directory of the build lists submits the server
+   accepted there, with the `job_id` and how the job ended. `build_server wait --job-id` then returns
+   the result. The list has the latest 50 records unless `--limit` asks for more, and it does not
+   read the older file that `older_generations_exist` names.
 
-Run the build again when neither names it on a server that answers, or when a second build of the
-same tree does no harm.
-
-A submit whose answer is lost twice without an announced handover is `degraded` with
-`unreachable`; when that server is still up and has the job, the lock of the directory keeps the two
-builds apart.
+When neither names the job, the outcome stays unknown: a missing record does not show that the build
+never ran. Run it again only when a second build of the same tree does no harm, and report that the
+first one may have run.
 
 ## Cancelling one build
 

@@ -142,8 +142,8 @@ REASON_HANDSHAKE_FAILED = 'handshake_failed'
 REASON_REPLY_LOST = 'reply_lost'
 """``reason`` of a cancel or a submit that was sent and whose answer did not arrive.
 
-It is not one of the fallback reasons: a submit that falls back after it names
-:data:`REASON_UNREACHABLE`."""
+It is not one of the fallback reasons: a submit reports it with
+:data:`ERROR_SUBMIT_NOT_CONFIRMED`."""
 
 _LOST_SUBMIT_SECONDS = 90.0
 """How long a submit whose answer was lost asks a server that may have its job.
@@ -326,9 +326,10 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
     answer with, so its reason is :data:`ERROR_SUBMIT_NOT_CONFIRMED`: the one reason after
     which this session must not build.
 
-    That is also the reason when the submit is sent again and the answer names no job. Such
-    an answer speaks of the second try. The first may have been accepted, by this server or
-    by one before it, and the build may have run.
+    That is also the reason when the submit is sent again and the answer names no job, or none
+    comes. Both speak of the later try. The first may have been accepted, by this server or
+    by one before it, and the build may have run. So after a lost answer this session builds
+    only a job that it took back.
 
     Returns:
         ``(response, None)`` or ``(None, reason)``, with the reasons of
@@ -355,8 +356,12 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
         found = give_up_handover()
         if not found:
             # The new server removed the handover once it served, so it answers now, or there was none.
-            if asked_again or not (handed_over or reason in (REASON_HANDOVER_VOID, REASON_REPLY_LOST)):
-                return None, reason
+            # A server that loses the answer again still takes requests, so it is asked until the end.
+            once_more = not asked_again and (handed_over or reason in (REASON_HANDOVER_VOID, REASON_REPLY_LOST))
+            if not once_more and (reason != REASON_REPLY_LOST or time.monotonic() >= ends):
+                return None, reason if waits else ERROR_SUBMIT_NOT_CONFIRMED
+            if asked_again:
+                time.sleep(HANDOVER_RETRY_SECONDS)
             asked_again = True
             continue
         handed_over = True
@@ -716,8 +721,8 @@ def _submit_not_confirmed(plan_id: str, notation: str, reason: str) -> dict[str,
         'message': f'a build server may have accepted this build without this session getting its answer ({reason}), '
         'so whether it runs or has run there is unknown. This session built nothing. Find out what became of it '
         'before you run the build again, which may build it a second time: `build_server queue` lists it while it '
-        'is queued or running, and `manage_build_server logs` shows the submits the server accepted and how '
-        'their jobs ended.',
+        'is queued or running, and `manage_build_server logs` shows submits the server accepted and how their '
+        'jobs ended. A job that neither names may have run all the same.',
     }
 
 
@@ -772,8 +777,6 @@ def run_submit(args: Namespace) -> dict[str, Any]:
         return _submit_not_confirmed(plan_id, notation, REASON_REPLY_LOST)
     if response is not None and response.get('reason') == REFUSE_SUBMIT_TOO_OLD:
         return _submit_not_confirmed(plan_id, notation, REFUSE_SUBMIT_TOO_OLD)
-    if reason == REASON_REPLY_LOST:
-        reason = REASON_UNREACHABLE
     if response is None:
         _audit_log(
             plan_id,
