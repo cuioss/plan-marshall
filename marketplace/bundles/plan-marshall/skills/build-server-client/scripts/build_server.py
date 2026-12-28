@@ -60,12 +60,17 @@ from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
+from _build_directory_state import record_is_live
 from _build_server_handover import (
     HANDOVER_RETRY_SECONDS,
     HANDOVER_SUBMIT_FLAG,
     REASON_HANDOVER_VOID,
     REFUSE_HANDOVER,
+    STATE_SERVED,
+    STATE_VOID,
     announced_until,
+    give_up_handover,
+    read_handover,
 )
 from _build_server_protocol import (
     APPLIED_BOUND_WIRE_FIELDS,
@@ -117,6 +122,12 @@ _CONNECT_TIMEOUT_SECONDS = 5.0
 
 _WAIT_TIMEOUT_MARGIN_SECONDS = 30
 """Extra socket-read budget over the wait bound (the daemon holds up to `bound`)."""
+
+_SERVED_WAIT_SECONDS = 15.0
+"""How long a session asks on for a job the new server has said it builds.
+
+The server says so right before it opens its socket, so a server that lives answers long
+before this. One that does not has a fault, and the session then builds in process."""
 
 # Degraded (fallback) reasons — the caller reads `reason` and falls back to an
 # in-process build; NONE of these is a hard failure.
@@ -285,6 +296,46 @@ def _handshake(sock_path: Path) -> tuple[dict[str, Any] | None, str | None]:
     if str(response.get('version', '')) != PROTOCOL_VERSION:
         return None, REASON_VERSION_MISMATCH
     return response, None
+
+
+def _server_is_coming() -> bool:
+    """Return whether the process that said it builds the handed-over jobs still lives."""
+    server = (read_handover() or {}).get('server')
+    return isinstance(server, dict) and record_is_live(server)
+
+
+def _ask_for_handed_over_job(request: dict[str, Any], *, timeout: float) -> tuple[dict[str, Any] | None, str | None]:
+    """Ask for a job a server has queued, and return without an answer only when this session may build it.
+
+    :func:`_ask_through_handover` ends when the announced time is over. The new server may
+    have the job by then and serve a moment later, so this session first says that it takes
+    the job back (:func:`_build_server_handover.give_up_handover`). When the server was
+    faster the job is the server's, and it is asked on while its process lives, for
+    :data:`_SERVED_WAIT_SECONDS`.
+
+    Returns:
+        As :func:`_ask_through_handover`.
+    """
+    served_until: float | None = None
+    removed = False
+    while True:
+        response, reason = _ask_through_handover(request, timeout=timeout)
+        if response is not None:
+            return response, None
+        state = give_up_handover()
+        if state == STATE_VOID:
+            return None, REASON_HANDOVER_VOID
+        if state == STATE_SERVED:
+            now = time.monotonic()
+            served_until = now + _SERVED_WAIT_SECONDS if served_until is None else served_until
+            if now >= served_until or not _server_is_coming():
+                return None, REASON_HANDOVER_VOID
+            time.sleep(HANDOVER_RETRY_SECONDS)
+        elif not state:
+            # No handover: the new server removed it once it served, or there was none.
+            if removed or (served_until is None and reason != REASON_HANDOVER_VOID):
+                return None, reason
+            removed = True
 
 
 def _ask_through_handover(
@@ -739,7 +790,7 @@ def run_wait(args: Namespace) -> dict[str, Any]:
     plan_id = record_plan_id if isinstance(record_plan_id, str) and record_plan_id.strip() else requested_plan_id
 
     bound = args.bound if args.bound is not None else _DEFAULT_WAIT_BOUND
-    response, reason = _ask_through_handover(
+    response, reason = _ask_for_handed_over_job(
         {'op': 'wait', 'job_id': job_id, 'bound': bound}, timeout=float(bound) + _WAIT_TIMEOUT_MARGIN_SECONDS
     )
     if response is not None and (response.get('status'), response.get('reason')) == (

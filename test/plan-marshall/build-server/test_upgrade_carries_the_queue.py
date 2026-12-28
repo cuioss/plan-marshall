@@ -19,6 +19,7 @@ from typing import Any
 import _build_server_handover as handover
 import pytest
 from _build_directory_state import process_identity
+from _build_server_protocol import LIVE_STATUSES
 from _build_server_registry import unregister_project
 from _machine_config import write_max_slots
 from _poll_until import poll_until
@@ -29,7 +30,6 @@ from conftest import load_script_module, parse_ns
 client = load_script_module('plan-marshall', 'build-server-client', 'build_server.py', register=False)
 
 _UPGRADE_ARGS = parse_ns('plan-marshall', 'manage-build-server', 'manage_build_server.py', 'upgrade', register=False)
-_LIVE = ('queued', 'running')
 
 
 @pytest.fixture
@@ -58,7 +58,7 @@ def _session(job_id: str) -> dict[str, Any]:
     """Wait for a job as a session does: until it has an end state, or the client gives the server up."""
     while True:
         waited: dict[str, Any] = client.run_wait(Namespace(job_id=job_id, plan_id=None, bound=2))
-        if waited.get('status') != 'success' or waited.get('job_status') not in _LIVE:
+        if waited.get('status') != 'success' or waited.get('job_status') not in LIVE_STATUSES:
             return waited
 
 

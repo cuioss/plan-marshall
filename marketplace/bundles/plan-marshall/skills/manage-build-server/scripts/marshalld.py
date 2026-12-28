@@ -91,6 +91,7 @@ from _build_server_handover import (
     REFUSE_HANDOVER,
     STATE_HANDED_OVER,
     clear_handover,
+    mark_served,
     mark_taken,
     may_be_taken,
     read_handover,
@@ -152,6 +153,12 @@ VERSION = '1'
 
 CODE_DIGEST_FIELD = 'code_digest'
 """Field of a ``ping`` that carries the digest of the daemon's code, taken when it started."""
+
+CODE_DIRECTORIES_FIELD = 'code_directories'
+"""Field of a ``ping`` that names the directories the digest was taken of.
+
+The control script that asks may run from another copy of the code, so it reads the files
+again where the daemon found them."""
 
 
 def code_directories() -> list[Path]:
@@ -749,6 +756,7 @@ class Daemon:
         self._memory_shortage: MemoryShortage | None = None
         # The digest of the code this daemon runs: the files as they were when it started.
         self._code_digest = code_digest()
+        self._code_directories = [str(directory) for directory in code_directories()]
 
     # -- request dispatch --------------------------------------------------
 
@@ -811,6 +819,7 @@ class Daemon:
             # Lets `status` tell a daemon that runs older code from the same path. One
             # that could not read its own files sends none and is of unknown age.
             payload[CODE_DIGEST_FIELD] = self._code_digest
+            payload[CODE_DIRECTORIES_FIELD] = self._code_directories
         # `detail` exists only to explain a non-nominal source (which value was
         # rejected, which error was hit), so it is sent only when there is a
         # source to explain — a `machine_config` resolution needs none.
@@ -2096,18 +2105,10 @@ class Daemon:
         elif handover.get('version') != VERSION:
             void = 'version'
         else:
-            void = '' if mark_taken(handover) else 'not_marked'
+            void = '' if mark_taken() else 'not_marked'
         if void:
             write_daemon_log('handover_void', reason=void)
-            # Nobody built these jobs. Their result says so, and a session that still
-            # asks for one builds it in process.
-            for job in listed:
-                job_id = str(job.get('job_id') or '') if isinstance(job, dict) else ''
-                entry = self._journal.get(job_id) if job_id else None
-                if entry is not None and entry.get('status') == STATUS_QUEUED:
-                    spec = entry.get('spec')
-                    self._store_result(job_id, status_payload(STATUS_KILLED, reason=REASON_HANDOVER_VOID))
-                    self._audit_job_fate(job_id, STATUS_KILLED, spec if isinstance(spec, dict) else {})
+            self._end_unbuilt_jobs(handover, but=set())
             return set()
         registry = read_registry()
         taken: list[str] = []
@@ -2130,6 +2131,54 @@ class Daemon:
         )
         write_daemon_log('handover_taken', job_ids=taken, refused=refused)
         return set(taken)
+
+    def _take_queue(self) -> set[str]:
+        """Take the handover (:meth:`_take_handover`); a fault ends the jobs it left out, not the start."""
+        try:
+            return self._take_handover()
+        except Exception as exc:  # a handover that fails is void, and the start goes on
+            write_daemon_log('handover_void', reason=f'{type(exc).__name__}: {exc}')
+            taken = {entry.job_id for entry in self._scheduler.queued()}
+            self._end_unbuilt_jobs(read_handover(), but=taken)
+            return taken
+
+    def _end_unbuilt_jobs(self, handover: dict[str, Any] | None, *, but: set[str]) -> None:
+        """Give the queued jobs of a handover the result that nobody built them.
+
+        A session that still asks for one builds it in process.
+
+        Args:
+            handover: The handover that names the jobs.
+            but: The ids of the jobs this server builds.
+        """
+        named = (handover or {}).get('jobs')
+        for job in named if isinstance(named, list) else []:
+            job_id = str(job.get('job_id') or '') if isinstance(job, dict) else ''
+            if not job_id or job_id in but:
+                continue
+            try:
+                entry = self._journal.get(job_id)
+                if entry is None or entry.get('status') != STATUS_QUEUED:
+                    continue
+                spec = entry.get('spec')
+                self._store_result(job_id, status_payload(STATUS_KILLED, reason=REASON_HANDOVER_VOID))
+                self._audit_job_fate(job_id, STATUS_KILLED, spec if isinstance(spec, dict) else {})
+            except Exception as exc:  # one record that fails must not keep the others open
+                write_daemon_log('job_fate_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')
+
+    def _claim_queue(self, taken: set[str]) -> None:
+        """Say that this server builds the jobs it took, before it answers anyone.
+
+        A session whose waiting time is over says the same of itself in the same file
+        (:func:`_build_server_handover.give_up_handover`), and the first one decides. When
+        this server is not the first, its jobs end here as :data:`REASON_HANDOVER_VOID`.
+        """
+        if not taken or mark_served(process_identity(os.getpid())):
+            return
+        write_daemon_log('handover_void', reason='not_claimed')
+        for entry in self._scheduler.withdraw_queued():
+            self._forget(entry.job_id)
+        self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in sorted(taken)]}, but=set())
 
     @staticmethod
     def _end_handover() -> None:
@@ -2309,11 +2358,7 @@ class Daemon:
         # A server that was killed left its builds running. They are ended before their
         # jobs are recorded as `killed`, so that state is true of every one of them.
         log_builds_left_behind(self._journal.directory)
-        try:
-            taken = self._take_handover()
-        except Exception as exc:  # a handover that fails is void, and the start goes on
-            write_daemon_log('handover_void', reason=f'{type(exc).__name__}: {exc}')
-            taken = {entry.job_id for entry in self._scheduler.queued()}
+        taken = self._take_queue()
         try:
             replayed = self._journal.replay_on_restart(keep=taken)
         except OSError:
@@ -2340,6 +2385,7 @@ class Daemon:
             # like the replay and GC guards around it, a failure here must never
             # abort daemon startup.
             pass
+        self._claim_queue(taken)
         server = await asyncio.start_unix_server(self._on_client, path=str(socket_path()))
         os.chmod(socket_path(), _SOCKET_MODE)
         write_pid(pidfile_path(), os.getpid())

@@ -40,7 +40,8 @@ The build server is three skills plus a shared protocol library, over a machine-
  ~/.plan-marshall/  marshalld/{socket, daemon.pid, daemon.log, registry.json,
                               machine-config.json, registry-audit.log,
                               build-history.json, journal/,
-                              handover.json (only between two servers)}
+                              handover.json (only between two servers),
+                              handover.lock}
                     build-queue.json  (the single machine-global build substrate:
                                        the slot entries + the top-level
                                        upper_limit_seconds reap threshold, AND

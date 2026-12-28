@@ -22,6 +22,7 @@ import _ledger_core as ledger_core
 import marshalld
 import pytest
 from _build_directory_state import process_identity
+from _build_server_protocol import LIVE_STATUSES
 from _machine_config import write_max_slots
 from _poll_until import poll_until
 from _real_server import NOTATION, Site, control
@@ -29,8 +30,6 @@ from _real_server import NOTATION, Site, control
 from conftest import load_script_module
 
 client = load_script_module('plan-marshall', 'build-server-client', 'build_server.py', register=False)
-
-_LIVE = ('queued', 'running')
 
 
 @pytest.fixture
@@ -84,7 +83,7 @@ def _session(tree: Path, name: str) -> str:
         waited = client.run_wait(Namespace(job_id=submitted['job_id'], plan_id=None, bound=2))
         if waited['status'] != 'success':
             return in_process(waited['reason'])
-        if waited['job_status'] not in _LIVE:
+        if waited['job_status'] not in LIVE_STATUSES:
             return 'server' if waited['job_status'] == 'success' else str(waited)
 
 

@@ -13,6 +13,12 @@ The new server has the jobs before it answers on its socket. It therefore marks 
 :data:`STATE_TAKEN` first, which offers the jobs to no other server and still announces
 the change to the clients, and removes it once it serves.
 
+A session whose waiting time is over builds its job itself, and the new server may have
+the same job by then. Who builds it is decided in the file, by the first of the two to say
+so: the server with :data:`STATE_SERVED` before it answers anyone (:func:`mark_served`),
+the session with :data:`STATE_VOID` (:func:`give_up_handover`). Each of them reads the
+state and changes it under one lock, so both cannot succeed.
+
 The daemon writes and takes the file and the client reads the announcement, so the
 names and the two bounds live here and nowhere else. Reading never raises: a file that
 is absent, unreadable or of another shape announces nothing, and the reader then
@@ -21,9 +27,12 @@ behaves as without any handover.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +46,17 @@ STATE_HANDED_OVER = 'handed_over'
 
 STATE_TAKEN = 'taken'
 """``state`` of a queue that a starting server took and does not serve yet."""
+
+STATE_SERVED = 'served'
+"""``state`` of a queue whose jobs the new server builds; ``server`` beside it names its process."""
+
+STATE_VOID = 'void'
+"""``state`` of a queue whose jobs no server builds: a session that waited for one gave up."""
+
+_LOCK_FILENAME = 'handover.lock'
+
+_LOCK_WAIT_SECONDS: float = 2.0
+"""How long a change of the state waits for another one, which takes a moment."""
 
 HANDOVER_SUBMIT_FLAG = 'handover'
 """Key of a ``submit`` request whose client waits through a change of servers.
@@ -66,8 +86,8 @@ exit and the control script to see it."""
 HANDOVER_TAKE_MARGIN_SECONDS: float = 5.0
 """How long before the clients give up a new server stops taking the handover.
 
-A server that took the jobs in the last moment would build them while the clients
-that waited for them build in process."""
+A server that takes the jobs in the last moment hardly serves in time: the clients give
+up first, and it has started for jobs it may not build."""
 
 HANDOVER_TAKE_SECONDS: float = HANDOVER_WAIT_SECONDS - HANDOVER_TAKE_MARGIN_SECONDS
 """How long after it was written a handover may be taken. A later one is void."""
@@ -101,17 +121,91 @@ def write_handover(payload: dict[str, Any]) -> None:
         os.chmod(path, _FILE_MODE)
 
 
-def mark_taken(payload: dict[str, Any]) -> bool:
-    """Offer the handover to no other server, and keep it announced; return whether that worked."""
+@contextlib.contextmanager
+def _alone() -> Iterator[None]:
+    """Keep every other change of the state out while the block runs.
+
+    Raises:
+        OSError: when the lock cannot be had within :data:`_LOCK_WAIT_SECONDS`.
+    """
+    descriptor = os.open(registry_dir() / _LOCK_FILENAME, os.O_CREAT | os.O_RDWR, _FILE_MODE)
     try:
-        write_handover({**payload, 'state': STATE_TAKEN})
+        deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def _change_state(before: str, after: str, **fields: Any) -> bool:
+    """Bring the handover from one state to the next; return whether it was in it and is written."""
+    try:
+        with _alone():
+            payload = read_handover()
+            if payload is None or payload.get('state') != before:
+                return False
+            write_handover({**payload, **fields, 'state': after})
     except OSError:
         return False
     return True
 
 
+def mark_taken() -> bool:
+    """Offer the handover to no other server, and keep it announced; return whether that worked."""
+    return _change_state(STATE_HANDED_OVER, STATE_TAKEN)
+
+
+def mark_served(server: dict[str, Any]) -> bool:
+    """Say that the server that took the queue builds its jobs; return whether it may.
+
+    Said before the server answers anyone. ``False`` means that a session gave up first,
+    or that it cannot be written: the server then builds none of the jobs.
+
+    Args:
+        server: The identity of the server's process, for a session that waits for it.
+    """
+    return _change_state(STATE_TAKEN, STATE_SERVED, server=server)
+
+
+def give_up_handover() -> str:
+    """Say that no server builds the jobs of the handover; return the state it is in afterwards.
+
+    For a session that waited for one of the jobs and whose time is over. With
+    :data:`STATE_VOID` it builds the job itself. With :data:`STATE_SERVED` the job is the
+    new server's. A handover that is still announced is left as it is, and ``''`` means
+    that there is none. One that cannot be written counts as void: the new server writes
+    the same file before it builds anything.
+    """
+    if read_handover() is None:
+        return ''
+    try:
+        with _alone():
+            payload = read_handover()
+            if payload is None:
+                return ''
+            state = str(payload.get('state', ''))
+            if state in (STATE_SERVED, STATE_VOID) or announced_until() is not None:
+                return state
+            write_handover({**payload, 'state': STATE_VOID})
+    except OSError:
+        pass
+    return STATE_VOID
+
+
 def clear_handover() -> bool:
     """Remove the handover file; return whether none is left."""
+    # A change that is under way would write the file again. The removal does not depend on
+    # the lock: a file that comes back this way is void and starts no build.
+    with contextlib.suppress(OSError), _alone():
+        handover_path().unlink(missing_ok=True)
+        return True
     try:
         handover_path().unlink(missing_ok=True)
     except OSError:
@@ -121,7 +215,7 @@ def clear_handover() -> bool:
 
 def written_at(payload: dict[str, Any] | None) -> float | None:
     """Return when a queue was handed over, taken since or not, or ``None`` for anything else."""
-    if not isinstance(payload, dict) or payload.get('state') not in (STATE_HANDED_OVER, STATE_TAKEN):
+    if not isinstance(payload, dict) or payload.get('state') not in (STATE_HANDED_OVER, STATE_TAKEN, STATE_SERVED):
         return None
     written = payload.get('written_epoch')
     if isinstance(written, bool) or not isinstance(written, (int, float)):
@@ -132,7 +226,7 @@ def written_at(payload: dict[str, Any] | None) -> float | None:
 def may_be_taken(payload: dict[str, Any] | None, now: float | None = None) -> bool:
     """Return whether a new server may still take the jobs of this handover."""
     written = written_at(payload)
-    if written is None or payload is None or payload['state'] == STATE_TAKEN:
+    if written is None or payload is None or payload['state'] != STATE_HANDED_OVER:
         return False
     age = (time.time() if now is None else now) - written
     return 0 <= age <= HANDOVER_TAKE_SECONDS
