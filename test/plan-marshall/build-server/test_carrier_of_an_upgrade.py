@@ -129,6 +129,36 @@ def test_a_stop_beside_a_writer_that_pauses_is_no_success(monkeypatch, tmp_path,
     )
 
 
+@pytest.mark.parametrize(
+    ('fault', 'certain'),
+    [(PermissionError, False), (FileNotFoundError, True), (None, True)],
+    ids=['the-lock-cannot-be-opened', 'control-there-is-no-directory', 'control-it-can'],
+)
+def test_a_queue_is_taken_back_for_certain_only_under_the_lock(monkeypatch, tmp_path, fault, certain):
+    """A writer may hold a lock that this process cannot open, and put the file back."""
+    monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
+    if fault is not FileNotFoundError:
+        _write_handover(_SERVER_PID)
+    if fault is PermissionError:
+        monkeypatch.setattr(handover, '_LOCK_FILENAME', 'closed.lock')
+        monkeypatch.setattr(handover.os, 'open', _raise_for('closed.lock', os.open))
+
+    assert handover.clear_handover() is certain
+    assert not handover.handover_path().exists()
+
+
+def _raise_for(name: str, really_open: Any) -> Any:
+    """Open every file but the one with this name, which only another user could open."""
+
+    def opens(path: Any, *args: Any, **kwargs: Any) -> int:
+        if os.path.basename(os.fspath(path)) == name:
+            raise PermissionError(name)
+        descriptor: int = really_open(path, *args, **kwargs)
+        return descriptor
+
+    return opens
+
+
 @pytest.fixture
 def site(monkeypatch):
     site = Site(monkeypatch)

@@ -294,23 +294,19 @@ def _as_it_counts() -> dict[str, Any]:
 def clear_handover() -> bool:
     """Remove the handover file; return whether none is left and none comes back.
 
-    The file is removed also while another process has the lock. That one may be about to
-    write it again, so the answer is then ``False``.
+    The file is removed also when the lock cannot be had. Another process may have it then
+    and be about to write the file again, so the answer is ``False``.
     """
-    comes_back = False
     try:
         with _alone():
             handover_path().unlink(missing_ok=True)
             return True
-    except BlockingIOError:
-        comes_back = True
+    except FileNotFoundError:
+        return True  # the directory of the file and the lock does not exist
     except OSError:
-        pass
-    try:
-        handover_path().unlink(missing_ok=True)
-    except OSError:
+        with contextlib.suppress(OSError):
+            handover_path().unlink(missing_ok=True)
         return False
-    return not comes_back
 
 
 def written_at(payload: dict[str, Any] | None) -> float | None:
