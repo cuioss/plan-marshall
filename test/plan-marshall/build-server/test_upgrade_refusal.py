@@ -48,7 +48,10 @@ class Machine:
         given_away: bool = False,
         no_counts: bool = False,
         knows_upgrade: bool = False,
+        version: str = control.marshalld.VERSION,
     ):
+        #: The protocol version the server states.
+        self.version = version
         #: Whether the server answers a ping without saying how many builds it has.
         self.no_counts = no_counts
         #: Whether the server knows the request that makes an upgrade pending.
@@ -97,7 +100,7 @@ class Machine:
         if op == 'queue':
             return {'status': 'ok', 'in_process': 'listed', 'builds': [_ROW] if any(self.counts.values()) else []}
         counts = {} if self.no_counts else self.counts
-        return {'status': 'ok', 'pid': self.alive, 'version': control.marshalld.VERSION, **counts}
+        return {'status': 'ok', 'pid': self.alive, 'version': self.version, **counts}
 
     def _carry(self, server_pid: int) -> tuple[dict[str, Any], int]:
         """Stand in for the started process: an older server answers that it does not know the request."""
@@ -169,6 +172,21 @@ def test_a_busy_server_that_knows_the_request_is_handed_the_upgrade(home, monkey
     else:
         assert (result['status'], result['reason']) == ('error', 'builds_in_flight')
         assert _actions() == []
+
+
+@pytest.mark.parametrize('same', [False, True], ids=['another-version', 'control-the-same-version'])
+def test_a_queue_is_not_handed_to_a_server_its_sessions_cannot_talk_to(home, monkeypatch, same):
+    """A busy server of another protocol version is left as it is and is asked for nothing."""
+    version = control.marshalld.VERSION if same else 'another'
+    machine = Machine(monkeypatch, in_flight=1, knows_upgrade=True, version=version)
+    before = machine.files()
+
+    result = _upgrade()
+
+    assert (machine.signals, machine.spawned, machine.carried) == ([], 0, [_OLD] if same else [])
+    assert (result['status'], result.get('reason')) == (('success', None) if same else ('error', 'builds_in_flight'))
+    if not same:
+        assert (result['serving'], result['running_version'], machine.files()) == ('old', 'another', before)
 
 
 @pytest.mark.parametrize(('flags', 'force'), [(('--force',), True), ((), False)], ids=['--force', 'control-no-flag'])
