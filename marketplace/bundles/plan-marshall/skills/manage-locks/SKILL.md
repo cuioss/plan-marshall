@@ -131,9 +131,10 @@ Two primitives live here:
     slot cap. The acquire then answers `waiting_reason: memory` with a `memory` field
     (`available_mb`, `required_mb`), and the waiter record states `waits_for: memory`,
     so no later build of either route starts before it. Both routes decide through one
-    implementation, `_build_memory.memory_shortage`. A wait for this rule shares the
-    wait bound of the directory lock and never fails the build: when the bound ends on
-    memory alone, the build starts. The rule and its setting are stated once, at
+    implementation, `_build_memory.memory_shortage`. At this lock a wait for the rule shares
+    the wait bound of the directory lock and never fails the build: when the bound ends on
+    memory alone, the in-process build starts. The daemon has no such bound: it keeps the
+    job queued and asks again until there is memory. The rule and its setting are stated once, at
     [`parallelism-and-locking.adoc` § The memory reserve](../../../../../doc/user/parallelism-and-locking.adoc#memory-reserve).
 
 ## Enforcement

@@ -107,7 +107,7 @@ python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_s
 
 The value is in MiB and `0` turns the rule off. Nothing needs a restart: the server and every in-process build read the setting again at each start. A call that names a negative reserve changes neither setting.
 
-`config get` and `status` report the rule as `memory_rule`, with `memory_reserve_mb`, `memory_reserve_source` and `memory_available_mb`:
+`config get` and `status` report the rule as `memory_rule`, with `memory_reserve_mb`, `memory_reserve_source` and `memory_available_mb`, and with `memory_reserve_detail` when the setting is not usable:
 
 [cols="1,3", options="header"]
 |===
