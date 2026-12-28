@@ -330,11 +330,15 @@ class Scheduler:
         """Put the projects in the order another server passed them and name whose turn it is.
 
         A project without a queue here is left out, and one the order does not name keeps
-        its place behind the named ones.
+        its place behind the named ones. The turn of a project that is left out goes to the
+        next one in the order.
         """
-        named = [project for project in dict.fromkeys(order) if project in self._queues]
+        passed = list(dict.fromkeys(order))
+        turn = passed.index(next_project) if next_project in passed else 0
+        named = [project for project in passed if project in self._queues]
         self._order = [*named, *(project for project in self._order if project not in named)]
-        self._rotation = self._order.index(next_project) if next_project in self._order else 0
+        first = next((project for project in [*passed[turn:], *passed[:turn]] if project in self._queues), '')
+        self._rotation = self._order.index(first) if first else 0
 
     def withdraw(self, job_id: str) -> JobEntry | None:
         """Take one queued job out of its queue and free its fingerprint.

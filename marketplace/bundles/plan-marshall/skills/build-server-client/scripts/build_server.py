@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import socket
@@ -304,13 +305,13 @@ def _ask_for_handed_over_job(job_id: str, bound: float) -> tuple[dict[str, Any] 
     Returns:
         As :func:`_ask_through_handover`.
     """
-    request = {'op': 'wait', 'job_id': job_id, 'bound': bound}
+    request = {'op': 'wait', 'job_id': job_id}
     ends = time.monotonic() + bound
     # Read before the first try, because a server that serves during it removes the file.
     handed_over = read_handover() is not None
     asked_again = False
     while True:
-        response, reason = _ask_through_handover(request, timeout=float(bound) + _WAIT_TIMEOUT_MARGIN_SECONDS)
+        response, reason = _ask_through_handover(request, timeout=_WAIT_TIMEOUT_MARGIN_SECONDS, ends=ends)
         if response is not None:
             return response, None
         found = give_up_handover()
@@ -329,7 +330,7 @@ def _ask_for_handed_over_job(job_id: str, bound: float) -> tuple[dict[str, Any] 
 
 
 def _ask_through_handover(
-    request: dict[str, Any] | None, *, timeout: float, lost_reply: str = ''
+    request: dict[str, Any] | None, *, timeout: float, lost_reply: str = '', ends: float | None = None
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Hand the daemon one request after the handshake, and wait through a change of servers.
 
@@ -345,6 +346,10 @@ def _ask_through_handover(
     ``lost_reply`` is for a request that must not count as undone when its answer is lost
     (:class:`ReplyLost`): it is then the reason, whatever a later try without an answer finds.
 
+    ``ends`` is for a ``wait``: the ``time.monotonic()`` at which it is over. Each try asks
+    the server to answer within what is left of it, in whole seconds, and ``timeout`` comes
+    on top. No try follows it, also while the change is still announced.
+
     Returns:
         ``(response, None)``, or ``(None, reason)`` with the degraded reason of the last
         try. After a wait for a new server that did not come the reason is
@@ -357,8 +362,10 @@ def _ask_through_handover(
     while True:
         response, reason = _handshake(_socket_path())
         if request is not None and reason is None:
+            bound = 0 if ends is None else max(0, math.ceil(ends - time.monotonic()))
+            asked = request if ends is None else {**request, 'bound': bound}
             try:
-                response = _call_daemon(request, timeout=timeout)
+                response = _call_daemon(asked, timeout=timeout + bound)
             except (OSError, FrameError) as exc:
                 response, reason = None, REASON_UNREACHABLE
                 if isinstance(exc, ReplyLost):
@@ -376,6 +383,8 @@ def _ask_through_handover(
                 continue
             return None, lost or (REASON_HANDOVER_VOID if waited else reason)
         waited = True
+        if ends is not None and time.monotonic() >= ends:
+            return None, REASON_HANDOVER_VOID
         time.sleep(max(0.0, min(HANDOVER_RETRY_SECONDS, until - time.time())))
 
 

@@ -321,6 +321,22 @@ def test_a_second_start_does_not_take_the_same_handover_again(server, served):
 
 
 @pytest.mark.parametrize(
+    ('left', 'first'),
+    [('ac', 'c'), ('a', 'a'), ('abc', 'b')],
+    ids=['the-one-after-it', 'control-the-first-again', 'control-it-has-a-build'],
+)
+def test_the_turn_of_a_project_without_a_build_goes_to_the_next_one(left, first):
+    """It was the turn of ``b`` in the order a, b, c when the queue was handed over."""
+    scheduler = Scheduler(max_slots=1)
+    for project in left:
+        scheduler.restore(f'job-{project}', {'project_path': f'/{project}'}, project, f'/{project}', 1.0)
+
+    scheduler.restore_rotation(['a', 'b', 'c'], 'b')
+
+    assert scheduler.next_project() == first
+
+
+@pytest.mark.parametrize(
     'ended',
     [1, 2, None],
     ids=['while-the-first-project-is-next', 'while-the-second-project-is-next', 'control-one-server'],

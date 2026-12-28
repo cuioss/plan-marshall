@@ -328,8 +328,8 @@ and `upgrade --force` do to a server with a pending upgrade what they do to any
 other. A `stop` or a `drain` that comes before the new version is being started also
 takes a written handover back: no new version starts, and the sessions of the queued jobs
 build in process, as after any server that is down. One that comes while the new server is
-being started answers `server_changing`. When either verb cannot remove the handover file, it
-answers `status: error` with the reason `handover_not_removed`: the process that carries
+being started answers `server_changing`. When either verb cannot remove the handover file, or
+another process that is writing the file may put it back, it answers `status: error` with the reason `handover_not_removed`: the process that carries
 the upgrade may still start a server, so run the verb again. A handover that no server takes
 within 40 seconds is void, and so is one whose taker ended before it served: its jobs end as
 `killed` with the reason `handover_void`, the sessions that waited build in process once,

@@ -51,11 +51,35 @@ def _own_home(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(client, 'HANDOVER_RETRY_SECONDS', 0.05)
 
 
-def _claimed(*, lives: bool, state: str = handover.STATE_SERVED) -> None:
+class _Clock:
+    """A time that passes only while somebody sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def time(self) -> float:
+        return self.now
+
+    monotonic = time
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch) -> _Clock:
+    clock = _Clock()
+    monkeypatch.setattr(client, 'time', clock)
+    monkeypatch.setattr(handover, 'time', clock)
+    return clock
+
+
+def _claimed(*, lives: bool, state: str = handover.STATE_SERVED, written: float | None = None) -> None:
     """Write the handover of a server that has said that it builds the jobs, long after it was written."""
     handover.handover_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     server = process_identity(os.getpid()) if lives else {'pid': 0}
-    handover.write_handover({'state': state, 'written_epoch': time.time() - 3600, 'server': server})
+    epoch = time.time() - 3600 if written is None else written
+    handover.write_handover({'state': state, 'written_epoch': epoch, 'server': server})
 
 
 def _server_answers(monkeypatch, *answers: dict[str, Any] | None) -> None:
@@ -101,6 +125,35 @@ def test_a_wait_that_ends_during_the_pause_says_that_the_job_is_queued(monkeypat
     assert (result['status'], result['job_status'], result['job_id']) == ('success', 'queued', 'job-1')
     _server_answers(monkeypatch, _ENDED)
     assert (_wait()['job_status'], (handover.read_handover() or {})['state']) == ('success', handover.STATE_SERVED)
+
+
+@pytest.mark.parametrize(
+    ('serves_after', 'job_status', 'bounds'),
+    [(None, 'queued', []), (4.01, 'success', [6]), (0.0, 'success', [10])],
+    ids=['it-pauses-longer', 'it-serves-meanwhile', 'control-it-serves-already'],
+)
+def test_a_wait_keeps_its_bound_while_the_change_is_announced(monkeypatch, clock, serves_after, job_status, bounds):
+    """The bound counts from the start of the wait: a server that comes later gets what is left of it."""
+    began, asked = clock.now, []
+    _claimed(lives=True, state=handover.STATE_TAKEN, written=began)
+
+    def handshake(_path: Path) -> tuple[dict[str, Any] | None, str | None]:
+        serves = serves_after is not None and clock.now >= began + serves_after
+        return (_READY, None) if serves else (None, 'socket_absent')
+
+    def answer(request: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+        asked.append(request['bound'])
+        return _ENDED
+
+    monkeypatch.setattr(client, '_handshake', handshake)
+    monkeypatch.setattr(client, '_call_daemon', answer)
+    args = copy.copy(_WAIT_ARGS)
+    args.bound = 10
+
+    result = client.run_wait(args)
+
+    assert (result['status'], result.get('job_status'), asked) == ('success', job_status, bounds)
+    assert clock.now - began < 10.5
 
 
 @_LIVES

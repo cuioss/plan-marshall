@@ -108,7 +108,7 @@ from pathlib import Path
 from typing import Any
 
 import marshalld
-from _build_directory_state import process_identity
+from _build_directory_state import process_identity, record_is_live
 from _build_execute_factory import routable_notations
 from _build_memory import memory_rule
 from _build_server_handover import clear_handover, handover_path, read_handover
@@ -1169,8 +1169,8 @@ def _with_kept_handover(result: dict[str, Any]) -> dict[str, Any]:
         'reason': REASON_HANDOVER_NOT_REMOVED,
         'error': REASON_HANDOVER_NOT_REMOVED,
         'message': (
-            f'The queue handed over for an upgrade could not be removed ({handover_path()}), so the process '
-            f'of that upgrade may still start a server. Run `{result["action"]}` again.'
+            f'The queue handed over for an upgrade could not be removed for good ({handover_path()}), so the '
+            f'process of that upgrade may still start a server. Run `{result["action"]}` again.'
         ),
     }
 
@@ -1527,6 +1527,8 @@ def run_carry_upgrade(args: Namespace) -> dict[str, Any]:
     with its queue.
     """
     server_pid = int(args.server_pid)
+    # Before the request: the pid is that of the server that accepts it, or of one that is gone.
+    server = process_identity(server_pid)
     me = process_identity(os.getpid())
     reply = _ask('upgrade', carrier=me, server_pid=server_pid) or {}
     print(json.dumps(reply), flush=True)
@@ -1539,7 +1541,7 @@ def run_carry_upgrade(args: Namespace) -> dict[str, Any]:
     reason = _await_handover(server_pid, me)
     if reason:
         return {**outcome, 'reason': reason}
-    return {**outcome, **_start_after_handover(server_pid)}
+    return {**outcome, **_start_after_handover(server)}
 
 
 def _await_handover(server_pid: int, me: dict[str, Any]) -> str:
@@ -1565,14 +1567,21 @@ def _await_handover(server_pid: int, me: dict[str, Any]) -> str:
         time.sleep(_HANDOVER_POLL_SECONDS)
 
 
-def _start_after_handover(server_pid: int) -> dict[str, Any]:
+def _start_after_handover(server: dict[str, Any]) -> dict[str, Any]:
     """Start the new version once the server that handed its queue over is gone; return what serves.
 
-    Nothing is started when the handover is gone too: another server has taken it, or a
-    ``stop`` or a ``drain`` took it back (:func:`run_stop`) and the server stays stopped.
+    ``server`` is its process identity. A server that does not exit is killed, and never
+    another one that was given its pid. Nothing is started when the handover is gone too:
+    another server has taken it, or a ``stop`` or a ``drain`` took it back
+    (:func:`run_stop`) and the server stays stopped.
     """
+    server_pid = int(server['pid'])
     killed = False
-    if not _wait_for_exit(server_pid, _DRAIN_GRACE_SECONDS) and not _is_foreign_pid(server_pid):
+    if (
+        not _wait_for_exit(server_pid, _DRAIN_GRACE_SECONDS)
+        and record_is_live(server)
+        and not _is_foreign_pid(server_pid)
+    ):
         # It handed its queue over and holds no build; left alone it would keep the new one out.
         _signal(server_pid, signal.SIGKILL)
         killed = _wait_for_exit(server_pid, _STOP_GRACE_SECONDS)

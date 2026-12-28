@@ -194,7 +194,8 @@ The times describe the queue at the moment of the call. A build submitted later 
 another project takes its turn and can move them. They also assume that every build
 listed keeps waiting until its turn comes, although a build gives up when its own wait
 limit ends. An in-process build that waits for memory alone does not give up: it starts at
-that limit. A job of the daemon has no such limit and stays queued until there is memory.
+that limit. A job of the daemon has no such limit and stays queued until the memory rule
+lets it start, which it also does when no other build is left, however short memory is.
 
 ### The caller's own job
 
@@ -238,7 +239,8 @@ tried again in the same way. When no new server comes in that
 time the session builds in process once, and its job is void (`killed`, reason
 `handover_void`). A `wait` first takes the job back, so that a server that comes later does
 not build it too. When the new server was faster, the job is that server's while its process
-lives: the `wait` asks it on, and one that reaches its `bound` first returns `job_status: queued`
+lives: the `wait` asks it on. A `wait` keeps its `bound` during all of this: one that reaches it
+first returns `job_status: queued`
 (see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)). Those seconds count as no degraded build in the fallback record.
 Without an announced handover every reason above falls back at once.
 
@@ -270,7 +272,10 @@ session that submits its own build again is counted twice, and never too low.
 
 `--force` cancels a job of another working tree and one with several submits all the
 same. **It is reserved for the operator**: a session cancels its own build and never
-passes it on its own judgement.
+passes it on its own judgement. This is a rule for the caller and no access control. The
+socket answers only the user it belongs to, and every process of that user can end the
+user's builds without the server too, so the server does not try to tell a session from
+the operator. The two refusals keep a session from ending another one's build by mistake.
 
 ## Interaction audit logging (non-silent)
 

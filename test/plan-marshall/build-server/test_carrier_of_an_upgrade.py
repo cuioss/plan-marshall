@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 from argparse import Namespace
 from typing import Any
 
+import _build_directory_state as directory_state
 import _build_server_handover as handover
 import pytest
 from _poll_until import poll_until
@@ -86,6 +88,47 @@ def test_a_new_version_that_broke_meanwhile_is_not_waited_for(server, monkeypatc
     assert (reason, server.asked) == (('new_version_cannot_start', 0) if breaks else ('', 1))
 
 
+@pytest.mark.parametrize('reused', [True, False], ids=['another-server-has-its-pid', 'control-it-is-the-same-one'])
+def test_only_the_server_that_accepted_the_upgrade_is_killed(server, monkeypatch, reused):
+    """Its pid may be given to another build server between its exit and the look at it."""
+    pid, started, signals = os.getpid(), [7], []
+
+    def handed_over(_pid: int, _me: dict[str, Any]) -> str:
+        started[0] += int(reused)
+        return ''
+
+    monkeypatch.setattr(directory_state, 'process_start', lambda _pid: started[0])
+    monkeypatch.setattr(control.os, 'dup2', lambda *_descriptors: None)
+    monkeypatch.setattr(control, '_ask', lambda _op, **_fields: {'status': 'pending'})
+    monkeypatch.setattr(control, '_await_handover', handed_over)
+    monkeypatch.setattr(control, '_wait_for_exit', lambda *_args: False)
+    monkeypatch.setattr(control, '_is_foreign_pid', lambda _pid: False)
+    monkeypatch.setattr(control, '_signal', lambda *sent: signals.append(sent))
+    monkeypatch.setattr(control, '_start_daemon', lambda **_kwargs: {'running': False})
+    _write_handover(pid)
+
+    control.run_carry_upgrade(Namespace(server_pid=pid))
+
+    assert signals == ([] if reused else [(pid, signal.SIGKILL)])
+
+
+@pytest.mark.parametrize('held', [True, False], ids=['a-session-is-writing', 'control-nobody-is'])
+@pytest.mark.parametrize('verb', ['stop', 'drain'])
+def test_a_stop_beside_a_writer_that_pauses_is_no_success(monkeypatch, tmp_path, verb, held):
+    """The writer puts the file back when it goes on, and a server may then follow."""
+    monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
+    monkeypatch.setattr(handover, '_LOCK_WAIT_SECONDS', 0.05)
+    control.marshalld.ensure_daemon_dir()
+    _write_handover(_SERVER_PID)
+
+    with handover._alone() if held else contextlib.nullcontext():
+        result = getattr(control, f'run_{verb}')(Namespace())
+
+    assert (result['status'], result.get('reason')) == (
+        ('error', 'handover_not_removed') if held else ('success', None)
+    )
+
+
 @pytest.fixture
 def site(monkeypatch):
     site = Site(monkeypatch)
@@ -102,7 +145,7 @@ def test_a_server_that_already_serves_is_left_as_it_is(site):
     poll_until(lambda: gone([old]), timeout_seconds=10, description='the old server to be gone')
     new = site.start()
 
-    outcome = control._start_after_handover(old)
+    outcome = control._start_after_handover({'pid': old})
 
     assert (outcome['serving'], outcome['pid'], site.serving()) == ('new', new, new)
     assert len([line for line in site.daemon_log() if line['event'] == 'started']) == 2
@@ -118,7 +161,7 @@ def test_a_server_stopped_after_its_handover_stays_stopped(site, verb):
     else:
         os.kill(old, signal.SIGTERM)
 
-    outcome = control._start_after_handover(old)
+    outcome = control._start_after_handover({'pid': old})
 
     starts = len([line for line in site.daemon_log() if line['event'] == 'started'])
     if verb in ('stop', 'drain'):
@@ -139,7 +182,7 @@ def test_a_handover_written_after_the_signal_starts_no_server_either(site, monke
         monkeypatch.setattr(control, '_wait_for_exit', wait_for_exit)
         _write_handover(pid)
         gone_in_time: bool = wait_for_exit(pid, grace)
-        outcomes.append(control._start_after_handover(pid))
+        outcomes.append(control._start_after_handover({'pid': pid}))
         return gone_in_time
 
     if verb == 'control-no-verb':
@@ -167,7 +210,7 @@ def test_a_stop_between_the_two_servers_leaves_none(site, verb):
     if stopped:
         assert getattr(control, f'run_{verb}')(Namespace())['was_running'] is False
 
-    outcome = control._start_after_handover(old)
+    outcome = control._start_after_handover({'pid': old})
 
     starts = len([line for line in site.daemon_log() if line['event'] == 'started'])
     assert (outcome['started'], starts) == ((False, 1) if stopped else (True, 2))
@@ -220,7 +263,7 @@ def test_a_server_the_carrier_had_to_kill_is_no_unrecorded_death(site, monkeypat
     _write_handover(old)
     os.kill(old, signal.SIGSTOP if killed_by == 'the-carrier' else signal.SIGKILL)
 
-    outcome = control._start_after_handover(old)
+    outcome = control._start_after_handover({'pid': old})
 
     assert (outcome['serving'], site.serving() != old) == ('new', True)
     lines = site.lifecycle()
