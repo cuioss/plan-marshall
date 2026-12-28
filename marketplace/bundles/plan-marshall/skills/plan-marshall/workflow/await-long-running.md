@@ -25,7 +25,7 @@ The two properties that make this replace the `run_in_background` build detach:
 
 When the project is **unregistered or the daemon is down**, the routing seam falls back to an in-process build under the single machine-global build-queue slot and records the degradation reason (D5). This fallback is owned at the build-wrapper level, not here; this seam is not re-entered for the build consumer. An over-window build on that in-process fallback is backgrounded by the wrapper-level fallback (`run_in_background` — the one path that names it, per [`../../script-shared/scripts/build/_build_execute_factory.py`](../../script-shared/scripts/build/_build_execute_factory.py)): it carries no `job_id` and admits no re-poll, so a reap loses the build and it simply re-runs.
 
-Do NOT `run_in_background` or `sleep` the daemon `wait` — the daemon holds the long-poll server-side, and a reaped wait is recovered by re-issuing `wait`, not by backgrounding it. See [`build-server-client/SKILL.md`](../../build-server-client/SKILL.md) for the submit/wait/queue/cancel/ping/preflight contract and the status-TOON guarantees.
+Do NOT `run_in_background` or `sleep` the daemon `wait` — the daemon holds the long-poll server-side, and a reaped wait is recovered by re-issuing `wait`, not by backgrounding it. See [`build-server-client/SKILL.md`](../../build-server-client/SKILL.md) for the client contract and the status-TOON guarantees.
 
 One runnable rule: the wrapper call for a daemon-routed build returns within a bound below the per-call ceiling with a terminal result or a live running status plus job id, and the orchestrator re-attaches with a bounded wait on that id; backgrounding (`run_in_background`) is named only for the non-daemon fallback, never for a daemon-routed build.
 
@@ -136,7 +136,7 @@ The synchronous fallback is behaviourally identical to the pre-detach model; it 
 
 ## Related
 
-- [`build-server-client` SKILL.md](../../build-server-client/SKILL.md) — the submit/wait/queue/cancel/ping/preflight client contract the build consumer routes through (replacing the build arm's former detach on this seam).
+- [`build-server-client` SKILL.md](../../build-server-client/SKILL.md) — the client contract the build consumer routes through (replacing the build arm's former detach on this seam).
 - [`platform-runtime/standards/terminal-title-architecture.md`](../../platform-runtime/standards/terminal-title-architecture.md) — the Channel Delivery Contract that governs the title-state writes this seam makes: ruling (a) (the `/dev/tty` write is deleted), ruling (b2) (the paired repaint is deferred to the next render event), and ruling (c) (the owner-scoped record and its staleness threshold).
 - [`phase-5-execute/standards/canonical_verify.md`](../../phase-5-execute/standards/canonical_verify.md) — the `execution_tier=orchestrator` bullet names the orchestrator-tier build consumer, preserving the "not run inline by the step body" invariant.
 - [`tools-integration-ci/standards/blocking-wait-pattern.md`](../../tools-integration-ci/standards/blocking-wait-pattern.md) — the remote-CI wait's seed-then-watch pattern; the orchestrator detaches the whole CI wait behind this seam.

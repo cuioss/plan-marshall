@@ -127,7 +127,7 @@ class Extension(ExtensionBase, PathAttributionBase, DerivationResolverBase):
                         },
                         {
                             'skill': 'plan-marshall:build-server-client',
-                            'description': 'marshalld build-server consumption client (submit/wait/queue/cancel/ping/preflight) — build-dispatch routes builds through the daemon when the project is registered, else falls back in-process',
+                            'description': 'marshalld build-server consumption client — build-dispatch routes builds through the daemon when the project is registered, else falls back in-process',
                         },
                     ],
                     'optionals': [],
@@ -144,7 +144,7 @@ class Extension(ExtensionBase, PathAttributionBase, DerivationResolverBase):
                         },
                         {
                             'skill': 'plan-marshall:build-server-client',
-                            'description': 'marshalld build-server consumption client (submit/wait/queue/cancel/ping/preflight) — test-run dispatch routes through the daemon when the project is registered, else falls back in-process',
+                            'description': 'marshalld build-server consumption client — test-run dispatch routes through the daemon when the project is registered, else falls back in-process',
                         },
                     ],
                     'optionals': [],
