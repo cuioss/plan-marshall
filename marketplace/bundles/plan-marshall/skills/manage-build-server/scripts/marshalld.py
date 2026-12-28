@@ -2075,6 +2075,8 @@ class Daemon:
             'version': VERSION,
             'written_epoch': time.time(),
             'server_pid': os.getpid(),
+            # Who starts the next server: the process of a replaced upgrade may look only now.
+            'carrier': self._upgrade,
             'projects': self._scheduler.project_order(),
             'next_project': self._scheduler.next_project(),
             'jobs': [

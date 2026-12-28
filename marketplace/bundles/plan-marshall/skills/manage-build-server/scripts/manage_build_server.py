@@ -1545,12 +1545,19 @@ def run_carry_upgrade(args: Namespace) -> dict[str, Any]:
 
 
 def _await_handover(server_pid: int, me: dict[str, Any]) -> str:
-    """Ask the server for its queue until it hands it over; return ``''``, or why no server is to be started."""
+    """Ask the server for its queue until it hands it over; return ``''``, or why no server is to be started.
+
+    A server that is gone may have handed its queue to the process of a later upgrade,
+    while this one slept. The handover names that process, and it starts the server.
+    """
     while True:
         state = _ping()
         if state is None:
             if not marshalld.pid_alive(server_pid) or _is_foreign_pid(server_pid):
-                return '' if _was_handed_over_by(server_pid) else 'server_gone'
+                left = read_handover() or {}
+                if left.get('server_pid') != server_pid:
+                    return 'server_gone'
+                return '' if left.get('carrier', me) == me else marshalld.REFUSE_SUPERSEDED
         elif state.get('upgrade') != UPGRADE_PENDING:
             return 'upgrade_taken_back'
         elif not state.get('upgrade_waits_for'):

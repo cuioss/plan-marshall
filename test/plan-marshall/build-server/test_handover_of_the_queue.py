@@ -179,6 +179,8 @@ def test_only_the_process_of_the_newest_upgrade_gets_the_queue(server, replaced)
             assert _ask_handover(server, second)['handed_over'] == [queued]
         else:
             assert answer['handed_over'] == [queued]
+        written = handover.read_handover() or {}
+        assert written.get('carrier') == process_identity(second if replaced else first)
 
     server.run(scenario)
 

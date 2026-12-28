@@ -75,6 +75,25 @@ def test_a_server_that_is_gone_is_replaced_only_when_it_handed_its_queue_over(se
     assert control._await_handover(_SERVER_PID, _ME) == reason
 
 
+@pytest.mark.parametrize(
+    ('given_to', 'reason'),
+    [
+        ({'pid': 2, 'pid_started': 2}, 'upgrade_superseded'),
+        ({'pid': 1, 'pid_started': 2}, 'upgrade_superseded'),
+        (_ME, ''),
+    ],
+    ids=['a-later-upgrade', 'a-later-upgrade-with-the-same-pid', 'control-this-upgrade'],
+)
+def test_a_replaced_upgrade_starts_nothing_when_the_server_left_for_a_later_one(server, given_to, reason):
+    """It was asleep while the later one got the queue: its own version is the older one."""
+    handover.handover_path().parent.mkdir(parents=True, exist_ok=True)
+    handover.write_handover(
+        {'state': handover.STATE_HANDED_OVER, 'server_pid': _SERVER_PID, 'written_epoch': 1.0, 'carrier': given_to}
+    )
+
+    assert control._await_handover(_SERVER_PID, _ME) == reason
+
+
 @pytest.mark.parametrize('breaks', [True, False], ids=['it-no-longer-loads', 'control-it-loads'])
 def test_a_new_version_that_broke_meanwhile_is_not_waited_for(server, monkeypatch, breaks):
     """The server is not asked to leave, so it goes on with its queue when this process is gone."""
