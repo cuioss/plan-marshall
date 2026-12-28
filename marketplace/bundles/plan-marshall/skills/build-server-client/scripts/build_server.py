@@ -53,10 +53,17 @@ import json
 import os
 import re
 import socket
+import time
 from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
+from _build_server_handover import (
+    HANDOVER_RETRY_SECONDS,
+    HANDOVER_SUBMIT_FLAG,
+    REASON_HANDOVER_VOID,
+    announced_until,
+)
 from _build_server_protocol import (
     APPLIED_BOUND_WIRE_FIELDS,
     LIVE_STATUSES,
@@ -262,6 +269,34 @@ def _handshake(sock_path: Path) -> tuple[dict[str, Any] | None, str | None]:
     if str(response.get('version', '')) != PROTOCOL_VERSION:
         return None, REASON_VERSION_MISMATCH
     return response, None
+
+
+def _ask_through_handover(request: dict[str, Any], *, timeout: float) -> tuple[dict[str, Any] | None, str | None]:
+    """Hand the daemon one request after the handshake, and wait through a change of servers.
+
+    While a server has announced that it hands its queue to the next one
+    (:func:`_build_server_handover.announced_until`), a request that finds no server, or
+    that the leaving server answers with the handover mark, is tried again until the
+    announced time has passed. Without an announcement nothing is tried twice, so a
+    server that is only down costs the caller no time.
+
+    Returns:
+        ``(response, None)``, or ``(None, reason)`` with the degraded reason of the last try.
+    """
+    while True:
+        _, reason = _handshake(_socket_path())
+        response: dict[str, Any] | None = None
+        if reason is None:
+            try:
+                response = _call_daemon(request, timeout=timeout)
+            except (OSError, FrameError):
+                reason = REASON_UNREACHABLE
+        if response is not None and response.get(HANDOVER_SUBMIT_FLAG) is not True:
+            return response, None
+        until = announced_until()
+        if until is None:
+            return (response, None) if response is not None else (None, reason)
+        time.sleep(max(0.0, min(HANDOVER_RETRY_SECONDS, until - time.time())))
 
 
 # ---------------------------------------------------------------------------
@@ -570,25 +605,18 @@ def run_submit(args: Namespace) -> dict[str, Any]:
         timeout=args.timeout,
     )
 
-    _, reason = _handshake(_socket_path())
-    if reason is not None:
+    # The flag says that this session waits through a change of servers, so the job
+    # may be handed to the next one.
+    response, reason = _ask_through_handover(
+        {'op': 'submit', 'job': spec.to_dict(), HANDOVER_SUBMIT_FLAG: True}, timeout=_CONNECT_TIMEOUT_SECONDS
+    )
+    if response is None:
         _audit_log(
             plan_id,
             'WARNING',
             f'build-server submit degraded: reason={reason} notation={notation} mechanism=in_process_fallback',
         )
-        return _degraded(reason)
-
-    try:
-        response = _call_daemon({'op': 'submit', 'job': spec.to_dict()}, timeout=_CONNECT_TIMEOUT_SECONDS)
-    except (OSError, FrameError):
-        _audit_log(
-            plan_id,
-            'WARNING',
-            f'build-server submit degraded: reason={REASON_UNREACHABLE} notation={notation} '
-            f'mechanism=in_process_fallback',
-        )
-        return _degraded(REASON_UNREACHABLE)
+        return _degraded(reason or REASON_UNREACHABLE)
 
     status = str(response.get('status', ''))
     if status == STATUS_REFUSED:
@@ -671,23 +699,18 @@ def run_wait(args: Namespace) -> dict[str, Any]:
     plan_id = record_plan_id if isinstance(record_plan_id, str) and record_plan_id.strip() else requested_plan_id
 
     bound = args.bound if args.bound is not None else _DEFAULT_WAIT_BOUND
-    _, reason = _handshake(_socket_path())
-    if reason is not None:
+    response, reason = _ask_through_handover(
+        {'op': 'wait', 'job_id': job_id, 'bound': bound}, timeout=float(bound) + _WAIT_TIMEOUT_MARGIN_SECONDS
+    )
+    if response is not None and (response.get('status'), response.get('reason')) == (
+        STATUS_KILLED,
+        REASON_HANDOVER_VOID,
+    ):
+        # No server took the job over in time, so nobody built it: this session does.
+        response, reason = None, REASON_HANDOVER_VOID
+    if response is None:
         _audit_log(plan_id, 'WARNING', f'build-server wait degraded: reason={reason} mechanism=in_process_fallback')
-        return _degraded(reason)
-
-    try:
-        response = _call_daemon(
-            {'op': 'wait', 'job_id': job_id, 'bound': bound},
-            timeout=float(bound) + _WAIT_TIMEOUT_MARGIN_SECONDS,
-        )
-    except (OSError, FrameError):
-        _audit_log(
-            plan_id,
-            'WARNING',
-            f'build-server wait degraded: reason={REASON_UNREACHABLE} mechanism=in_process_fallback',
-        )
-        return _degraded(REASON_UNREACHABLE)
+        return _degraded(reason or REASON_UNREACHABLE)
 
     result = _render_job_status(response)
     # Name the tree from the submission record, never from the daemon payload:
