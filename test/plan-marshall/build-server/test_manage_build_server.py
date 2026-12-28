@@ -628,7 +628,7 @@ def test_upgrade_reports_a_daemon_still_up_after_a_clean_drain(home, monkeypatch
     assert result['status'] != 'success'
     assert result['reason'] == 'already_running_after_drain'
     assert result['error'] == 'already_running_after_drain'
-    assert 'never actually replaced' in result['message']
+    assert 'that version was not started' in result['message']
 
 
 def test_upgrade_with_nothing_to_drain_stays_a_success(home, monkeypatch):

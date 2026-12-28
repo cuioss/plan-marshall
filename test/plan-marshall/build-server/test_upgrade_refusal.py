@@ -48,8 +48,15 @@ class Machine:
         given_away: bool = False,
         no_counts: bool = False,
         knows_upgrade: bool = False,
+        pending: bool = False,
+        successor: str = '',
         version: str = control.marshalld.VERSION,
     ):
+        #: Whether an earlier upgrade of the server is pending.
+        self.pending = pending
+        #: The code of a server that another process starts as soon as this one is told to stop.
+        self.successor = successor
+        monkeypatch.setattr(control, '_running_binary_path', lambda pid: successor if pid == _NEW else None)
         #: The protocol version the server states.
         self.version = version
         #: Whether the server answers a ping without saying how many builds it has.
@@ -88,7 +95,7 @@ class Machine:
             self.foreign, self.silent = pid, True
             return
         if self.exits or (signum == signal.SIGKILL and self.dies):
-            self.alive = None
+            self.alive = _NEW if self.successor else None
 
     def _spawn(self, _command: list[str], _env: dict[str, str]) -> None:
         self.spawned += 1
@@ -100,7 +107,8 @@ class Machine:
         if op == 'queue':
             return {'status': 'ok', 'in_process': 'listed', 'builds': [_ROW] if any(self.counts.values()) else []}
         counts = {} if self.no_counts else self.counts
-        return {'status': 'ok', 'pid': self.alive, 'version': self.version, **counts}
+        upgrade = 'pending' if self.pending and self.alive == _OLD else 'none'
+        return {'status': 'ok', 'pid': self.alive, 'version': self.version, 'upgrade': upgrade, **counts}
 
     def _carry(self, server_pid: int) -> tuple[dict[str, Any], int]:
         """Stand in for the started process: an older server answers that it does not know the request."""
@@ -172,6 +180,38 @@ def test_a_busy_server_that_knows_the_request_is_handed_the_upgrade(home, monkey
     else:
         assert (result['status'], result['reason']) == ('error', 'builds_in_flight')
         assert _actions() == []
+
+
+@pytest.mark.parametrize(
+    ('pending', 'accepts'),
+    [(True, True), (True, False), (False, False)],
+    ids=['it-has-not-left-yet', 'it-has-handed-its-queue-over', 'control-no-upgrade-is-pending'],
+)
+def test_a_server_whose_upgrade_is_pending_gets_no_signal_when_its_builds_have_ended(
+    home, monkeypatch, pending, accepts
+):
+    """It leaves by itself; a signal would make this upgrade report the new server as the old one."""
+    machine = Machine(monkeypatch, pending=pending, knows_upgrade=accepts)
+
+    result = _upgrade()
+
+    assert (machine.signals, machine.spawned) == (([], 0) if pending else ([signal.SIGTERM], 1))
+    assert (result['status'], result.get('upgrade')) == ('success', 'pending' if pending else None)
+    assert result['serving'] == ('old' if pending else 'new')
+
+
+@pytest.mark.parametrize('present', [True, False], ids=['of-this-version', 'control-of-other-code'])
+def test_a_server_that_another_process_started_in_place_of_the_old_one_is_the_new_one(home, monkeypatch, present):
+    """It counts as the new server when it runs the code this upgrade would have started."""
+    resolved = control._resolve_daemon_command()[2]
+    machine = Machine(monkeypatch, successor=resolved if present else '/elsewhere/marshalld.py')
+
+    result = _upgrade()
+
+    assert (machine.signals, machine.spawned, result['pid']) == ([signal.SIGTERM], 0, _NEW)
+    expected = ('success', 'new', False) if present else ('error', 'old', True)
+    assert (result['status'], result['serving'], result['already_running']) == expected
+    assert control.marshalld.socket_path().exists()
 
 
 @pytest.mark.parametrize('same', [False, True], ids=['another-version', 'control-the-same-version'])
@@ -251,7 +291,8 @@ def test_a_live_server_that_does_not_say_what_it_builds_is_replaced_only_when_fo
         assert '--force' in result['message']
         assert (machine.signals, machine.spawned, machine.files()) == ([], 0, before)
     else:
-        assert (result['status'], result['serving'], machine.spawned) == ('success', 'new', 1)
+        assert (result['status'], result['serving'], result['pid'], machine.spawned) == ('success', 'new', _NEW, 1)
+        assert machine.signals == ([signal.SIGTERM, signal.SIGKILL] if force else [signal.SIGTERM])
 
 
 @pytest.mark.parametrize(

@@ -105,17 +105,38 @@ def test_a_second_upgrade_replaces_the_pending_one_and_one_new_server_starts(sit
     assert (site.record(running)['status'], site.runs('one'), site.runs('two')) == ('success', 1, 1)
 
 
-@pytest.fixture
-def own_code(site, monkeypatch) -> Path:
-    """Let the control script and the server run from a copy of their code that a test may change."""
-    code: Path = site.home / 'code'
+def _run_from_a_copy(site: Site, monkeypatch, name: str) -> Path:
+    """Let the control script, and every server it starts from now on, run from a copy of their code."""
+    code: Path = site.home / name
     shutil.copytree(
         Path(control.marshalld.__file__).resolve().parent, code, ignore=shutil.ignore_patterns('__pycache__')
     )
     monkeypatch.setattr(control.marshalld, '__file__', str(code / 'marshalld.py'))
     monkeypatch.setattr(control, '__file__', str(code / 'manage_build_server.py'))
-    monkeypatch.setattr(control, 'main_checkout_root', lambda: site.tree)
     return code
+
+
+@pytest.mark.parametrize('newer', [True, False], ids=['a-newer-version-asks-later', 'control-only-one-asks'])
+def test_the_version_of_the_newest_upgrade_is_the_one_that_starts(site, monkeypatch, newer):
+    """Each upgrade is asked for by the control script of its own version, as after two installs."""
+    old = site.start()
+    _running_and_queued(site)
+    expected = _run_from_a_copy(site, monkeypatch, 'version-1')
+    assert _upgrade().get('upgrade') == 'pending'
+    if newer:
+        expected = _run_from_a_copy(site, monkeypatch, 'version-2')
+        assert _upgrade()['replaced_pending_upgrade'] is True
+
+    site.release('one')
+
+    assert control._running_binary_path(_new_server(site, old)) == str(expected / 'marshalld.py')
+
+
+@pytest.fixture
+def own_code(site, monkeypatch) -> Path:
+    """Let the control script and the server run from a copy of their code that a test may change."""
+    monkeypatch.setattr(control, 'main_checkout_root', lambda: site.tree)
+    return _run_from_a_copy(site, monkeypatch, 'code')
 
 
 @pytest.mark.parametrize('changed', [True, False], ids=['its-code-changed', 'control-its-code-is-the-same'])

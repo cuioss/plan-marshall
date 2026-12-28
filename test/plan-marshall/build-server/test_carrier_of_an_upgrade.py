@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import signal
+from argparse import Namespace
 from typing import Any
 
 import _build_server_handover as handover
@@ -107,11 +108,32 @@ def test_a_server_that_already_serves_is_left_as_it_is(site):
     assert len([line for line in site.daemon_log() if line['event'] == 'started']) == 2
 
 
+@pytest.mark.parametrize('verb', ['stop', 'drain', 'control-it-exits-by-itself'])
+def test_a_server_stopped_after_its_handover_stays_stopped(site, verb):
+    """The operator's stop reaches the process that waits for the exit; without one the new server starts."""
+    old = site.start()
+    _write_handover(old)
+    if verb in ('stop', 'drain'):
+        assert getattr(control, f'run_{verb}')(Namespace())['was_running'] is True
+    else:
+        os.kill(old, signal.SIGTERM)
+
+    outcome = control._start_after_handover(old)
+
+    starts = len([line for line in site.daemon_log() if line['event'] == 'started'])
+    if verb in ('stop', 'drain'):
+        assert (outcome['started'], outcome['serving'], starts) == (False, 'none', 1)
+        assert not handover.handover_path().exists()
+    else:
+        assert (outcome['started'], site.serving() != old, starts) == (True, True, 2)
+
+
 @pytest.mark.parametrize('killed_by', ['the-carrier', 'control-somebody-else'])
 def test_a_server_the_carrier_had_to_kill_is_no_unrecorded_death(site, monkeypatch, killed_by):
     """Its own kill is in the line of the upgrade; a death nobody recorded gets a line of its own."""
     monkeypatch.setattr(control, '_DRAIN_GRACE_SECONDS', 0.5)
     old = site.start()
+    _write_handover(old)
     os.kill(old, signal.SIGSTOP if killed_by == 'the-carrier' else signal.SIGKILL)
 
     outcome = control._start_after_handover(old)
