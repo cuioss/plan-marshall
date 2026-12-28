@@ -32,10 +32,11 @@ import fcntl
 import json
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from _build_directory_state import record_is_live
 from _build_server_registry import registry_dir
 from file_ops import atomic_write_file
 
@@ -45,7 +46,7 @@ STATE_HANDED_OVER = 'handed_over'
 """``state`` of a queue that the next server may take."""
 
 STATE_TAKEN = 'taken'
-"""``state`` of a queue that a starting server took and does not serve yet."""
+"""``state`` of a queue that a starting server took and does not serve yet; ``server`` beside it names its process."""
 
 STATE_SERVED = 'served'
 """``state`` of a queue whose jobs the new server builds; ``server`` beside it names its process."""
@@ -144,12 +145,12 @@ def _alone() -> Iterator[None]:
         os.close(descriptor)
 
 
-def _change_state(before: str, after: str, **fields: Any) -> bool:
-    """Bring the handover from one state to the next; return whether it was in it and is written."""
+def _change_state(allowed: Callable[[dict[str, Any]], bool], after: str, **fields: Any) -> bool:
+    """Bring the handover to its next state if it is ``allowed``; return whether it was and is written."""
     try:
         with _alone():
             payload = read_handover()
-            if payload is None or payload.get('state') != before:
+            if payload is None or not allowed(payload):
                 return False
             write_handover({**payload, **fields, 'state': after})
     except OSError:
@@ -157,9 +158,15 @@ def _change_state(before: str, after: str, **fields: Any) -> bool:
     return True
 
 
-def mark_taken() -> bool:
-    """Offer the handover to no other server, and keep it announced; return whether that worked."""
-    return _change_state(STATE_HANDED_OVER, STATE_TAKEN)
+def mark_taken(server: dict[str, Any]) -> bool:
+    """Offer the handover to no other server, and keep it announced; return whether that worked.
+
+    Its age is checked in the same step, so none is taken once :func:`may_be_taken` says no.
+
+    Args:
+        server: The identity of the process that takes it, for a session that waits for it.
+    """
+    return _change_state(may_be_taken, STATE_TAKEN, server=server)
 
 
 def mark_served(server: dict[str, Any]) -> bool:
@@ -171,7 +178,13 @@ def mark_served(server: dict[str, Any]) -> bool:
     Args:
         server: The identity of the server's process, for a session that waits for it.
     """
-    return _change_state(STATE_TAKEN, STATE_SERVED, server=server)
+    return _change_state(lambda found: found.get('state') == STATE_TAKEN, STATE_SERVED, server=server)
+
+
+def its_server_lives(payload: dict[str, Any]) -> bool:
+    """Return whether the process that took the queue of this handover still lives."""
+    server = payload.get('server')
+    return isinstance(server, dict) and record_is_live(server)
 
 
 def give_up_handover() -> dict[str, Any]:
@@ -181,9 +194,12 @@ def give_up_handover() -> dict[str, Any]:
     :data:`STATE_VOID` it builds the job itself. With :data:`STATE_SERVED` the job is that of
     the process under ``server``, which is in the same answer because the file may be gone
     a moment later. With any other state nobody has said yet who builds the job: the
-    handover is still announced, or another process has the lock and may be about to say
-    so. An empty answer means that there is no handover. One that cannot be written counts
-    as void: the new server writes the same file before it builds anything.
+    handover is still announced, or a server may be about to say so. An empty answer means
+    that there is no handover.
+
+    When the session cannot write, the handover counts as void only if no server can claim
+    the jobs any more: none took them in time, or the one that did is gone. What kept the
+    session from writing may be over when a server writes.
     """
     found = read_handover()
     if found is None:
@@ -200,7 +216,8 @@ def give_up_handover() -> dict[str, Any]:
     except BlockingIOError:
         return found
     except OSError:
-        pass
+        if found.get('state') == STATE_SERVED or its_server_lives(found) or announced_until() is not None:
+            return found
     return {**found, 'state': STATE_VOID}
 
 

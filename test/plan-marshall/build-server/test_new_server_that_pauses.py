@@ -161,6 +161,26 @@ def test_a_session_that_cannot_say_that_it_gave_up_does_not_build(monkeypatch, h
 
 
 @_LIVES
+@pytest.mark.parametrize('state', [handover.STATE_TAKEN, handover.STATE_SERVED])
+def test_a_session_that_cannot_write_builds_only_without_a_server_that_has_the_jobs(monkeypatch, state, lives):
+    """What keeps the session from writing may be over when the server writes."""
+    _claimed(lives=lives, state=state)
+    _server_answers(monkeypatch)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> int:
+        raise OSError('disk full')
+
+    with monkeypatch.context() as moment:
+        moment.setattr(handover, 'write_handover', refuse)
+        moment.setattr(handover, '_LOCK_FILENAME', 'no-such-directory/handover.lock')
+        result = _wait()
+
+    assert (result['status'], result.get('job_status'), result.get('reason')) == (
+        ('success', 'queued', None) if lives else ('degraded', None, 'handover_void')
+    )
+
+
+@_LIVES
 def test_a_routed_build_is_handed_back_and_not_built_during_the_pause(tmp_path, monkeypatch, lives):
     """The build wrapper returns the job to wait for; only without the server does it build in process."""
     monkeypatch.delenv(MARSHALLD_JOB_ENV, raising=False)

@@ -104,6 +104,61 @@ def test_a_session_that_gave_up_while_the_server_started_keeps_the_job(server, m
     server.run(scenario)
 
 
+@pytest.mark.parametrize('full', [True, False], ids=['the-disk-is-full-for-a-moment', 'control-it-is-not'])
+def test_a_session_that_cannot_write_that_it_gave_up_leaves_the_job_to_the_server(server, monkeypatch, full):
+    """The server took the queue and can write again when it says that it builds the jobs."""
+
+    async def scenario(server):
+        [job] = await _hand_over(server, 'a/w1')
+        replay = Journal.replay_on_restart
+        states: list[str] = []
+
+        def refuse(_payload: dict[str, Any]) -> None:
+            raise OSError('disk full')
+
+        def slow_start(journal: Journal, **kwargs: Any) -> list[str]:
+            with monkeypatch.context() as moment:
+                moment.setattr(handover, 'HANDOVER_WAIT_SECONDS', 0.0)
+                if full:
+                    moment.setattr(handover, 'write_handover', refuse)
+                states.append(handover.give_up_handover()['state'])
+            return list(replay(journal, **kwargs))
+
+        monkeypatch.setattr(Journal, 'replay_on_restart', slow_start)
+
+        daemon, _state = await _start_next(server, monkeypatch)
+
+        if full:
+            assert (states, _queued(daemon)) == ([handover.STATE_TAKEN], [job])
+        else:
+            assert (states, _queued(daemon)) == ([handover.STATE_VOID], [])
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('late', [True, False], ids=['its-time-passes-meanwhile', 'control-it-does-not'])
+def test_a_server_that_pauses_before_it_takes_the_queue_takes_none_that_is_too_old(server, monkeypatch, late):
+    """A session may build the jobs by then without having been able to write it."""
+
+    async def scenario(server):
+        [job] = await _hand_over(server, 'a/w1')
+        look = marshalld.may_be_taken
+
+        def look_and_pause(payload: dict[str, Any] | None) -> bool:
+            found = bool(look(payload))
+            if late:
+                monkeypatch.setattr(handover, 'HANDOVER_TAKE_SECONDS', -1.0)
+            return found
+
+        monkeypatch.setattr(marshalld, 'may_be_taken', look_and_pause)
+
+        daemon, _state = await _start_next(server, monkeypatch)
+
+        assert _fate(daemon, job) == (('killed', 'handover_void') if late else ('queued', None))
+
+    server.run(scenario)
+
+
 def test_a_server_that_cannot_say_that_it_builds_the_jobs_builds_none(server, monkeypatch):
     """A session could still take them, so they end here and their sessions build them."""
 
@@ -178,11 +233,12 @@ def test_two_changes_of_the_handover_do_not_cross(server, monkeypatch):
     async def scenario(server):
         await _hand_over(server, 'a/w1')
         monkeypatch.setattr(handover, '_LOCK_WAIT_SECONDS', 0.05)
+        taker = process_identity(os.getpid())
 
         with handover._alone():
-            assert not await asyncio.to_thread(handover.mark_taken)
+            assert not await asyncio.to_thread(handover.mark_taken, taker)
 
-        assert handover.mark_taken()
-        assert not handover.mark_taken()
+        assert handover.mark_taken(taker)
+        assert not handover.mark_taken(taker)
 
     server.run(scenario)

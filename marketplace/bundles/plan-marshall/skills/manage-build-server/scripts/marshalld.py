@@ -2105,7 +2105,7 @@ class Daemon:
         elif handover.get('version') != VERSION:
             void = 'version'
         else:
-            void = '' if mark_taken() else 'not_marked'
+            void = '' if mark_taken(process_identity(os.getpid())) else 'not_marked'
         if void:
             write_daemon_log('handover_void', reason=void)
             self._end_unbuilt_jobs(handover, but=set())

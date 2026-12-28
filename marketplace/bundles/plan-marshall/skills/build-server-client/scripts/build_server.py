@@ -60,7 +60,6 @@ from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
-from _build_directory_state import record_is_live
 from _build_server_handover import (
     HANDOVER_RETRY_SECONDS,
     HANDOVER_SUBMIT_FLAG,
@@ -70,6 +69,7 @@ from _build_server_handover import (
     STATE_VOID,
     announced_until,
     give_up_handover,
+    its_server_lives,
     read_handover,
 )
 from _build_server_protocol import (
@@ -323,8 +323,7 @@ def _ask_for_handed_over_job(job_id: str, bound: float) -> tuple[dict[str, Any] 
             asked_again = True
             continue
         handed_over = True
-        server = found.get('server')
-        gone = found.get('state') == STATE_SERVED and not (isinstance(server, dict) and record_is_live(server))
+        gone = found.get('state') == STATE_SERVED and not its_server_lives(found)
         if gone or found.get('state') == STATE_VOID:
             return None, REASON_HANDOVER_VOID
         if time.monotonic() >= ends:
