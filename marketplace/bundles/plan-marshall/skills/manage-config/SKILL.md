@@ -853,11 +853,12 @@ The `build.queue` block lives under the top-level `build` block in marshal.json 
 
 Edit it directly in marshal.json — it is an operator-visible JSON integer at the top level.
 
-**The slot cap and the reap threshold are NOT `marshal.json` keys.** Both are machine-global — one value per host, shared by every checkout contending for the one machine-global `build-queue.json` — so neither is seeded here, and a copy sitting in `marshal.json` takes no effect:
+**The slot cap, the memory reserve and the reap threshold are NOT `marshal.json` keys.** All are machine-global — one value per host, shared by every checkout contending for the one machine-global `build-queue.json` — so none is seeded here, and a copy sitting in `marshal.json` takes no effect:
 
 | Setting | Home | Managed with |
 |---------|------|--------------|
 | `build.queue.max_slots` (the build-slot cap, default `5`) | `~/.plan-marshall/marshalld/machine-config.json`, beside `registry.json` | `manage_build_server config get` / `config set --max-slots N` / `config migrate` |
+| `build.queue.memory_reserve_mb` (the memory that must stay available before one more build starts) | the same `machine-config.json` | `manage_build_server config get` / `config set --memory-reserve-mb N` |
 | `upper_limit_seconds` (the adaptive stale-reclaim threshold) | a top-level field of `~/.plan-marshall/build-queue.json` — the queue state whose entries it governs | `build_queue limit get` / `limit set --value N` |
 
 A `build.queue.max_slots` key present in a repository's `marshal.json` **is not in effect**: the admitted cap is resolved cwd-independently from the machine-global file alone. Every `build_queue acquire` instead reports the key as `per_repo_max_slots: {value, in_effect: false}` and carries a `per_repo_max_slots_not_in_effect` warning, so a repository that still configures it learns so on every queued build. `manage_build_server config migrate` moves it in one step — it copies the value machine-wide **only when nothing is set there**, then removes the per-repo key, and when the two values differ it changes **neither** file and reports both. A `build.queue.upper_limit_seconds` key present in the main-anchored `run-configuration.json` is inert in the same way: `build_queue limit get` reports it as `per_repo_value` with `in_effect: false`.

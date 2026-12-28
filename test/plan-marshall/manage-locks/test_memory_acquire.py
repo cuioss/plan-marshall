@@ -130,6 +130,18 @@ def test_a_build_starts_at_once_when_no_other_build_runs(machine):
     assert not machine.starts('second')
 
 
+def test_a_build_that_runs_alone_never_waits_for_memory(one_runs):
+    """It waits for the running build and no longer; an ordinary build is the control."""
+    one_runs.memory(1)
+    assert not one_runs.starts('lone', no_parallel=True)
+    assert 'waits_for' not in one_runs.state()['directory_waiters'][0]
+
+    one_runs.finish('running')
+
+    assert one_runs.starts('lone', no_parallel=True)
+    assert not one_runs.starts('ordinary')
+
+
 def test_a_held_build_starts_when_memory_comes_back_without_a_build_ending(one_runs):
     one_runs.memory(SHORT)
     assert not one_runs.starts('next')

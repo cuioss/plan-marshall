@@ -85,6 +85,24 @@ def test_a_job_starts_at_once_when_no_other_build_runs(server):
     server.run(scenario)
 
 
+def test_a_job_that_runs_alone_never_waits_for_memory(server):
+    """It waits for the running build and no longer; the ordinary job behind it is the control."""
+
+    async def scenario(server):
+        await _one_runs(server)
+        server.memory(1)
+        lone = await server.submit('b/w1', '--no-parallel')
+        assert (await server.status(lone))['status'] == 'queued'
+        assert (await server.status(lone))['waiting_reason'] != 'memory'
+
+        await server.finish('a/w1')
+        ordinary = await server.submit('c/w1')
+
+        assert [(await server.status(job))['status'] for job in (lone, ordinary)] == ['running', 'queued']
+
+    server.run(scenario)
+
+
 def test_a_held_job_starts_when_memory_comes_back_without_a_waiting_client(server):
     async def scenario(server):
         await _one_runs(server)

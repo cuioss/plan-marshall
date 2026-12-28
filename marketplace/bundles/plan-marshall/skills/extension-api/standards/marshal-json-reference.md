@@ -205,18 +205,19 @@ Project-level settings under the `project.*` block — persist across plans, see
 
 ## Machine-global build configuration (not `marshal.json`)
 
-Two build-queue settings are **machine-global** — one value per host, shared by every checkout that contends for the one machine-global `build-queue.json` — so neither is a `marshal.json` key and neither is seeded into one. `build.queue.max_retries` is the single per-repo build-queue key: it bounds only THIS caller's own re-poll loop and is never evaluated against another caller's entries.
+The build-queue settings below are **machine-global** — one value per host, shared by every checkout that contends for the one machine-global `build-queue.json` — so none is a `marshal.json` key and none is seeded into one. `build.queue.max_retries` is the single per-repo build-queue key: it bounds only THIS caller's own re-poll loop and is never evaluated against another caller's entries.
 
 | Setting | Home | Read / written by |
 |---------|------|-------------------|
 | `build.queue.max_slots` (the build-slot cap) | `~/.plan-marshall/marshalld/machine-config.json`, beside `registry.json` (the home root is overridable via `PLAN_MARSHALL_HOME`) | `manage_build_server config get` / `config set --max-slots N` / `config migrate` |
+| `build.queue.memory_reserve_mb` (the memory that must stay available before one more build starts) | the same `machine-config.json` | `manage_build_server config get` / `config set --memory-reserve-mb N` |
 | `upper_limit_seconds` (the adaptive stale-reclaim threshold) | a top-level field of `~/.plan-marshall/build-queue.json` — the queue state whose entries it governs | `build_queue limit get` / `limit set --value N` |
 
 A `build.queue.max_slots` key present in a repository's `marshal.json` **is not in effect**: it never reaches the admitted cap, which is resolved cwd-independently from the machine-global file alone. Every `build_queue acquire` instead reports the key as `per_repo_max_slots: {value, in_effect: false}` and carries a `per_repo_max_slots_not_in_effect` warning. `manage_build_server config migrate` moves it in one step — it copies the value machine-wide **only when nothing is set there**, then removes the per-repo key, and when the two values differ it changes **neither** file and reports both.
 
 A `build.queue.upper_limit_seconds` key present in a repository's main-anchored `run-configuration.json` is inert in the same way: `build_queue limit get` reports it as `per_repo_value` with `in_effect: false`, and it never reaches the applied threshold.
 
-Each surface is documented where its script is — [`manage-build-server/SKILL.md`](../../manage-build-server/SKILL.md) for the cap verbs and the daemon's reported cap, [`manage-locks/SKILL.md`](../../manage-locks/SKILL.md) for the queue result fields and `limit get|set`.
+Each surface is documented where its script is — [`manage-build-server/SKILL.md`](../../manage-build-server/SKILL.md) for the cap verbs, the daemon's reported cap and the memory rule, [`manage-locks/SKILL.md`](../../manage-locks/SKILL.md) for the queue result fields and `limit get|set`.
 
 ## Project Architecture (per-module layout under `.plan/architecture/`)
 
