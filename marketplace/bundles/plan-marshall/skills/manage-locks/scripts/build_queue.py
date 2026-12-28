@@ -1426,7 +1426,8 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
     Memory is asked last, through :func:`_build_memory.memory_shortage`, the function the
     server's admission asks too: a build that nothing else holds back still waits while the
     machine is short of memory and another build runs. Its waiter record then says so, which
-    keeps a later build from passing it. The child of a server job is not asked again, and
+    keeps a later build from passing it. The child of a server job is not asked again and
+    passes such a waiter in its directory, which would wait for the child's own job; and
     ``args.ignore_memory`` leaves the rule out for a caller whose wait bound has run out.
 
     Args:
@@ -1506,6 +1507,10 @@ def run_directory_acquire(args: Namespace) -> dict[str, Any]:
             ),
             None,
         )
+        if job_id and ahead is not None and ahead.get(WAITS_FOR_FIELD) == WAITS_FOR_MEMORY:
+            # It waits for a running build to end, and the job of this child is one.
+            # Every later waiter of the directory waits behind it.
+            ahead = None
         waiter = waiters[our_place] if our_place is not None else {'directory': directory, **identity, 'ts': now}
         # A child whose admission did not reach the file asks in the place of its
         # job, which must not count as another build for it.

@@ -262,7 +262,7 @@ def _read_machine_config(path: Path) -> tuple[dict[str, Any] | None, str | None]
         text = path.read_text(encoding='utf-8')
     except FileNotFoundError:
         return None, None
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         return None, f'cannot read {path}: {exc}'
     try:
         payload = json.loads(text)
@@ -506,7 +506,7 @@ def read_per_repo_max_slots(marshal_path: str | Path) -> Any:
     """
     try:
         text = Path(marshal_path).read_text(encoding='utf-8')
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     try:
         payload = json.loads(text)

@@ -225,6 +225,27 @@ def test_the_child_of_an_admitted_job_is_not_asked_again(machine):
     assert not machine.starts('in-process')
 
 
+def test_the_child_of_an_admitted_job_passes_a_build_of_its_directory_that_waits_for_memory(machine):
+    """That build waits for the job itself to end; an in-process build is the control and keeps the order."""
+    machine.serve(machine.job('other'))
+    machine.memory(SHORT)
+    assert machine.ask('held', directory='server')['waiting_reason'] == 'memory'
+    machine.serve(machine.job('other'), machine.job('server'))
+
+    assert machine.ask('later', directory='server')['waiting_reason'] == 'directory'
+    assert machine.starts('child', directory='server', job_id='job-server')
+
+
+def test_the_child_of_an_admitted_job_waits_for_the_build_that_holds_its_directory(machine):
+    machine.memory(AMPLE)
+    assert machine.starts('holder', directory='server')
+    machine.serve(machine.job('server'))
+
+    reply = machine.ask('child', directory='server', job_id='job-server')
+
+    assert (reply['admission'], reply['waiting_reason']) == ('blocked', 'directory')
+
+
 @pytest.mark.parametrize(('state', 'started'), [('running', False), ('queued', True)])
 def test_a_running_server_job_counts_as_a_build_that_runs(machine, state, started):
     machine.serve(machine.job('server', state=state))

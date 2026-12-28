@@ -1787,6 +1787,7 @@ def run_status(_args: Namespace) -> dict[str, Any]:
         diverges = running_binary_path is not None and running_binary_path != resolved_binary_path
         code_changed = _code_changed(response)
         waits_for = response.get('upgrade_waits_for')
+        reserve_detail = response.get('memory_reserve_detail')
         result: dict[str, Any] = {
             'status': 'success',
             'action': 'status',
@@ -1822,6 +1823,8 @@ def run_status(_args: Namespace) -> dict[str, Any]:
             # memory cannot be read here; an older daemon sends none and all read `unknown`.
             'memory_rule': _reported_text(response, 'memory_rule'),
             'memory_reserve_mb': _reported_int(response, 'memory_reserve_mb'),
+            'memory_reserve_source': _reported_text(response, 'memory_reserve_source'),
+            **({'memory_reserve_detail': reserve_detail} if isinstance(reserve_detail, str) else {}),
             'memory_available_mb': _reported_int(response, 'memory_available_mb'),
             'socket_path': str(marshalld.socket_path()),
             'caller_root': caller_root,

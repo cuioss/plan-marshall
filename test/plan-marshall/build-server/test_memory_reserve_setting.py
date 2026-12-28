@@ -122,6 +122,43 @@ def test_an_invalid_stored_reserve_is_named_and_can_be_repaired(config):
     assert _memory(_set('--memory-reserve-mb', '300')) == ('in_effect', 300, 'machine_config')
 
 
+@pytest.mark.parametrize(
+    ('content', 'sources'),
+    [(b'\xff\xfe{}', ('unreadable', 'unreadable')), (b'{}', ('default', 'default'))],
+    ids=['not-utf-8', 'control-utf-8'],
+)
+def test_a_file_that_is_not_utf_8_is_unreadable_for_both_settings(config, content, sources):
+    config.parent.mkdir()
+    config.write_bytes(content)
+
+    resolved = (_machine_config.resolve_max_slots(), _machine_config.resolve_memory_reserve())
+
+    assert tuple(resolution.source for resolution in resolved) == sources
+    assert all((resolution.detail is not None) is (resolution.source == 'unreadable') for resolution in resolved)
+
+
+@pytest.mark.parametrize('flags', [('--max-slots', '4'), ('--memory-reserve-mb', '300')], ids=['cap', 'reserve'])
+def test_a_file_that_is_not_utf_8_is_repaired_by_a_set(config, flags):
+    config.parent.mkdir()
+    config.write_bytes(b'\xff\xfe{}')
+
+    report = _set(*flags)
+
+    assert report['status'] == 'success'
+    assert _machine_config.resolve_max_slots().source != 'unreadable'
+
+
+def test_a_repository_config_that_is_not_utf_8_has_no_cap_to_report(tmp_path):
+    """The control is the same file in UTF-8."""
+    marshal = tmp_path / 'marshal.json'
+    marshal.write_bytes(b'\xff\xfe{}')
+    assert _machine_config.read_per_repo_max_slots(marshal) is None
+
+    marshal.write_bytes(b'{"build": {"queue": {"max_slots": 3}}}')
+
+    assert _machine_config.read_per_repo_max_slots(marshal) == 3
+
+
 def test_status_reports_the_rule_of_the_running_server(config, monkeypatch):
     ping = {'status': 'ok', 'pid': 1, 'memory_rule': 'in_effect', 'memory_reserve_mb': 700, 'memory_available_mb': 90}
     monkeypatch.setattr(mbs, '_ping', lambda: ping)
@@ -129,6 +166,29 @@ def test_status_reports_the_rule_of_the_running_server(config, monkeypatch):
     report = mbs.run_status(STATUS)
 
     assert (report['memory_rule'], report['memory_reserve_mb'], report['memory_available_mb']) == ('in_effect', 700, 90)
+
+
+def test_status_names_where_the_reserve_of_the_running_server_came_from_and_why(config, monkeypatch):
+    """The local setting is valid, so nothing here can come from it."""
+    _set('--memory-reserve-mb', '300')
+    reason = 'build.queue.memory_reserve_mb is "much"'
+    ping = {'status': 'ok', 'pid': 1, 'memory_reserve_source': 'invalid', 'memory_reserve_detail': reason}
+    monkeypatch.setattr(mbs, '_ping', lambda: ping)
+
+    report = mbs.run_status(STATUS)
+
+    assert (report['memory_reserve_source'], report['memory_reserve_detail']) == ('invalid', reason)
+
+
+@pytest.mark.parametrize(('stored', 'has_detail'), [('"much"', True), ('300', False)], ids=['invalid', 'control-valid'])
+def test_the_rule_reports_the_detail_of_a_reserve_that_is_not_in_effect(config, stored, has_detail):
+    config.parent.mkdir()
+    config.write_text(f'{{"version": 1, "build": {{"queue": {{"memory_reserve_mb": {stored}}}}}}}', encoding='utf-8')
+
+    report = _build_memory.memory_rule().report()
+
+    assert ('memory_reserve_detail' in report) is has_detail
+    assert not has_detail or 'much' in report['memory_reserve_detail']
 
 
 def test_status_of_an_older_server_says_unknown_and_not_the_local_rule(config, monkeypatch):

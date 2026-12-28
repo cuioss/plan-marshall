@@ -147,6 +147,8 @@ class MemoryRule:
             'memory_rule': self.state,
             'memory_reserve_mb': megabytes(self.reserve) if self.reading is not None else self.setting.megabytes,
             'memory_reserve_source': self.setting.source,
+            # Why the setting is not the one in effect; absent when it is.
+            **({'memory_reserve_detail': self.setting.detail} if self.setting.detail else {}),
             'memory_available_mb': megabytes(self.reading.available) if self.reading is not None else 'unknown',
         }
 
