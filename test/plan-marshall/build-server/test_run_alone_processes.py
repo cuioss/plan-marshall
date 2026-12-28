@@ -22,6 +22,7 @@ import marshalld
 import pytest
 from _build_server_protocol import make_job_spec
 from _locks_core import held_guard
+from _machine_config import write_memory_reserve
 from _marshalld_journal import Journal
 from _marshalld_scheduler import Scheduler
 
@@ -147,6 +148,8 @@ def run(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     home.mkdir()
     monkeypatch.setenv('PLAN_MARSHALL_HOME', str(home))
+    # The children read the memory of this machine, and no span may depend on it.
+    write_memory_reserve(0)
     monkeypatch.setattr(marshalld, 'read_registry', lambda: {})
     monkeypatch.setattr(
         marshalld,

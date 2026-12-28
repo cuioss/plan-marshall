@@ -25,7 +25,7 @@ Four settings govern build concurrency and stale-slot recovery, and they live in
 | `manage_build_server config get` / `config set --max-slots N` / `config migrate`
 
 | `build.queue.memory_reserve_mb` — the memory reserve
-| a tenth of the machine's memory
+| a third of the machine's memory
 | The same `machine-config.json`, beside the cap. Machine-global.
 | `manage_build_server config get` / `config set --memory-reserve-mb N`
 
@@ -95,7 +95,7 @@ The slot cap counts builds; it does not know how much memory they use. A third r
 
 * *One rule for both routes.* The build server asks it before it admits a job, and every in-process build asks it at the per-directory lock. The build child of an admitted job is not asked again.
 * *The last build always starts.* The rule applies only while another build runs, so a build that would run alone starts whatever the reading says. A running build is never ended for memory.
-* *A build that just started counts.* A build needs a while to reach its memory use, so each build started less than a minute ago adds one reserve to what must be available. Builds that arrive together therefore do not all start on one reading.
+* *A build that just started counts.* A build needs a while to reach its memory use, so each build started less than two minutes ago adds one reserve to what must be available. Builds that arrive together therefore do not all start on one reading.
 * *A held build keeps its place.* No build that arrived later starts before it, and the admission order is otherwise unchanged.
 * *The wait is named.* `status`, `build_server queue` and a waiting session give the reason `memory` with the available and the required amount. The queue gives no expected start for a waiting build while one waits for memory, because memory coming back is not something it can estimate.
 * *An in-process build does not wait for ever.* Its memory wait shares the wait bound of the per-directory lock. When the bound ends on memory alone, the build starts.

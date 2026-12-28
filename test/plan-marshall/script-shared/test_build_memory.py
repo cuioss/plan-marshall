@@ -3,7 +3,7 @@
 """The rule that starts no further build while the machine is short of memory.
 
 Every reading is given to the code under test, and the machine config lives in a home
-of the test's own. Amounts are in MiB; the machine of these tests has 10 000 MiB, so the
+of the test's own. Amounts are in MiB; the machine of these tests has 3 000 MiB, so the
 default reserve is 1 000 MiB.
 """
 
@@ -18,7 +18,7 @@ from _build_directory_state import MachineBuild
 
 MIB = 1024 * 1024
 NOW = 1_000_000.0
-TOTAL = 10_000
+TOTAL = 3_000
 
 
 @pytest.fixture
@@ -91,8 +91,8 @@ def test_the_last_build_starts_whatever_the_memory_says(home):
     assert _held(1, _running('other'))
 
 
-@pytest.mark.parametrize(('age', 'held'), [(30.0, True), (90.0, False)], ids=['started-now', 'control-a-minute-ago'])
-def test_a_build_that_started_less_than_a_minute_ago_adds_one_reserve(home, age, held):
+@pytest.mark.parametrize(('age', 'held'), [(90.0, True), (150.0, False)], ids=['just-started', 'control-longer-ago'])
+def test_a_build_that_started_less_than_two_minutes_ago_adds_one_reserve(home, age, held):
     assert _held(1500, _running('other', age=age)) is held
 
 
@@ -103,7 +103,7 @@ def test_a_running_build_with_no_recorded_start_adds_no_reserve(home):
 @pytest.mark.parametrize(('arrival', 'held'), [(NOW - 5, True), (NOW + 5, False)], ids=['earlier', 'control-later'])
 def test_no_build_starts_while_an_earlier_one_waits_for_memory(home, arrival, held):
     """Not even with memory to spare: the earlier one starts at its next ask."""
-    assert _held(9000, _running('other'), _waiting('ahead', arrival)) is held
+    assert _held(2900, _running('other'), _waiting('ahead', arrival)) is held
 
 
 def test_an_earlier_build_that_waits_for_something_else_adds_none(home):
@@ -133,15 +133,15 @@ def test_the_asking_build_does_not_count_against_itself(home):
 # -- the setting ---------------------------------------------------------------
 
 
-def test_the_reserve_is_a_tenth_of_the_memory_when_nothing_is_set(home):
-    rule = _rule(5000)
+def test_the_reserve_is_a_third_of_the_memory_when_nothing_is_set(home):
+    rule = _rule(2500)
 
     assert (rule.reserve, rule.setting.source, rule.state) == (1000 * MIB, 'default', 'in_effect')
 
 
-@pytest.mark.parametrize(('available', 'held'), [(2500, True), (3500, False)], ids=['below', 'control-above'])
+@pytest.mark.parametrize(('available', 'held'), [(1500, True), (2500, False)], ids=['below', 'control-above'])
 def test_a_set_reserve_replaces_the_default(home, available, held):
-    _configure(home, 3000)
+    _configure(home, 2000)
 
     assert _rule(available).setting.source == 'machine_config'
     assert _held(available, _running('other')) is held
@@ -185,11 +185,11 @@ def test_without_a_reading_nothing_is_held_back_and_the_rule_says_so(home, monke
 
 
 def test_the_report_states_the_rule_the_reserve_and_the_reading(home):
-    assert _rule(4000).report() == {
+    assert _rule(2000).report() == {
         'memory_rule': 'in_effect',
         'memory_reserve_mb': 1000,
         'memory_reserve_source': 'default',
-        'memory_available_mb': 4000,
+        'memory_available_mb': 2000,
     }
 
 

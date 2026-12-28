@@ -3,8 +3,8 @@
 """The memory rule at the per-directory lock, which every in-process build passes.
 
 Every test drives the real acquire against an isolated machine-global file. The reading
-is given: the machine has 10 000 MiB, so the default reserve is 1 000 MiB. A build is
-named by a short label, which is also its directory unless a test states another one.
+is given, and the reserve is set to 1 000 MiB. A build is named by a short label, which is
+also its directory unless a test states another one.
 """
 
 from __future__ import annotations
@@ -93,7 +93,9 @@ class _Machine:
 
 @pytest.fixture
 def machine(isolated_base: dict, monkeypatch) -> _Machine:
-    return _Machine(isolated_base, monkeypatch)
+    machine = _Machine(isolated_base, monkeypatch)
+    machine.reserve(1000)
+    return machine
 
 
 @pytest.fixture
@@ -247,7 +249,7 @@ def test_a_caller_whose_bound_has_run_out_still_waits_for_its_directory(one_runs
 
 
 def test_a_reserve_of_zero_holds_nothing_back(one_runs):
-    """The control is the same reading under the default reserve."""
+    """The control is the same reading under the reserve set before."""
     one_runs.memory(1)
     assert not one_runs.starts('held')
 

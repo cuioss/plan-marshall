@@ -724,7 +724,7 @@ The other three are **machine-global** — one value per host, shared by every c
 | `~/.plan-marshall/marshalld/machine-config.json`
 | `manage_build_server config get` / `config set --max-slots N` / `config migrate`
 
-| `build.queue.memory_reserve_mb` — the memory that must stay available before one more build starts (default a tenth of the machine's memory; `0` turns the rule off)
+| `build.queue.memory_reserve_mb` — the memory that must stay available before one more build starts (default a third of the machine's memory; `0` turns the rule off)
 | `~/.plan-marshall/marshalld/machine-config.json`
 | `manage_build_server config get` / `config set --memory-reserve-mb N`
 

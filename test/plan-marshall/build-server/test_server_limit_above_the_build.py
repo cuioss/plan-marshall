@@ -21,6 +21,7 @@ import _build_queue_slot
 import marshalld
 import pytest
 from _build_server_protocol import make_job_spec
+from _machine_config import write_memory_reserve
 from _marshalld_journal import Journal
 from _marshalld_scheduler import Scheduler
 
@@ -48,6 +49,8 @@ with slot.directory_lock({gate!r}, command='verify', timeout_seconds=60):
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path / 'home'))
     (tmp_path / 'home').mkdir()
+    # The child reads the memory of this machine, and its wait may not depend on it.
+    write_memory_reserve(0)
     monkeypatch.setattr(marshalld, 'read_registry', lambda: {})
 
     def accepted(spec, *_args, **_kwargs):

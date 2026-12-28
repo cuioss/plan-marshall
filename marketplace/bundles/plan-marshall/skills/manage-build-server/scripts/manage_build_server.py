@@ -2743,7 +2743,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         type=int,
         help=(
             'The memory that must stay available before one more build starts, in MiB; '
-            '0 turns the rule off. Unset, it is a tenth of the memory of the machine.'
+            '0 turns the rule off. Unset, it is a third of the memory of the machine.'
         ),
     )
     config_set.set_defaults(func=run_config_set)

@@ -61,9 +61,13 @@ def test_a_build_starts_when_its_wait_bound_ends_on_memory_alone(monkeypatch, tm
 
 
 def test_within_its_bound_the_build_keeps_waiting_and_names_memory_once(monkeypatch, tmp_path, capsys):
-    """The control of the bound: the rule is asked again until memory is back."""
+    """The control of the bound: the rule is asked again until memory is back.
+
+    The available amount is another one at every ask, and is no reason to say it again.
+    """
     lock = _Lock(monkeypatch, without_the_rule=ADMITTED)
-    answers = iter([MEMORY, MEMORY, ADMITTED])
+    later = {**MEMORY, 'memory': {'available_mb': 901, 'required_mb': 1000}}
+    answers = iter([MEMORY, later, ADMITTED])
     monkeypatch.setattr(
         _build_queue_slot,
         '_directory_acquire',
@@ -75,7 +79,8 @@ def test_within_its_bound_the_build_keeps_waiting_and_names_memory_once(monkeypa
 
     assert lock.asked == [False, False, False]
     noted = capsys.readouterr().err
-    assert noted.count('[BUILD-QUEUE] waiting (memory): available 900 MiB, required more than 1000 MiB') == 1
+    assert noted.count('[BUILD-QUEUE] waiting (memory)') == 1
+    assert '[BUILD-QUEUE] waiting (memory): available 900 MiB, required more than 1000 MiB' in noted
 
 
 def test_a_build_that_its_directory_holds_back_too_still_fails_at_the_bound(monkeypatch, tmp_path):

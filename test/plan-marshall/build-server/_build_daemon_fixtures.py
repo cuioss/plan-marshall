@@ -72,8 +72,7 @@ class Server:
     def memory(self, available_mb: int | None, *, total_mb: int = 10_000) -> None:
         """Give the reading of the machine's memory; ``None`` is a machine that offers none.
 
-        No verdict depends on the memory of the machine that runs the tests. With the
-        default total the reserve is 1000 MiB unless a test sets another.
+        No verdict depends on the memory of the machine that runs the tests.
         """
         mib = 1024 * 1024
         reading = None if available_mb is None else _build_memory.MemoryReading(available_mb * mib, total_mb * mib)

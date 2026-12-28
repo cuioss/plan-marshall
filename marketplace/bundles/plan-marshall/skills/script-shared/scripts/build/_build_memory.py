@@ -53,11 +53,19 @@ keeps no later build waiting for memory.
 MEMORY_AMOUNTS_FIELD = 'memory'
 """Record field beside :data:`WAITS_FOR_FIELD`: ``{available_mb, required_mb}`` of the last ask."""
 
-RECENT_START_SECONDS = 60.0
-"""For how long a started build counts as one that has not taken its memory yet."""
+RECENT_START_SECONDS = 120.0
+"""For how long a started build counts as one that has not taken its memory yet.
 
-DEFAULT_RESERVE_DIVISOR = 10
-"""The reserve is this part of the machine's memory when nothing is set."""
+A full verify of a large project compiles and checks types first and reaches its peak
+about two minutes after its start, when its tests run.
+"""
+
+DEFAULT_RESERVE_DIVISOR = 3
+"""The reserve is the machine's memory divided by this when nothing is set.
+
+The reserve has to hold one more build: a full verify with parallel tests takes about
+9.5 GiB at its peak on a machine with 31 GiB.
+"""
 
 MEMORY_RULE_ON = 'in_effect'
 """State of the rule: builds are held back while memory is short."""

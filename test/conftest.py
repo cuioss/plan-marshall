@@ -2249,6 +2249,20 @@ def _neutralize_directory_lock(request, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_reading_of_this_machines_memory(monkeypatch):
+    """Let no test depend on how much memory the machine has available.
+
+    A build waits while memory is short, so a test that starts two builds would pass on
+    a quiet machine and fail on a busy one. A test of the rule gives its own reading. A
+    test that starts a build as a child process sets ``memory_reserve_mb`` in the machine
+    config of its own home, because this fixture does not reach that process.
+    """
+    import _build_memory
+
+    monkeypatch.setattr(_build_memory, '_MEMINFO_PATH', TEST_ROOT / 'no-meminfo')
+
+
 # =============================================================================
 # Root-writable filesystem-root pollution neutralization
 # =============================================================================

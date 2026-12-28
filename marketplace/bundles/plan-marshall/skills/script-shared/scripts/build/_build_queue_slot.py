@@ -756,10 +756,10 @@ def directory_lock(
                     _announce('[BUILD-QUEUE] the wait for memory ran out; the build starts without it')
                     ignore_memory = True
                     continue
-                note = describe_memory_wait(result.get('memory'))
-                if note != announced:
-                    _announce(f'[BUILD-QUEUE] waiting ({reason}): {note}')
-                    announced = note
+                if announced != WAITS_FOR_MEMORY:
+                    # The available amount changes at every ask, so the wait is said once.
+                    _announce(f'[BUILD-QUEUE] waiting ({reason}): {describe_memory_wait(result.get("memory"))}')
+                    announced = WAITS_FOR_MEMORY
                 time.sleep(_DIRECTORY_POLL_SECONDS)
                 continue
             if waited >= bound:

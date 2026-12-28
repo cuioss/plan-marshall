@@ -3,7 +3,7 @@
 """The memory reserve as the control verbs set and report it.
 
 Every test has a home of its own and is given the reading of the memory: the machine
-has 10 000 MiB, of which 4 000 MiB are available, so the default reserve is 1 000 MiB.
+has 3 000 MiB, of which 2 000 MiB are available, so the default reserve is 1 000 MiB.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ def _set(*flags: str):
 def config(tmp_path, monkeypatch):
     """The machine config of an isolated home, on a machine with a known reading."""
     monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
-    reading = _build_memory.MemoryReading(4000 * MIB, 10_000 * MIB)
+    reading = _build_memory.MemoryReading(2000 * MIB, 3000 * MIB)
     monkeypatch.setattr(_build_memory, 'read_memory', lambda _path=None: reading)
     return tmp_path / 'marshalld' / 'machine-config.json'
 
@@ -44,7 +44,7 @@ def test_nothing_set_reports_the_default_share(config):
     report = mbs.run_config_get(GET)
 
     assert _memory(report) == ('in_effect', 1000, 'default')
-    assert report['memory_available_mb'] == 4000
+    assert report['memory_available_mb'] == 2000
 
 
 def test_the_reserve_is_set_and_the_cap_is_left_alone(config):

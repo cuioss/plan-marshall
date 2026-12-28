@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """How the build server admits jobs while the machine is short of memory.
 
-The reading is given to the server: the machine has 10 000 MiB, so the default reserve
-is 1 000 MiB. In-process builds take the real per-directory lock on the same file.
+The reading is given to the server, and the reserve is set to 1 000 MiB. In-process builds
+take the real per-directory lock on the same file.
 """
 
 from __future__ import annotations
@@ -21,19 +21,21 @@ SHORT, AMPLE = 900, 9000
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
-    return Server(tmp_path, monkeypatch)
+    server = Server(tmp_path, monkeypatch)
+    server.configure(memory_reserve_mb=1000)
+    return server
 
 
 async def _one_runs(server: Server) -> str:
-    """Start one job and let it have run for longer than a minute."""
+    """Start one job and let it have run for so long that it has its memory."""
     job = await server.submit('a/w1')
     _age(server, job)
     return job
 
 
 def _age(server, job: str) -> None:
-    """Let a running job have been admitted ninety seconds earlier than it was."""
-    server.daemon._scheduler.entry(job).admitted_at -= 90
+    """Let a running job have been admitted three minutes earlier than it was."""
+    server.daemon._scheduler.entry(job).admitted_at -= 180
 
 
 async def _settle(server) -> None:
@@ -245,7 +247,7 @@ def test_a_machine_without_a_reading_holds_nothing_back_and_says_so(server):
 
 
 def test_a_changed_reserve_applies_without_a_restart(server):
-    """The control is the first job, held back under the default reserve."""
+    """The control is the same job, held back under the reserve set before."""
 
     async def scenario(server):
         await _one_runs(server)
