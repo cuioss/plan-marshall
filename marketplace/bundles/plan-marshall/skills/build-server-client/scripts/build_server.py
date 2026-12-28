@@ -292,12 +292,6 @@ def _handshake(sock_path: Path) -> tuple[dict[str, Any] | None, str | None]:
     return response, None
 
 
-def _server_is_coming() -> bool:
-    """Return whether the process that said it builds the handed-over jobs still lives."""
-    server = (read_handover() or {}).get('server')
-    return isinstance(server, dict) and record_is_live(server)
-
-
 def _ask_for_handed_over_job(job_id: str, bound: float) -> tuple[dict[str, Any] | None, str | None]:
     """Wait for a job a server has queued, and return without an answer only when this session may build it.
 
@@ -305,34 +299,37 @@ def _ask_for_handed_over_job(job_id: str, bound: float) -> tuple[dict[str, Any] 
     have the job by then and serve a moment later, so this session first says that it takes
     the job back (:func:`_build_server_handover.give_up_handover`). When the server was
     faster the job is the server's for as long as its process lives, because it may go on
-    at any moment and build it. It is asked on until ``bound`` seconds have passed, and the
-    answer is then that the job is queued, as from a server that has not started it.
+    at any moment and build it. The same holds while nobody has said yet who builds it. The
+    server is asked on until ``bound`` seconds have passed, and the answer is then that the
+    job is queued, as from a server that has not started it.
 
     Returns:
         As :func:`_ask_through_handover`.
     """
     request = {'op': 'wait', 'job_id': job_id, 'bound': bound}
     ends = time.monotonic() + bound
-    claimed = removed = False
+    # Read before the first try, because a server that serves during it removes the file.
+    handed_over = read_handover() is not None
+    asked_again = False
     while True:
         response, reason = _ask_through_handover(request, timeout=float(bound) + _WAIT_TIMEOUT_MARGIN_SECONDS)
         if response is not None:
             return response, None
-        state = give_up_handover()
-        if state == STATE_VOID:
-            return None, REASON_HANDOVER_VOID
-        if state == STATE_SERVED:
-            claimed = True
-            if not _server_is_coming():
-                return None, REASON_HANDOVER_VOID
-            if time.monotonic() >= ends:
-                return {'status': STATUS_QUEUED, 'job_id': job_id}, None
-            time.sleep(HANDOVER_RETRY_SECONDS)
-        elif not state:
-            # No handover: the new server removed it once it served, or there was none.
-            if removed or (not claimed and reason != REASON_HANDOVER_VOID):
+        found = give_up_handover()
+        if not found:
+            # The new server removed the handover once it served, so it answers now, or there was none.
+            if asked_again or not (handed_over or reason == REASON_HANDOVER_VOID):
                 return None, reason
-            removed = True
+            asked_again = True
+            continue
+        handed_over = True
+        server = found.get('server')
+        gone = found.get('state') == STATE_SERVED and not (isinstance(server, dict) and record_is_live(server))
+        if gone or found.get('state') == STATE_VOID:
+            return None, REASON_HANDOVER_VOID
+        if time.monotonic() >= ends:
+            return {'status': STATUS_QUEUED, 'job_id': job_id}, None
+        time.sleep(HANDOVER_RETRY_SECONDS)
 
 
 def _ask_through_handover(

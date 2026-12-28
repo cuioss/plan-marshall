@@ -85,7 +85,7 @@ def test_a_session_that_gave_up_while_the_server_started_keeps_the_job(server, m
         def slow_start(journal: Journal, **kwargs: Any) -> list[str]:
             if given_up:
                 _no_time_left(monkeypatch)
-                assert handover.give_up_handover() == handover.STATE_VOID
+                assert handover.give_up_handover()['state'] == handover.STATE_VOID
             return list(replay(journal, **kwargs))
 
         monkeypatch.setattr(Journal, 'replay_on_restart', slow_start)
@@ -97,8 +97,9 @@ def test_a_session_that_gave_up_while_the_server_started_keeps_the_job(server, m
             return
         assert (_queued(daemon), _fate(daemon, job)) == ([job], ('queued', None))
         _no_time_left(monkeypatch)
-        assert (state, handover.give_up_handover()) == (handover.STATE_SERVED, handover.STATE_SERVED)
-        assert record_is_live((handover.read_handover() or {})['server'])
+        found = handover.give_up_handover()
+        assert (state, found['state']) == (handover.STATE_SERVED, handover.STATE_SERVED)
+        assert record_is_live(found['server'])
 
     server.run(scenario)
 
@@ -133,7 +134,7 @@ def test_a_session_gives_up_only_when_the_time_has_passed(server, monkeypatch, l
         if late:
             _no_time_left(monkeypatch)
 
-        state = handover.give_up_handover()
+        state = handover.give_up_handover()['state']
         daemon, _state = await _start_next(server, monkeypatch)
 
         assert state == (handover.STATE_VOID if late else handover.STATE_HANDED_OVER)
@@ -143,7 +144,7 @@ def test_a_session_gives_up_only_when_the_time_has_passed(server, monkeypatch, l
 
 
 def test_there_is_nothing_to_give_up_without_a_handover(server):
-    assert handover.give_up_handover() == ''
+    assert handover.give_up_handover() == {}
     assert not handover.handover_path().exists()
 
 

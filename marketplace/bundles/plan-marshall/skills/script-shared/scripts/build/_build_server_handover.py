@@ -174,29 +174,34 @@ def mark_served(server: dict[str, Any]) -> bool:
     return _change_state(STATE_TAKEN, STATE_SERVED, server=server)
 
 
-def give_up_handover() -> str:
-    """Say that no server builds the jobs of the handover; return the state it is in afterwards.
+def give_up_handover() -> dict[str, Any]:
+    """Say that no server builds the jobs of the handover; return the handover as it is afterwards.
 
-    For a session that waited for one of the jobs and whose time is over. With
-    :data:`STATE_VOID` it builds the job itself. With :data:`STATE_SERVED` the job is the
-    new server's. A handover that is still announced is left as it is, and ``''`` means
-    that there is none. One that cannot be written counts as void: the new server writes
-    the same file before it builds anything.
+    For a session that waited for one of the jobs and whose time is over. With the state
+    :data:`STATE_VOID` it builds the job itself. With :data:`STATE_SERVED` the job is that of
+    the process under ``server``, which is in the same answer because the file may be gone
+    a moment later. With any other state nobody has said yet who builds the job: the
+    handover is still announced, or another process has the lock and may be about to say
+    so. An empty answer means that there is no handover. One that cannot be written counts
+    as void: the new server writes the same file before it builds anything.
     """
-    if read_handover() is None:
-        return ''
+    found = read_handover()
+    if found is None:
+        return {}
     try:
         with _alone():
-            payload = read_handover()
-            if payload is None:
-                return ''
-            state = str(payload.get('state', ''))
-            if state in (STATE_SERVED, STATE_VOID) or announced_until() is not None:
-                return state
-            write_handover({**payload, 'state': STATE_VOID})
+            current = read_handover()
+            if current is None:
+                return {}
+            found = current
+            if found.get('state') in (STATE_SERVED, STATE_VOID) or announced_until() is not None:
+                return found
+            write_handover({**found, 'state': STATE_VOID})
+    except BlockingIOError:
+        return found
     except OSError:
         pass
-    return STATE_VOID
+    return {**found, 'state': STATE_VOID}
 
 
 def clear_handover() -> bool:

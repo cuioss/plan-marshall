@@ -9,6 +9,7 @@ opened. The process that claimed the jobs is this one, or one that does not exis
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import os
 import time
@@ -50,13 +51,11 @@ def _own_home(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(client, 'HANDOVER_RETRY_SECONDS', 0.05)
 
 
-def _claimed(*, lives: bool) -> None:
+def _claimed(*, lives: bool, state: str = handover.STATE_SERVED) -> None:
     """Write the handover of a server that has said that it builds the jobs, long after it was written."""
     handover.handover_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     server = process_identity(os.getpid()) if lives else {'pid': 0}
-    handover.write_handover(
-        {'state': handover.STATE_SERVED, 'written_epoch': time.time() - 3600, 'server': server},
-    )
+    handover.write_handover({'state': state, 'written_epoch': time.time() - 3600, 'server': server})
 
 
 def _server_answers(monkeypatch, *answers: dict[str, Any] | None) -> None:
@@ -102,6 +101,63 @@ def test_a_wait_that_ends_during_the_pause_says_that_the_job_is_queued(monkeypat
     assert (result['status'], result['job_status'], result['job_id']) == ('success', 'queued', 'job-1')
     _server_answers(monkeypatch, _ENDED)
     assert (_wait()['job_status'], (handover.read_handover() or {})['state']) == ('success', handover.STATE_SERVED)
+
+
+@_LIVES
+def test_a_server_that_serves_right_after_the_look_at_the_file_is_not_gone(monkeypatch, lives):
+    """It removes the file once it serves, so a missing file does not say that its process is gone."""
+    _claimed(lives=lives)
+    _server_answers(monkeypatch, None, _ENDED)
+    give_up = client.give_up_handover
+
+    def look_and_then_serve() -> Any:
+        found = give_up()
+        handover.clear_handover()
+        return found
+
+    monkeypatch.setattr(client, 'give_up_handover', look_and_then_serve)
+
+    result = _wait()
+
+    assert (result['status'], result.get('reason')) == (('success', None) if lives else ('degraded', 'handover_void'))
+
+
+@pytest.mark.parametrize('claimed', [True, False], ids=['it-has-the-jobs', 'control-there-is-no-handover'])
+def test_a_server_that_serves_during_the_only_try_is_asked_again(monkeypatch, claimed):
+    """The session starts to wait when the announced time is over, and the server removes the file meanwhile."""
+    if claimed:
+        _claimed(lives=True)
+    _server_answers(monkeypatch, None, _ENDED)
+    handshake = client._handshake
+
+    def try_and_then_serve(path: Path) -> Any:
+        answer = handshake(path)
+        handover.clear_handover()
+        return answer
+
+    monkeypatch.setattr(client, '_handshake', try_and_then_serve)
+
+    result = _wait()
+
+    assert (result['status'], result.get('reason')) == (('success', None) if claimed else ('degraded', 'socket_absent'))
+
+
+@pytest.mark.parametrize('held', [True, False], ids=['it-pauses-in-its-claim', 'control-it-does-not'])
+def test_a_session_that_cannot_say_that_it_gave_up_does_not_build(monkeypatch, held):
+    """The server holds the lock and writes its claim as soon as it goes on."""
+    _claimed(lives=True, state=handover.STATE_TAKEN)
+    _server_answers(monkeypatch)
+    monkeypatch.setattr(handover, '_LOCK_WAIT_SECONDS', 0.05)
+
+    with handover._alone() if held else contextlib.nullcontext():
+        result = _wait()
+
+    if held:
+        assert (result['status'], result.get('job_status')) == ('success', 'queued')
+        assert handover.mark_served(process_identity(os.getpid()))
+    else:
+        assert (result['status'], result['reason']) == ('degraded', 'handover_void')
+        assert not handover.mark_served(process_identity(os.getpid()))
 
 
 @_LIVES
