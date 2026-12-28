@@ -12,6 +12,9 @@ rule and not a second statement of it. It also plays what comes after the admiss
 turn at the directory and the slots of the plans, which the builds outside the server use
 too. Nothing here admits, reorders or ends a job.
 
+While an upgrade is pending, the jobs the server keeps for the next one start in the play
+only when the builds the upgrade waits for have ended (:class:`Pause`).
+
 While memory holds a build back, no build that has not started has a time: nobody knows
 when memory comes back.
 
@@ -154,6 +157,20 @@ class Play:
 
 
 @dataclass(frozen=True)
+class Pause:
+    """The pause of a pending upgrade, as :func:`project` plays it.
+
+    Attributes:
+        waits_for: The builds that end on this server before it leaves.
+        kept: The queued jobs that start only when the last of those has ended: the
+            server that follows starts them.
+    """
+
+    waits_for: Set[str]
+    kept: Set[str]
+
+
+@dataclass(frozen=True)
 class Span:
     """When a build starts and ends in a projection, in seconds from now."""
 
@@ -162,7 +179,12 @@ class Span:
     end: float
 
 
-def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mapping[str, Play]) -> dict[str, Span]:
+def project(
+    scheduler: Scheduler,
+    outside: Sequence[MachineBuild],
+    plays: Mapping[str, Play],
+    pause: Pause | None = None,
+) -> dict[str, Span]:
     """Play the queue forward and return the span of every build whose start follows from ``plays``.
 
     A server job is admitted, takes its directory and, for a plan, a slot; a build outside
@@ -177,7 +199,11 @@ def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mappin
         outside: The builds that are not jobs of ``scheduler``, running and waiting.
         plays: What is known of each build, by build id. A build that is in neither of the
             other two only takes its slot.
+        pause: The pause of a pending upgrade, or ``None`` without one. The time the
+            change of servers takes is not counted.
     """
+    paused = pause or Pause(frozenset(), frozenset())
+    finished: set[str] = set()
     ahead = scheduler.copy()
     beside = {build.build_id: build for build in outside}
     stages: dict[str, str] = {}
@@ -206,7 +232,9 @@ def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mappin
                 return build_id, _RUNS
         held = {plays[build_id].directory for build_id, stage in present.items() if stage != _ADMITTED}
         others = [build for build_id, build in beside.items() if build_id not in gone]
-        entry = jobs.admit_next(held, others)
+        # Until the last build the upgrade waits for has ended, the kept jobs do not start.
+        kept = paused.kept if paused.waits_for - finished - gone else frozenset()
+        entry = jobs.admit_next(held, others, kept)
         if entry is not None:
             return entry.job_id, _ADMITTED
         own = {job.job_id: job.as_build() for job in jobs.entries()}
@@ -248,6 +276,7 @@ def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mappin
             return spans
         now, _, ended = heapq.heappop(ends)
         stages.pop(ended)
+        finished.add(ended)
         beside.pop(ended, None)
         ahead.complete(ended)
 
@@ -282,6 +311,7 @@ def queue_rows(
     builds: Sequence[ViewedBuild],
     now: float,
     slots_elsewhere: int = 0,
+    pause: Pause | None = None,
 ) -> list[dict[str, Any]]:
     """Return one row per build: the running ones first, then the rest as they will start.
 
@@ -296,6 +326,7 @@ def queue_rows(
         now: The present time in epoch seconds, which the clock times are counted from.
         slots_elsewhere: How many slots of the plans are taken by builds that are not in
             ``builds``, for a time that nothing tells.
+        pause: The pause of a pending upgrade, or ``None`` without one.
     """
 
     def spans(duration: Callable[[ViewedBuild], float], unknown: float = math.inf) -> dict[str, Span]:
@@ -306,7 +337,7 @@ def queue_rows(
             for viewed in builds
         }
         elsewhere = {f'slot {number}': Play(_RUNS, '', unknown, True) for number in range(slots_elsewhere)}
-        return project(scheduler, outside, {**elsewhere, **plays})
+        return project(scheduler, outside, {**elsewhere, **plays}, pause)
 
     never = Span(position=len(builds), start=math.inf, end=math.inf)
     try:

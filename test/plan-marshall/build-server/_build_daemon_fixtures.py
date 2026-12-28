@@ -21,6 +21,8 @@ import _build_memory
 import _build_queue_slot
 import marshalld
 import pytest
+from _build_directory_state import process_identity
+from _build_server_handover import HANDOVER_SUBMIT_FLAG
 from _build_server_protocol import make_job_spec
 from _marshalld_journal import Journal
 from _marshalld_scheduler import Scheduler
@@ -121,16 +123,27 @@ class Server:
         """Let the daemon know one successful run of ``args`` in ``repository``."""
         self.daemon._history.record(NOTATION, self.tree(repository), args, seconds)
 
-    async def submit(self, name: str, *extra: str, args: str = 'verify', timeout: int | None = None) -> str:
-        return str((await self.submit_reply(name, *extra, args=args, timeout=timeout))['job_id'])
+    async def submit(
+        self, name: str, *extra: str, args: str = 'verify', timeout: int | None = None, waits_through: bool = False
+    ) -> str:
+        reply = await self.submit_reply(name, *extra, args=args, timeout=timeout, waits_through=waits_through)
+        return str(reply['job_id'])
 
     async def submit_reply(
-        self, name: str, *extra: str, args: str = 'verify', timeout: int | None = None
+        self, name: str, *extra: str, args: str = 'verify', timeout: int | None = None, waits_through: bool = False
     ) -> dict[str, Any]:
+        """Submit a build; ``waits_through`` is a session that waits through a change of servers."""
         tree = self.tree(name)
         command = ['python3', f'{tree}/.plan/execute-script.py', NOTATION, 'run', '--command-args', args, *extra]
         spec = make_job_spec(command, tree, tree, f'plan-{os.path.basename(name)}', timeout=timeout)
-        reply: dict[str, Any] = await self.daemon.handle_request({'op': 'submit', 'job': spec.to_dict()})
+        request = {'op': 'submit', 'job': spec.to_dict(), **({HANDOVER_SUBMIT_FLAG: True} if waits_through else {})}
+        reply: dict[str, Any] = await self.daemon.handle_request(request)
+        return reply
+
+    async def upgrade(self) -> dict[str, Any]:
+        """Ask for an upgrade that this test process would carry out."""
+        carrier = process_identity(os.getpid())
+        reply: dict[str, Any] = await self.daemon.handle_request({'op': 'upgrade', 'carrier': carrier})
         return reply
 
     async def status(self, job_id: str) -> dict[str, Any]:

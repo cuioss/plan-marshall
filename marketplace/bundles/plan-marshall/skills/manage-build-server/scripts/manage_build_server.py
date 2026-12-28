@@ -1610,6 +1610,20 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     return result
 
 
+def _code_changed(response: dict[str, Any]) -> bool | str:
+    """Return whether the daemon's code changed on disk since it started, or ``unknown``.
+
+    The daemon reports the digest of its code as it started; it is compared with the
+    digest of the same files now. A daemon that reports none, and files that cannot be
+    read now, give ``unknown``: neither is evidence of a current daemon.
+    """
+    reported = response.get(marshalld.CODE_DIGEST_FIELD)
+    present = marshalld.code_digest()
+    if not isinstance(reported, str) or not reported or not present:
+        return _UNREPORTED
+    return reported != present
+
+
 def run_status(_args: Namespace) -> dict[str, Any]:
     """Report the daemon's running state, RUNNING provenance, and idleness (S5, D4).
 
@@ -1657,6 +1671,8 @@ def run_status(_args: Namespace) -> dict[str, Any]:
         pid = response.get('pid')
         running_binary_path = _running_binary_path(pid) if isinstance(pid, int) else None
         diverges = running_binary_path is not None and running_binary_path != resolved_binary_path
+        code_changed = _code_changed(response)
+        waits_for = response.get('upgrade_waits_for')
         result: dict[str, Any] = {
             'status': 'success',
             'action': 'status',
@@ -1669,6 +1685,14 @@ def run_status(_args: Namespace) -> dict[str, Any]:
             # The resolve-now path: which binary a fresh start would launch today.
             'resolved_binary_path': resolved_binary_path,
             'binary_diverges': diverges,
+            # Whether the code at the daemon's own path changed since it started. A
+            # daemon that sends no digest is of unknown age, never a current one.
+            'code_changed': code_changed,
+            'stale': True if diverges or code_changed is True else code_changed,
+            # A pending upgrade and the builds it waits for; `unknown` from a daemon
+            # that predates the request.
+            'upgrade': _reported_text(response, 'upgrade'),
+            **({'upgrade_waits_for': waits_for} if isinstance(waits_for, list) else {}),
             # Reported only when the daemon actually sent them; an absent count
             # is `unknown`, NEVER 0 — see `_reported_int`.
             'in_flight': _reported_int(response, 'in_flight'),
@@ -1701,6 +1725,21 @@ def run_status(_args: Namespace) -> dict[str, Any]:
             result['note'] = (
                 'running daemon provenance is unknown (could not read the live process argv); '
                 'the resolved-now path is NOT substituted for it'
+            )
+        elif code_changed is True:
+            result['note'] = (
+                f'running daemon is STALE: the code at {running_binary_path} changed after it started; '
+                'run `upgrade` to start the present code'
+            )
+        elif code_changed is not False:
+            result['note'] = (
+                'running daemon reports no digest of its code, so it is of unknown age and may predate '
+                'the present code; run `upgrade` to start the present code'
+            )
+        if result['upgrade'] == UPGRADE_PENDING:
+            result['upgrade_note'] = (
+                'an upgrade is pending: the server starts no queued build, and the new version takes '
+                'the queue over when the builds in `upgrade_waits_for` have ended'
             )
         return {**result, **_queue_fields(queue_view(_ask('queue'), remedy=''))}
 

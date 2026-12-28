@@ -45,12 +45,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
 import math
 import os
 import signal
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +123,7 @@ from _marshalld_orphans import end_builds_left_behind
 from _marshalld_queue_view import (
     ROUTE_IN_PROCESS,
     ROUTE_SERVER,
+    Pause,
     ViewedBuild,
     lone_build_state,
     outside_wait_cause,
@@ -142,6 +145,44 @@ from marketplace_paths import ensure_home_root, home_root, names_real_plan
 
 VERSION = '1'
 """Daemon protocol/identity version reported by ``ping`` and the handshake."""
+
+CODE_DIGEST_FIELD = 'code_digest'
+"""Field of a ``ping`` that carries the digest of the daemon's code, taken when it started."""
+
+
+def code_directories() -> list[Path]:
+    """Return the directories whose Python files are the daemon's own code.
+
+    They are the directory of this module and the one of the shared build modules it
+    imports. A daemon runs the files it loaded at its start, so a change in either
+    directory makes a running daemon an old one although its path is the same.
+    """
+    shared = getattr(sys.modules.get(memory_rule.__module__), '__file__', None)
+    own = Path(__file__).resolve().parent
+    return [own] if not shared else [own, Path(shared).resolve().parent]
+
+
+def code_digest(directories: Sequence[Path] | None = None) -> str:
+    """Return a digest of the Python files in ``directories``, or ``''`` when one cannot be read.
+
+    The digest covers the name and the content of every ``*.py`` file, in the order of
+    the directories and of the names, so a changed, an added and a removed file all
+    change it and a rewritten file with the same content does not.
+
+    Args:
+        directories: The directories to read; :func:`code_directories` when omitted.
+    """
+    digest = hashlib.sha256()
+    try:
+        for directory in code_directories() if directories is None else directories:
+            for path in sorted(directory.glob('*.py')):
+                content = path.read_bytes()
+                digest.update(f'{path.name}\0{len(content)}\0'.encode())
+                digest.update(content)
+    except OSError:
+        return ''
+    return digest.hexdigest()
+
 
 _DEFAULT_JOB_TIMEOUT = 1800
 """Default wall-clock bound (seconds) the supervisor runs a build child under.
@@ -696,6 +737,8 @@ class Daemon:
         # the two amounts that keep it waiting. No later job passes it.
         self._memory_held = ''
         self._memory_shortage: MemoryShortage | None = None
+        # The digest of the code this daemon runs: the files as they were when it started.
+        self._code_digest = code_digest()
 
     # -- request dispatch --------------------------------------------------
 
@@ -754,6 +797,10 @@ class Daemon:
             **self._upgrade_state(),
             **memory_rule().report(),
         }
+        if self._code_digest:
+            # Lets `status` tell a daemon that runs older code from the same path. One
+            # that could not read its own files sends none and is of unknown age.
+            payload[CODE_DIGEST_FIELD] = self._code_digest
         # `detail` exists only to explain a non-nominal source (which value was
         # rejected, which error was hit), so it is sent only when there is a
         # source to explain — a `machine_config` resolution needs none.
@@ -1041,7 +1088,10 @@ class Daemon:
             *(self._viewed_job(entry, state, outside, now) for entry in self._scheduler.entries()),
             *self._viewed_outside(outside, state, now),
         ]
-        return queue_rows(self._scheduler, outside, builds, now, slots_of_unlisted_builds(state))
+        # A pending upgrade starts no queued job here; the queue goes on when the builds
+        # it waits for have ended.
+        pause = None if self._upgrade is None else Pause(frozenset(self._open_before_exit()), self._held_jobs())
+        return queue_rows(self._scheduler, outside, builds, now, slots_of_unlisted_builds(state), pause)
 
     def _viewed_job(
         self, entry: JobEntry, state: dict[str, Any], outside: list[MachineBuild], now: float
