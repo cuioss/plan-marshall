@@ -5,7 +5,7 @@
 Notation: ``plan-marshall:build-server-client:build_server``
 
 This is the tiny, deterministic consumption surface a build-dispatching context
-uses to talk to ``marshalld``. It owns five verbs and NOTHING else — it never
+uses to talk to ``marshalld``. It owns the verbs below and NOTHING else — it never
 provisions, starts, registers, or enrols anything (that is the separate
 user-invocable ``manage-build-server`` control skill, the anti-laundering wall):
 
@@ -24,6 +24,8 @@ user-invocable ``manage-build-server`` control skill, the anti-laundering wall):
   plan.
 * ``queue`` — list every build of the machine, whoever started it, with its expected
   start and end. A daemon that is down or predates the list is named with the remedy.
+* ``cancel`` — end one build of the daemon and never the daemon. A build of another
+  working tree, or one that several submits stand behind, is ended only with ``--force``.
 * ``ping`` — the identity handshake alone: report the daemon version/pid, or
   ``down`` + a named reason.
 * ``preflight`` — F2, ONE deterministic call returning exactly one of
@@ -32,7 +34,7 @@ user-invocable ``manage-build-server`` control skill, the anti-laundering wall):
 
 The daemon answers one op per connection (it reads one frame, replies, closes), so
 the S3 handshake is its own short-lived ``ping`` connection distinct from the
-follow-up ``submit`` / ``wait`` / ``queue`` connection. The socket lives beside the registry
+connection of the request that follows it. The socket lives beside the registry
 under the machine-global marshalld state dir; the client resolves it from
 :func:`_build_server_registry.registry_dir` rather than importing the daemon.
 
@@ -62,6 +64,7 @@ from _build_server_handover import (
     HANDOVER_RETRY_SECONDS,
     HANDOVER_SUBMIT_FLAG,
     REASON_HANDOVER_VOID,
+    REFUSE_HANDOVER,
     announced_until,
 )
 from _build_server_protocol import (
@@ -274,8 +277,12 @@ def _handshake(sock_path: Path) -> tuple[dict[str, Any] | None, str | None]:
     return response, None
 
 
-def _ask_through_handover(request: dict[str, Any], *, timeout: float) -> tuple[dict[str, Any] | None, str | None]:
+def _ask_through_handover(
+    request: dict[str, Any] | None, *, timeout: float
+) -> tuple[dict[str, Any] | None, str | None]:
     """Hand the daemon one request after the handshake, and wait through a change of servers.
+
+    With no ``request`` the answer to the handshake is the response.
 
     While a server has announced that it hands its queue to the next one
     (:func:`_build_server_handover.announced_until`), a request that finds no server, or
@@ -291,13 +298,12 @@ def _ask_through_handover(request: dict[str, Any], *, timeout: float) -> tuple[d
     """
     waited = last_try = False
     while True:
-        _, reason = _handshake(_socket_path())
-        response: dict[str, Any] | None = None
-        if reason is None:
+        response, reason = _handshake(_socket_path())
+        if request is not None and reason is None:
             try:
                 response = _call_daemon(request, timeout=timeout)
             except (OSError, FrameError):
-                reason = REASON_UNREACHABLE
+                response, reason = None, REASON_UNREACHABLE
         if response is not None and response.get(HANDOVER_SUBMIT_FLAG) is not True:
             return response, None
         until = announced_until()
@@ -782,8 +788,12 @@ _CANCEL_REFUSALS = {
     'other_working_tree': 'the build belongs to another working tree',
     'several_submits': 'more than one submit waits for the build',
     'in_process_build': 'the build runs in its own session and not in the build server; end it there',
+    REFUSE_HANDOVER: 'the server that had the build is being replaced; ask again when the new one serves',
 }
 """What :func:`run_cancel` says per reason the daemon refuses a cancel with."""
+
+_CANCEL_FORCIBLE = frozenset({'other_working_tree', 'several_submits'})
+"""The refusals of a cancel that ``--force`` overrides."""
 
 
 def run_cancel(args: Namespace) -> dict[str, Any]:
@@ -795,16 +805,10 @@ def run_cancel(args: Namespace) -> dict[str, Any]:
     """
     job_id = args.job_id
     project_path = canonicalize_root(args.project_path or os.getcwd())
-    _, reason = _handshake(_socket_path())
-    response: dict[str, Any] | None = None
-    if reason is None:
-        try:
-            response = _call_daemon(
-                {'op': 'cancel', 'job_id': job_id, 'project_path': project_path, 'force': bool(args.force)},
-                timeout=_CONNECT_TIMEOUT_SECONDS,
-            )
-        except (OSError, FrameError):
-            reason = REASON_UNREACHABLE
+    response, reason = _ask_through_handover(
+        {'op': 'cancel', 'job_id': job_id, 'project_path': project_path, 'force': bool(args.force)},
+        timeout=_CONNECT_TIMEOUT_SECONDS,
+    )
     if response is None:
         return {
             'status': 'error',
@@ -831,7 +835,7 @@ def run_cancel(args: Namespace) -> dict[str, Any]:
         }
     if status == STATUS_REFUSED:
         refused = str(response.get('reason', ''))
-        way_on = '' if refused == 'in_process_build' else ' Pass --force to cancel it anyway.'
+        way_on = ' Pass --force to cancel it anyway.' if refused in _CANCEL_FORCIBLE else ''
         return {
             'status': 'refused',
             'reason': refused,
@@ -888,6 +892,8 @@ def run_preflight(args: Namespace) -> dict[str, Any]:
     ``disabled`` when the project is not registered (NO daemon round-trip —
     an unregistered project must never touch the socket); otherwise a verified
     handshake decides ``ready`` (daemon answered) or ``down`` (+ named reason).
+    While an announced change of servers runs, it waits for the new one as ``submit``
+    does, so a build asked for in those seconds is not sent past the server.
     """
     project_root = _resolve_project_root(args.project_path)
     registry = read_registry()
@@ -900,7 +906,7 @@ def run_preflight(args: Namespace) -> dict[str, Any]:
             'message': 'project not registered — build server disabled (no daemon probe)',
         }
 
-    response, reason = _handshake(_socket_path())
+    response, reason = _ask_through_handover(None, timeout=_CONNECT_TIMEOUT_SECONDS)
     if response is not None:
         return {
             'status': 'success',

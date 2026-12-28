@@ -88,6 +88,27 @@ def test_a_cancelled_build_ends_as_killed_with_the_reason_and_no_session_builds_
     assert [line['job_id'] for line in site.daemon_log() if line['event'] == 'job_cancelled'] == [cancelled]
 
 
+def test_of_two_running_and_one_queued_build_only_the_named_one_ends(site):
+    """The place of the cancelled build goes to the queued one, and the other running build is not touched."""
+    write_max_slots(2)
+    site.start()
+    named = site.submit('one', tree=site.add_tree('a'))
+    other = site.submit('two', tree=site.add_tree('b'))
+    queued = site.submit('three:held')
+    ended, kept = site.processes('one'), site.processes('two')
+    assert (site.record(queued)['status'], site.runs('three')) == ('queued', 0)
+
+    result = _cancel(named, site.home / 'a')
+
+    assert (result['status'], result['cancelled'], result['job_status']) == ('success', True, 'running')
+    waited = _waited(named)
+    assert (waited['status'], waited['job_status'], waited['reason']) == ('success', 'killed', 'cancelled')
+    poll_until(lambda: site.started('three'), timeout_seconds=20, description='the queued build to run')
+    assert (gone(ended), gone(kept)) == (True, False)
+    assert [site.record(job)['status'] for job in (other, queued)] == ['running', 'running']
+    assert [site.runs(name) for name in ('one', 'two', 'three')] == [1, 1, 1]
+
+
 @pytest.mark.parametrize(
     ('obstacle', 'reason'),
     [('another-tree', 'other_working_tree'), ('a-second-submit', 'several_submits'), ('none', None)],
@@ -213,13 +234,22 @@ def test_a_pending_upgrade_goes_on_when_the_last_running_build_is_cancelled(site
 def test_a_cancel_that_reaches_no_server_that_knows_it_says_so(monkeypatch, tmp_path, answer, error):
     """An older server and a missing one are named, and the caller reads that nothing was cancelled."""
     monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
+    sent: list[dict[str, Any]] = []
+
+    def call(request, **_kwargs):
+        sent.append(request)
+        return answer
+
     monkeypatch.setattr(client, '_handshake', lambda _path: ({}, None) if answer else (None, 'socket_absent'))
-    monkeypatch.setattr(client, '_call_daemon', lambda _request, **_k: answer)
+    monkeypatch.setattr(client, '_call_daemon', call)
 
     result = _cancel('j1', tmp_path)
 
     assert (result['status'], result['error']) == ('error', error)
     assert 'nothing was cancelled' in result['message']
+    # A server that answers `unknown_op` has done nothing, and nothing else is asked of it.
+    assert [request['op'] for request in sent] == (['cancel'] if answer else [])
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize('in_process', [True, False], ids=['a-build-in-its-own-session', 'control-an-id-nobody-knows'])
@@ -229,12 +259,18 @@ def test_a_build_that_runs_in_its_own_session_is_refused_by_name(tmp_path, monke
 
     async def scenario(server: Server) -> None:
         assert server.in_process('a/w1')
+        job = await server.submit('b/w1')
         name = f'inproc-w1 (pid {os.getpid()})' if in_process else 'nobody'
+        before = server.queue_file.read_bytes()
+
         answer = await server.daemon.handle_request(
-            {'op': 'cancel', 'job_id': name, 'project_path': server.tree('a/w1')}
+            {'op': 'cancel', 'job_id': name, 'project_path': server.tree('a/w1'), 'force': True}
         )
+
         expected = ('refused', 'in_process_build') if in_process else ('not_found', None)
         assert (answer['status'], answer.get('reason')) == expected
+        assert server.queue_file.read_bytes() == before
+        assert (await server.status(job))['status'] == 'running'
 
     server.run(scenario)
 

@@ -16,9 +16,14 @@ from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
+import _build_execute_factory as factory
 import _build_server_handover as handover
 import _ledger_core as ledger_core
 import pytest
+from _build_execute import CaptureStrategy
+from _build_extension_fixtures import execute_config
+from _build_server_protocol import MARSHALLD_JOB_ENV
+from _build_server_registry import register_project
 
 from conftest import load_script_module, parse_ns
 
@@ -141,6 +146,73 @@ def test_the_refusal_of_a_leaving_server_stands_when_nothing_is_announced(tmp_pa
 
     assert (result['status'], result['reason']) == ('refused', handover.REFUSE_HANDOVER)
     assert len(sent) == 1
+
+
+def _preflight(tmp_path: Path) -> dict[str, Any]:
+    register_project(str(tmp_path), worktree_containers=[], notation_allowlist=[])
+    result: dict[str, Any] = client.run_preflight(Namespace(project_path=str(tmp_path)))
+    return result
+
+
+@pytest.mark.parametrize('announced', [True, False], ids=['announced', 'control-only-down'])
+def test_a_preflight_waits_for_the_announced_server_and_no_other(tmp_path, monkeypatch, announced):
+    """Every routed build asks it first, so its ``down`` would send the build past the new server."""
+    if announced:
+        _announce()
+    _server_after(monkeypatch, [None, None, {'status': 'ok'}])
+
+    result = _preflight(tmp_path)
+
+    assert (result['preflight'], result.get('reason')) == (('ready', None) if announced else ('down', 'socket_absent'))
+
+
+def test_a_preflight_whose_announced_server_does_not_come_says_so(tmp_path):
+    _announce()
+
+    result = _preflight(tmp_path)
+
+    assert (result['preflight'], result['reason']) == ('down', 'handover_void')
+
+
+@pytest.mark.parametrize('announced', [True, False], ids=['announced', 'control-only-down'])
+def test_a_routed_build_that_starts_between_the_servers_goes_to_the_new_one(tmp_path, monkeypatch, announced):
+    """The build wrapper runs its preflight, its submit and its wait through the change of servers."""
+    monkeypatch.delenv(MARSHALLD_JOB_ENV, raising=False)
+    monkeypatch.setattr(factory, '_load_build_server', lambda: client)
+    register_project(str(tmp_path), worktree_containers=[], notation_allowlist=[])
+    if announced:
+        _announce()
+    ended = {'status': 'success', 'job_id': 'job-1', 'exit_code': 0, 'duration_seconds': 1, 'log_file': ''}
+    sent = _server_after(monkeypatch, [None, None, {'status': 'ok'}, _QUEUED, ended])
+
+    config = execute_config(factory, CaptureStrategy.TOOL_LOG_FLAG)
+    result, reason = factory._route_to_daemon(config, str(tmp_path), 'plan-x')
+
+    if announced:
+        assert (result is not None and result['status'], reason) == ('success', '')
+        assert [request['op'] for request in sent] == ['submit', 'wait']
+    else:
+        assert (result, reason, sent) == (None, 'socket_absent', [])
+
+
+@pytest.mark.parametrize('announced', [True, False], ids=['announced', 'control-nothing-announced'])
+def test_a_cancel_the_leaving_server_refuses_is_sent_to_the_new_one(tmp_path, monkeypatch, announced):
+    """The job is with the new server by then; without one the caller reads why, and no ``--force`` is offered."""
+    if announced:
+        _announce()
+    cancelled = {'status': 'ok', 'cancelled': True, 'job_status': 'queued'}
+    sent = _server_after(monkeypatch, [_LEAVING, None, cancelled])
+    args = parse_ns(_BUNDLE, _SKILL, _SCRIPT, 'cancel', '--job-id', 'job-1', register=False)
+    args.project_path = str(tmp_path)
+
+    result = client.run_cancel(args)
+
+    if announced:
+        assert (result['status'], result['cancelled'], len(sent)) == ('success', True, 2)
+    else:
+        assert (result['status'], result['reason'], len(sent)) == ('refused', handover.REFUSE_HANDOVER, 1)
+        assert 'being replaced' in result['message']
+        assert '--force' not in result['message']
 
 
 def test_a_handover_whose_time_has_passed_is_no_announcement(tmp_path):
