@@ -325,7 +325,7 @@ such line.
 
 ## What the daemon runs at once, and where
 
-Admission has three rules, and they answer different questions:
+Admission has four rules, and they answer different questions:
 
 - **The machine-global slot cap** (below) — how many jobs the daemon runs at once,
   over every registered project. The cap is one value for the whole machine; the
@@ -343,6 +343,10 @@ Admission has three rules, and they answer different questions:
   admitted while it runs or once it is its turn, so free slots stay free. Without such
   a build the rule changes nothing. What it guarantees is stated at
   [`build-api-reference.md` § Running alone](../extension-api/standards/build-api-reference.md#running-alone---no-parallel).
+- **The memory rule** — whether the machine has room for one more build. A job that
+  would run beside another build is admitted only while the available memory is above
+  the reserve; it keeps its place meanwhile, and no later job passes it (see
+  [The memory reserve](#the-memory-reserve)).
 
 The serialisation key of the per-directory rule is the job's own directory — the canonicalised
 `project_path` — NOT the registry's `canonical_root` the fairness queue uses: the
@@ -379,8 +383,8 @@ Neither counter sees the other's builds. With the daemon serving and other build
 running in process beside it, more than `max_slots` builds can therefore run on the
 machine: up to `max_slots` jobs of the daemon, up to `max_slots` in-process builds
 of plans, and any number of plan-less in-process builds of different directories.
-What the two routes do share through `build-queue.json` is the per-directory lock and
-the run-alone rule.
+What the two routes do share through `build-queue.json` is the per-directory lock,
+the run-alone rule and the memory rule.
 
 Cwd independence is the point, not a side effect: the daemon double-forks and
 `chdir('/')`, so a cwd-relative walk-up finds no repository at all, and a per-repo
@@ -488,6 +492,22 @@ not of the queue's config. A concurrent edit to `marshal.json` surfaces as
 `reason: concurrent_modification` — the guard declining to clobber another writer,
 recoverable by re-running.
 
+### The memory reserve
+
+`build.queue.memory_reserve_mb` sits beside the cap in `machine-config.json`. The
+daemon admits a job beside another build only while the available memory is above
+it, and every in-process build is held to the same rule at the per-directory lock.
+What the rule holds back, and what it never does, is stated once at
+[`parallelism-and-locking.adoc` § The memory reserve](../../../../../doc/user/parallelism-and-locking.adoc#memory-reserve).
+
+`config get` reports `memory_rule` (`in_effect`, `off`, or `not_in_effect` where the
+available memory cannot be read), `memory_reserve_mb`, `memory_reserve_source` (the
+four values of `max_slots_source`), `memory_available_mb`, and
+`memory_reserve_detail` when the stored value is invalid or unreadable. `ping` carries
+the first, second and fourth, and `status` renders the daemon's values: a daemon that
+predates them renders `unknown`, and with no daemon running `status` reports the local
+rule, which is the one an in-process build meets.
+
 ### A surviving per-repo key is reported, never honoured
 
 A `build.queue.max_slots` sitting in a repository's `marshal.json` never reaches
@@ -516,6 +536,7 @@ for the queue-side result fields and the separate cap-disagreement report.
 | `logs` | Read-only, project-scoped view of the daemon's interaction-audit log |
 | `config get` | Report the machine-global `max_slots` with its source, detail and path, plus the caller project's per-repo key (`absent`, or its value with `in_effect: false`). Read-only — writes neither file |
 | `config set --max-slots N` | Set the machine-global cap. The **unconditional** writer, and therefore the only verb that can repair an `invalid` or `unreadable` machine-config value. A running daemon applies it on its next submit |
+| `config set --memory-reserve-mb N` | Set the memory that must stay available before one more build starts, in MiB; `0` turns the rule off. Alone or together with `--max-slots`; an invalid reserve changes neither setting. Read again at every build start — see [The memory reserve](#the-memory-reserve) |
 | `config migrate` | Move the caller repository's `build.queue.max_slots` machine-wide in one step. Copies the value **only when nothing is set machine-wide**, then removes the per-repo key; when the two values differ it changes **neither** file and reports both. Takes no flags |
 
 **Script**: `plan-marshall:manage-build-server:marshalld` — the daemon binary,
@@ -558,6 +579,17 @@ python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_s
 ```
 
 `--force` lets `upgrade` end the running and the queued builds of the server.
+
+### config
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server config get
+python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server config set \
+  [--max-slots MAX_SLOTS] [--memory-reserve-mb MEMORY_RESERVE_MB]
+python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server config migrate
+```
+
+`config set` needs at least one of its two flags.
 
 ### logs
 

@@ -125,6 +125,16 @@ Two primitives live here:
     this rule shares the wait bound of the directory lock and ends in
     `run_alone_wait_expired` instead of `directory_busy`. What the flag guarantees is
     stated at [`build-api-reference.md` § Running alone](../extension-api/standards/build-api-reference.md#running-alone---no-parallel).
+  - **It also carries the memory rule.** A build that would run beside another one is
+    admitted only while the available memory is above the reserve
+    `build.queue.memory_reserve_mb`, which resolves from `machine-config.json` like the
+    slot cap. The acquire then answers `waiting_reason: memory` with a `memory` field
+    (`available_mb`, `required_mb`), and the waiter record states `waits_for: memory`,
+    so no later build of either route starts before it. Both routes decide through one
+    implementation, `_build_memory.memory_shortage`. A wait for this rule shares the
+    wait bound of the directory lock and never fails the build: when the bound ends on
+    memory alone, the build starts. The rule and its setting are stated once, at
+    [`parallelism-and-locking.adoc` § The memory reserve](../../../../../doc/user/parallelism-and-locking.adoc#memory-reserve).
 
 ## Enforcement
 
@@ -157,7 +167,7 @@ cwd. The build-queue file is machine-global — it lives under the home root
 <main>/.plan/local/merge.lock          # the unified merge mutex (one-line holder plan_id)
 <main>/.plan/local/merge-queue.json    # the merge-lock store: `waiting` (FIFO admission) + `rate_windows` (per-bot claims)
 ~/.plan-marshall/build-queue.json      # the machine-global build-queue active + waiting + run-log state, plus the top-level `upper_limit_seconds` reap threshold, the `directory_locks` / `directory_waiters` per-directory build lock, and the `server_jobs` the daemon runs and holds queued
-~/.plan-marshall/marshalld/machine-config.json  # the machine-global build-slot cap `max_slots` (read here, written only by manage-build-server `config set` / `config migrate`)
+~/.plan-marshall/marshalld/machine-config.json  # the machine-global build-slot cap `max_slots` and the memory reserve `memory_reserve_mb` (read here, written only by manage-build-server `config set` / `config migrate`)
 ```
 
 ## The rate window shares the STORE, never the MUTEX

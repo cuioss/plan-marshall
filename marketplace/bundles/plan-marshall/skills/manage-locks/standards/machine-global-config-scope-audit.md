@@ -329,6 +329,16 @@ reported as `machine_config` or `default`.
   `cap_compared_count: 0`, so the compared population is published rather than an
   unqualified verdict.
 
+### `build.queue.memory_reserve_mb` — the memory reserve
+
+Not a member of either shape, and stated here because it is a sibling of the cap in
+the same file: it was never a per-repo key and no cwd-moved process reads it from a
+cwd-relative path. It resolves through `_machine_config.resolve_memory_reserve()`
+from `home_root()/marshalld/machine-config.json`, names its source on every
+resolution with the cap's four values, and is written only by
+`manage_build_server config set --memory-reserve-mb` under the cap's guard file. The
+daemon and every in-process build resolve it again at each build start.
+
 ### `build.queue.upper_limit_seconds` — the adaptive reap threshold
 
 A top-level field of `build-queue.json` — the same machine-global file whose

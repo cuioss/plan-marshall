@@ -150,8 +150,8 @@ restarts nothing.
 | `repository`, `worktree`, `command` | What is built, and where. |
 | `no_parallel` | `true` for a build that runs alone on the machine, `false` for any other, `unknown` when its record does not say. |
 | `elapsed`, `queued_seconds` | Seconds the build has run, and seconds it waited before that or has waited so far. While the child of a job holds no lock record, which is the case shortly after the admission and shortly before the job ends, `elapsed` counts from the admission. `overdue` can then be `true` for that moment. |
-| `waiting_reason` | Why a waiting build waits: `no_parallel` (a build that runs alone runs or goes first), `run_alone` (this build runs alone and another one runs or goes first), `directory` (its directory is taken) or `slot` (every slot is taken). |
-| `waiting_on` | The build it waits for: a job id, or the plan and pid of an in-process build. Empty for `slot`. |
+| `waiting_reason` | Why a waiting build waits: `no_parallel` (a build that runs alone runs or goes first), `run_alone` (this build runs alone and another one runs or goes first), `directory` (its directory is taken), `slot` (every slot is taken) or `memory` (the machine is short of memory while another build runs). |
+| `waiting_on` | The build it waits for: a job id, or the plan and pid of an in-process build. Empty for `slot`. For `memory` it states the available and the required amount. |
 | `estimate_seconds`, `samples` | The expected duration and the number of runs it rests on. |
 | `eta` | The expected **remaining** seconds of a running build. |
 | `overdue` | `true` when a running build has run for as long as expected, or longer. |

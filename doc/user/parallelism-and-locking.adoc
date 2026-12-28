@@ -13,7 +13,7 @@ Operating Plan Marshall with several plans in flight at once. Concurrent plans c
 [#build-concurrency]
 == Build-concurrency settings
 
-Three settings govern build concurrency and stale-slot recovery, and they live in three different places — only one of them is `marshal.json`.
+Four settings govern build concurrency and stale-slot recovery, and they live in three different places — only one of them is `marshal.json`.
 
 [cols="2,1,3,3", options="header"]
 |===
@@ -23,6 +23,11 @@ Three settings govern build concurrency and stale-slot recovery, and they live i
 | 5
 | `~/.plan-marshall/marshalld/machine-config.json`, beside the daemon's `registry.json`. Machine-global; the home root is overridable via `PLAN_MARSHALL_HOME`.
 | `manage_build_server config get` / `config set --max-slots N` / `config migrate`
+
+| `build.queue.memory_reserve_mb` — the memory reserve
+| a tenth of the machine's memory
+| The same `machine-config.json`, beside the cap. Machine-global.
+| `manage_build_server config get` / `config set --memory-reserve-mb N`
 
 | `upper_limit_seconds` — the stale-slot threshold
 | 600 s (also the floor; ceiling 3600 s)
@@ -35,7 +40,7 @@ Three settings govern build concurrency and stale-slot recovery, and they live i
 | Edit the JSON directly
 |===
 
-Two of the three are *machine-global* — one value per host, shared by every checkout contending for the one machine-global `build-queue.json`. Both are applied to *every* repository's entries in that shared queue, so a per-repo copy is one two callers could hold different values of while competing for the same slots. Being host state, neither is git-tracked and neither is a `marshal.json` key. `max_retries` is the only per-repo one, and legitimately so: it bounds nothing but this caller's own re-poll loop.
+Three of the four are *machine-global* — one value per host, shared by every checkout contending for the one machine-global `build-queue.json`. Each is applied to *every* repository's builds on the host, so a per-repo copy is one two callers could hold different values of while competing for the same machine. Being host state, none is git-tracked and none is a `marshal.json` key. `max_retries` is the only per-repo one, and legitimately so: it bounds nothing but this caller's own re-poll loop.
 
 [#build-slot-cap]
 === The build-slot cap
@@ -63,7 +68,7 @@ python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_s
 python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server config set --max-slots 8
 ----
 
-`config get` takes no flags and writes nothing. `config set` takes `--max-slots` and nothing else; it is the unconditional writer, so it is also the only way to repair a machine-config file whose cap is unreadable or invalid. *No restart is needed* — a running daemon re-resolves the cap on every submit, so a `config set` takes effect on the next build submitted.
+`config get` takes no flags and writes nothing. `config set` takes `--max-slots`, `--memory-reserve-mb` (see <<memory-reserve>>), or both; it is the unconditional writer, so it is also the only way to repair a machine-config file whose cap is unreadable or invalid. *No restart is needed* — a running daemon re-resolves the cap on every submit, so a `config set` takes effect on the next build submitted.
 
 Do not hand-edit `machine-config.json`. `config set` and `config migrate` are its only writers, and they serialize on a guard file so a concurrent writer cannot slip between `migrate`'s "is the cap unset?" check and its write.
 
@@ -82,6 +87,38 @@ The cap is never reported as a bare number, because the value alone cannot tell 
 `invalid` and `unreadable` are deliberately kept distinct from `default`: the file exists and holds *something*, so a cap may well be configured and merely mistyped or unreachable — which is a different problem from having configured nothing. Repair either with `config set`.
 
 `manage_build_server status` reports the cap the *running* daemon is applying, taken from its ping rather than resolved locally (a local resolve answers what a *fresh* daemon would apply — a different question). A daemon pinned to a copy predating the cap fields sends neither, and both then render `unknown` rather than a plausible substitute; a degraded source additionally gets a `max_slots_warning` naming the fallback being admitted against.
+
+[#memory-reserve]
+=== The memory reserve
+
+The slot cap counts builds; it does not know how much memory they use. A third rule therefore holds a build back while the machine is short of memory: a build that would run *beside another one* starts only when the available memory is above the reserve. The reading is the kernel's own estimate of the memory available without swapping (`MemAvailable` in `/proc/meminfo`).
+
+* *One rule for both routes.* The build server asks it before it admits a job, and every in-process build asks it at the per-directory lock. The build child of an admitted job is not asked again.
+* *The last build always starts.* The rule applies only while another build runs, so a build that would run alone starts whatever the reading says. A running build is never ended for memory.
+* *A build that just started counts.* A build needs a while to reach its memory use, so each build started less than a minute ago adds one reserve to what must be available. Builds that arrive together therefore do not all start on one reading.
+* *A held build keeps its place.* No build that arrived later starts before it, and the admission order is otherwise unchanged.
+* *The wait is named.* `status`, `build_server queue` and a waiting session give the reason `memory` with the available and the required amount. The queue gives no expected start for a waiting build while one waits for memory, because memory coming back is not something it can estimate.
+* *An in-process build does not wait for ever.* Its memory wait shares the wait bound of the per-directory lock. When the bound ends on memory alone, the build starts.
+
+[source,bash]
+----
+python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server config set --memory-reserve-mb 4096
+----
+
+The value is in MiB and `0` turns the rule off. Nothing needs a restart: the server and every in-process build read the setting again at each start. A call that names a negative reserve changes neither setting.
+
+`config get` and `status` report the rule as `memory_rule`, with `memory_reserve_mb`, `memory_reserve_source` and `memory_available_mb`:
+
+[cols="1,3", options="header"]
+|===
+| `memory_rule` | What it means
+
+| `in_effect` | Builds are held back as described above.
+| `off` | The reserve is set to `0`.
+| `not_in_effect` | The available memory cannot be read on this machine, so nothing is held back.
+|===
+
+`memory_reserve_source` uses the values of `max_slots_source` (see <<build-slot-cap>>). With `invalid` or `unreadable` the default share applies and `memory_reserve_detail` names the problem; repair it with `config set --memory-reserve-mb N`.
 
 [#stale-slot-threshold]
 === The stale-slot threshold
@@ -239,7 +276,7 @@ When two plans appear to serialize against each other — one waiting while anot
 
 When new builds stop being admitted, work through these steps in order:
 
-0. *Ask the queue view, and check whether it is an ordinary wait.* `build_server queue` lists every build of the machine, what each waiting one waits for, and when it is expected to start. A build that runs alone (`waiting_reason: no_parallel`) holds back every later build by design, free slots included. A build for a directory another build is already using waits — by design. Its submit carries `queued_behind`, its wait reports `queued` with `waiting_on` and `queued_seconds`, and the wait ends when the holder finishes. Only a wait bound that runs out produces an error: `directory_busy` for the directory, `run_alone_wait_expired` for a build that runs alone. Both name the build that was waited for. A queued build whose `queued_seconds` is still under the bound needs no action.
+0. *Ask the queue view, and check whether it is an ordinary wait.* `build_server queue` lists every build of the machine, what each waiting one waits for, and when it is expected to start. A build that runs alone (`waiting_reason: no_parallel`) holds back every later build by design, free slots included. A build that waits for memory (`waiting_reason: memory`) starts when the reading is above the required amount or the other builds have ended (see <<memory-reserve>>). A build for a directory another build is already using waits — by design. Its submit carries `queued_behind`, its wait reports `queued` with `waiting_on` and `queued_seconds`, and the wait ends when the holder finishes. Only a wait bound that runs out produces an error: `directory_busy` for the directory, `run_alone_wait_expired` for a build that runs alone. Both name the build that was waited for. A queued build whose `queued_seconds` is still under the bound needs no action.
 
 1. *Inspect the `[LOCK]` events.* Open the main-anchored global lock log and find the active build ids and their `acquired` timestamps. A slot held far longer than a real build takes is the likely culprit; the `held` duration on a later `reaped-stale` event confirms it.
 
