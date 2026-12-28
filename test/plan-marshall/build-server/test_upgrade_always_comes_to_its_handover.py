@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from typing import Any
@@ -74,6 +75,29 @@ def test_a_build_outside_the_server_that_waits_for_a_kept_job_does_not_stop_the_
         assert server.job_env == [running, older if pending else kept]
 
     server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize(
+    ('running_alone', 'later_alone'),
+    [(False, True), (True, False), (False, False)],
+    ids=['the-later-job-runs-alone', 'the-running-job-runs-alone', 'control-neither-runs-alone'],
+)
+def test_a_running_job_keeps_the_run_alone_rule_while_an_upgrade_is_pending(server, running_alone, later_alone):
+    """Only a queued job is kept for the next server; a running one still counts as a build."""
+
+    async def scenario(server):
+        flags = {True: ('--no-parallel',), False: ()}
+        running = await server.submit('a/w1', *flags[running_alone], waits_through=True)
+        await server.upgrade()
+        later = await server.submit('c/w1', *flags[later_alone])
+        held_back = running_alone or later_alone
+        assert (await server.status(later))['status'] == ('queued' if held_back else 'running')
+
+        await server.finish('a/w1')
+
+        assert server.job_env == [running, later]
+
+    server.run(scenario)
 
 
 @pytest.mark.parametrize('stopping', [True, False], ids=['it-is-told-to-stop', 'control-it-is-not'])
@@ -252,6 +276,34 @@ def test_a_build_that_exits_while_it_is_cancelled_ends_as_cancelled(server, canc
 
         answer = await server.status(job)
         assert (answer['status'], answer.get('reason')) == (('killed', 'cancelled') if cancelled else ('success', None))
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize(
+    ('stated', 'cancelled', 'read'),
+    [('', True, 'cancelled'), ('daemon_shutdown', True, 'daemon_shutdown'), ('', False, None)],
+    ids=['killed-from-outside', 'ended-by-the-shutdown', 'control-killed-and-not-cancelled'],
+)
+def test_a_killed_build_names_the_cancel_unless_another_reason_is_stated(server, monkeypatch, stated, cancelled, read):
+    async def scenario(server):
+        ended = asyncio.Event()
+
+        async def run_job(*_args, **_kwargs):
+            await ended.wait()
+            return {'status': 'killed', 'exit_code': -1, **({'reason': stated} if stated else {})}
+
+        monkeypatch.setattr(marshalld, 'run_job', run_job)
+        job = await server.submit('a/w1')
+        if cancelled:
+            request = {'op': 'cancel', 'job_id': job, 'project_path': server.tree('a/w1')}
+            assert server.answer(request)['cancelled'] is True
+
+        ended.set()
+        await asyncio.sleep(0.05)
+
+        answer = await server.status(job)
+        assert (answer['status'], answer.get('reason')) == ('killed', read)
 
     server.run(scenario)
 

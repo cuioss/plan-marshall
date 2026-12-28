@@ -1315,7 +1315,9 @@ class Daemon:
         if blocker is not None:
             return self._name_of(blocker), lone_reason(blocker)
         ahead = next((other for other in ordered if other.directory == build.directory), None)
-        return ('', '') if ahead is None else (self._name_of(ahead), WAITS_FOR_DIRECTORY)
+        # The child passes a build that memory holds back, and with it all that wait behind that one.
+        passes = ahead is None or (not ahead.running and ahead.record.get(WAITS_FOR_FIELD) == WAITS_FOR_MEMORY)
+        return ('', '') if ahead is None or passes else (self._name_of(ahead), WAITS_FOR_DIRECTORY)
 
     def _held_directories(self) -> dict[str, dict[str, Any]]:
         """Read the live in-process per-directory holders from the machine-global queue.
@@ -1766,9 +1768,10 @@ class Daemon:
         except Exception as exc:  # any failure becomes a terminal result
             payload = status_payload('failure', error=str(exc))
         asked = self._cancels.get(job_id)
-        if asked is not None and asked.is_set() and payload.get('status') != STATUS_KILLED:
-            # The build ended by itself while it was cancelled. The caller was told that it
-            # is cancelled, and its session must read the same.
+        named = payload.get('status') == STATUS_KILLED and payload.get('reason')
+        if asked is not None and asked.is_set() and not named:
+            # The build ended by itself, or was killed from outside, while it was cancelled.
+            # The caller was told that it is cancelled, and its session must read the same.
             payload = status_payload(
                 STATUS_KILLED,
                 reason=REASON_CANCELLED,
@@ -1932,7 +1935,10 @@ class Daemon:
 
     def _held_jobs(self) -> set[str]:
         """Return the ids of the queued jobs a pending upgrade keeps for the next server."""
-        return set(self._carriable) if self._upgrade is not None else set()
+        if self._upgrade is None:
+            return set()
+        # A job stays carriable while it runs, and a running one is a build like any other.
+        return self._carriable & {entry.job_id for entry in self._scheduler.queued()}
 
     def _open_before_exit(self) -> list[str]:
         """Return the ids of the jobs that end here before an upgrade: the running ones first.

@@ -228,6 +228,30 @@ def test_a_job_waits_for_an_in_process_build_that_memory_holds_back(server):
     server.run(scenario)
 
 
+@pytest.mark.parametrize('short', [True, False], ids=['memory-holds-it-back', 'control-it-takes-the-directory'])
+def test_an_admitted_job_does_not_wait_for_a_build_of_its_directory_that_memory_holds_back(server, short):
+    """That build waits for the job to end, so the job's child passes it although it came first."""
+
+    async def scenario(server):
+        await _one_runs(server)
+        server.memory(AMPLE)
+        assert server.in_process('b/w1')
+        assert not server.in_process('b/w1', ticket='first')
+        job = await server.submit('b/w1')
+        server.in_process_done('b/w1')
+        await _settle(server)
+        assert not server.in_process('b/w1', job_id=job, ticket='child')
+        server.memory(SHORT if short else AMPLE)
+        assert server.in_process('b/w1', ticket='first') is not short
+
+        [row] = [row for row in (await server.queue())['builds'] if row['job_id'] == job]
+
+        assert (row['state'], row['waiting_reason']) == (('running', '') if short else ('queued', 'directory'))
+        assert server.in_process('b/w1', job_id=job, ticket='child') is short
+
+    server.run(scenario)
+
+
 def test_the_queue_names_the_reason_and_gives_no_start_to_a_waiting_build(server):
     async def scenario(server):
         await _one_runs(server)
