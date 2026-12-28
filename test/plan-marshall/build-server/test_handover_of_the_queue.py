@@ -150,6 +150,27 @@ def test_a_submit_during_the_pause_joins_the_same_build_that_runs(server):
     server.run(scenario)
 
 
+@pytest.mark.parametrize('cancelled', [True, False], ids=['it-was-cancelled', 'control-it-was-not'])
+def test_a_queued_build_that_was_cancelled_is_not_handed_over(server, cancelled):
+    """The other queued build is handed over all the same, and the counts say how many are left."""
+
+    async def scenario(server):
+        await server.submit('a/w1', waits_through=True)
+        one, two = await server.submit('b/w1', waits_through=True), await server.submit('c/w1', waits_through=True)
+        assert (await server.upgrade())['queued'] == 2
+        if cancelled:
+            request = {'op': 'cancel', 'job_id': one, 'project_path': server.tree('b/w1')}
+            assert server.answer(request)['cancelled'] is True
+
+        assert server.answer({'op': 'ping'})['queued'] == (1 if cancelled else 2)
+        await server.finish('a/w1')
+
+        assert _ask_handover(server)['handed_over'] == ([two] if cancelled else [one, two])
+        assert _status(server, one) == ('killed' if cancelled else 'queued')
+
+    server.run(scenario, slots=1)
+
+
 @pytest.mark.parametrize('replaced', [True, False], ids=['a-later-upgrade', 'control-the-only-upgrade'])
 def test_only_the_process_of_the_newest_upgrade_gets_the_queue(server, replaced):
     """The process of an upgrade that a later one replaced is refused by name, and nothing changes for it."""

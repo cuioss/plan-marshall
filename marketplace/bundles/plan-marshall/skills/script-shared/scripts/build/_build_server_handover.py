@@ -10,8 +10,9 @@ jobs for :data:`HANDOVER_TAKE_SECONDS`, and a client whose request finds no serv
 again until :data:`HANDOVER_WAIT_SECONDS` have passed.
 
 The daemon writes and takes the file and the client reads the announcement, so the
-names and the two bounds live here and nowhere else. Reading never raises: a file that is absent, unreadable or of another shape
-announces nothing, and the reader then behaves as without any handover.
+names and the two bounds live here and nowhere else. Reading never raises: a file that
+is absent, unreadable or of another shape announces nothing, and the reader then
+behaves as without any handover.
 """
 
 from __future__ import annotations

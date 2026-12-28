@@ -10,6 +10,7 @@ from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
+import _build_queue_slot
 import marshalld
 import pytest
 from _build_daemon_fixtures import Server
@@ -153,6 +154,37 @@ def test_an_identical_submit_gets_a_job_of_its_own_while_the_cancelled_build_end
         assert (second['status'], second['cancelled']) == ('success', False)
         assert _waited(job)['reason'] == 'cancelled'
         assert site.record(again)['status'] in ('queued', 'running')
+
+
+@pytest.mark.parametrize('cancelled', [True, False], ids=['it-is-cancelled', 'control-it-still-waits'])
+def test_a_build_cancelled_while_its_child_waits_for_the_directory_holds_nobody_back(site, cancelled):
+    """The place of the ended child in the queue for the directory counts no longer."""
+    site.start()
+    job = site.submit('one')
+    processes = site.processes('one')
+    queue = _build_queue_slot._load_build_queue()
+
+    def ask(ticket: str, pid: int, job_id: str = '') -> bool:
+        asked = Namespace(
+            directory=str(site.tree),
+            plan_id=f'plan-{ticket}',
+            command='verify',
+            pid=pid,
+            ticket=ticket,
+            no_parallel=False,
+            job_id=job_id,
+        )
+        return bool(queue.run_directory_acquire(asked)['admission'] == 'admitted')
+
+    assert ask('outside', os.getpid())
+    assert not ask('child', processes[0], job)
+    if cancelled:
+        assert _cancel(job, site.tree)['cancelled'] is True
+        assert _waited(job)['reason'] == 'cancelled'
+        poll_until(lambda: gone(processes), timeout_seconds=10, description='the build and its child to end')
+    queue.run_directory_release(Namespace(directory=str(site.tree), ticket='outside'))
+
+    assert ask('later', os.getpid()) is cancelled
 
 
 @pytest.mark.parametrize('cancelled', [True, False], ids=['its-last-build-is-cancelled', 'control-it-still-runs'])
