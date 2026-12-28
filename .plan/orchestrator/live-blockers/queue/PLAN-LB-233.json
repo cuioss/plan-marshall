@@ -2,7 +2,7 @@
   "id": "PLAN-LB-233",
   "slug": "upgrade-without-ending-builds",
   "workstream": "WS-02",
-  "status": "staged",
+  "status": "running",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",
