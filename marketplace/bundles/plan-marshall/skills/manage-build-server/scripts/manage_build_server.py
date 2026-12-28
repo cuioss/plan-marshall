@@ -89,6 +89,7 @@ import argparse
 import fcntl
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -99,6 +100,7 @@ from pathlib import Path
 from typing import Any
 
 import marshalld
+from _build_directory_state import process_identity
 from _build_execute_factory import routable_notations
 from _build_server_protocol import FrameError, queue_view, recv_frame, send_frame
 from _build_server_registry import (
@@ -327,16 +329,17 @@ def _signal(pid: int, sig: int) -> None:
         pass
 
 
-def _ask(op: str, *, timeout: float = _PING_TIMEOUT_SECONDS) -> dict[str, Any] | None:
-    """Send the daemon one request without arguments, returning the reply or ``None``.
+def _ask(op: str, *, timeout: float = _PING_TIMEOUT_SECONDS, **fields: Any) -> dict[str, Any] | None:
+    """Send the daemon one request, returning the reply or ``None``.
 
     Opens a short-lived blocking connection to the ``0600`` socket. Any failure —
     the socket is absent, the connection is refused, the peer closes early, or a
     frame decode fails — returns ``None``.
 
     Args:
-        op: The daemon operation (``ping``, ``queue``).
+        op: The daemon operation (``ping``, ``queue``, ``upgrade``, ``handover``).
         timeout: Socket connect / I/O timeout in seconds.
+        **fields: The arguments of the request.
     """
     sock_path = marshalld.socket_path()
     if not sock_path.exists():
@@ -345,7 +348,7 @@ def _ask(op: str, *, timeout: float = _PING_TIMEOUT_SECONDS) -> dict[str, Any] |
     sock.settimeout(timeout)
     try:
         sock.connect(str(sock_path))
-        send_frame(sock, {'op': op})
+        send_frame(sock, {'op': op, **fields})
         return recv_frame(sock)
     except (OSError, FrameError):
         return None
@@ -1166,19 +1169,64 @@ REASON_BUILDS_IN_FLIGHT = 'builds_in_flight'
 _REFUSAL_BUILD_FIELDS = ('job_id', 'state', 'repository', 'worktree', 'command')
 
 
-def _busy_upgrade_refusal() -> dict[str, Any] | None:
-    """Return the answer of an upgrade that must not happen, or ``None`` when it may.
+REASON_SERVER_STATE_UNKNOWN = 'server_state_unknown'
+"""``reason`` of an ``upgrade`` that left a live server alone because it does not say what it builds."""
 
-    A server that reports a running or a queued build is left as it is: nothing is
-    signalled and nothing is written. A server that does not answer, or that does not
-    report its counts, is not known to be busy, and the upgrade goes on.
+REASON_NEW_VERSION_CANNOT_START = 'new_version_cannot_start'
+"""``reason`` of an ``upgrade`` of a busy server whose new version is missing or does not load."""
+
+UPGRADE_PENDING = marshalld.UPGRADE_PENDING
+"""``upgrade`` in the result of an ``upgrade`` the server accepted and carries out when its builds end."""
+
+_CARRIER_VERB = 'carry-upgrade'
+_CARRIER_ANSWER_SECONDS = 20.0
+"""How long ``upgrade`` waits for the process it started to say what the server answered."""
+
+_NEW_VERSION_CHECK_SECONDS = 30.0
+_HANDOVER_POLL_SECONDS = 0.5
+_CARRIERS: list[subprocess.Popen[str]] = []
+"""The processes this one started to carry an upgrade out; kept so none is collected while it runs."""
+
+
+def _state_unknown_refusal(pid: Any, what: str) -> dict[str, Any]:
+    """Return the answer of an upgrade of a live server that does not say what it builds."""
+    return {
+        'status': 'error',
+        'action': 'upgrade',
+        'reason': REASON_SERVER_STATE_UNKNOWN,
+        'error': REASON_SERVER_STATE_UNKNOWN,
+        'message': (
+            f'The build server (pid {pid}) is alive and {what}, so it may be building: it was not '
+            'upgraded and nothing was changed. Run `upgrade --force` to end its builds and upgrade now.'
+        ),
+        'serving': _SERVING_OLD,
+        'running': True,
+        'pid': pid,
+        'version': marshalld.VERSION,
+    }
+
+
+def _busy_upgrade_refusal() -> dict[str, Any] | None:
+    """Return the answer of an upgrade that does not replace the server now, or ``None`` when it may.
+
+    Nothing is signalled here. A live server that does not answer, or that does not
+    report its counts, may be building and is left as it is
+    (:data:`REASON_SERVER_STATE_UNKNOWN`). A server that reports a running or a queued
+    build is handed the upgrade (:func:`_request_pending_upgrade`); one that does not
+    know the request, or whose version the new one's sessions could not talk to, is
+    left as it is with :data:`REASON_BUILDS_IN_FLIGHT`.
     """
     response = _ping()
     if response is None or response.get('status') != 'ok':
-        return None
+        pid = _running_pid()
+        if pid is None or _is_foreign_pid(pid):
+            return None
+        return _state_unknown_refusal(pid, 'does not answer')
     in_flight = _reported_int(response, 'in_flight')
     queued = _reported_int(response, 'queued')
-    if not any(isinstance(count, int) and count > 0 for count in (in_flight, queued)):
+    if not (isinstance(in_flight, int) and isinstance(queued, int)):
+        return _state_unknown_refusal(response.get('pid'), 'does not say how many builds it has')
+    if in_flight == 0 and queued == 0:
         return None
     view = _ask('queue') or {}
     listed = view.get('builds')
@@ -1188,16 +1236,8 @@ def _busy_upgrade_refusal() -> dict[str, Any] | None:
         for row in rows
         if isinstance(row, dict) and row.get('route') == 'server'
     ]
-    return {
-        'status': 'error',
+    state = {
         'action': 'upgrade',
-        'reason': REASON_BUILDS_IN_FLIGHT,
-        'error': REASON_BUILDS_IN_FLIGHT,
-        'message': (
-            f'The build server (pid {response.get("pid")}) runs {in_flight} and holds {queued} queued '
-            'build(s), so it was not upgraded and nothing was changed. Run `upgrade` again when they '
-            'have ended, or `upgrade --force` to end them and upgrade now.'
-        ),
         'serving': _SERVING_OLD,
         'running': True,
         'pid': response.get('pid'),
@@ -1207,6 +1247,180 @@ def _busy_upgrade_refusal() -> dict[str, Any] | None:
         'queued': queued,
         'builds': builds,
     }
+    refusal = {
+        'status': 'error',
+        'reason': REASON_BUILDS_IN_FLIGHT,
+        'error': REASON_BUILDS_IN_FLIGHT,
+        'message': (
+            f'The build server (pid {response.get("pid")}) runs {in_flight} and holds {queued} queued '
+            'build(s), so it was not upgraded and nothing was changed. Run `upgrade` again when they '
+            'have ended, or `upgrade --force` to end them and upgrade now.'
+        ),
+        **state,
+    }
+    if response.get('version') != marshalld.VERSION or not isinstance(response.get('pid'), int):
+        # The sessions of the queued builds could not talk to the new version, so the
+        # queue is not carried over to it.
+        return refusal
+    return _request_pending_upgrade(int(response['pid']), state, refusal)
+
+
+def _new_version_problem() -> str:
+    """Return why the new version cannot start, or ``''`` when it loads.
+
+    Asked before a busy server is told to leave: a server that exits for a version that
+    is not there would leave the machine without one.
+    """
+    command, env, binary_path = _resolve_daemon_command()
+    if not Path(binary_path).is_file():
+        return f'{binary_path} does not exist'
+    try:
+        probe = subprocess.run(
+            [*command[:-1], '--help'],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=_NEW_VERSION_CHECK_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f'{binary_path} could not be run: {type(exc).__name__}'
+    if probe.returncode != 0:
+        tail = (probe.stderr or '').strip().splitlines()[-1:] or ['no output']
+        return f'{binary_path} does not load: {tail[0]}'
+    return ''
+
+
+def _start_carrier(server_pid: int) -> tuple[dict[str, Any], int]:
+    """Start the process that carries the upgrade out; return what the server answered it, and its pid.
+
+    The process ends by itself on any answer but ``pending``. One that says nothing in
+    :data:`_CARRIER_ANSWER_SECONDS` is ended here, so that it asks for nothing later, and
+    the answer is then empty.
+    """
+    env = dict(os.environ)
+    env['PYTHONPATH'] = os.pathsep.join(p for p in sys.path if p)
+    carrier = subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), _CARRIER_VERB, '--server-pid', str(server_pid)],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
+    _CARRIERS.append(carrier)
+    reply: dict[str, Any] = {}
+    assert carrier.stdout is not None
+    readable, _, _ = select.select([carrier.stdout], [], [], _CARRIER_ANSWER_SECONDS)
+    if readable:
+        try:
+            parsed = json.loads(carrier.stdout.readline() or '{}')
+            reply = parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            reply = {}
+    else:
+        carrier.kill()
+    carrier.stdout.close()
+    return reply, carrier.pid
+
+
+def _request_pending_upgrade(server_pid: int, state: dict[str, Any], refusal: dict[str, Any]) -> dict[str, Any]:
+    """Hand a busy server the upgrade and answer at once that it is pending.
+
+    A process of this script is started detached (:func:`run_carry_upgrade`). It asks the
+    server, says here what the server answered, and then starts the new version when
+    the server has handed its queue over and is gone. The server gets its process id
+    and start time and nothing else: no request names a path or a command. A server
+    that does not know the request is left as it is, with ``refusal``.
+    """
+    problem = _new_version_problem()
+    if problem:
+        return {
+            **state,
+            'status': 'error',
+            'reason': REASON_NEW_VERSION_CANNOT_START,
+            'error': REASON_NEW_VERSION_CANNOT_START,
+            'message': f'The new version cannot start ({problem}), so the build server was not asked to '
+            'leave and nothing was changed.',
+        }
+    reply, carrier_pid = _start_carrier(server_pid)
+    if reply.get('status') != UPGRADE_PENDING:
+        # An older server answers `unknown_op`, and nothing was changed.
+        return refusal
+    waits_for = reply.get('waits_for')
+    _append_lifecycle_audit('upgrade_pending', pid=server_pid, version=marshalld.VERSION, carrier_pid=carrier_pid)
+    return {
+        **state,
+        'status': 'success',
+        'upgrade': UPGRADE_PENDING,
+        'replaced_pending_upgrade': bool(reply.get('replaced', False)),
+        'waits_for': waits_for if isinstance(waits_for, list) else [],
+        'carrier_pid': carrier_pid,
+        'message': (
+            f'The build server (pid {server_pid}) accepted the upgrade. It starts no queued build from '
+            f'now on, ends none, and hands its queue to version {marshalld.VERSION} when the builds in '
+            '`waits_for` have ended. Read `status` for the progress, or run `upgrade --force` to end '
+            'the builds and upgrade now.'
+        ),
+    }
+
+
+def run_carry_upgrade(args: Namespace) -> dict[str, Any]:
+    """Carry a pending upgrade out: the body of the process ``upgrade`` starts for a busy server.
+
+    Not an operator verb. It asks the server for the upgrade under its own process
+    identity and prints the answer as one line for the ``upgrade`` that started it. Then
+    it asks for the handover until the server grants it, waits for the server to exit
+    and starts the new version. It ends without starting anything when a later
+    ``upgrade`` replaced it, when the server is stopped or took the upgrade back, and
+    when the new version does not load: the server then sees that it is gone and goes on
+    with its queue.
+    """
+    server_pid = int(args.server_pid)
+    me = process_identity(os.getpid())
+    reply = _ask('upgrade', carrier=me) or {}
+    print(json.dumps(reply), flush=True)
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 1)
+    os.close(devnull)
+    outcome: dict[str, Any] = {'status': 'success', 'action': _CARRIER_VERB, 'started': False}
+    if reply.get('status') != UPGRADE_PENDING:
+        return {**outcome, 'reason': 'not_accepted'}
+    while True:
+        state = _ping()
+        if state is None:
+            if not marshalld.pid_alive(server_pid) or _is_foreign_pid(server_pid):
+                return {**outcome, 'reason': 'server_gone'}
+        elif state.get('upgrade') != UPGRADE_PENDING:
+            return {**outcome, 'reason': 'upgrade_taken_back'}
+        elif not state.get('upgrade_waits_for'):
+            if _new_version_problem():
+                return {**outcome, 'reason': REASON_NEW_VERSION_CANNOT_START}
+            granted = _ask('handover', carrier=me) or {}
+            if granted.get('status') == 'ok':
+                break
+            if granted.get('reason') != marshalld.REFUSE_BUILDS_OPEN:
+                return {**outcome, 'reason': str(granted.get('reason') or 'handover_refused')}
+        time.sleep(_HANDOVER_POLL_SECONDS)
+    killed = False
+    if not _wait_for_exit(server_pid, _DRAIN_GRACE_SECONDS) and not _is_foreign_pid(server_pid):
+        # It handed its queue over and holds no build; left alone it would keep the new one out.
+        _signal(server_pid, signal.SIGKILL)
+        killed = _wait_for_exit(server_pid, _STOP_GRACE_SECONDS)
+    _cleanup_stale_state(record_death=False)
+    started = _start_daemon()
+    serving = _SERVING_NEW if started.get('running') and started.get('pid') != server_pid else _SERVING_NONE
+    _append_lifecycle_audit(
+        'upgrade',
+        drained=True,
+        version=marshalld.VERSION,
+        serving=serving,
+        pending=True,
+        **({'old_daemon_killed': True} if killed else {}),
+    )
+    return {**outcome, 'started': serving == _SERVING_NEW, 'serving': serving, 'pid': started.get('pid')}
 
 
 def _builds_ended_by_shutdown(since: float) -> list[str]:
@@ -2352,7 +2566,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     upgrade = sub.add_parser(
         'upgrade',
-        help='Drain then start the verified version; a server with builds is left alone unless forced.',
+        help='Start the verified version; a server with builds is upgraded when they have ended, unless forced.',
         allow_abbrev=False,
     )
     upgrade.add_argument(
@@ -2361,6 +2575,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help='End the running and the queued builds of the server and upgrade it.',
     )
     upgrade.set_defaults(func=run_upgrade)
+    carry = sub.add_parser(
+        _CARRIER_VERB,
+        help='Internal: the process `upgrade` starts to carry out the upgrade of a busy server.',
+        allow_abbrev=False,
+    )
+    carry.add_argument('--server-pid', type=int, required=True, help='The process id of the server to replace.')
+    carry.set_defaults(func=run_carry_upgrade)
 
     logs = sub.add_parser(
         'logs',

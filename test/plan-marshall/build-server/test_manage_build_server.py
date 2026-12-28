@@ -535,6 +535,10 @@ def test_drain_reports_non_exit_without_sigkill(home, monkeypatch):
 # =============================================================================
 
 
+#: What a server with no build answers a ping; an upgrade drains only a server that says so.
+_IDLE = {'status': 'ok', 'version': mbs.marshalld.VERSION, 'in_flight': 0, 'queued': 0}
+
+
 def test_upgrade_drains_then_starts(home, monkeypatch):
     calls: list[str] = []
 
@@ -547,6 +551,10 @@ def test_upgrade_drains_then_starts(home, monkeypatch):
     monkeypatch.setattr(mbs, '_wait_for_exit', lambda pid, grace: True)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: calls.append('spawn'))
     monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+    # The old server says that it has no build; only such a server is drained without `--force`.
+    monkeypatch.setattr(
+        mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None if calls else {**_IDLE, 'pid': 888}
+    )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
@@ -580,7 +588,7 @@ def test_upgrade_reports_a_failed_drain_instead_of_claiming_success(home, monkey
     monkeypatch.setattr(
         mbs,
         '_ping',
-        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 888, 'version': mbs.marshalld.VERSION},
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {**_IDLE, 'pid': 888},
     )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
@@ -610,7 +618,7 @@ def test_upgrade_reports_a_daemon_still_up_after_a_clean_drain(home, monkeypatch
     monkeypatch.setattr(
         mbs,
         '_ping',
-        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 999, 'version': mbs.marshalld.VERSION},
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {**_IDLE, 'pid': 999},
     )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)

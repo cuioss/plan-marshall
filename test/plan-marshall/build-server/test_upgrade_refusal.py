@@ -46,7 +46,17 @@ class Machine:
         silent: bool = False,
         dies: bool = True,
         given_away: bool = False,
+        no_counts: bool = False,
+        knows_upgrade: bool = False,
     ):
+        #: Whether the server answers a ping without saying how many builds it has.
+        self.no_counts = no_counts
+        #: Whether the server knows the request that makes an upgrade pending.
+        self.knows_upgrade = knows_upgrade
+        #: The servers a process was started for, to carry their upgrade out.
+        self.carried: list[int] = []
+        monkeypatch.setattr(control, '_new_version_problem', lambda: '')
+        monkeypatch.setattr(control, '_start_carrier', self._carry)
         self.alive: int | None = _OLD
         self.signals: list[int] = []
         self.spawned = 0
@@ -86,7 +96,15 @@ class Machine:
             return None
         if op == 'queue':
             return {'status': 'ok', 'in_process': 'listed', 'builds': [_ROW] if any(self.counts.values()) else []}
-        return {'status': 'ok', 'pid': self.alive, 'version': control.marshalld.VERSION, **self.counts}
+        counts = {} if self.no_counts else self.counts
+        return {'status': 'ok', 'pid': self.alive, 'version': control.marshalld.VERSION, **counts}
+
+    def _carry(self, server_pid: int) -> tuple[dict[str, Any], int]:
+        """Stand in for the started process: an older server answers that it does not know the request."""
+        self.carried.append(server_pid)
+        if not self.knows_upgrade:
+            return {'status': 'error', 'error': 'unknown_op'}, 4242
+        return {'status': 'pending', 'waits_for': [_ROW['job_id']], 'replaced': False}, 4242
 
     def files(self) -> dict[str, bytes]:
         directory = control.marshalld.daemon_dir()
@@ -136,6 +154,23 @@ def test_a_refused_upgrade_sends_no_signal_and_writes_nothing(home, monkeypatch,
         assert machine.files() == before
 
 
+@pytest.mark.parametrize('knows', [True, False], ids=['a-server-that-knows-the-request', 'control-an-older-server'])
+def test_a_busy_server_that_knows_the_request_is_handed_the_upgrade(home, monkeypatch, knows):
+    """The upgrade of a busy server is pending and signals nothing; an older server is refused as before."""
+    machine = Machine(monkeypatch, in_flight=1, knows_upgrade=knows)
+
+    result = _upgrade()
+
+    assert (machine.signals, machine.spawned, machine.carried) == ([], 0, [_OLD])
+    assert (result['serving'], result['pid']) == ('old', _OLD)
+    if knows:
+        assert (result['status'], result['upgrade'], result['waits_for']) == ('success', 'pending', ['j1'])
+        assert _actions() == ['upgrade_pending']
+    else:
+        assert (result['status'], result['reason']) == ('error', 'builds_in_flight')
+        assert _actions() == []
+
+
 @pytest.mark.parametrize(('flags', 'force'), [(('--force',), True), ((), False)], ids=['--force', 'control-no-flag'])
 def test_upgrade_takes_the_flag_that_forces_it(flags, force):
     """``upgrade --force`` is part of the command line, and an upgrade without it is not forced."""
@@ -160,12 +195,11 @@ def test_a_forced_upgrade_replaces_a_busy_server(home, monkeypatch, force):
     [
         ({}, 'new', 'success', [signal.SIGTERM]),
         ({'exits': False}, 'new', 'success', [signal.SIGTERM, signal.SIGKILL]),
-        ({'exits': False, 'silent': True}, 'new', 'success', [signal.SIGTERM, signal.SIGKILL]),
     ],
-    ids=['the-old-server-exits', 'the-old-server-stays-and-answers', 'the-old-server-stays-and-is-silent'],
+    ids=['the-old-server-exits', 'the-old-server-stays-and-answers'],
 )
 def test_an_upgrade_says_which_server_serves_and_leaves_one(home, monkeypatch, state, serving, status, signals):
-    """A server that was told to stop is replaced, whether it exits, answers on or is silent."""
+    """A server that was told to stop is replaced, whether it exits or answers on."""
     machine = Machine(monkeypatch, **state)
 
     result = _upgrade()
@@ -173,6 +207,33 @@ def test_an_upgrade_says_which_server_serves_and_leaves_one(home, monkeypatch, s
     assert (result['serving'], result['status'], machine.signals) == (serving, status, signals)
     assert machine._ask('ping') is not None
     assert result['pid'] == (_NEW if serving == 'new' else _OLD)
+
+
+@pytest.mark.parametrize(
+    ('state', 'force', 'refused'),
+    [
+        ({'silent': True}, False, True),
+        ({'no_counts': True}, False, True),
+        ({'silent': True, 'exits': False}, True, False),
+        ({}, False, False),
+    ],
+    ids=['it-does-not-answer', 'it-reports-no-counts', 'it-does-not-answer-and-is-forced', 'control-it-is-idle'],
+)
+def test_a_live_server_that_does_not_say_what_it_builds_is_replaced_only_when_forced(
+    home, monkeypatch, state, force, refused
+):
+    """A server that may be building is left as it is, with its own reason and the way on."""
+    machine = Machine(monkeypatch, **state)
+    before = machine.files()
+
+    result = _upgrade(force=force)
+
+    if refused:
+        assert (result['status'], result['reason'], result['serving']) == ('error', 'server_state_unknown', 'old')
+        assert '--force' in result['message']
+        assert (machine.signals, machine.spawned, machine.files()) == ([], 0, before)
+    else:
+        assert (result['status'], result['serving'], machine.spawned) == ('success', 'new', 1)
 
 
 @pytest.mark.parametrize(

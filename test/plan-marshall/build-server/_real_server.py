@@ -37,7 +37,8 @@ START_ARGS = parse_ns('plan-marshall', 'manage-build-server', 'manage_build_serv
 #: The reply a client has when the server closed the connection without an answer.
 NO_ANSWER = {'status': 'no_answer'}
 
-#: The executor of the tree: ``name`` stays, ``name:stubborn`` ignores SIGTERM, ``name:brief`` ends at once.
+#: The executor of the tree: ``name`` stays, ``name:stubborn`` ignores SIGTERM, ``name:brief`` ends at once,
+#: and ``name:held`` ends with success once the site released it. Every start is counted.
 BUILD = """\
 import os
 import signal
@@ -47,11 +48,18 @@ import time
 from pathlib import Path
 
 name, _, mode = sys.argv[sys.argv.index('--command-args') + 1].partition(':')
+pids = Path(__file__).resolve().parent.parent / 'pids'
+with open(pids / f'{name}.runs', 'a', encoding='utf-8') as runs:
+    runs.write(f'{time.time()}\\n')
 if mode == 'brief':
+    sys.exit(0)
+if mode == 'held':
+    (pids / f'{name}.pid').write_text(str(os.getpid()))
+    while not (pids / f'{name}.end').exists():
+        time.sleep(0.05)
     sys.exit(0)
 if mode == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-pids = Path(__file__).resolve().parent.parent / 'pids'
 child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)', str(pids)])
 (pids / f'{name}.child').write_text(str(child.pid))
 (pids / f'{name}.pid').write_text(str(os.getpid()))
@@ -124,14 +132,33 @@ class Site:
         finally:
             sock.close()
 
-    def submit(self, name: str, *extra: str, tree: Path | None = None) -> str:
-        """Submit the build ``name`` for ``tree`` (the first one by default) and return its job id."""
+    def submit(self, name: str, *extra: str, tree: Path | None = None, waits_through: bool = False) -> str:
+        """Submit the build ``name`` for ``tree`` (the first one by default) and return its job id.
+
+        ``waits_through`` says that the session waits through a change of servers, as a current client does.
+        """
+        reply = self.request(self.submit_request(name, *extra, tree=tree, waits_through=waits_through))
+        assert reply.get('status') == 'queued', reply
+        return str(reply['job_id'])
+
+    def submit_request(
+        self, name: str, *extra: str, tree: Path | None = None, waits_through: bool = False
+    ) -> dict[str, Any]:
+        """Return the request that submits the build ``name``."""
         root = str(tree or self.tree)
         command = ['python3', f'{root}/.plan/execute-script.py', NOTATION, 'run', '--command-args', name, *extra]
         spec = make_job_spec(command, root, root, f'plan-{name.partition(":")[0]}')
-        reply = self.request({'op': 'submit', 'job': spec.to_dict()})
-        assert reply.get('status') == 'queued', reply
-        return str(reply['job_id'])
+        return {'op': 'submit', 'job': spec.to_dict(), **({'handover': True} if waits_through else {})}
+
+    def release(self, name: str) -> None:
+        """Let the ``held`` build ``name`` end with success, wherever it runs or will run."""
+        for tree in self._trees:
+            (tree / 'pids' / f'{name}.end').write_text('', encoding='utf-8')
+
+    def runs(self, name: str) -> int:
+        """Return how often the build ``name`` was started."""
+        counted = [tree / 'pids' / f'{name}.runs' for tree in self._trees]
+        return sum(len(path.read_text(encoding='utf-8').splitlines()) for path in counted if path.exists())
 
     def wait(self, job_id: str) -> Future[dict[str, Any]]:
         """Let a client wait for ``job_id`` and return what it is answered.
@@ -196,6 +223,12 @@ class Site:
         for pid in (*servers, *(pid for pid in builds if self._is_a(pid, str(self.home)))):
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGKILL)
+        # The processes the control script started here to carry an upgrade out.
+        for carrier in getattr(control, '_CARRIERS', []):
+            with contextlib.suppress(OSError):
+                carrier.kill()
+            carrier.wait(timeout=5)
+        getattr(control, '_CARRIERS', []).clear()
         self._clients.shutdown(wait=False, cancel_futures=True)
         shutil.rmtree(self.home, ignore_errors=True)
 
