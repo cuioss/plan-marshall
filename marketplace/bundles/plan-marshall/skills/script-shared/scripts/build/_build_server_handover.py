@@ -19,6 +19,11 @@ so: the server with :data:`STATE_SERVED` before it answers anyone (:func:`mark_s
 the session with :data:`STATE_VOID` (:func:`give_up_handover`). Each of them reads the
 state and changes it under one lock, so both cannot succeed.
 
+The new server may stop answering after it removed the file, and still build the jobs when
+it goes on. Before it removes the file it therefore writes down which jobs it took
+(:func:`note_taken_jobs`), and a session that waits for one of them asks
+:func:`server_has_job` before it builds.
+
 The daemon writes and takes the file and the client reads the announcement, so the
 names and the two bounds live here and nowhere else. Reading never raises: a file that
 is absent, unreadable or of another shape announces nothing, and the reader then
@@ -32,7 +37,7 @@ import fcntl
 import json
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +63,12 @@ STATE_UNREADABLE = 'unreadable'
 """``state`` a session reads while the file is there and cannot be read. It is never written."""
 
 _LOCK_FILENAME = 'handover.lock'
+
+_TAKEN_JOBS_FILENAME = 'handover-jobs.json'
+"""The jobs that the last server which took a queue has from it, and its process.
+
+It stays when the handover is removed. It says nothing once that process is gone, and the
+next server that takes a queue replaces it."""
 
 _LOCK_WAIT_SECONDS: float = 2.0
 """How long a change of the state waits for another one, which takes a moment."""
@@ -122,7 +133,7 @@ def handover_path() -> Path:
 def read_handover() -> dict[str, Any] | None:
     """Return the content of the handover file, or ``None`` when there is none to read."""
     try:
-        return _content()
+        return _content(handover_path())
     except OSError:
         return None
 
@@ -135,22 +146,65 @@ def look_at_handover() -> dict[str, Any]:
     one: the state is then :data:`STATE_UNREADABLE`.
     """
     try:
-        return _content() or {}
+        return _content(handover_path()) or {}
     except OSError:
         return {'state': STATE_UNREADABLE}
 
 
-def _content() -> dict[str, Any] | None:
-    """Return the content of the handover file, or ``None`` when there is no file or no handover in it.
+def _content(path: Path) -> dict[str, Any] | None:
+    """Return the JSON object in a file, or ``None`` when there is no file or no object in it.
 
     Raises:
         OSError: when the file is there and cannot be read.
     """
     try:
-        payload = json.loads(handover_path().read_text(encoding='utf-8'))
+        payload = json.loads(path.read_text(encoding='utf-8'))
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def note_taken_jobs(server: dict[str, Any], job_ids: Iterable[str]) -> None:
+    """Write down which jobs a server has from the handover it is about to remove.
+
+    Args:
+        server: The identity of the server's process.
+        job_ids: The jobs it builds.
+
+    Raises:
+        OSError: when it cannot be written. The handover then has to stay: it names the
+            server and the jobs as well.
+    """
+    _write(registry_dir() / _TAKEN_JOBS_FILENAME, {'server': server, 'jobs': list(job_ids)})
+
+
+def server_has_job(job_id: str) -> bool:
+    """Return whether a living server took this job from a handover, so that it may still build it.
+
+    Ask after :func:`look_at_handover` found nothing, because the note is written before the
+    handover is removed. A note that cannot be read may name the job, so the answer is then
+    ``True``.
+    """
+    try:
+        note = _content(registry_dir() / _TAKEN_JOBS_FILENAME) or {}
+    except OSError:
+        return True
+    server, jobs = note.get('server'), note.get('jobs')
+    return isinstance(jobs, list) and job_id in jobs and isinstance(server, dict) and record_is_live(server)
+
+
+def had_queued(handover: dict[str, Any], submit_id: str) -> bool:
+    """Return whether the server that wrote this handover still had the job of a submit in its queue.
+
+    ``False`` is also the answer for a submit that it does not name. Its build may have run
+    in both cases.
+    """
+    rows, jobs = handover.get('answered_submits'), handover.get('jobs')
+    queued = [job.get('job_id') for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
+    return any(
+        isinstance(row, dict) and row.get('submit_id') == submit_id and row.get('job_id') in queued
+        for row in (rows if isinstance(rows, list) else [])
+    )
 
 
 def announce_handover(payload: dict[str, Any]) -> None:
@@ -170,7 +224,10 @@ def write_handover(payload: dict[str, Any]) -> None:
     Raises:
         OSError: when the file cannot be written. The caller then hands nothing over.
     """
-    path = handover_path()
+    _write(handover_path(), payload)
+
+
+def _write(path: Path, payload: dict[str, Any]) -> None:
     atomic_write_file(path, json.dumps(payload, indent=2))
     if (path.stat().st_mode & 0o777) != _FILE_MODE:
         os.chmod(path, _FILE_MODE)

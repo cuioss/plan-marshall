@@ -240,14 +240,16 @@ tried again in the same way. When no new server comes in that
 time the session builds in process once, and its job is void (`killed`, reason
 `handover_void`). A `wait` first takes the job back, so that a server that comes later does
 not build it too. When the new server was faster, the job is that server's while its process
-lives: the `wait` asks it on. A `wait` keeps its `bound` during all of this: one that reaches it
+lives, also when it served already and answers nobody any more: the `wait` asks it on. To take
+such a job from a server that hangs, stop the server. A `wait` keeps its `bound` during all of this: one that reaches it
 first returns `job_status: queued`
 (see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)). Those seconds count as no degraded build in the fallback record.
 Without an announced handover every reason above falls back at once.
 
 A `submit` whose answer is lost may have reached a server, so it is sent again also without
 an announced handover, for up to 90 seconds while a server takes it and the answer is lost again.
-During a change of servers it takes its job back as a `wait` does.
+During a change of servers it takes its job back as a `wait` does, but only a job that the
+handover names as queued: a build that ended before the handover has run.
 It carries the same id each time. The server that answered it, and the one that took that
 server's queue, recognise the id for ten minutes: the caller gets the job it already had, also
 when that job has ended, and the job counts no second submit. A session that was paused can come
@@ -273,13 +275,19 @@ server cannot be reached. Find out what became of the first one:
 1. `build_server queue` lists the job while it is queued or running. Only a reply with
    `queue_view: listed` says anything about it.
 2. `manage_build_server logs --root` with the directory of the build lists submits the server
-   accepted there, with the `job_id` and how the job ended. `build_server wait --job-id` then returns
-   the result. The list has the latest 50 records unless `--limit` asks for more, and it does not
-   read the older file that `older_generations_exist` names.
+   accepted there, with the `job_id` and how the job ended. The list has the latest 50 records unless
+   `--limit` asks for more, and it does not read the older file that `older_generations_exist` names.
+3. Make sure that the job is the one of this submit. A submit without an answer has no `job_id`, and
+   the records name neither the submit nor its command, so a job of the same directory and plan can
+   be another build. It is this one only when no other build of that directory and plan was submitted
+   around that time.
+4. `build_server wait --job-id` returns the result of that job. A `degraded` answer is no result, and its
+   `fallback: in_process` does not hold here: the server may still have the job. Do not build in
+   process.
 
-When neither names the job, the outcome stays unknown: a missing record does not show that the build
-never ran. Run it again only when a second build of the same tree does no harm, and report that the
-first one may have run.
+When the job cannot be identified, or its `wait` is `degraded`, the outcome stays unknown. A missing
+record does not show that the build never ran. Run the build again only when a second build of the
+same tree does no harm, and report that the first one may have run.
 
 ## Cancelling one build
 

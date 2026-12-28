@@ -299,8 +299,23 @@ def _announce(state: str = handover.STATE_HANDED_OVER, **fields: Any) -> None:
     handover.write_handover({'state': state, 'written_epoch': time.time(), **fields})
 
 
+def _name_in_the_handover(submit_id: str, job: str = 'queued') -> None:
+    """Name a submit in the announced handover, as the server that accepted it and left does.
+
+    ``job`` says what its job is there: ``queued``, or ``ended`` before the handover.
+    """
+    found = handover.read_handover()
+    if found is not None:
+        row = {'submit_id': submit_id, 'fingerprint': 'f', 'job_id': 'job-1', 'attached': False, 'at': time.time()}
+        jobs = [{'job_id': 'job-1'}] if job == 'queued' else []
+        handover.write_handover({**found, 'jobs': jobs, 'answered_submits': [row]})
+
+
 def _answers(monkeypatch, *answers: dict[str, Any] | str | None) -> list[dict[str, Any]]:
-    """Serve one answer per try, in order; ``None`` finds no server. Returns the requests sent."""
+    """Serve one answer per try, in order; ``None`` finds no server. Returns the requests sent.
+
+    A submit whose answer is lost was accepted, so an announced handover names its job.
+    """
     pending = list(answers)
     sent: list[dict[str, Any]] = []
 
@@ -315,6 +330,7 @@ def _answers(monkeypatch, *answers: dict[str, Any] | str | None) -> list[dict[st
         sent.append(request)
         answer = pending.pop(0)
         if answer == _LOST:
+            _name_in_the_handover(request['submit_id'])
             raise client.ReplyLost('closed')
         assert isinstance(answer, dict)
         return answer
@@ -517,6 +533,65 @@ def test_a_server_that_goes_on_after_the_session_gave_up_makes_the_only_build(ho
         assert (await server.status(replies[0]['job_id']))['status'] == 'success'
 
     server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize('ended', [True, False], ids=['its-build-ended', 'control-its-build-is-queued'])
+def test_a_build_that_ended_before_a_handover_nobody_takes_is_not_made_again(home, server, monkeypatch, ended):
+    """The session never got the answer to its submit. It takes back the queue, which is not the build that ran."""
+    tree = Path(server.tree('a/w1'))
+    tree.mkdir(parents=True)
+    replies: list[dict[str, Any]] = []
+
+    async def scenario(server):
+        loop = asyncio.get_running_loop()
+        if not ended:
+            assert server.in_process('a/w1')
+
+        async def accept_and_leave(request: dict[str, Any]) -> None:
+            replies.append(await server.daemon.handle_request(request))
+            if ended:
+                await server.finish('a/w1')
+            await server.upgrade()
+            assert server.hand_over()['handed_over'] == ([] if ended else [replies[0]['job_id']])
+
+        def call(request: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+            asyncio.run_coroutine_threadsafe(accept_and_leave(request), loop).result(timeout=5)
+            raise client.ReplyLost('closed')
+
+        monkeypatch.setattr(client, '_handshake', lambda _path: (None, 'socket_absent') if replies else ({}, None))
+        monkeypatch.setattr(client, '_call_daemon', call)
+
+        result, reason = await asyncio.to_thread(_route_build, monkeypatch, str(tree))
+
+        assert replies[0]['status'] == 'queued'
+        built_in_process = result is None
+        assert (len(server.job_env), built_in_process) == ((1, False) if ended else (0, True))
+        assert reason == ('' if ended else 'handover_void')
+
+    server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize('names', ['ended', 'another-submit', 'nothing', 'control-queued'])
+def test_a_session_builds_only_a_job_that_the_void_handover_had_queued(home, monkeypatch, names):
+    """Whatever else the handover says, the build may have run."""
+    _announce()
+    _answers(monkeypatch, _LOST)
+    name = _name_in_the_handover
+
+    def say(submit_id: str) -> None:
+        if names == 'ended':
+            name(submit_id, 'ended')
+        elif names != 'nothing':
+            name(submit_id if names == 'control-queued' else 'another')
+
+    monkeypatch.setitem(globals(), '_name_in_the_handover', say)
+
+    result = _submit(home)
+
+    if names == 'control-queued':
+        assert (result['status'], result['reason']) == ('degraded', 'handover_void')
+    else:
+        assert (result['status'], result['error'], result['reason']) == ('error', 'submit_not_confirmed', 'reply_lost')
 
 
 @pytest.mark.parametrize('lives', [True, False], ids=['it-lives', 'control-it-is-gone'])

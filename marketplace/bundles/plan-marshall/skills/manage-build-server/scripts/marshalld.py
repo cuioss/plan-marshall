@@ -96,6 +96,7 @@ from _build_server_handover import (
     mark_served,
     mark_taken,
     may_be_taken,
+    note_taken_jobs,
     read_handover,
 )
 from _build_server_protocol import (
@@ -739,6 +740,8 @@ class Daemon:
         # Whether the queue was handed over: the daemon then exits and ends no job.
         self._handed_over = False
         self._handed_over_jobs: list[str] = []
+        # The jobs this server took from the one before it and builds.
+        self._from_handover: list[str] = []
         # Set by serve(); what makes it return.
         self._leave: asyncio.Event | None = None
         # The queued jobs whose every submit came from a client that waits through a
@@ -2192,16 +2195,28 @@ class Daemon:
         (:func:`_build_server_handover.give_up_handover`), and the first one decides. When
         this server is not the first, its jobs end here as :data:`REASON_HANDOVER_VOID`.
         """
-        if not taken or mark_served(process_identity(os.getpid())):
+        if not taken:
+            return
+        if mark_served(process_identity(os.getpid())):
+            self._from_handover = sorted(taken)
             return
         write_daemon_log('handover_void', reason='not_claimed')
         for entry in self._scheduler.withdraw_queued():
             self._forget(entry.job_id)
         self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in sorted(taken)]}, but=set())
 
-    @staticmethod
-    def _end_handover() -> None:
-        """Remove the handover, once this server answers the clients that waited for it."""
+    def _end_handover(self) -> None:
+        """Remove the handover, once this server answers the clients that waited for it.
+
+        The jobs it took are written down first, for a session that finds neither an answer
+        nor the handover later. When they cannot be, the handover stays and says the same.
+        """
+        if self._from_handover:
+            try:
+                note_taken_jobs(process_identity(os.getpid()), self._from_handover)
+            except OSError as exc:
+                write_daemon_log('handover_not_removed', error=f'{type(exc).__name__}: {exc}')
+                return
         if not clear_handover():
             write_daemon_log('handover_not_removed')
 

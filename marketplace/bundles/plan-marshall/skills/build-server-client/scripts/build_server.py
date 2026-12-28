@@ -73,7 +73,9 @@ from _build_server_handover import (
     SUBMIT_ID_FIELD,
     announced_until,
     give_up_handover,
+    had_queued,
     look_at_handover,
+    server_has_job,
 )
 from _build_server_protocol import (
     APPLIED_BOUND_WIRE_FIELDS,
@@ -320,16 +322,18 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
     have the job by then and serve a moment later, so this session first says that it takes
     the job back (:func:`_build_server_handover.give_up_handover`). When the server was
     faster the job is the server's for as long as its process lives, because it may go on
-    at any moment and build it. The same holds while nobody has said yet who builds it. The
-    server is asked on until ``bound`` seconds have passed. A ``wait`` is then answered that
-    its job is queued, as by a server that has not started it. A submit has no job id to
-    answer with, so its reason is :data:`ERROR_SUBMIT_NOT_CONFIRMED`: the one reason after
-    which this session must not build.
+    at any moment and build it. That holds also after the server served and removed the
+    handover (:func:`_build_server_handover.server_has_job`), and while nobody has said yet
+    who builds the job. The server is asked on until ``bound`` seconds have passed. A ``wait``
+    is then answered that its job is queued, as by a server that has not started it. A submit
+    has no job id to answer with, so its reason is :data:`ERROR_SUBMIT_NOT_CONFIRMED`: the one
+    reason after which this session must not build.
 
     That is also the reason when the submit is sent again and the answer names no job, or none
     comes. Both speak of the later try. The first may have been accepted, by this server or
     by one before it, and the build may have run. So after a lost answer this session builds
-    only a job that it took back.
+    only a job that it took back, which is one that the handover had queued
+    (:func:`_build_server_handover.had_queued`): a build that ended before is not in it.
 
     Returns:
         ``(response, None)`` or ``(None, reason)``, with the reasons of
@@ -354,7 +358,7 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
         if not may_be_queued:
             return None, reason
         found = give_up_handover()
-        if not found:
+        if not found and not (waits and server_has_job(request['job_id'])):
             # The new server removed the handover once it served, so it answers now, or there was none.
             # A server that loses the answer again still takes requests, so it is asked until the end.
             once_more = not asked_again and (handed_over or reason in (REASON_HANDOVER_VOID, REASON_REPLY_LOST))
@@ -366,7 +370,8 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
             continue
         handed_over = True
         if found.get('state') == STATE_VOID:
-            return None, REASON_HANDOVER_VOID
+            taken_back = waits or had_queued(found, request[SUBMIT_ID_FIELD])
+            return None, REASON_HANDOVER_VOID if taken_back else ERROR_SUBMIT_NOT_CONFIRMED
         if time.monotonic() >= ends:
             return (
                 ({'status': STATUS_QUEUED, 'job_id': request['job_id']}, None)
@@ -722,7 +727,7 @@ def _submit_not_confirmed(plan_id: str, notation: str, reason: str) -> dict[str,
         'so whether it runs or has run there is unknown. This session built nothing. Find out what became of it '
         'before you run the build again, which may build it a second time: `build_server queue` lists it while it '
         'is queued or running, and `manage_build_server logs` shows submits the server accepted and how their '
-        'jobs ended. A job that neither names may have run all the same.',
+        'jobs ended, but not which submit a job belongs to. A job that neither names may have run all the same.',
     }
 
 

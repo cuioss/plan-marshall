@@ -20,6 +20,7 @@ import _build_execute_factory as factory
 import _build_server_handover as handover
 import _ledger_core as ledger_core
 import pytest
+from _build_daemon_fixtures import Server
 from _build_directory_state import process_identity
 from _build_execute import CaptureStrategy
 from _build_extension_fixtures import execute_config
@@ -95,8 +96,10 @@ def _server_answers(monkeypatch, *answers: dict[str, Any] | None) -> None:
     monkeypatch.setattr(client, '_call_daemon', lambda _request, *, timeout: state['answer'])
 
 
-def _wait() -> dict[str, Any]:
-    result: dict[str, Any] = client.run_wait(copy.copy(_WAIT_ARGS))
+def _wait(job: str = 'job-1') -> dict[str, Any]:
+    args = copy.copy(_WAIT_ARGS)
+    args.job_id = job
+    result: dict[str, Any] = client.run_wait(args)
     return result
 
 
@@ -337,6 +340,100 @@ def test_a_handover_that_cannot_be_read_for_a_moment_leaves_the_job_to_the_serve
     monkeypatch.setattr(handover, 'handover_path', lambda: next(looks, tmp_path / 'unreadable'))
 
     assert _outcome(_wait()) == _DONE
+
+
+async def _hand_over(server: Server) -> str:
+    """Queue one job, let its server hand it over, and return its id."""
+    assert server.in_process('a/w1')
+    job = await server.submit('a/w1', waits_through=True)
+    await server.upgrade()
+    assert server.hand_over()['handed_over'] == [job]
+    return job
+
+
+@pytest.mark.parametrize('waits', ['during-the-change', 'after-it'])
+@pytest.mark.parametrize(
+    ('lives', 'handed_on'),
+    [(True, True), (False, True), (True, False)],
+    ids=['it-has-the-job', 'control-it-is-gone', 'control-a-job-that-was-not-handed-over'],
+)
+def test_a_server_that_served_and_answers_nobody_keeps_the_jobs_it_took(tmp_path, monkeypatch, waits, lives, handed_on):
+    """It removed the handover when it served. It may go on at any moment and build the job."""
+    monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 0.2)
+
+    async def scenario(server):
+        job = await _hand_over(server)
+
+        def serve() -> None:
+            assert server.next_server(1) == {job}
+            assert handover.read_handover() is None
+
+        def handshake(_path: Path) -> tuple[None, str]:
+            if handover.read_handover() is not None:
+                serve()
+            return None, 'socket_absent'
+
+        monkeypatch.setattr(client, '_handshake', handshake)
+        if waits == 'after-it':
+            serve()
+        asked = job if handed_on else 'job-of-another-submit'
+        if not lives:
+            monkeypatch.setattr(handover, 'record_is_live', lambda _server: False)
+
+        result = _wait(asked)
+
+        if lives and handed_on:
+            assert _outcome(result) == ('success', 'queued', job, None)
+        else:
+            assert (result['status'], result['fallback']) == ('degraded', 'in_process')
+
+    Server(tmp_path, monkeypatch).run(scenario, slots=1)
+
+
+@pytest.mark.parametrize('full', [True, False], ids=['the-disk-is-full', 'control-it-is-not'])
+def test_a_server_that_cannot_note_the_jobs_it_took_leaves_the_handover(tmp_path, monkeypatch, full):
+    """The handover names the server and its jobs as well, so a session does not build one meanwhile."""
+    write = handover.atomic_write_file
+
+    def refuse(path: Path, content: str) -> None:
+        if full and path.name != handover.HANDOVER_FILENAME:
+            raise OSError('disk full')
+        write(path, content)
+
+    async def scenario(server):
+        job = await _hand_over(server)
+        monkeypatch.setattr(handover, 'atomic_write_file', refuse)
+        assert server.next_server(1) == {job}
+        _server_answers(monkeypatch)
+
+        assert (handover.read_handover() or {}).get('state') == (handover.STATE_SERVED if full else None)
+        assert _outcome(_wait(job)) == ('success', 'queued', job, None)
+
+    Server(tmp_path, monkeypatch).run(scenario, slots=1)
+
+
+@pytest.mark.parametrize(
+    ('content', 'expected'),
+    [
+        ('unreadable', ('success', 'queued', 'job-1', None)),
+        ('absent', ('degraded', None, None, 'socket_absent')),
+        ('corrupt', ('degraded', None, None, 'socket_absent')),
+        ('of-another-shape', ('degraded', None, None, 'socket_absent')),
+    ],
+)
+def test_a_note_of_the_jobs_that_cannot_be_read_does_not_say_that_no_server_has_them(
+    tmp_path, monkeypatch, content, expected
+):
+    """A read of a directory fails for every user."""
+    path = tmp_path / 'marshalld' / 'handover-jobs.json'
+    path.parent.mkdir(mode=0o700)
+    if content == 'unreadable':
+        path.mkdir()
+    elif content != 'absent':
+        path.write_text('{"server"' if content == 'corrupt' else '{"server": 7, "jobs": 7}', encoding='utf-8')
+    _server_answers(monkeypatch)
+
+    assert _outcome(_wait()) == expected
 
 
 @_LIVES
