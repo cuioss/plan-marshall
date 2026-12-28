@@ -107,7 +107,7 @@ class Server:
     def configure(self, **settings: Any) -> None:
         """Set keys of ``build.queue`` in the machine's config and keep the others."""
         path = self.home / 'marshalld' / 'machine-config.json'
-        config = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'version': 1}
+        config: dict[str, Any] = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'version': 1}
         config.setdefault('build', {}).setdefault('queue', {}).update(settings)
         path.write_text(json.dumps(config), encoding='utf-8')
 

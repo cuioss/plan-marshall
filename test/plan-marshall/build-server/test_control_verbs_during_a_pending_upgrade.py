@@ -108,7 +108,7 @@ def test_a_second_upgrade_replaces_the_pending_one_and_one_new_server_starts(sit
 @pytest.fixture
 def own_code(site, monkeypatch) -> Path:
     """Let the control script and the server run from a copy of their code that a test may change."""
-    code = site.home / 'code'
+    code: Path = site.home / 'code'
     shutil.copytree(
         Path(control.marshalld.__file__).resolve().parent, code, ignore=shutil.ignore_patterns('__pycache__')
     )

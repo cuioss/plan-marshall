@@ -97,7 +97,7 @@ def machine(isolated_base: dict, monkeypatch) -> _Machine:
 
 
 @pytest.fixture
-def one_runs(machine) -> _Machine:
+def one_runs(machine: _Machine) -> _Machine:
     """A machine on which one build has run for ten minutes."""
     assert machine.starts('running')
     machine.age('running', 600)

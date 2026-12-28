@@ -24,7 +24,7 @@ def server(tmp_path, monkeypatch):
     return Server(tmp_path, monkeypatch)
 
 
-async def _one_runs(server) -> str:
+async def _one_runs(server: Server) -> str:
     """Start one job and let it have run for longer than a minute."""
     job = await server.submit('a/w1')
     _age(server, job)
