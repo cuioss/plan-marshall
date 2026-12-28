@@ -14,6 +14,7 @@ import _build_execute
 import marshalld
 import pytest
 from _build_daemon_fixtures import NOTATION, Server
+from _poll_until import poll_until
 from _real_server import BUILD, control, gone
 
 #: The supervisor the daemon itself runs its jobs with, so a bound set here is the one it reads.
@@ -128,7 +129,8 @@ def test_a_stop_ends_a_job_with_its_whole_process_tree(tmp_path, monkeypatch, bu
             exit_code,
             _ENDED_BY_THE_STOP if stopped else None,
         )
-        assert gone(processes)
+        # A killed process is a process until its parent has collected it, which takes a moment.
+        poll_until(lambda: gone(processes), timeout_seconds=10, description='every process of the job to be gone')
     finally:
         for pid in [int(path.read_text()) for path in written if path.exists()]:
             # Only a process that still names this test's directory is one of its own.
