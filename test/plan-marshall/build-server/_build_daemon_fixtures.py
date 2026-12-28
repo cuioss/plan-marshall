@@ -134,6 +134,7 @@ class Server:
     ) -> dict[str, Any]:
         """Submit a build; ``waits_through`` is a session that waits through a change of servers."""
         tree = self.tree(name)
+        os.makedirs(tree, exist_ok=True)
         command = ['python3', f'{tree}/.plan/execute-script.py', NOTATION, 'run', '--command-args', args, *extra]
         spec = make_job_spec(command, tree, tree, f'plan-{os.path.basename(name)}', timeout=timeout)
         request = {'op': 'submit', 'job': spec.to_dict(), **({HANDOVER_SUBMIT_FLAG: True} if waits_through else {})}

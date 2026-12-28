@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import os
+import shutil
 import signal
 from argparse import Namespace
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -240,9 +241,13 @@ def test_a_handover_nobody_takes_is_void_and_its_session_builds_in_process(site,
     assert (late['status'], late['reason']) == ('degraded', 'handover_void')
 
 
-@pytest.mark.parametrize('registered', [False, True], ids=['its-registration-is-gone', 'control-still-registered'])
-def test_a_handed_over_job_is_checked_against_the_registration_again(site, registered):
-    """A job whose project is no longer registered ends with a named reason, and the others run."""
+@pytest.mark.parametrize(
+    'lost',
+    ['registration', 'tree', ''],
+    ids=['its-registration-is-gone', 'its-tree-is-gone', 'control-both-are-there'],
+)
+def test_a_handed_over_job_is_checked_against_the_registration_again(site, lost):
+    """A job whose project is no longer registered, or whose tree is gone, ends with a named reason."""
     tree_b = site.add_tree('b')
     old = site.start()
     one = site.submit('one:held', waits_through=True)
@@ -251,19 +256,22 @@ def test_a_handed_over_job_is_checked_against_the_registration_again(site, regis
     other = site.submit('three:brief', tree=tree_b, waits_through=True)
     assert sorted(_hand_over(site, 'one', one)['handed_over']) == sorted([kept, other])
     poll_until(lambda: not control.marshalld.pid_alive(old), timeout_seconds=20, description='the old server to exit')
-    if not registered:
+    if lost == 'registration':
         unregister_project(str(tree_b))
+    elif lost == 'tree':
+        shutil.rmtree(tree_b)
 
     site.start()
 
     poll_until(lambda: site.record(kept)['status'] == 'success', timeout_seconds=40, description='the kept build')
-    if registered:
+    if not lost:
         poll_until(lambda: site.record(other)['status'] == 'success', timeout_seconds=40, description='the other')
     else:
         record = site.record(other)
         assert (record['status'], record['result']['reason']) == ('killed', 'not_taken_over')
         assert record['result']['refusal']
-    assert (site.runs('two'), site.runs('three')) == (1, 1 if registered else 0)
+        assert (record['result']['refusal'] == 'project_path_missing') is (lost == 'tree')
+    assert (site.runs('two'), site.runs('three')) == (1, 0 if lost else 1)
 
 
 @pytest.mark.parametrize('handed_over', [False, True], ids=['a-killed-server', 'control-a-server-that-handed-over'])

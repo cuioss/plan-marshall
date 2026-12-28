@@ -293,9 +293,10 @@ on this server first. When the last of them has its result stored and answered, 
 server writes the queued jobs to `handover.json` beside its socket and exits, and the
 new version starts and takes them with their job ids, their arrival times and their
 order, including whose project's turn it is. It checks each job against the
-registration again; one that no longer passes ends as `killed` with the reason
-`not_taken_over`. A session that waits for a job waits through the change and gets
-the result of the same job id, so no build runs twice.
+registration again; one that no longer passes, or whose directory is gone, ends as
+`killed` with the reason `not_taken_over` and the cause in `refusal`. A session that
+waits for a job waits through the change and gets the result of the same job id, so no
+build runs twice.
 
 The new version is the copy beside the control script that was called. A detached
 process of that script carries the upgrade out; the server is told its process id

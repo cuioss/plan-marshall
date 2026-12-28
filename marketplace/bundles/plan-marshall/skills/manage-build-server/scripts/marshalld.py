@@ -466,9 +466,11 @@ def write_daemon_log(event: str, **detail: Any) -> None:
     ``signal``, ``exit``, ``uncaught_exception`` and ``start_refused``; a record of a
     job that could not be stored is named by ``job_start_not_stored``,
     ``job_result_not_stored``, ``job_fate_not_stored`` or ``job_duration_not_stored``
-    with the job's id. :func:`rotate_log` runs
-    before every write, so ``daemon.log`` rotates to ``daemon.log.1`` at append time
-    once it passes the cap and never grows unbounded between restarts.
+    with the job's id. The lines of an upgrade, of a cancelled job and of builds a
+    killed server left behind are listed in ``manage-build-server/SKILL.md`` § Daemon
+    state layout. :func:`rotate_log` runs before every write, so ``daemon.log`` rotates
+    to ``daemon.log.1`` at append time once it passes the cap and never grows unbounded
+    between restarts.
     """
     rotate_log(log_path())
     _append_json_line(log_path().name, {'event': event, **detail})
@@ -2088,6 +2090,9 @@ class Daemon:
         )
         if not outcome.accepted or outcome.record is None:
             return str(outcome.reason or 'refused')
+        if not Path(spec.project_path).is_dir():
+            # The tree was removed while its job waited: there is nothing left to build.
+            return 'project_path_missing'
         arrival = seconds_of(job.get('arrival')) or seconds_of(entry.get('created_epoch')) or time.time()
         restored = self._scheduler.restore(
             job_id,
