@@ -161,12 +161,14 @@ def _change_state(allowed: Callable[[dict[str, Any]], bool], after: str, **field
 def mark_taken(server: dict[str, Any]) -> bool:
     """Offer the handover to no other server, and keep it announced; return whether that worked.
 
-    Its age is checked in the same step, so none is taken once :func:`may_be_taken` says no.
+    Its age is checked before the write and again after it. A session that finds a queue
+    nobody took, too old to be taken, may build at once, even when it cannot get the lock:
+    a server that paused in between reads its own write as too late and takes nothing.
 
     Args:
         server: The identity of the process that takes it, for a session that waits for it.
     """
-    return _change_state(may_be_taken, STATE_TAKEN, server=server)
+    return _change_state(may_be_taken, STATE_TAKEN, server=server) and _is_in_time(read_handover())
 
 
 def mark_served(server: dict[str, Any]) -> bool:
@@ -247,8 +249,13 @@ def written_at(payload: dict[str, Any] | None) -> float | None:
 
 def may_be_taken(payload: dict[str, Any] | None, now: float | None = None) -> bool:
     """Return whether a new server may still take the jobs of this handover."""
+    return payload is not None and payload.get('state') == STATE_HANDED_OVER and _is_in_time(payload, now)
+
+
+def _is_in_time(payload: dict[str, Any] | None, now: float | None = None) -> bool:
+    """Return whether this handover, taken or not, is young enough to be taken."""
     written = written_at(payload)
-    if written is None or payload is None or payload['state'] != STATE_HANDED_OVER:
+    if written is None:
         return False
     age = (time.time() if now is None else now) - written
     return 0 <= age <= HANDOVER_TAKE_SECONDS

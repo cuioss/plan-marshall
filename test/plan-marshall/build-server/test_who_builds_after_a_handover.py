@@ -159,6 +159,37 @@ def test_a_server_that_pauses_before_it_takes_the_queue_takes_none_that_is_too_o
     server.run(scenario)
 
 
+@pytest.mark.parametrize('late', [True, False], ids=['it-pauses-before-it-writes', 'control-it-does-not'])
+def test_a_take_that_is_written_too_late_is_none(server, monkeypatch, late):
+    """A session that cannot open the lock reads a queue nobody took, too old to be taken, and builds."""
+
+    async def scenario(server):
+        [job] = await _hand_over(server, 'a/w1')
+        write = handover.write_handover
+        states: list[str] = []
+
+        def pause_and_write(payload: dict[str, Any]) -> None:
+            if late and payload['state'] == handover.STATE_TAKEN:
+                _no_time_left(monkeypatch)
+                monkeypatch.setattr(handover, 'HANDOVER_TAKE_SECONDS', -1.0)
+                with monkeypatch.context() as moment:
+                    moment.setattr(handover, '_LOCK_FILENAME', 'no-such-directory/handover.lock')
+                    states.append(handover.give_up_handover()['state'])
+            write(payload)
+
+        monkeypatch.setattr(handover, 'write_handover', pause_and_write)
+
+        daemon, _state = await _start_next(server, monkeypatch)
+
+        if late:
+            assert (states, _queued(daemon)) == ([handover.STATE_VOID], [])
+            assert _fate(daemon, job) == ('killed', 'handover_void')
+        else:
+            assert (states, _queued(daemon)) == ([], [job])
+
+    server.run(scenario)
+
+
 def test_a_server_that_cannot_say_that_it_builds_the_jobs_builds_none(server, monkeypatch):
     """A session could still take them, so they end here and their sessions build them."""
 
