@@ -75,6 +75,9 @@ def _reason(*thread: dict) -> str:
         'I am not marking the finding as addressed. The issue was fixed in `abc1234`.',
         'Fixed in `abc1234`. I cannot mark the finding as addressed yet.',
         'The "retry" case is open. I am not marking the finding as addressed. See "lock".',
+        'See `a`I am not marking the finding as addressed.`b`',
+        '``I am not marking the finding as addressed.`',
+        '`The caller is open. I am not marking the finding as addressed.`',
     ],
 )
 def test_a_reply_that_refuses_to_mark_the_finding_as_handled_refuses_the_merge(reply: str) -> None:
@@ -94,9 +97,11 @@ def test_a_reply_that_refuses_to_mark_the_finding_as_handled_refuses_the_merge(r
         'You wrote "I am not marking the finding as addressed." and that is outdated.',
         'You wrote \u201cI cannot mark the finding as addressed yet\u201d and that is outdated.',
         'The sample text is `I am not marking the finding as addressed.` here.',
+        'The sample text is `` I am not marking the finding as addressed. `` here.',
         f'> {_OBJECTION}\n\nThat reading was wrong.',
         f'Thanks.\n\n<details>\n<summary>Learnings used</summary>\n\n{_OBJECTION}\n\n</details>',
         f'Thanks.\n\n<!-- {_OBJECTION} -->',
+        f'Thanks.\n\n<!--\n{_OBJECTION}\n> -->',
     ],
     ids=[
         'code-that-does-not-mark',
@@ -105,9 +110,11 @@ def test_a_reply_that_refuses_to_mark_the_finding_as_handled_refuses_the_merge(r
         'in-quotation-marks',
         'in-typographic-quotation-marks',
         'in-a-code-span',
+        'in-a-code-span-with-spaces-at-its-edges',
         'in-a-block-quote',
         'in-closed-learnings',
         'in-an-html-comment',
+        'in-an-html-comment-closed-behind-a-quote-mark',
     ],
 )
 def test_text_that_is_not_the_reviewers_own_refusal_does_not_refuse(text: str) -> None:
@@ -122,6 +129,19 @@ def test_an_objection_in_learnings_that_never_close_is_the_reviewers_own() -> No
 
     assert _reason(_comment(_DEFECT), _objection(section)) == 'thread_concern_remains'
     assert _reason(_comment(_DEFECT), _objection(section + '</details>')) == 'all_handled'
+
+
+@pytest.mark.parametrize(
+    ('reply', 'reason'),
+    [
+        (f'<!--\nold\n> --> {_OBJECTION}', 'thread_concern_remains'),
+        (f'<!--\nold\n> {_OBJECTION}\n-->', 'all_handled'),
+        (f'<!-- old -->\n> {_OBJECTION}\n> -->', 'all_handled'),
+    ],
+    ids=['behind-the-end-of-the-comment', 'inside-the-comment', 'quoted-below-a-closed-comment'],
+)
+def test_only_text_behind_the_end_of_a_comment_is_shown(reply: str, reason: str) -> None:
+    assert _reason(_comment(_DEFECT), _objection(reply)) == reason
 
 
 def test_an_unresolved_thread_is_refused_as_unresolved() -> None:

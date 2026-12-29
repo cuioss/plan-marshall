@@ -3190,8 +3190,8 @@ _OBJECTION_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: The marks that turn an objection standing alone between them into a quoted one.
-_OBJECTION_QUOTES = {'"': '"', '\u201c': '\u201d', "'": "'", '`': '`'}
+#: The quotation marks that turn an objection standing alone between them into a quoted one.
+_OBJECTION_QUOTES = {'"': '"', '\u201c': '\u201d', "'": "'"}
 
 #: The one form in which the provider states a time. It is UTC and of one width, so two of
 #: them are ordered as text.
@@ -3285,6 +3285,9 @@ _LEARNINGS_TITLES = ('learnings used', 'learnings added')
 #: A Markdown block quote line, and the first line of an alert, which shares its prefix.
 _QUOTE_LINE_RE = re.compile(r' {0,3}>(?P<text>.*)$')
 _ALERT_RE = re.compile(r'\s*\[![A-Za-z]+\]')
+
+#: A line that opens an HTML comment and leaves it open.
+_COMMENT_OPENING_LINE_RE = re.compile(r'(?!.*-->) {0,3}<!--')
 
 #: A line that opens or closes a code fence.
 _FENCE_LINE_RE = re.compile(r'[ \t]*(?P<run>`{3,}|~{3,})(?P<rest>.*)$')
@@ -5128,21 +5131,27 @@ def _without_block_quotes(body: str) -> str:
 
     An alert (``> [!WARNING]``) is written with the quote prefix but is the reviewer's own
     statement, and a ``>`` line inside a code fence is code; both are kept. An HTML
-    ``<blockquote>`` is kept too: the reviewer lays out its own findings in one.
+    ``<blockquote>`` is kept too: the reviewer lays out its own findings in one. A ``>`` line
+    that closes an HTML comment is no quote either: it is kept from the closing mark on.
     """
     kept: list[str] = []
     fence: str | None = None
-    in_quote = in_alert = False
+    in_quote = in_alert = in_comment = False
     for line in body.splitlines():
         marker = _FENCE_LINE_RE.match(line)
+        closes_comment = in_comment and '-->' in line
+        in_comment = in_comment and not closes_comment
         if fence is not None:
             kept.append(line)
             if marker is not None and marker.group('run').startswith(fence) and not marker.group('rest').strip():
                 fence = None
             continue
         quote = _QUOTE_LINE_RE.match(line)
+        if quote is not None and closes_comment:
+            quote, line = None, line[line.index('-->') :]
         if quote is None:
             in_quote = False
+            in_comment = in_comment or _COMMENT_OPENING_LINE_RE.match(line) is not None
             fence = marker.group('run') if marker is not None else None
             kept.append(line)
             continue
@@ -5365,15 +5374,25 @@ def _acknowledgement_end(body: str) -> int | None:
     return end
 
 
+def _without_quoted_objections(line: str) -> str:
+    """Return ``line`` without the content of each code span that holds an objection and nothing else."""
+    for first, last in reversed(_code_span_contents(line)):
+        if _OBJECTION_RE.fullmatch(' '.join(line[first:last].split())):
+            line = line[:first] + line[last:]
+    return line
+
+
 def _states_an_objection(lined: str, start: int = 0) -> bool:
     """Whether :func:`_own_lines` text refuses, from offset ``start`` on, to call the finding handled.
 
     HTML comments, tags and emphasis marks are dropped first. A statement that stands alone
-    between quotation marks or in a code span is somebody's words that the reviewer repeats;
-    one that is only part of a quotation cannot be told from the reviewer's own and counts.
+    between quotation marks or in a code span of one line is somebody's words that the reviewer
+    repeats; one that is only part of a quotation cannot be told from the reviewer's own and
+    counts.
     """
     shown = _without_tags(_without_html_comments(lined))[start:]
-    text = ' '.join(re.sub(r'[*_]', ' ', shown).replace('\u2019', "'").replace('\u2018', "'").split())
+    plain = re.sub(r'[*_]', ' ', shown).replace('\u2019', "'").replace('\u2018', "'")
+    text = ' '.join(' '.join(_without_quoted_objections(line) for line in plain.split('\n')).split())
     for objection in _OBJECTION_RE.finditer(text):
         opened_by = text[objection.start() - 1] if objection.start() else ''
         closing_mark = _OBJECTION_QUOTES.get(opened_by)
