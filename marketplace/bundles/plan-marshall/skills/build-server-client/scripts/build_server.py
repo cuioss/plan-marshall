@@ -147,6 +147,11 @@ REASON_REPLY_LOST = 'reply_lost'
 It is not one of the fallback reasons: a submit reports it with
 :data:`ERROR_SUBMIT_NOT_CONFIRMED`."""
 
+UNANSWERED_FIELD = 'unanswered'
+"""Key of a ``wait`` result: why the server that has the job did not answer this session.
+
+``job_status`` is then ``queued`` because nothing better is known; the job may have ended."""
+
 _LOST_SUBMIT_SECONDS = 90.0
 """How long a submit whose answer was lost asks a server that may have its job.
 
@@ -185,6 +190,7 @@ _PASSTHROUGH_STATUS_FIELDS = (
     'project_dir',
     # How long an admitted-but-not-started job has waited, or a started one did.
     'queued_seconds',
+    UNANSWERED_FIELD,
 )
 
 
@@ -325,8 +331,9 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
     at any moment and build it. That holds also after the server served and removed the
     handover (:func:`_build_server_handover.server_has_job`), and while nobody has said yet
     who builds the job. The server is asked on until ``bound`` seconds have passed. A ``wait``
-    is then answered that its job is queued, as by a server that has not started it. A submit
-    has no job id to answer with, so its reason is :data:`ERROR_SUBMIT_NOT_CONFIRMED`: the one
+    is then answered that its job is queued, as by a server that has not started it, and once no
+    change of servers is announced any more also why no server answered (:data:`UNANSWERED_FIELD`).
+    A submit has no job id to answer with, so its reason is :data:`ERROR_SUBMIT_NOT_CONFIRMED`: the one
     reason after which this session must not build.
 
     That is also the reason when the submit is sent again and the answer names no job, or none
@@ -373,11 +380,11 @@ def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tu
             taken_back = waits or had_queued(found, request[SUBMIT_ID_FIELD])
             return None, REASON_HANDOVER_VOID if taken_back else ERROR_SUBMIT_NOT_CONFIRMED
         if time.monotonic() >= ends:
-            return (
-                ({'status': STATUS_QUEUED, 'job_id': request['job_id']}, None)
-                if waits
-                else (None, ERROR_SUBMIT_NOT_CONFIRMED)
-            )
+            if not waits:
+                return None, ERROR_SUBMIT_NOT_CONFIRMED
+            # During an announced change nothing is wrong yet: the new server is starting.
+            unanswered = {} if reason == REASON_HANDOVER_VOID else {UNANSWERED_FIELD: reason}
+            return {'status': STATUS_QUEUED, 'job_id': request['job_id'], **unanswered}, None
         time.sleep(HANDOVER_RETRY_SECONDS)
 
 
@@ -540,6 +547,13 @@ def _render_job_status(response: dict[str, Any]) -> dict[str, Any]:
     if job_status == STATUS_KILLED:
         cancelled = response.get('reason') == REASON_CANCELLED
         out['message'] = _CANCELLED_MESSAGE if cancelled else _KILLED_MESSAGE
+    if UNANSWERED_FIELD in out:
+        why = out[UNANSWERED_FIELD]
+        out['message'] = (
+            f'the server that took this build did not answer this session ({why}), so the build may be queued, '
+            'running or ended there. Do not build it in process. Asking again does not help while the reason stays: '
+            f'see `manage_build_server {_QUEUE_REMEDIES.get(why, "status")}`.'
+        )
     return out
 
 

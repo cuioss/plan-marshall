@@ -244,7 +244,14 @@ lives, also when it served already and answers nobody any more: the `wait` asks 
 such a job from a server that hangs, stop the server. A `wait` keeps its `bound` during all of this: one that reaches it
 first returns `job_status: queued`
 (see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)). Those seconds count as no degraded build in the fallback record.
-Without an announced handover every reason above falls back at once.
+
+Without an announced handover every reason above falls back at once, with one exception: a `wait`
+for a job that a living server took from a handover. It returns `job_status: queued` after its
+`bound`, with the reason in `unanswered` and what to do in `message`. `queued` is then only the last
+thing known: the job may run or have ended on that server. Do not go on asking without end. With
+`version_mismatch` the server is healthy and speaks another protocol version, so
+`manage_build_server upgrade` brings one that answers with the result of the job; for the other
+reasons `manage_build_server status` tells what holds the socket.
 
 A `submit` whose answer is lost may have reached a server, so it is sent again also without
 an announced handover, for up to 90 seconds while a server takes it and the answer is lost again.
