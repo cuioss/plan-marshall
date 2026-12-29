@@ -4,7 +4,7 @@
   "workstream": "WS-02",
   "status": "shipped",
   "lane": "runbook",
-  "plan_marshall_plan_id": "rb-lb-233-upgrade-without-ending-builds",
+  "plan_marshall_plan_id": "lb-233-upgrade-without-ending-builds",
   "pr": "2221",
   "landing": "landings/PLAN-LB-233.md",
   "seq": 233
