@@ -144,6 +144,62 @@ def test_only_text_behind_the_end_of_a_comment_is_shown(reply: str, reason: str)
     assert _reason(_comment(_DEFECT), _objection(reply)) == reason
 
 
+@pytest.mark.parametrize(
+    'reply',
+    [
+        f'`\n{_OBJECTION}\n`',
+        'The sample text is `I am not marking the\nfinding as addressed.` here.',
+        'The sample text is ``I am\r\nnot marking the finding\r\nas addressed.`` here.',
+        f'- The sample text is `\n  {_OBJECTION}\n  ` here.',
+        f'{_DEFECT}\n\nThe sample text is `\n{_OBJECTION}\n` here.',
+    ],
+    ids=['alone', 'in-a-sentence', 'two-backticks-and-other-line-ends', 'in-a-list-entry', 'below-a-paragraph'],
+)
+def test_a_refusal_quoted_in_a_code_span_that_wraps_does_not_refuse(reply: str) -> None:
+    """The control takes one backtick run out, so that the words are the reviewer's own."""
+    assert _reason(_comment(_DEFECT), _objection(reply)) == 'all_handled'
+
+    opened = reply.replace('``', '', 1) if '``' in reply else reply.replace('`', '', 1)
+    assert _reason(_comment(_DEFECT), _objection(opened)) == 'thread_concern_remains'
+
+
+@pytest.mark.parametrize(
+    'reply',
+    [
+        f'See `a`\n{_OBJECTION}\n`b`',
+        f'A lone ` mark.\n{_OBJECTION}\nSee `b`',
+        f'A lone `\n\n{_OBJECTION}\n\n` mark.',
+        f'A lone `\n \t\n{_OBJECTION}\n` mark.',
+        f'# A lone `\n{_OBJECTION}\n` mark.',
+        f'- ## A lone `\n{_OBJECTION}\n` mark.',
+        f'A lone ```\n{_OBJECTION}\n```\ncode\n```',
+        f'A lone `\n> quoted\n{_OBJECTION}\n` mark.',
+        f'| a |\n|---|\n| A lone `\n{_OBJECTION}\n` mark.',
+        f'<div>A lone `\n{_OBJECTION}\n` mark.</div>',
+        f'A lone \\`\n{_OBJECTION}\n\\` mark.',
+        f'`The caller is open.\n{_OBJECTION}`',
+        f'<!-- ` -->\n{_OBJECTION}\n<!-- ` -->',
+    ],
+    ids=[
+        'between-two-spans',
+        'below-a-lone-backtick',
+        'between-paragraphs',
+        'between-paragraphs-parted-by-blanks',
+        'below-a-heading',
+        'below-a-heading-in-a-list',
+        'above-a-code-fence',
+        'below-a-block-quote',
+        'below-a-table',
+        'in-html',
+        'between-escaped-backticks',
+        'part-of-a-span',
+        'between-comments',
+    ],
+)
+def test_a_refusal_between_backticks_that_open_no_span_around_it_refuses(reply: str) -> None:
+    assert _reason(_comment(_DEFECT), _objection(reply)) == 'thread_concern_remains'
+
+
 def test_an_unresolved_thread_is_refused_as_unresolved() -> None:
     """The only variable is whether the thread is resolved."""
     unresolved = (_comment(_DEFECT, resolved=False), _objection(resolved=False))

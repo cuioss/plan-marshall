@@ -3289,6 +3289,13 @@ _ALERT_RE = re.compile(r'\s*\[![A-Za-z]+\]')
 #: A line that opens an HTML comment and leaves it open.
 _COMMENT_OPENING_LINE_RE = re.compile(r'(?!.*-->) {0,3}<!--')
 
+#: The blank lines between two paragraphs, kept by a split.
+_PARAGRAPH_BREAK_RE = re.compile(r'(\n[ \t\r]*\n)')
+
+#: What makes a run of lines more than a plain paragraph or list: a heading, a quote, HTML or a
+#: code fence at the start of a line, a table, and an escaped backtick, which opens no span.
+_OTHER_BLOCK_RE = re.compile(r'^[ \t*+\-\d.)]*(?:[#<>]|`{3}|~{3})|\||\\`', re.MULTILINE)
+
 #: A line that opens or closes a code fence.
 _FENCE_LINE_RE = re.compile(r'[ \t]*(?P<run>`{3,}|~{3,})(?P<rest>.*)$')
 
@@ -5162,6 +5169,26 @@ def _without_block_quotes(body: str) -> str:
     return '\n'.join(kept)
 
 
+def _with_wrapped_quotes_joined(body: str) -> str:
+    """Return a RAW comment body with each code span that holds only an objection on one line.
+
+    Markdown reads a line break in a code span as a space. It ends the span with the block, so
+    the backticks are paired inside one paragraph, and a paragraph that holds the mark of
+    another block (:data:`_OTHER_BLOCK_RE`) stays as it is: an objection there counts as the
+    reviewer's own.
+    """
+    pieces = _PARAGRAPH_BREAK_RE.split(body)
+    for number, text in enumerate(pieces):
+        if '\n' not in text.strip() or _OTHER_BLOCK_RE.search(text):
+            continue
+        for first, last in reversed(_code_span_contents(text)):
+            content = ' '.join(text[first:last].split())
+            if _OBJECTION_RE.fullmatch(content.replace('\u2019', "'").replace('\u2018', "'")):
+                text = text[:first] + content + text[last:]
+        pieces[number] = text
+    return ''.join(pieces)
+
+
 def _own_words(body: str) -> str:
     """Return the reviewer's own statement in a RAW comment body, on one line.
 
@@ -5178,7 +5205,7 @@ def _own_lines(body: str) -> str:
     Offsets are the same in both forms. The line break is kept because it ends a clause: an
     acknowledgement on its own line is not led up to by the line above it.
     """
-    own = _without_block_quotes(_without_learnings(body)).strip()
+    own = _without_block_quotes(_without_learnings(_with_wrapped_quotes_joined(body))).strip()
     return re.sub(r'\s+', lambda run: '\n' if '\n' in run.group(0) else ' ', own)
 
 
@@ -5386,9 +5413,9 @@ def _states_an_objection(lined: str, start: int = 0) -> bool:
     """Whether :func:`_own_lines` text refuses, from offset ``start`` on, to call the finding handled.
 
     HTML comments, tags and emphasis marks are dropped first. A statement that stands alone
-    between quotation marks or in a code span of one line is somebody's words that the reviewer
-    repeats; one that is only part of a quotation cannot be told from the reviewer's own and
-    counts.
+    between quotation marks or in a code span is somebody's words that the reviewer repeats; one
+    that is only part of a quotation cannot be told from the reviewer's own and counts. A code
+    span that wraps is on one line here (:func:`_with_wrapped_quotes_joined`).
     """
     shown = _without_tags(_without_html_comments(lined))[start:]
     plain = re.sub(r'[*_]', ' ', shown).replace('\u2019', "'").replace('\u2018', "'")
