@@ -147,17 +147,16 @@ def open_handover() -> dict[str, Any] | None:
     """Return the handover for the server that is to take it, or ``None`` when no file is there.
 
     Raises:
-        UnreadableHandover: when the file cannot be opened, or holds no JSON object. An old
-            server handed jobs over, and nobody can tell which.
+        UnreadableHandover: when the file cannot be opened, holds no JSON object, or is a link
+            that leads nowhere. An old server handed jobs over, and nobody can tell which.
     """
     path = handover_path()
     try:
         content = _content(path)
-        missing = content is None and not path.exists()
     except OSError as exc:
         raise UnreadableHandover(f'{type(exc).__name__}: {exc}') from exc
-    if content is None and not missing:
-        raise UnreadableHandover('it holds no JSON object')
+    if content is None and os.path.lexists(path):
+        raise UnreadableHandover('it gives no JSON object')
     return content
 
 

@@ -1619,6 +1619,11 @@ class Daemon:
             return raised, TIMEOUT_SOURCE_EXPLICIT
         return self._job_timeout, TIMEOUT_SOURCE_DAEMON_DEFAULT
 
+    def _job_log_path(self, job_id: str, project_root: Path) -> Path:
+        """Return where the log of a job of that tree lives; nothing is created or checked."""
+        directory = self._log_dir if self._log_dir is not None else job_log_dir(project_root)
+        return directory / f'{job_id}.log'
+
     def _prepare_job_log(self, job_id: str, spec: JobSpec) -> str:
         """Return the job's log path, creating its directory inside the tree.
 
@@ -1653,8 +1658,8 @@ class Daemon:
                 of the submitting tree.
         """
         project_root = Path(canonicalize_root(spec.project_path))
-        directory = self._log_dir if self._log_dir is not None else job_log_dir(project_root)
-        log_file = str(directory / f'{job_id}.log')
+        log_path = self._job_log_path(job_id, project_root)
+        directory, log_file = log_path.parent, str(log_path)
         if self._log_dir is None:
             # The probes touch the tree, so they are inside the logging-failure leg:
             # a directory that cannot be searched is a tree that cannot hold a log.
@@ -2080,7 +2085,8 @@ class Daemon:
         server meanwhile go on waiting. A handover that is too old, already taken, of
         another version or cannot be marked is void: its jobs end as ``killed`` with
         :data:`REASON_HANDOVER_VOID`. So is one that cannot be read. It names no job, so
-        every job that is recorded as queued ends that way: none of them was ever started.
+        every job that is recorded as queued and was never started (:meth:`_may_have_started`)
+        ends that way; any other open job ends as after a crash.
         Each job is checked against the registration again; one that no longer passes ends
         as ``killed`` with :data:`REASON_NOT_TAKEN_OVER`.
         """
@@ -2088,7 +2094,8 @@ class Daemon:
             handover = open_handover()
         except UnreadableHandover as exc:
             write_daemon_log('handover_void', reason='unreadable', file=HANDOVER_FILENAME, error=str(exc))
-            self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in self._journal.queued()]}, but=set())
+            waiting = [job_id for job_id in self._journal.queued() if not self._may_have_started(job_id)]
+            self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in waiting]}, but=set())
             return set()
         if handover is None:
             return set()
@@ -2127,6 +2134,25 @@ class Daemon:
         )
         write_daemon_log('handover_taken', job_ids=taken, refused=refused)
         return set(taken)
+
+    def _may_have_started(self, job_id: str) -> bool:
+        """Whether a job that is recorded as queued may have run.
+
+        A job starts also when the write of its ``running`` failed, so the record does not
+        tell. Its log does: no build starts before its log is open. When that cannot be looked
+        at, the job may have run, and nobody is told to build it again.
+        """
+        spec = (self._journal.get(job_id) or {}).get('spec')
+        project_path = spec.get('project_path') if isinstance(spec, dict) else None
+        if not isinstance(project_path, str) or not project_path:
+            return True
+        try:
+            os.lstat(self._job_log_path(job_id, Path(canonicalize_root(project_path))))
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except (OSError, ValueError):
+            return True
+        return True
 
     def _take_queue(self) -> set[str]:
         """Take the handover (:meth:`_take_handover`); a fault ends the jobs it left out, not the start."""

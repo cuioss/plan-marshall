@@ -215,7 +215,10 @@ class Journal:
         return entries
 
     def queued(self) -> list[str]:
-        """Return the ids of the jobs that are recorded as queued: no server has started them."""
+        """Return the ids of the jobs that are recorded as queued.
+
+        One of them may have run all the same, when the write that says so failed.
+        """
         return [str(entry['job_id']) for entry in self._iter_entries() if entry.get('status') == _STATUS_QUEUED]
 
     # -- restart replay / GC ----------------------------------------------

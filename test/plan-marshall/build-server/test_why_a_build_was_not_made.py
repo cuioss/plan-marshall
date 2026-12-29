@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 import _build_server_handover as handover
@@ -67,6 +68,11 @@ def _cannot_be_opened() -> None:
     os.symlink(handover.handover_path(), handover.handover_path())
 
 
+def _leads_nowhere() -> None:
+    handover.handover_path().unlink()
+    os.symlink(handover.handover_path().with_name('gone.json'), handover.handover_path())
+
+
 def _missing() -> None:
     handover.handover_path().unlink()
 
@@ -91,8 +97,8 @@ async def _replace(server: Server, spoil: Any) -> tuple[str, str, set[str]]:
 
 @pytest.mark.parametrize(
     'spoil',
-    [_cut_off, _no_object, _empty, _no_text, _cannot_be_opened],
-    ids=['cut-off', 'no-object', 'empty', 'no-text', 'cannot-be-opened'],
+    [_cut_off, _no_object, _empty, _no_text, _cannot_be_opened, _leads_nowhere],
+    ids=['cut-off', 'no-object', 'empty', 'no-text', 'cannot-be-opened', 'link-that-leads-nowhere'],
 )
 def test_the_jobs_of_an_unreadable_handover_are_built_by_their_sessions(server, monkeypatch, spoil):
     """Nobody built them, so the session is sent to build in process, and ``daemon.log`` names the file."""
@@ -110,6 +116,37 @@ def test_the_jobs_of_an_unreadable_handover_are_built_by_their_sessions(server, 
 
         waited = _wait(monkeypatch, server.answer, queued)
         assert (waited['status'], waited['reason'], waited['fallback']) == ('degraded', 'handover_void', 'in_process')
+
+    server.run(scenario, slots=1)
+
+
+def test_a_build_that_ran_without_its_record_is_not_built_again(server, monkeypatch):
+    """No write to the records succeeds, so the build that ran is still recorded as queued.
+
+    The control is the other job of the same queue, which waited and never started.
+    """
+    run_job = marshalld.run_job
+
+    async def logged(*args: Any, log_file: str, **kwargs: Any) -> dict[str, Any]:
+        Path(log_file).write_text('', encoding='utf-8')
+        result: dict[str, Any] = await run_job(*args, **kwargs)
+        return result
+
+    def fail(*_args: Any) -> None:
+        raise OSError('disk full')
+
+    monkeypatch.setattr(marshalld, 'run_job', logged)
+
+    async def scenario(server):
+        for write in ('record_status', 'record_result'):
+            monkeypatch.setattr(server.daemon._journal, write, fail)
+        ran, waited, _taken = await _replace(server, _cut_off)
+
+        assert server.job_env == [ran]
+        assert _wait(monkeypatch, server.answer, waited)['reason'] == 'handover_void'
+        answer = _wait(monkeypatch, server.answer, ran)
+        assert (answer['status'], answer['job_status']) == ('success', 'killed')
+        assert 'fallback' not in answer
 
     server.run(scenario, slots=1)
 

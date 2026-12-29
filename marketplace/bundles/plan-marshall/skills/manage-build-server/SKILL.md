@@ -335,8 +335,10 @@ within 40 seconds is void, and so is one whose taker ended before it served: its
 `killed` with the reason `handover_void`, the sessions that waited build in process once,
 and a server started later builds none of them. The same holds for a handover file that the
 new server cannot open or that holds no JSON object: `daemon.log` then has a `handover_void`
-line with the reason `unreadable` and the name of the file, and every job that is recorded as
-queued ends that way, because the file cannot say which ones it held. After a crash or a kill nothing is handed
+line with the reason `unreadable` and the name of the file. The file cannot say which jobs it
+held, so every job that is recorded as queued and has no job log ends that way. One that has a log,
+or whose log cannot be looked at, may have run already: it ends as after a crash, and no session
+builds it again. After a crash or a kill nothing is handed
 over, and every open job is `killed`.
 
 **Who builds a job when the time runs out.** A session that has waited its whole time and the
