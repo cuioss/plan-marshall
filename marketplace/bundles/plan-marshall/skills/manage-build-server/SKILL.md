@@ -364,11 +364,18 @@ job that waits in the handover.
 either of two reasons: `binary_diverges` (it runs another copy than a fresh start
 would launch) and `code_changed` (the code at its own path changed after it
 started, which is the case in a checkout that runs the server from its source
-tree). The server takes a digest of its own Python files and of the shared build
-modules when it starts and reports it on `ping` together with the directories it read;
-`status` compares it with the files in those directories now, also when the control script
-is another copy. A server that does not report both is of unknown age, and so is one whose
-directories cannot be read: `code_changed` and `stale` are `unknown`, never `false`.
+tree). The server takes a digest of its code when it starts and reports it on `ping`
+together with the directories it was taken of; `status` compares it with the files there
+now, also when the control script is another copy. A server that does not report both is of
+unknown age, and so is one with a file that cannot be read: `code_changed` and `stale` are
+`unknown`, never `false`.
+
+The digest covers every plan-marshall module the server runs: all Python files of its own
+directory and of the shared build modules, and in the other skills each module that the
+server or the queue code imports (`build_queue.py` of `manage-locks`, which the server loads
+only when it first needs it). A changed, an added or a removed module makes the server stale;
+a change in a file that it does not run does not. A server that reports only the first two
+directories is compared by those.
 
 ### A server that stops
 

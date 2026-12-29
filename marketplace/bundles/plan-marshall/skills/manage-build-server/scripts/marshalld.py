@@ -48,14 +48,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import hashlib
 import json
 import math
 import os
 import signal
 import sys
 import time
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -128,6 +126,7 @@ from _build_server_protocol import (
 from _build_server_registry import canonicalize_root, find_project_for_root, read_registry
 from _machine_config import SOURCE_MACHINE_CONFIG, CapResolution, report_safe, resolve_max_slots
 from _marshalld_audit import InteractionAudit
+from _marshalld_code import code_digest, code_directories
 from _marshalld_history import BuildHistory, Estimate, samples_from_records, seconds_built
 from _marshalld_journal import Journal
 from _marshalld_orphans import end_builds_left_behind
@@ -166,40 +165,6 @@ CODE_DIRECTORIES_FIELD = 'code_directories'
 
 The control script that asks may run from another copy of the code, so it reads the files
 again where the daemon found them."""
-
-
-def code_directories() -> list[Path]:
-    """Return the directories whose Python files are the daemon's own code.
-
-    They are the directory of this module and the one of the shared build modules it
-    imports. A daemon runs the files it loaded at its start, so a change in either
-    directory makes a running daemon an old one although its path is the same.
-    """
-    shared = getattr(sys.modules.get(memory_rule.__module__), '__file__', None)
-    own = Path(__file__).resolve().parent
-    return [own] if not shared else [own, Path(shared).resolve().parent]
-
-
-def code_digest(directories: Sequence[Path] | None = None) -> str:
-    """Return a digest of the Python files in ``directories``, or ``''`` when one cannot be read.
-
-    The digest covers the name and the content of every ``*.py`` file, in the order of
-    the directories and of the names, so a changed, an added and a removed file all
-    change it and a rewritten file with the same content does not.
-
-    Args:
-        directories: The directories to read; :func:`code_directories` when omitted.
-    """
-    digest = hashlib.sha256()
-    try:
-        for directory in code_directories() if directories is None else directories:
-            for path in sorted(directory.glob('*.py')):
-                content = path.read_bytes()
-                digest.update(f'{path.name}\0{len(content)}\0'.encode())
-                digest.update(content)
-    except OSError:
-        return ''
-    return digest.hexdigest()
 
 
 _DEFAULT_JOB_TIMEOUT = 1800
