@@ -118,6 +118,9 @@ _BUILD_QUEUE_PATH = resolve_sibling_skill_path(
     Path(__file__), 'plan-marshall', 'skills/manage-locks/scripts/build_queue.py'
 )
 
+BUILD_QUEUE_MODULE = _BUILD_QUEUE_PATH.stem
+"""Name of that module, for whoever asks which code runs here without loading it."""
+
 # Seconds to sleep between blocked-acquire retries. A module constant (not a
 # parameter) so unit tests can monkeypatch it to 0 — the build wrapper never
 # needs to vary the wait interval per invocation.
@@ -179,7 +182,7 @@ def _load_build_queue() -> Any:
         dep_str = str(dep_dir)
         if dep_dir.is_dir() and dep_str not in sys.path:
             sys.path.insert(0, dep_str)
-    spec = importlib.util.spec_from_file_location('build_queue', _BUILD_QUEUE_PATH)
+    spec = importlib.util.spec_from_file_location(BUILD_QUEUE_MODULE, _BUILD_QUEUE_PATH)
     if spec is None or spec.loader is None:
         raise RuntimeError(f'cannot load build_queue from {_BUILD_QUEUE_PATH}')
     module = importlib.util.module_from_spec(spec)

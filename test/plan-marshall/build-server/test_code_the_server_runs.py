@@ -9,6 +9,7 @@ takes the digest of a server that starts from that copy.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -161,6 +162,39 @@ def test_a_file_that_cannot_be_read_leaves_the_age_unknown(install, monkeypatch,
     monkeypatch.setattr(Path, 'read_bytes', refuse)
 
     assert install.age() == ('unknown', 'unknown')
+
+
+COVERED_DIRECTORIES = ['manage-locks', *sorted({str(Path(name).parent) for name in (SERVER, SHARED_BUILD, QUEUE)})]
+
+
+@pytest.mark.parametrize('name', COVERED_DIRECTORIES)
+def test_a_directory_that_cannot_be_opened_leaves_the_age_unknown(install, name):
+    """It may still hold the files the server runs, which is no change of them."""
+    directory = install.path(name)
+    install.start()
+    directory.chmod(0)
+    try:
+        if os.access(directory, os.R_OK):
+            pytest.skip('this user may read every directory')
+        assert install.age() == ('unknown', 'unknown')
+    finally:
+        directory.chmod(0o755)
+
+
+@pytest.mark.parametrize('name', COVERED_DIRECTORIES)
+def test_a_directory_that_is_gone_makes_the_server_stale(install, name):
+    install.start()
+
+    shutil.rmtree(install.path(name))
+
+    assert install.age() == (True, True)
+
+
+def test_the_queue_code_is_followed_from_the_module_its_loader_names(install):
+    slot = sys.modules['_build_queue_slot']
+
+    assert slot.BUILD_QUEUE_MODULE == Path(QUEUE).stem
+    assert slot.BUILD_QUEUE_MODULE in mbs.marshalld.code_directories.__globals__['_ENTRY_MODULES']
 
 
 @pytest.mark.parametrize(

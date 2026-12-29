@@ -23,9 +23,10 @@ from pathlib import Path
 
 import _build_memory
 import deployed_layout
+from _build_queue_slot import BUILD_QUEUE_MODULE
 from marketplace_bundles import resolve_skills_root
 
-_ENTRY_MODULES = ('marshalld', 'build_queue')
+_ENTRY_MODULES = ('marshalld', BUILD_QUEUE_MODULE)
 """Where the imports are followed from: the server, and the queue code it loads by path."""
 
 _WHOLE_DIRECTORIES = 2
@@ -44,11 +45,12 @@ def code_directories() -> list[Path]:
 
 
 def code_digest(directories: Sequence[Path] | None = None) -> str:
-    """Return a digest of the server's code, or ``''`` when a file of it cannot be read.
+    """Return a digest of the server's code, or ``''`` when some of it cannot be read.
 
     The digest covers the name and the content of each file, in the order of the
     directories and of the names, so a changed, an added and a removed file all change it
-    and a rewritten file with the same content does not.
+    and a rewritten file with the same content does not. A directory that is gone holds no
+    file; one that cannot be opened may still hold them, so it cannot be read.
 
     Args:
         directories: What :func:`code_directories` returned to the server that is asked
@@ -59,7 +61,7 @@ def code_digest(directories: Sequence[Path] | None = None) -> str:
     whole = stated[:_WHOLE_DIRECTORIES]
     digest = hashlib.sha256()
     try:
-        files = [path for directory in whole for path in sorted(directory.glob('*.py'))]
+        files = [path for directory in whole for path in _python_files(directory)]
         for skills in stated[_WHOLE_DIRECTORIES:]:
             files.extend(_other_modules_run(skills, whole))
         for path in files:
@@ -71,16 +73,35 @@ def code_digest(directories: Sequence[Path] | None = None) -> str:
     return digest.hexdigest()
 
 
+def _entries(directory: Path) -> list[Path]:
+    """Return what ``directory`` holds, sorted; nothing when it is gone or is a file.
+
+    ``Path.glob`` answers the same for a directory that cannot be opened, so it is not used.
+
+    Raises:
+        OSError: when the directory is there and cannot be opened.
+    """
+    try:
+        return sorted(directory.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _python_files(directory: Path) -> list[Path]:
+    """Return the Python files of ``directory``, sorted; :func:`_entries` says what it raises."""
+    return [path for path in _entries(directory) if path.suffix == '.py']
+
+
 def _other_modules_run(skills: Path, whole: Sequence[Path]) -> list[Path]:
     """Return the modules below ``skills``, outside ``whole``, that the server's imports reach.
 
     An import inside a function counts, because the server may still run it. A name that
     ``whole`` has is the module there, and one that no skill has is of the standard library.
     """
-    places = {path.stem: [path] for directory in whole for path in directory.glob('*.py')}
+    places = {path.stem: [path] for directory in whole for path in _python_files(directory)}
     own = set(places)
     for directory in _script_directories(skills):
-        for path in directory.glob('*.py'):
+        for path in _python_files(directory):
             if path.stem not in own:
                 places.setdefault(path.stem, []).append(path)
     known = set(_ENTRY_MODULES)
@@ -105,8 +126,8 @@ def _script_directories(skills: Path) -> list[Path]:
     """
     flat = deployed_layout.is_flat_skill_root(skills)
     bundle = deployed_layout.flat_skill_dir_name('plan-marshall', '') if flat else ''
-    scripts = list(skills.glob(f'{bundle}*/scripts'))
-    return [*scripts, *(child for directory in scripts for child in directory.iterdir() if child.is_dir())]
+    scripts = [skill / 'scripts' for skill in _entries(skills) if skill.name.startswith(bundle)]
+    return [*scripts, *(child for directory in scripts for child in _entries(directory) if child.is_dir())]
 
 
 @lru_cache(maxsize=256)
