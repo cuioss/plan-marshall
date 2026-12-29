@@ -37,6 +37,7 @@ def cmd_issue_create(args: argparse.Namespace) -> dict:
     body, err_dict = read_and_consume_body(args.plan_id, BODY_KIND_ISSUE_CREATE, getattr(args, 'slot', None))
     if err_dict:
         return make_error('issue_create', err_dict.get('message', 'body not prepared'))
+    assert body is not None  # narrowed by the err_dict guard
 
     # Build command
     gh_args = ['issue', 'create', '--title', args.title, '--body', body]

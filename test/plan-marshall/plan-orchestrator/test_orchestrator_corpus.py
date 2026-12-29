@@ -8143,7 +8143,8 @@ _DEPENDENCIES_ARGS = parse_ns(
 
 
 def _dependency_row(result: dict, spec_name: str) -> dict:
-    return next(row for row in result['specs'] if row['spec'] == spec_name)
+    found: dict = next(row for row in result['specs'] if row['spec'] == spec_name)
+    return found
 
 
 class TestCorpusDependencies:

@@ -73,7 +73,8 @@ def _load_extension(bundle: str) -> Any:
 def _domain(bundle: str, domain_key: str) -> dict:
     """Return the named domain entry from ``<bundle>``'s get_skill_domains()."""
     domains = _load_extension(bundle).get_skill_domains()
-    return next(d for d in domains if d['domain']['key'] == domain_key)
+    domain: dict = next(d for d in domains if d['domain']['key'] == domain_key)
+    return domain
 
 
 def _profile_defaults(bundle: str, domain_key: str, profile: str) -> list[str]:

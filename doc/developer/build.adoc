@@ -169,7 +169,7 @@ is written from the other side, and no `basetemp` key is set in
 
 Pyprojectx is the *entry point*; it is no longer the *tool environment*. `[tool.pyprojectx.main].requirements` lists `uv` and nothing else, so the venv Pyprojectx creates for itself contains no package that touches project code. `uv` owns everything downstream: it resolves `[dependency-groups].dev` into `uv.lock`, installs it into the project `.venv`, and selects that venv's interpreter.
 
-This split matters because Pyprojectx *cannot* select an interpreter. Reading the installed Pyprojectx 3.3.2 sources: `pyprojectx/env.py::IsolatedVirtualEnv.install()` creates its venv with `uv venv --python {sys.version_info.major}.{minor}` — the version of the Pyprojectx process, i.e. whichever `python3` invoked `./pw` — and `pyprojectx/config.py` exposes no key that overrides it. That uncontrolled interpreter is now harmless: it runs only `uv`, which is a self-contained binary.
+This split matters because Pyprojectx *cannot* select an interpreter. Reading the installed Pyprojectx sources: `pyprojectx/env.py::IsolatedVirtualEnv.install()` creates its venv with `uv venv --python {sys.version_info.major}.{minor}` — the version of the Pyprojectx process, i.e. whichever `python3` invoked `./pw` — and `pyprojectx/config.py` exposes no key that overrides it. That uncontrolled interpreter is now harmless: it runs only `uv`, which is a self-contained binary.
 
 ==== How the pin reaches every tool invocation
 

@@ -32,7 +32,8 @@ def server(tmp_path, monkeypatch):
 
 async def row_of(server, *, job_id: str = '', worktree: str = '') -> dict:
     rows = (await server.queue())['builds']
-    return next(row for row in rows if row['job_id'] == job_id and row['worktree'].endswith(worktree))
+    found: dict = next(row for row in rows if row['job_id'] == job_id and row['worktree'].endswith(worktree))
+    return found
 
 
 @pytest.mark.parametrize(
