@@ -12,7 +12,9 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from test_github_pr_fetch_findings import _patch_provider, _run_fetch, query_findings
+from test_github_pr_fetch_findings import _findings_core, _patch_provider, _run_fetch, query_findings
+
+resolve_finding = _findings_core.resolve_finding
 
 _BOT = 'coderabbitai'
 _OPENING = 'The retry path dereferences the handle without a guard.'
@@ -121,6 +123,65 @@ def test_an_edited_opening_comment_in_a_resolved_thread_rewrites_its_own_finding
     assert (again['count_stored'], again['count_updated_edited']) == (0, 0), again
     assert len(findings) == 1, findings
     assert after['producer_mismatch_hash_id'] is None
+
+
+#: Statements that name several commits, and whether each only acknowledges the fix. The
+#: range form is the reviewer's own; an HTML comment line stands above it in its comments.
+_SEVERAL_COMMITS = {
+    'range': ('✅ Addressed in commits eee04d2 to c5429c2', True),
+    'range-with-backticks': ('Addressed in commits `eee04d2` to `c5429c2`.', True),
+    'range-of-full-ids': (f'Addressed in commits {"a1" * 20} to {"b2" * 20}', True),
+    'list': ('Fixed in commits eee04d2, abc1234 and c5429c2. Thanks!', True),
+    'list-ending-in-a-comma': ('Fixed in commits eee04d2, abc1234,', True),
+    'one-commit-after-the-plural': ('Addressed in commits eee04d2', True),
+    'range-to-a-word': ('Addressed in commits eee04d2 to come', False),
+    'range-to-a-word-of-hex-letters': ('Addressed in commits eee04d2 to cafe', False),
+    'list-holding-a-word': ('Addressed in commits eee04d2, later and c5429c2', False),
+    'range-after-the-singular': ('Addressed in commit eee04d2 to c5429c2', False),
+    'negated': ('Not addressed in commits eee04d2 to c5429c2', False),
+    'led-up-to-by-another-word': ('Partly addressed in commits eee04d2 to c5429c2', False),
+    'questioned': ('Addressed in commits eee04d2 to c5429c2?', False),
+    'struck-through': ('~~Addressed in commits eee04d2 to c5429c2~~', False),
+    'taken-back': ('Addressed in commits eee04d2 to c5429c2 only partially', False),
+    'one-commit-questioned': ('Addressed in commit eee04d2?', False),
+    'one-commit-struck-through': ('~~Addressed in commit eee04d2~~', False),
+    'other-text-beside-it': ('Addressed in commits eee04d2 to c5429c2. The pull path is open.', False),
+}
+
+
+@pytest.mark.parametrize('statement', _SEVERAL_COMMITS)
+def test_a_reply_that_names_several_commits_files_nothing_only_when_it_is_an_acknowledgement(
+    plan_context, monkeypatch, statement: str
+) -> None:
+    """The only variable is the wording of the bot's reply in the resolved thread."""
+    reply, acknowledges = _SEVERAL_COMMITS[statement]
+    _patch_provider(monkeypatch, [_comment('o1', _BOT, _OPENING), _comment('r1', _BOT, reply)])
+
+    result = _run_fetch(205, f'gh-pr-several-commits-reply-{statement}')
+
+    assert result['count_stored'] == (0 if acknowledges else 1), result
+
+
+@pytest.mark.parametrize('statement', _SEVERAL_COMMITS)
+def test_a_handled_finding_is_reopened_only_when_the_line_appended_to_it_is_no_acknowledgement(
+    plan_context, monkeypatch, statement: str
+) -> None:
+    """The only variable is the last line that the bot's edit adds to its opening comment."""
+    plan_id = f'gh-pr-several-commits-opening-{statement}'
+    appended, acknowledges = _SEVERAL_COMMITS[statement]
+    stamp: dict[str, Any] = {'created_at': '2026-08-25T10:00:00Z', 'updated_at': '2026-08-25T10:00:00Z'}
+    _patch_provider(monkeypatch, [_comment('o1', _BOT, _OPENING, resolved=False, **stamp)])
+    _run_fetch(206, plan_id)
+    [filed] = _pr_comment_findings(plan_id)
+    resolve_finding(plan_id, filed['hash_id'], 'accepted', detail='handled by the run')
+    edited = f'{_OPENING}\n\n<!-- cr-comment:v1:0123456789abcdef -->\n\n{appended}'
+    _patch_provider(monkeypatch, [_comment('o1', _BOT, edited, **{**stamp, 'updated_at': '2026-08-25T14:00:00Z'})])
+
+    after = _run_fetch(206, plan_id)
+
+    [finding] = _pr_comment_findings(plan_id)
+    assert after['count_updated_edited'] == (0 if acknowledges else 1), after
+    assert finding['resolution'] == ('accepted' if acknowledges else 'pending'), finding
 
 
 def test_an_opening_comment_first_seen_in_a_resolved_thread_files_nothing(plan_context, monkeypatch) -> None:
