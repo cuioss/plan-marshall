@@ -134,7 +134,8 @@ def _write_task(plan_dir: Path, number: int, domain: str) -> None:
 
 def _claimed_by(result: dict, domain: str) -> list[str]:
     """Return the provenance legs recorded for ``domain``."""
-    return next(e['claimed_by'] for e in result['provenance'] if e['domain'] == domain)
+    claimed_by: list[str] = next(e['claimed_by'] for e in result['provenance'] if e['domain'] == domain)
+    return claimed_by
 
 
 # =============================================================================

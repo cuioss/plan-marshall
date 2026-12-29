@@ -428,8 +428,8 @@ class ScriptResult:
             data: dict[str, Any] = json.loads(self.stdout)
             return data
         if self.stderr.strip():
-            data = json.loads(self.stderr)
-            return data
+            error_data: dict[str, Any] = json.loads(self.stderr)
+            return error_data
         return {'error': 'No output'}
 
     def toon_or_error(self) -> dict[str, Any]:
