@@ -1472,6 +1472,8 @@ def cmd_run_common(
         # Add warnings if present
         if filtered_warnings:
             output['warnings'] = filtered_warnings[:10]
+            if len(filtered_warnings) > 10:
+                output['warnings_truncated'] = len(filtered_warnings) - 10
 
         # Add test summary if present
         if test_summary:

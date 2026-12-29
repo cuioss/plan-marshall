@@ -443,3 +443,29 @@ class TestCmdRunCommonUnmeasuredSummary:
         assert emitted['status'] == 'error'
         assert emitted['tests']['failed'] == 1
         assert emitted['tests'].get('population') == population
+
+
+def _many_warnings_parser(log_file):
+    """Parser for a failed build carrying more warnings than the result shows."""
+    issues = [
+        Issue(
+            file='src/Main.java',
+            line=n,
+            message=f'deprecated API {n}',
+            severity='warning',
+            category='deprecation_warning',
+        )
+        for n in range(13)
+    ]
+    return issues, None, 'FAILURE'
+
+
+def test_a_capped_warning_list_reports_how_many_it_left_out(capsys):
+    """Ten warnings are shown; the rest are counted, never silently dropped."""
+    result = _make_result(status='error', exit_code=1, error='build_failed')
+
+    cmd_run_common(result, _many_warnings_parser, 'maven', mode='structured', output_format='json')
+
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload['warnings']) == 10
+    assert payload['warnings_truncated'] == 3

@@ -245,6 +245,8 @@ def test_ci_logs_failed_scope_truncates_and_full_scope_does_not(monkeypatch):
 
     assert failed['log_lines'] == ci_base.CI_LOG_TRUNCATE_LINES
     assert failed['log_lines'] < len(lines)
+    assert failed['total_log_lines'] == len(lines)
+    assert 'total_log_lines' not in full
     assert full['log_lines'] == len(lines)
     assert full['content'] == '\\n'.join(lines)
 

@@ -1937,7 +1937,7 @@ export default Plugin.define({
         if (!isPwAdmitted(tokenAt(command, 1))) {
           audit(auditLine("R4", tool, sessionID, callID, command))
           throw new Error(
-            "[plan-marshall-guard] R4: hard-coded build via ./pw is forbidden; route builds through python3 .plan/execute-script.py",
+            "[plan-marshall-guard] R4: hard-coded build via ./pw is forbidden; route builds through python3 .plan/execute-script.py. Only ./pw generate is called directly",
           )
         }
         return

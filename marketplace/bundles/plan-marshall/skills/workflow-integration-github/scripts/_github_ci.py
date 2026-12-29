@@ -718,5 +718,8 @@ def cmd_ci_logs(args: argparse.Namespace) -> dict:
     if match_count is not None:
         result['match_count'] = match_count
     result['log_lines'] = len(lines)
+    total_lines = len(stdout.splitlines())
+    if match is None and len(lines) < total_lines:
+        result['total_log_lines'] = total_lines
     result['content'] = render_log_lines(lines)
     return result
