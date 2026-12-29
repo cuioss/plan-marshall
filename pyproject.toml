@@ -36,8 +36,8 @@ dev = [
     "pytest-xdist>=3.9.0",
     "pytest-timeout>=2.4.0",
     "ruff>=0.17.8",
-    "mypy>=2.4.1",
-    "types-PyYAML>=6.0.12.20261220",
+    "mypy>=2.5.0",
+    "types-PyYAML>=6.0.12.20261229",
 ]
 
 [tool.uv]

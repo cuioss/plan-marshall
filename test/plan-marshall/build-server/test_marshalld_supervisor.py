@@ -62,7 +62,7 @@ _EMIT_KILLED_TOON_WITH_BOUND = f'{_EMIT_KILLED_TOON}; {_INNER_BOUND_LINES}'
 def _run(code: str, tmp_path: Path, *, timeout: int = 30, timeout_source: str | None = None) -> dict:
     """Run one trivial child through run_job and return its terminal payload."""
     log_file = tmp_path / 'job.log'
-    return asyncio.run(
+    payload: dict = asyncio.run(
         supervisor.run_job(
             [sys.executable, '-c', code],
             str(tmp_path),
@@ -71,6 +71,7 @@ def _run(code: str, tmp_path: Path, *, timeout: int = 30, timeout_source: str | 
             log_file=str(log_file),
         )
     )
+    return payload
 
 
 # =============================================================================

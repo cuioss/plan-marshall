@@ -20,7 +20,8 @@ def server(tmp_path, monkeypatch):
 
 
 async def _row(server, job_id: str) -> dict:
-    return next(row for row in (await server.queue())['builds'] if row['job_id'] == job_id)
+    found: dict = next(row for row in (await server.queue())['builds'] if row['job_id'] == job_id)
+    return found
 
 
 def test_ping_and_queue_name_the_pending_upgrade_and_the_builds_it_waits_for(server):

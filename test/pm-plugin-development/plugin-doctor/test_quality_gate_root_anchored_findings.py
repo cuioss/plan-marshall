@@ -91,7 +91,8 @@ def _findings_of_type(result: dict, finding_type: str) -> list[dict]:
 
 
 def _summary(result: dict, rule: str) -> dict:
-    return next(s for s in result['rules_run'] if s['rule'] == rule)
+    summary: dict = next(s for s in result['rules_run'] if s['rule'] == rule)
+    return summary
 
 
 def _empty_population_tree(tmp_path: Path) -> tuple[Path, Path]:
