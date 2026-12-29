@@ -1,6 +1,6 @@
 ---
 name: build-fix-commit
-description: Run full build, fix ALL issues iteratively, commit when clean
+description: Run full build, fix all issues iteratively, commit when clean
 allowed-tools:
   - Bash
   - Bash(git:*)
@@ -12,7 +12,7 @@ allowed-tools:
 
 # Build-Fix-Commit Command
 
-Runs full project verification, fixes ALL issues iteratively until clean, then commits all changes.
+Runs full project verification, fixes every reported issue until the build is clean, then commits all changes.
 
 ## PARAMETERS
 
@@ -31,6 +31,8 @@ Execute the Python build script with 10-minute timeout:
 ```bash
 python3 .plan/execute-script.py plan-marshall:build-pyproject:pyproject_build run --command-args "verify" --format toon --timeout 600
 ```
+
+The output is TOON with `status`, `exit_code`, `duration_seconds`, `log_file`, `command` and, on failure, `errors[N]{file,line,message,category}:` (tab-separated rows). The categories are `type_error` (mypy), `lint_error` (ruff) and `test_failure` (pytest).
 
 **Parse TOON output:**
 - If `status	success` → Go to Step 5 (Commit)
@@ -93,33 +95,6 @@ git commit -m '{message}' -m '{summary}' -m 'Co-Authored-By: plan-marshall <nore
 ### Step 6: Display Summary
 
 Report the build result, how many rounds it took, what was fixed, and the commit hash.
-
-## Rules
-
-1. **Build Command**: Always use:
-   ```bash
-   python3 .plan/execute-script.py plan-marshall:build-pyproject:pyproject_build run --command-args "verify" --format toon --timeout 600
-   ```
-
-2. **10-Minute Timeout**: The build command MUST use `--timeout 600`
-
-3. **Fix ALL Issues**: Do NOT stop after fixing some issues. Continue iterating until `status	success`
-
-4. **Max 5 Iterations**: Prevent infinite loops by stopping after 5 attempts
-
-5. **Commit Only On Success**: Only create a commit when the build passes completely
-
-6. **Conventional Commit Format**: Use `fix(build):` prefix with Co-Authored-By footer
-
-7. **Parse TOON Output**: The build script returns TOON format with:
-   - Core fields: `status`, `exit_code`, `duration_seconds`, `log_file`, `command`
-   - Error section: `errors[N]{file,line,message,category}:`
-   - Each error line: `file\tline\tmessage\tcategory`
-
-8. **Error Categories**:
-   - `type_error` = mypy type checking error
-   - `lint_error` = ruff linting violation
-   - `test_failure` = pytest test failure
 
 ## ERROR HANDLING
 

@@ -25,7 +25,7 @@ set's population is vacuous on exactly the gap the sweep found:
 
 1. every ``*.md`` under ``MARKETPLACE_ROOT``, **union**
 2. every ``*.adoc`` under ``PROJECT_ROOT / 'doc'``, recursively, **union**
-3. ``PROJECT_ROOT / 'CLAUDE.md'``.
+3. ``PROJECT_ROOT / 'CLAUDE.md'`` and ``PROJECT_ROOT / 'AGENTS.md'``, which it imports.
 
 Because the population spans two markup languages, sentence extraction dispatches
 on file extension and handles AsciiDoc surface forms (``* `` bullets, ``*bold*``,
@@ -53,6 +53,7 @@ from conftest import MARKETPLACE_ROOT, PROJECT_ROOT
 
 _DOC_ROOT = PROJECT_ROOT / 'doc'
 _CLAUDE_MD = PROJECT_ROOT / 'CLAUDE.md'
+_AGENTS_MD = PROJECT_ROOT / 'AGENTS.md'
 
 #: The three orchestrator documents whose presence proves ``MARKETPLACE_ROOT``
 #: resolved to a real tree rather than an empty one.
@@ -71,14 +72,13 @@ _CONCEPTS_ORCHESTRATION = _DOC_ROOT / 'concepts' / 'orchestration.adoc'
 def _governed_population() -> tuple[Path, ...]:
     """Enumerate the governed document population at call time.
 
-    Returns marketplace ``*.md`` ∪ ``doc/**/*.adoc`` ∪ ``CLAUDE.md``, sorted for
-    determinism. Never a hard-coded list — the enumeration IS the guard.
+    Returns marketplace ``*.md`` ∪ ``doc/**/*.adoc`` ∪ ``CLAUDE.md`` ∪ ``AGENTS.md``,
+    sorted for determinism. Never a hard-coded list — the enumeration IS the guard.
     """
     docs: list[Path] = []
     docs.extend(sorted(MARKETPLACE_ROOT.rglob('*.md')))
     docs.extend(sorted(_DOC_ROOT.rglob('*.adoc')))
-    if _CLAUDE_MD.is_file():
-        docs.append(_CLAUDE_MD)
+    docs.extend(path for path in (_CLAUDE_MD, _AGENTS_MD) if path.is_file())
     return tuple(docs)
 
 
@@ -343,6 +343,7 @@ def test_population_contains_claude_md():
     population = set(_governed_population())
 
     assert _CLAUDE_MD in population, f'{_CLAUDE_MD} missing from the governed population'
+    assert _AGENTS_MD in population, f'{_AGENTS_MD} missing from the governed population'
 
 
 # ---------------------------------------------------------------------------

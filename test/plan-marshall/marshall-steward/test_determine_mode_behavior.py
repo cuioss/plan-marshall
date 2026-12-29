@@ -862,3 +862,26 @@ class _NS:
 def _ns(**kwargs):
     """Construct a namespace-like object for command-handler calls."""
     return _NS(**kwargs)
+
+
+def test_check_docs_reads_claude_md_with_its_agents_import(tmp_path: Path):
+    """Content that reaches ``CLAUDE.md`` through ``@AGENTS.md`` counts as present."""
+    _write_docs(
+        tmp_path,
+        claude='# CLAUDE.md\n\n@AGENTS.md\n',
+        agents='Use .plan/temp here.\nAlways use Glob, Read, Grep tools.\n',
+    )
+
+    assert dm.check_docs(tmp_path) == ('ok', [])
+
+
+def test_fix_docs_appends_an_imported_block_once(tmp_path: Path):
+    """With the import in place the block is written to ``AGENTS.md`` and not repeated."""
+    claude = '# CLAUDE.md\n\nAlways use Glob, Read, Grep tools.\n\n@AGENTS.md\n'
+    _write_docs(tmp_path, claude=claude, agents='# Agents\n')
+
+    status, fixes = dm.fix_docs(tmp_path)
+
+    assert (status, fixes) == ('fixed', ['plan_temp:AGENTS.md'])
+    assert (tmp_path / 'CLAUDE.md').read_text() == claude
+    assert dm.check_docs(tmp_path) == ('ok', [])

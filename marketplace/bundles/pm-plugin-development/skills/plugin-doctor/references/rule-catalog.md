@@ -708,7 +708,7 @@ The structural half of the test-authoring standards stated in `plan-marshall:per
 
 **Scope**: `*.py` under `--test-root` (default `test/`) — the tree `no-lesson-id-in-skill-prose` and `no-incident-references` do **not** cover, since both take a `marketplace_root`.
 
-**Intent**: A test docstring states the invariant in the present tense, not the incident that produced the test. This is `CLAUDE.md` § Documentation Standards ("No version history", "Current state only") applied to a tree those standards were never scoped over.
+**Intent**: A test docstring states the invariant in the present tense, not the incident that produced the test. This is `AGENTS.md` § Documentation standards ("No version history", "Current state only") applied to a tree those standards were never scoped over.
 
 **Detection logic**: The prose segments — module/class/function docstrings via `ast.get_docstring`, plus `#` comments via `tokenize` — are matched against five citation shapes. The lesson-ID matchers (`_LESSON_ID_RE`, `_LESSON_BACKTICK_ID_RE`) and the `plan-marshall#NNNN` matcher (`_PLAN_MARSHALL_REF_RE`) are **imported from** the two analyzers that already own them rather than restated: one textual shape, one matcher. Two shapes those analyzers do not carry are defined locally — PR references (`PR #NNN` / `pull request #NNN`, and a bare `#NN` carrying at least two digits), and plan/deliverable ids (`TASK-NNN`, `deliverable D<n>` and `deliverable <n>` alike, ``plan `slug` ``). At most one finding is emitted per segment; `details.kind` names which shape fired.
 
@@ -890,7 +890,7 @@ Only `SKILL.md` is scanned — the numbering-discipline rule is a property of a 
 
 **Scope**: All `*.md` **and** `*.py` files under `marketplace/bundles/*/{skills,agents,commands}/**`. Broader than the sibling `no-historical-prose-in-skills` (markdown-only) because an incident label in a docstring or code comment is the same misleading signal as one in prose.
 
-**Intent**: A bundle document or script must reason from the mechanism in front of the reader, not from a plan-marshall PR/issue number the reader cannot see. Such a reference costs context on every load and teaches reasoning from an invisible incident. `CLAUDE.md` § Documentation Standards already forbids it ("No version history", "No timestamps", "Current state only"); this rule enforces it so the pattern cannot regress.
+**Intent**: A bundle document or script must reason from the mechanism in front of the reader, not from a plan-marshall PR/issue number the reader cannot see. Such a reference costs context on every load and teaches reasoning from an invisible incident. `AGENTS.md` § Documentation standards already forbids it ("No version history", "No timestamps", "Current state only"); this rule enforces it so the pattern cannot regress.
 
 **Detection** — one family (`incident_reference`) fires on any of these narration forms outside the exempt contexts below:
 

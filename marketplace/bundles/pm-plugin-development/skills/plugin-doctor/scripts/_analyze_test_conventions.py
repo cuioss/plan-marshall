@@ -1221,8 +1221,8 @@ def analyze_test_docstring_prose(test_root: Path) -> list[dict]:
     """Rule 7 -- flag historical citations in test docstrings and comments.
 
     A test docstring states the invariant in the present tense; it does not
-    cite the incident that produced the test. This is ``CLAUDE.md``
-    Documentation Standards applied to the test tree, and it reuses the
+    cite the incident that produced the test. This is ``AGENTS.md``
+    Documentation standards applied to the test tree, and it reuses the
     matchers the ``no-incident-references`` and ``no-lesson-id-in-skill-prose``
     analyzers already apply over ``marketplace/bundles/**``.
 

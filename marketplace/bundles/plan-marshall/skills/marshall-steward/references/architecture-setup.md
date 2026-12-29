@@ -80,6 +80,8 @@ Modules discovered: 10
 
 **Purpose**: Add resolved build commands to the project's agent-instructions file so agents invoke builds via canonical names, not hard-coded tool commands. The write target is the **active target's** agent-instructions file — `CLAUDE.md` on Claude, `AGENTS.md` on Antigravity or OpenCode — resolved through the shared per-target lookup (`marketplace_paths.agent_instructions_filename()`), never a hardcoded `CLAUDE.md`.
 
+When `CLAUDE.md` imports `@AGENTS.md`, treat the two files as one: apply the skip condition and the conflict check below to both, and write to `AGENTS.md`.
+
 **Prerequisite**: Discovery completed (architecture API is available).
 
 **Skip condition**: If the agent-instructions file already has a `### Build Commands` heading, skip this sub-operation.

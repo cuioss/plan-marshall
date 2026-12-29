@@ -489,6 +489,36 @@ def agent_instructions_filename() -> str:
     return 'AGENTS.md' if _read_runtime_target() in ('opencode', 'antigravity') else 'CLAUDE.md'
 
 
+#: The lines by which ``CLAUDE.md`` imports ``AGENTS.md`` (Claude Code's ``@path`` import).
+_AGENTS_IMPORT_LINES = ('@AGENTS.md', '@./AGENTS.md')
+
+
+def expand_agents_import(text: str, instructions_path: Path) -> str:
+    """Return *text* with its ``@AGENTS.md`` import line replaced by that file's content.
+
+    Claude Code expands the import when it loads ``CLAUDE.md``. Every other reader
+    of the file sees the bare line, so a reader that judges what ``CLAUDE.md`` says
+    expands it here. Only a line holding the import alone, outside a code fence, is
+    expanded. With no ``AGENTS.md`` beside *instructions_path* the text is returned
+    unchanged.
+
+    Raises:
+        OSError, UnicodeDecodeError: ``AGENTS.md`` exists but cannot be read.
+    """
+    imported = instructions_path.with_name('AGENTS.md')
+    if instructions_path.name == imported.name or not imported.is_file():
+        return text
+    lines = text.splitlines(keepends=True)
+    fenced = False
+    for index, line in enumerate(lines):
+        if line.strip().startswith(('```', '~~~')):
+            fenced = not fenced
+        elif not fenced and line.rstrip() in _AGENTS_IMPORT_LINES:
+            content = imported.read_text(encoding='utf-8')
+            lines[index] = content if content.endswith('\n') else f'{content}\n'
+    return ''.join(lines)
+
+
 def _resolve_skill_root(root: str, base: Path) -> Path:
     """Resolve a single layout-op root string against ``base``.
 

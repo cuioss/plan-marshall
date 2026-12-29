@@ -612,7 +612,7 @@ def _pw_admitted(verb: str) -> bool:
 
     The decision lives once, in ``r5-wrappers.json`` under
     ``build_wrapper_admission``, so the hook and the OpenCode guard cannot
-    disagree on ``./pw generate`` (the command ``CLAUDE.md`` prescribes).
+    disagree on ``./pw generate`` (the command ``AGENTS.md`` prescribes).
     """
     admission = _wrapper_table().get('build_wrapper_admission') or {}
     if not verb:

@@ -173,7 +173,7 @@ def test_every_working_prefix_is_ci_built():
 
     # subset coverage: a working prefix with no CI trigger makes its
     # PRs structurally unmergeable (no verify / verify check).
-    # See CLAUDE.md § Branch Naming.
+    # See AGENTS.md § Git.
     assert not uncovered, (
         'Working prefix(es) not built by python-verify.yml — a PR on such a branch '
         'silently receives no verify / verify check and is structurally unmergeable. '

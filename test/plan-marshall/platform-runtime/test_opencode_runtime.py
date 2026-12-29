@@ -24,6 +24,7 @@ import pytest
 
 # conftest.py sets up PYTHONPATH so imports resolve without manual sys.path work.
 from _method_code import method_code
+from marketplace_paths import expand_agents_import
 from opencode_runtime import OpenCodeRuntime, to_opencode_grant
 from runtime_base import PERMISSION_FIX_OPERATIONS
 from toon_parser import parse_toon
@@ -2877,3 +2878,46 @@ def test_reporter_project_table_without_usable_columns_is_uncheckable(
 
     assert result['checkable'] is False
     assert result['reason'] == 'project_unresolved'
+
+
+def test_setup_bridge_carries_the_rules_claude_md_imports(runtime: OpenCodeRuntime, tmp_path: pathlib.Path) -> None:
+    """A ``@AGENTS.md`` line is expanded: the bridge's reader does not follow it."""
+    sentinel = 'SENTINEL-RULE: one command per shell call'
+    (tmp_path / 'CLAUDE.md').write_text('# Project\n\n@AGENTS.md\n', encoding='utf-8')
+    (tmp_path / 'AGENTS.md').write_text(f'# Agents\n\n{sentinel}\n', encoding='utf-8')
+
+    _parse(runtime.project_initial_setup(str(tmp_path), 'opencode'))
+
+    bridge = tmp_path / '.opencode' / 'rules' / 'plan-marshall-standing-rules.md'
+    assert sentinel in bridge.read_text(encoding='utf-8')
+
+    (tmp_path / 'AGENTS.md').write_text('# Agents\n\nchanged rule\n', encoding='utf-8')
+    result = _parse(runtime.project_initial_setup(str(tmp_path), 'opencode'))
+    assert result['bridge_drift'] is True, 'an edit to the imported file is a change to the rules'
+    assert 'changed rule' in bridge.read_text(encoding='utf-8')
+
+
+def test_an_unreadable_import_never_overwrites_the_bridge(runtime: OpenCodeRuntime, tmp_path: pathlib.Path) -> None:
+    """An imported ``AGENTS.md`` that cannot be decoded keeps the rules on disk."""
+    (tmp_path / 'CLAUDE.md').write_text('@AGENTS.md\n', encoding='utf-8')
+    (tmp_path / 'AGENTS.md').write_text('kept rule\n', encoding='utf-8')
+    _parse(runtime.project_initial_setup(str(tmp_path), 'opencode'))
+    bridge = tmp_path / '.opencode' / 'rules' / 'plan-marshall-standing-rules.md'
+    before = bridge.read_bytes()
+
+    (tmp_path / 'AGENTS.md').write_bytes(b'\xff\xfe broken')
+    result = _parse(runtime.project_initial_setup(str(tmp_path), 'opencode'))
+
+    assert bridge.read_bytes() == before
+    assert result['bridge_drift'] is True
+
+
+def test_an_import_inside_a_code_fence_stays_literal(tmp_path: pathlib.Path) -> None:
+    """A fenced example of the import is text, and a file beside no AGENTS.md is unchanged."""
+    claude_md = tmp_path / 'CLAUDE.md'
+    fenced = '```text\n@AGENTS.md\n```\n'
+    assert expand_agents_import(fenced, claude_md) == fenced
+    (tmp_path / 'AGENTS.md').write_text('rule\n', encoding='utf-8')
+    assert expand_agents_import(fenced, claude_md) == fenced
+    assert expand_agents_import('@./AGENTS.md\n', claude_md) == 'rule\n'
+    assert expand_agents_import('see @AGENTS.md\n', claude_md) == 'see @AGENTS.md\n'

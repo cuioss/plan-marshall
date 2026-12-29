@@ -119,8 +119,8 @@ _OUTCOME_ARG = re.compile(r'--outcome\s+([a-z_]+)')
 #: A call-site block STARTS at a shell **invocation line** — one that begins the
 #: command itself — never at a narrative line that merely names the verb inside a
 #: sentence. Every documented ``mark-step-done`` call site is launched through the
-#: executor (``python3 .plan/execute-script.py …``, per CLAUDE.md § "Script
-#: Execution Convention"), so "the line opens a ``python3`` command" IS the
+#: executor (``python3 .plan/execute-script.py …``, per AGENTS.md § "Scripts
+#: and builds"), so "the line opens a ``python3`` command" IS the
 #: invocation boundary. Anchoring the block start here — rather than at any line
 #: carrying the verb — is what separates a call from a mention.
 _INVOCATION_START = re.compile(r'^\s*python3\s')

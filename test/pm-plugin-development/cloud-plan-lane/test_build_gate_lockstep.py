@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """Lockstep guard: the cloud-plan-lane build-gate vocabulary is stated once.
 
-``.claude/skills/cloud-plan-lane/SKILL.md`` states the build gate's rule in more
+``.claude/skills/cloud-plan-lane`` (``SKILL.md`` plus ``standards/``) states the build gate's rule in more
 than one place, and the two tokens it restates do **not** have the same number of
 sites. Stating that precisely matters: an earlier draft of this docstring said the
 vocabulary appears "twice", which is true of the phrase and false of the glob, and
@@ -382,7 +382,8 @@ def _read_live_document() -> str:
         'This guard pins two surfaces of that document against each other and cannot '
         'run without it.'
     )
-    return _SKILL_PATH.read_text(encoding='utf-8')
+    parts = [_SKILL_PATH, *sorted((_SKILL_PATH.parent / 'standards').glob('*.md'))]
+    return '\n'.join(part.read_text(encoding='utf-8') for part in parts)
 
 
 def _assert_population(step5: Step5Surface, report: ReportSurface, source: str) -> None:

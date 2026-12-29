@@ -97,7 +97,7 @@ For each skill/section, test against criteria A–E. Any **one** marks a meta-le
 - **A** — binds `recipe_domain: plan-marshall-plugin-dev`.
 - **B** — operationally targets the meta-repo's own structure (`marketplace/bundles/`, `marketplace/targets/`, `target/claude/`, `~/.claude/plugins/cache/`, marketplace inventory, regen/sync of this repo's cache/executor, audit of this repo's bundles).
 - **C** — hard-codes `--module plan-marshall` / `module: plan-marshall` as the operation target.
-- **D** — cross-references meta-only docs (`doc/{user,developer,adr,refactor}/…`, repo-root `CLAUDE.md`).
+- **D** — cross-references meta-only docs (`doc/{user,developer,adr,refactor}/…`, repo-root `AGENTS.md` / `CLAUDE.md`).
 - **E** — entire function only makes sense when the working tree **is** the plan-marshall repo.
 
 ### Step 4: Assign a disposition using the decision rules

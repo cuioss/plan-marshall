@@ -32,7 +32,7 @@ Exclusions: ``.plan/`` (archived plans + this plan's own fixtures) is never on
 the walk root, this sweep file is excluded by name (it carries every retired
 token as a string literal), and lane run reports (``doc/plans/**/report-NN.md``)
 are excluded as dated records rather than current documentation — the boundary
-``CLAUDE.md`` already draws. See :func:`_is_lane_run_report`; everything else
+``AGENTS.md`` already draws. See :func:`_is_lane_run_report`; everything else
 under ``doc/plans/`` stays on the walk.
 """
 
@@ -81,18 +81,16 @@ _SKIP_DIR_PARTS = {'__pycache__', '.git', '.plan', 'node_modules', 'target'}
 # catches — an orphan is a LIVE reference in source or current documentation, not
 # a historical record of one.
 #
-# The boundary is NOT this module's invention. ``CLAUDE.md`` already draws it, in
+# The boundary is NOT this module's invention. ``AGENTS.md`` already draws it, in
 # the same records-versus-documentation terms, when it exempts a run report from
-# the "No timestamps" / "Current state only" standards: "a lane run report
-# (doc/plans/{epic}/{plan-name}/report-NN.md) carries a date and an ordinal,
-# because it is a dated record of one execution rather than documentation of the
-# current state … No other file in doc/plans/ takes this exemption."
+# the "No timestamps" / "Current state only" standards: "A lane run report
+# (doc/plans/{epic}/{plan-name}/report-NN.md) records one execution, so it
+# carries a date and an ordinal. No other file is exempt."
 #
 # So the carve-out is report files ONLY, not the ``doc/plans/`` tree. When that
 # tree is exported it also holds live documentation the sweep must keep policing:
 # a README per epic, the plan template that propagates into every new plan, and
-# each plan.md itself — all of which CLAUDE.md says "follow the standards
-# unchanged". A retired token in any of them is a live orphan.
+# each plan.md itself — none of which AGENTS.md exempts from the standards. A retired token in any of them is a live orphan.
 #
 # The tree is ABSENT at present: it is exported only while an epic has plans
 # handed off, and both standalone epics have been ingested into the orchestrator
@@ -186,7 +184,7 @@ def test_the_run_report_exclusion_is_honoured_by_the_walk():
 def test_the_exclusion_matches_report_files_only_not_the_tree():
     """The carve-out is run reports ONLY — it never reaches the tree around them.
 
-    The control that keeps the exclusion at the boundary ``CLAUDE.md`` draws: a
+    The control that keeps the exclusion at the boundary ``AGENTS.md`` draws: a
     carve-out widened from report files to the whole tree would stop policing the
     lane's live documentation while every assertion in this module still reported
     green.
