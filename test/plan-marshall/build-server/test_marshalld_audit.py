@@ -470,7 +470,7 @@ def test_serve_survives_journal_replay_oserror(home, tmp_path, monkeypatch):
     audit = audit_mod.InteractionAudit()
     daemon = _daemon(tmp_path, audit)
 
-    def _boom() -> None:
+    def _boom(**_kept) -> None:
         raise OSError('journal read/rewrite failure')
 
     monkeypatch.setattr(daemon._journal, 'replay_on_restart', _boom)

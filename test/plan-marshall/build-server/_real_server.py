@@ -37,7 +37,8 @@ START_ARGS = parse_ns('plan-marshall', 'manage-build-server', 'manage_build_serv
 #: The reply a client has when the server closed the connection without an answer.
 NO_ANSWER = {'status': 'no_answer'}
 
-#: The executor of the tree: ``name`` stays, ``name:stubborn`` ignores SIGTERM, ``name:brief`` ends at once.
+#: The executor of the tree: ``name`` stays, ``name:stubborn`` ignores SIGTERM, ``name:brief`` ends at once,
+#: and ``name:held`` ends with success once the site released it. Every start is counted.
 BUILD = """\
 import os
 import signal
@@ -47,11 +48,18 @@ import time
 from pathlib import Path
 
 name, _, mode = sys.argv[sys.argv.index('--command-args') + 1].partition(':')
+pids = Path(__file__).resolve().parent.parent / 'pids'
+with open(pids / f'{name}.runs', 'a', encoding='utf-8') as runs:
+    runs.write(f'{time.time()}\\n')
 if mode == 'brief':
+    sys.exit(0)
+if mode == 'held':
+    (pids / f'{name}.pid').write_text(str(os.getpid()))
+    while not (pids / f'{name}.end').exists():
+        time.sleep(0.05)
     sys.exit(0)
 if mode == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-pids = Path(__file__).resolve().parent.parent / 'pids'
 child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)', str(pids)])
 (pids / f'{name}.child').write_text(str(child.pid))
 (pids / f'{name}.pid').write_text(str(os.getpid()))
@@ -66,13 +74,26 @@ class Site:
         # A Unix socket path is short, so the home is not below pytest's own directory.
         self.home = Path(tempfile.mkdtemp(prefix='mld-'))
         monkeypatch.setenv('PLAN_MARSHALL_HOME', str(self.home))
-        self.tree = self.home / 'repo'
-        (self.tree / '.plan').mkdir(parents=True)
-        (self.tree / 'pids').mkdir()
-        (self.tree / '.plan' / 'execute-script.py').write_text(BUILD, encoding='utf-8')
-        register_project(str(self.tree), worktree_containers=[], notation_allowlist=[NOTATION])
+        # The server is a process of its own and reads the memory of the machine that runs
+        # the tests, so the rule over it is off here: no verdict depends on that reading.
+        (self.home / 'marshalld').mkdir(mode=0o700)
+        (self.home / 'marshalld' / 'machine-config.json').write_text(
+            json.dumps({'version': 1, 'build': {'queue': {'memory_reserve_mb': 0}}}), encoding='utf-8'
+        )
+        self._trees: list[Path] = []
+        self.tree = self.add_tree('repo')
         self._servers: set[int] = set()
         self._clients = ThreadPoolExecutor(max_workers=4)
+
+    def add_tree(self, name: str) -> Path:
+        """Register one more tree, a project of its own, and return it."""
+        tree = self.home / name
+        (tree / '.plan').mkdir(parents=True)
+        (tree / 'pids').mkdir()
+        (tree / '.plan' / 'execute-script.py').write_text(BUILD, encoding='utf-8')
+        register_project(str(tree), worktree_containers=[], notation_allowlist=[NOTATION])
+        self._trees.append(tree)
+        return tree
 
     def start(self) -> int:
         """Start the server and return its process id."""
@@ -117,14 +138,33 @@ class Site:
         finally:
             sock.close()
 
-    def submit(self, name: str, *extra: str) -> str:
-        """Submit the build ``name`` and return its job id."""
-        tree = str(self.tree)
-        command = ['python3', f'{tree}/.plan/execute-script.py', NOTATION, 'run', '--command-args', name, *extra]
-        spec = make_job_spec(command, tree, tree, f'plan-{name.partition(":")[0]}')
-        reply = self.request({'op': 'submit', 'job': spec.to_dict()})
+    def submit(self, name: str, *extra: str, tree: Path | None = None, waits_through: bool = False) -> str:
+        """Submit the build ``name`` for ``tree`` (the first one by default) and return its job id.
+
+        ``waits_through`` says that the session waits through a change of servers, as a current client does.
+        """
+        reply = self.request(self.submit_request(name, *extra, tree=tree, waits_through=waits_through))
         assert reply.get('status') == 'queued', reply
         return str(reply['job_id'])
+
+    def submit_request(
+        self, name: str, *extra: str, tree: Path | None = None, waits_through: bool = False
+    ) -> dict[str, Any]:
+        """Return the request that submits the build ``name``."""
+        root = str(tree or self.tree)
+        command = ['python3', f'{root}/.plan/execute-script.py', NOTATION, 'run', '--command-args', name, *extra]
+        spec = make_job_spec(command, root, root, f'plan-{name.partition(":")[0]}')
+        return {'op': 'submit', 'job': spec.to_dict(), **({'handover': True} if waits_through else {})}
+
+    def release(self, name: str) -> None:
+        """Let the ``held`` build ``name`` end with success, wherever it runs or will run."""
+        for tree in self._trees:
+            (tree / 'pids' / f'{name}.end').write_text('', encoding='utf-8')
+
+    def runs(self, name: str) -> int:
+        """Return how often the build ``name`` was started."""
+        counted = [tree / 'pids' / f'{name}.runs' for tree in self._trees]
+        return sum(len(path.read_text(encoding='utf-8').splitlines()) for path in counted if path.exists())
 
     def wait(self, job_id: str) -> Future[dict[str, Any]]:
         """Let a client wait for ``job_id`` and return what it is answered.
@@ -137,13 +177,25 @@ class Site:
         self.serving()
         return self._clients.submit(self._answer, asked)
 
+    def _pids_of(self, name: str) -> Path | None:
+        """Return the directory in which the build ``name`` wrote its process ids, if it runs."""
+        return next((tree / 'pids' for tree in self._trees if (tree / 'pids' / f'{name}.pid').exists()), None)
+
     def started(self, name: str) -> bool:
-        return (self.tree / 'pids' / f'{name}.pid').exists()
+        return self._pids_of(name) is not None
 
     def processes(self, name: str) -> list[int]:
         """Return the process ids of the build ``name`` and of its child, once it runs."""
         poll_until(lambda: self.started(name), timeout_seconds=20, description=f'the build {name} to run')
-        return [int((self.tree / 'pids' / f'{name}.{kind}').read_text()) for kind in ('pid', 'child')]
+        pids = self._pids_of(name)
+        assert pids is not None
+        return [int((pids / f'{name}.{kind}').read_text()) for kind in ('pid', 'child')]
+
+    def daemon_log(self) -> list[dict[str, Any]]:
+        """Return the lines of the server's own log."""
+        path = marshalld.log_path()
+        lines = path.read_text(encoding='utf-8').splitlines() if path.exists() else []
+        return [json.loads(line) for line in lines if line]
 
     def record(self, job_id: str) -> dict[str, Any]:
         """Return the stored record of one job."""
@@ -168,10 +220,21 @@ class Site:
         """End every server and every build this site started, and remove the home."""
         recorded = marshalld.read_pid(marshalld.pidfile_path())
         servers = [pid for pid in (*self._servers, *filter(None, [recorded])) if self._is_a(pid, 'marshalld.py')]
-        builds = [int(path.read_text()) for path in (self.tree / 'pids').glob('*') if path.read_text().isdigit()]
-        for pid in (*servers, *(pid for pid in builds if self._is_a(pid, str(self.tree)))):
+        builds = [
+            int(path.read_text())
+            for tree in self._trees
+            for path in (tree / 'pids').glob('*')
+            if path.read_text().isdigit()
+        ]
+        for pid in (*servers, *(pid for pid in builds if self._is_a(pid, str(self.home)))):
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGKILL)
+        # The processes the control script started here to carry an upgrade out.
+        for carrier in getattr(control, '_CARRIERS', []):
+            with contextlib.suppress(OSError):
+                carrier.kill()
+            carrier.wait(timeout=5)
+        getattr(control, '_CARRIERS', []).clear()
         self._clients.shutdown(wait=False, cancel_futures=True)
         shutil.rmtree(self.home, ignore_errors=True)
 

@@ -289,26 +289,24 @@ Then execute the workflow described in that file. Each reference file is loaded 
 
 The Health Check may surface the machine-global `marshalld` build server's status
 by running `manage-build-server status` and reporting the returned `running` /
-`version` / `registered` / `binary_diverges` fields — plus the `note`, whenever
-the payload carries one — to the operator:
+`version` / `registered` / `stale` fields — plus the `note`, whenever the payload
+carries one — to the operator:
 
 ```bash
 python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server status
 ```
 
 ⛔ **`running: true` with a version is NOT by itself a healthy daemon.** Read
-`binary_diverges` before reporting health. A `true` value means the live process
-is executing a different binary from the one a fresh start would resolve today —
-an older pinned copy — so the daemon is **stale and owes a reconcile**: report it
-as owing a restart against the current copy, never as healthy. The accompanying
-`note` spells the divergence out (which path is running, which one would be
-resolved) and is the text to relay verbatim. The daemon is healthy only when
-`running: true` **and** `binary_diverges: false`; reporting the version alone
-would present accumulated drift as a clean status line.
+`stale` before reporting health. A `true` value means the server is not the
+present code — [`manage-build-server` § A stale server](../manage-build-server/SKILL.md#a-stale-server)
+states the two reasons — so it **owes an upgrade**: report it as such, never as
+healthy, and relay the accompanying `note` verbatim. The daemon is healthy only
+when `running: true` **and** `stale: false`; reporting the version alone would
+present accumulated drift as a clean status line.
 
-A `note` also appears with `binary_diverges: false` when the running provenance
-could not be read at all — that note says so explicitly, and the resolved-now
-path is never substituted for it.
+`stale: unknown` means the age of the server could not be established. Report it as
+unknown, with the `note`, and not as healthy. A `note` beside `stale: false` says
+that the binary of the running process could not be read; relay it too.
 
 This is a **read-only pointer only**. Steward carries NO daemon lifecycle logic —
 enrolment (`register` / `unregister`) and control (`start` / `stop` / `drain` /

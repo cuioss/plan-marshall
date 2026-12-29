@@ -905,8 +905,11 @@ def _non_finish_evidence(
 
     Returns:
         ``{'tests': summary}`` (plus ``tool_duration_seconds`` when the parser
-        supplied one) for a zero-failure summary, else ``{}``.
+        supplied one) for a zero-failure summary, else ``{}``. A result without a
+        log has no evidence.
     """
+    if not log_file:
+        return {}
     try:
         if parser_needs_command:
             _, test_summary, _ = parser_fn(log_file, command_str)

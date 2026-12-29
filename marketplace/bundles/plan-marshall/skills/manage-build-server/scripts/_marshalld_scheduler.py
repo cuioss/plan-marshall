@@ -108,14 +108,20 @@ class JobEntry:
     arrival: float = 0.0
 
     def as_build(self) -> MachineBuild:
-        """Return the job as one of the machine's builds."""
+        """Return the job as one of the machine's builds.
+
+        The record of an admitted job states when it was admitted (``acquired_at``, in
+        epoch seconds), as its record in the queue file does.
+        """
+        running = self.admitted_at > 0
+        since = {'acquired_at': time.time() - (time.monotonic() - self.admitted_at)} if running else {}
         return MachineBuild(
             build_id=self.job_id,
             directory=self.directory,
-            running=self.admitted_at > 0,
+            running=running,
             no_parallel=self.no_parallel,
             arrival=self.arrival,
-            record={'job_id': self.job_id, 'plan_id': self.plan_id},
+            record={'job_id': self.job_id, 'plan_id': self.plan_id, **since},
         )
 
 
@@ -246,16 +252,114 @@ class Scheduler:
             no_parallel=describe_command(spec_dict.get('command')).no_parallel,
             arrival=time.time(),
         )
-        if project_root not in self._queues:
-            self._queues[project_root] = deque()
-            self._order.append(project_root)
-        self._queues[project_root].append(entry)
-        if fingerprint:
-            self._by_fingerprint[fingerprint] = job_id
+        self._enqueue(entry)
         return SubmitResult(job_id=job_id, attached=False)
 
+    def _enqueue(self, entry: JobEntry) -> None:
+        """Put a job at the end of its project's queue and remember its fingerprint."""
+        if entry.project_root not in self._queues:
+            self._queues[entry.project_root] = deque()
+            self._order.append(entry.project_root)
+        self._queues[entry.project_root].append(entry)
+        if entry.fingerprint:
+            self._by_fingerprint[entry.fingerprint] = entry.job_id
+
+    # -- a queue that moves to another server ------------------------------
+
+    def queued(self) -> list[JobEntry]:
+        """Return the queued jobs, by project in rotation order and in their order within it."""
+        return [entry for project in self._order for entry in self._queues.get(project, ())]
+
+    def project_order(self) -> list[str]:
+        """Return the projects in the order the rotation passes them."""
+        return list(self._order)
+
+    def next_project(self) -> str:
+        """Return the project with queued jobs whose turn is next, or ``''`` without one."""
+        for offset in range(len(self._order)):
+            project = self._order[(self._rotation + offset) % len(self._order)]
+            if self._queues.get(project):
+                return project
+        return ''
+
+    def restore(
+        self,
+        job_id: str,
+        spec: dict[str, Any],
+        project_root: str,
+        directory: str,
+        arrival: float,
+        waited: float = 0.0,
+    ) -> bool:
+        """Queue a job that another server accepted, under the id and arrival it has.
+
+        The caller restores the jobs in the order :meth:`queued` gave them, which keeps
+        the order within each project, and then calls :meth:`restore_rotation`.
+
+        Args:
+            job_id: The id the job was accepted under.
+            spec: The stored job spec.
+            project_root: The registered canonical root (fairness key).
+            directory: The job's own working directory (serialisation key).
+            arrival: ``time.time()`` of the original submit.
+            waited: Seconds the job has been queued so far.
+
+        Returns:
+            ``False`` when a job with this id or this fingerprint is already here: no job
+            is queued twice.
+        """
+        fingerprint = str(spec.get('fingerprint') or '')
+        if self.entry(job_id) is not None or (fingerprint and fingerprint in self._by_fingerprint):
+            return False
+        self._enqueue(
+            JobEntry(
+                job_id=job_id,
+                fingerprint=fingerprint,
+                project_root=project_root,
+                plan_id=str(spec.get('plan_id') or ''),
+                spec=dict(spec),
+                directory=directory,
+                enqueued_at=time.monotonic() - max(0.0, waited),
+                no_parallel=describe_command(spec.get('command')).no_parallel,
+                arrival=arrival,
+            )
+        )
+        return True
+
+    def restore_rotation(self, order: Iterable[str], next_project: str) -> None:
+        """Put the projects in the order another server passed them and name whose turn it is.
+
+        A project without a queue here is left out, and one the order does not name keeps
+        its place behind the named ones. The turn of a project that is left out goes to the
+        next one in the order.
+        """
+        passed = list(dict.fromkeys(order))
+        turn = passed.index(next_project) if next_project in passed else 0
+        named = [project for project in passed if project in self._queues]
+        self._order = [*named, *(project for project in self._order if project not in named)]
+        first = next((project for project in [*passed[turn:], *passed[:turn]] if project in self._queues), '')
+        self._rotation = self._order.index(first) if first else 0
+
+    def withdraw(self, job_id: str) -> JobEntry | None:
+        """Take one queued job out of its queue and free its fingerprint.
+
+        Returns:
+            The withdrawn entry, or ``None`` when no queued job has this id.
+        """
+        for queue in self._queues.values():
+            for entry in queue:
+                if entry.job_id == job_id:
+                    queue.remove(entry)
+                    if entry.fingerprint and self._by_fingerprint.get(entry.fingerprint) == job_id:
+                        del self._by_fingerprint[entry.fingerprint]
+                    return entry
+        return None
+
     def admit_next(
-        self, busy_directories: Collection[str] = (), others: Collection[MachineBuild] = ()
+        self,
+        busy_directories: Collection[str] = (),
+        others: Collection[MachineBuild] = (),
+        held: Collection[str] = (),
     ) -> JobEntry | None:
         """Admit and return the next admissible job, or ``None``.
 
@@ -279,8 +383,11 @@ class Scheduler:
                 directory this scheduler is already running a job for.
             others: The builds of the machine that are not this scheduler's jobs,
                 running and waiting, for the run-alone rule.
+            held: The ids of the queued jobs that must not start now, whatever else
+                is free: the jobs a server keeps for the one that replaces it. A held
+                job keeps its place and holds back no other job (:meth:`_rivals`).
         """
-        found = self._next_admissible(busy_directories, others)
+        found = self._next_admissible(busy_directories, others, held)
         if found is None:
             return None
         idx, entry = found
@@ -292,24 +399,56 @@ class Scheduler:
         self._running[entry.job_id] = entry
         return entry
 
-    def has_admissible(self, busy_directories: Collection[str] = (), others: Collection[MachineBuild] = ()) -> bool:
+    def has_admissible(
+        self,
+        busy_directories: Collection[str] = (),
+        others: Collection[MachineBuild] = (),
+        held: Collection[str] = (),
+    ) -> bool:
         """Return whether :meth:`admit_next` would admit a job, without admitting it."""
-        return self._next_admissible(busy_directories, others) is not None
+        return self._next_admissible(busy_directories, others, held) is not None
+
+    def peek_next(
+        self,
+        busy_directories: Collection[str] = (),
+        others: Collection[MachineBuild] = (),
+        held: Collection[str] = (),
+    ) -> JobEntry | None:
+        """Return the job :meth:`admit_next` would admit, without admitting it, or ``None``.
+
+        For a caller with a rule of its own to ask before the job starts: a job it does
+        not admit keeps its place, and no later job is offered in its stead.
+        """
+        found = self._next_admissible(busy_directories, others, held)
+        return None if found is None else found[1]
 
     def _next_admissible(
-        self, busy_directories: Collection[str], others: Collection[MachineBuild]
+        self, busy_directories: Collection[str], others: Collection[MachineBuild], held: Collection[str] = ()
     ) -> tuple[int, JobEntry] | None:
         """Return the job to admit next with the position of its project, or ``None``."""
         if self.available_slots() == 0:
             return None
         busy = set(busy_directories) | self._running_directories()
-        builds = [*others, *(entry.as_build() for entry in self.entries())]
+        builds = self._rivals(others, held)
         for offset in range(len(self._order)):
             idx = (self._rotation + offset) % len(self._order)
             for entry in self._queues.get(self._order[idx], ()):
+                if entry.job_id in held:
+                    continue
                 if entry.directory not in busy and lone_block(entry.as_build(), builds) is None:
                     return idx, entry
         return None
+
+    def _rivals(self, others: Iterable[MachineBuild], held: Collection[str]) -> list[MachineBuild]:
+        """Return the builds the run-alone rule compares a job with that is not held.
+
+        While jobs are held, only what runs or what must start before them counts. A held
+        job starts when the jobs that are not held have ended, so none of those may wait
+        for it. A build outside this scheduler that waits may itself wait for a held job,
+        and is left out for the same reason.
+        """
+        own = [entry.as_build() for entry in self.entries() if entry.job_id not in held]
+        return [*(build for build in others if build.running or not held), *own]
 
     def copy(self) -> Scheduler:
         """Return an independent scheduler in the same state, for a caller that looks ahead.
@@ -328,12 +467,17 @@ class Scheduler:
         """Return the running jobs in admission order, then the queued ones by project."""
         return [*self._running.values(), *(entry for queue in self._queues.values() for entry in queue)]
 
-    def lone_blocker(self, job_id: str, others: Iterable[MachineBuild] = ()) -> MachineBuild | None:
-        """Return the build the run-alone rule makes a queued job wait for, or ``None``."""
+    def lone_blocker(
+        self, job_id: str, others: Iterable[MachineBuild] = (), held: Collection[str] = ()
+    ) -> MachineBuild | None:
+        """Return the build the run-alone rule makes a queued job wait for, or ``None``.
+
+        A job that is itself ``held`` keeps its place among all builds.
+        """
         entry = self.entry(job_id)
         if entry is None or entry.admitted_at:
             return None
-        return lone_block(entry.as_build(), [*others, *(other.as_build() for other in self.entries())])
+        return lone_block(entry.as_build(), self._rivals(others, () if job_id in held else held))
 
     # -- directory queries (what a waiting client is told) -----------------
 
@@ -394,6 +538,16 @@ class Scheduler:
         if entry.fingerprint and self._by_fingerprint.get(entry.fingerprint) == job_id:
             del self._by_fingerprint[entry.fingerprint]
         return entry
+
+    def detach(self, job_id: str) -> None:
+        """Free the fingerprint of a job that is being ended, so that no submit joins it.
+
+        The job keeps its slot and its directory until it has ended; an identical
+        submit meanwhile is a job of its own, queued behind it.
+        """
+        entry = self.entry(job_id)
+        if entry is not None and entry.fingerprint and self._by_fingerprint.get(entry.fingerprint) == job_id:
+            del self._by_fingerprint[entry.fingerprint]
 
     def withdraw_queued(self) -> list[JobEntry]:
         """Take every queued job out of the queues and free its fingerprint.

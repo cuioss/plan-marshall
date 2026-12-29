@@ -115,6 +115,26 @@ comfortably under this bound; the daemon truncates oversized captures upstream.
 # rendered "externally killed — not flaky, do not blind-retry", never folded
 # into ``failure``. Non-terminal and control statuses complete the vocabulary.
 
+REASON_CANCELLED = 'cancelled'
+"""``reason`` of the ``killed`` result of a job that a ``cancel`` request ended."""
+
+ERROR_SUBMIT_NOT_CONFIRMED = 'submit_not_confirmed'
+"""``error`` of a submit that a server may have accepted without the client getting to know it.
+
+The build may run or have run there, so whoever submitted it must not build it itself."""
+
+REFUSE_OTHER_TREE = 'other_working_tree'
+"""``reason`` of a refused ``cancel`` of a job that another working tree submitted."""
+
+REFUSE_SEVERAL_SUBMITS = 'several_submits'
+"""``reason`` of a refused ``cancel`` of a job that more than one submit waits for."""
+
+REFUSE_IN_PROCESS_BUILD = 'in_process_build'
+"""``reason`` of a refused ``cancel`` of a build that runs in its own session, not in the daemon."""
+
+CANCEL_FORCIBLE = frozenset({REFUSE_OTHER_TREE, REFUSE_SEVERAL_SUBMITS})
+"""The refusals that ``force`` overrides: the daemon applies them, and the client offers the flag for them."""
+
 STATUS_QUEUED = 'queued'
 """Job accepted, waiting for a scheduler slot (not yet running)."""
 

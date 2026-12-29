@@ -18,10 +18,15 @@ status`` (through the executor) and applies the D1 idle-conditional contract:
 
 * **idle-and-stale** (running an older binary than the fresh pin, with nothing in
   flight or queued) → ``upgrade`` (drain-then-start-verified);
-* **busy-and-stale** (something in flight or queued) → **defer**: leave the daemon
-  running, record a readable ``reconcile-owed`` marker, and NEVER drain — the
-  in-flight job must survive (draining a live build is the one outcome this gate
-  exists to prevent);
+* **busy-and-stale** (something in flight or queued) → ``upgrade`` as well: the
+  verb never ends a build of a busy server. The server accepts the upgrade and
+  replaces itself when its builds have ended, and the reconcile is reported as
+  deferred (``reason='upgrade_pending'``) with a readable ``reconcile-owed``
+  marker, because the new version does not serve yet;
+* **upgrade pending** (``status`` shows an accepted upgrade) → **defer**: nothing
+  is to be asked twice;
+* **age unknown** (the server reports no digest of its code, so whether it is the
+  present code cannot be said) → **defer**, never read as current;
 * **provenance unknown** (the running binary cannot be determined) → **defer**,
   fail-closed: never drain on a guessed-idle signal;
 * **counts unknown** (the daemon reported no in-flight / queued counts — a daemon
@@ -41,10 +46,12 @@ A reconcile verb that RAN is not a verb that WORKED. The result of ``upgrade`` /
 than on the verb's own ``status`` word, and only a confirmed success clears the
 owed marker. A failed or unverifiable reconcile
 writes the marker at ``reason='reconcile_failed'``, so a daemon that was never
-actually replaced stays visible instead of being recorded as discharged. One
-answer of ``upgrade`` is neither: ``builds_in_flight`` says that a build arrived
-after the status was read and that the verb touched nothing, so the reconcile is
-deferred (``reconcile_result: deferred``, marker ``reason='busy'``), not failed.
+actually replaced stays visible instead of being recorded as discharged. Two
+answers of ``upgrade`` are neither: ``upgrade: pending`` says that a busy server
+accepted the upgrade, and ``builds_in_flight`` that it builds and cannot accept
+one (an older server), and that the verb touched nothing. Either way the
+reconcile is deferred (``reconcile_result: deferred``, marker
+``reason='upgrade_pending'`` or ``'busy'``), not failed.
 
 The reconcile action verbs live in the shared ``manage-build-server`` control
 skill; this script only READS ``status`` and CALLS ``upgrade`` / ``start`` — it
@@ -76,6 +83,10 @@ ACTION_NOOP = 'noop'
 
 # The ``reason`` of an ``upgrade`` that left the server alone because it builds.
 UPGRADE_REFUSED_FOR_BUILDS = 'builds_in_flight'
+
+# ``upgrade`` in a ``status`` result, and in the result of an ``upgrade`` that a busy
+# server accepted: the server replaces itself when its builds have ended.
+UPGRADE_PENDING = 'pending'
 
 # The readable "reconcile-owed" marker a busy/deferred reconcile leaves behind so a
 # daemon that stays stale across several busy syncs is visible without a log scan.
@@ -160,7 +171,18 @@ def decide(status: dict) -> ReconcileDecision:
     if running_binary in ('', 'unknown'):
         # Fail-closed: staleness cannot be confirmed, so never drain on a guess.
         return ReconcileDecision(ACTION_DEFER, 'provenance_unknown')
-    if not bool(status.get('binary_diverges')):
+    if str(status.get('upgrade', '') or '') == UPGRADE_PENDING:
+        # The server already has the request and replaces itself when its builds have
+        # ended, so no second one is sent. When a newer copy was synced meanwhile, the
+        # reconcile stays owed and the next one finds the new server stale.
+        return ReconcileDecision(ACTION_DEFER, 'upgrade_pending')
+    code_changed = _as_bool(status.get('code_changed'))
+    if not bool(status.get('binary_diverges')) and code_changed is not True:
+        if 'code_changed' in status and code_changed is None:
+            # The server reports no digest of its code: it is of unknown age and is
+            # left alone, and the marker says so. A status that predates the field
+            # says nothing about it and reads as it did before.
+            return ReconcileDecision(ACTION_DEFER, 'age_unknown')
         return ReconcileDecision(ACTION_NOOP, 'already_current')
 
     in_flight = _count_or_none(status.get('in_flight'))
@@ -172,8 +194,10 @@ def decide(status: dict) -> ReconcileDecision:
         # live build, so a count we were never told defers.
         return ReconcileDecision(ACTION_DEFER, 'counts_unknown')
     if in_flight > 0 or queued > 0:
-        # BUSY-and-stale: leave the daemon running; the in-flight job MUST survive.
-        return ReconcileDecision(ACTION_DEFER, 'busy')
+        # BUSY-and-stale: `upgrade` without `--force` ends no build. A server that
+        # knows the request takes it and replaces itself when its builds have ended;
+        # one that does not is left as it is, and the reconcile stays owed.
+        return ReconcileDecision(ACTION_UPGRADE, 'busy_and_stale')
     return ReconcileDecision(ACTION_UPGRADE, 'idle_and_stale')
 
 
@@ -282,12 +306,14 @@ def reconcile(*, status_reader, action_runner, marker: Path, now: str) -> dict:
     if decision.action in (ACTION_UPGRADE, ACTION_START):
         result = action_runner(decision.action) or {}
         failure_reason = _reconcile_failure(decision.action, result)
-        if decision.action == ACTION_UPGRADE and result.get('reason') == UPGRADE_REFUSED_FOR_BUILDS:
-            # A build arrived after the status was read, and the verb left the server
-            # and the build alone. Nothing failed: the reconcile is owed as it is for a
-            # server that was busy from the start.
+        pending = result.get('status') == 'success' and result.get('upgrade') == UPGRADE_PENDING
+        if decision.action == ACTION_UPGRADE and (pending or result.get('reason') == UPGRADE_REFUSED_FOR_BUILDS):
+            # The server builds. Either it took the request and replaces itself when its
+            # builds have ended, or it does not know the request and was left as it is.
+            # Nothing failed and no build was ended: the reconcile stays owed until a
+            # later read shows the new version.
             defer_count = (int(prior.get('defer_count', 0) or 0) if prior else 0) + 1
-            summary['reason'] = 'busy'
+            summary['reason'] = 'upgrade_pending' if pending else 'busy'
             summary['reconcile_result'] = 'deferred'
             summary['owed'] = True
             summary['defer_count'] = defer_count
@@ -295,7 +321,7 @@ def reconcile(*, status_reader, action_runner, marker: Path, now: str) -> dict:
                 marker,
                 {
                     'owed': True,
-                    'reason': 'busy',
+                    'reason': summary['reason'],
                     'since': (prior.get('since') if prior else now) or now,
                     'last_deferred': now,
                     'defer_count': defer_count,
@@ -443,9 +469,23 @@ def _display_detail(summary: dict) -> str:
         )
     if summary.get('reconcile_result') == 'deferred':
         count = summary.get('defer_count', 1)
+        if reason == 'upgrade_pending':
+            return (
+                'daemon busy-and-stale — it accepted the upgrade and replaces itself when its builds '
+                f'have ended; no build was ended (owed x{count})'
+            )
         return f'daemon {reason} — upgrade left it and its builds alone; reconcile deferred (owed x{count})'
     if action == ACTION_UPGRADE:
         return 'daemon idle-and-stale — reconciled via upgrade (drain-then-start-verified)'
+    if action == ACTION_DEFER and reason == 'upgrade_pending':
+        count = summary.get('defer_count', 1)
+        return f'daemon has an upgrade pending — it replaces itself when its builds have ended (owed x{count})'
+    if action == ACTION_DEFER and reason == 'age_unknown':
+        count = summary.get('defer_count', 1)
+        return (
+            'daemon reports no digest of its code, so its age is unknown — left running; '
+            f'run `upgrade` to start the present code (owed x{count})'
+        )
     if action == ACTION_START:
         return f'daemon down but enrolled ({reason}) — started the verified version'
     if action == ACTION_DEFER:

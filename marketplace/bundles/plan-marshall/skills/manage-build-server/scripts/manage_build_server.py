@@ -12,9 +12,9 @@ never in a dispatch's ``skills[]``, so a plan can never launder itself onto the
 served set. The daemon is strictly opt-in: registration IS the enable signal —
 there is no config knob that turns the daemon on and nothing git-tracked that
 does. That statement is about the ENABLE signal specifically; the build-slot cap
-does have a machine-wide setting, reached through the ``config`` verbs below and
-stored in the machine-global ``machine-config.json`` (host state, still nothing
-git-tracked).
+and the memory reserve do have a machine-wide setting, reached through the
+``config`` verbs below and stored in the machine-global ``machine-config.json``
+(host state, still nothing git-tracked).
 
 Verbs:
 
@@ -32,10 +32,8 @@ Verbs:
 * ``stop`` — forced stop: ``SIGTERM`` then ``SIGKILL`` after a grace window, then
   clean up the socket / pidfile.
 * ``drain`` — graceful stop: request the daemon to shut down (``SIGTERM``) and
-  wait for it to exit on its own, without escalating to ``SIGKILL``. In-flight
-  jobs are recorded in the journal and replayed as ``killed`` on the next start
-  (never silently lost), so a drained-then-restarted daemon reports them
-  truthfully rather than resuming them.
+  wait for it to exit on its own, without escalating to ``SIGKILL``. The daemon
+  ends its running and its queued jobs as ``killed``, as it does on ``stop``.
 * ``status`` — ping the daemon over its ``0600`` socket and report the running
   version, the daemon's in-flight / queued job counts (``unknown`` when the
   daemon did not send them — never ``0``, which would read as idle), the builds
@@ -46,25 +44,33 @@ Verbs:
   executing (``running_binary_path``, read from the live process) alongside the
   resolve-now path (``resolved_binary_path``); ``binary_diverges`` flags
   a stale daemon and an undeterminable running provenance is ``unknown``, never
-  the resolved path (S5, D4). Reports ``down`` with a named reason when the
-  daemon is unreachable.
+  the resolved path (S5, D4). ``stale`` and ``code_changed`` say whether the
+  server is the present code, and ``upgrade`` names a pending upgrade. Reports
+  ``down`` with a named reason when the daemon is unreachable.
 * ``install`` — idempotent version-pinned start (a no-op when already running).
-* ``upgrade`` — drain the running daemon then start the verified version (S7).
-  Reports ``drain_exited`` and ``already_running`` — the two fields that can
-  carry a FAILED upgrade — and sets ``status: error`` with a ``reason`` when
-  either says the old daemon was never replaced, so a caller never has to read
-  success out of the word alone.
+* ``upgrade`` — replace the running daemon by the verified version (S7). An idle
+  daemon is drained and the new one started. A daemon that runs or holds builds
+  ends none of them: the verb answers ``upgrade: pending`` and starts the detached
+  ``carry-upgrade`` process, which carries the upgrade out when the builds have
+  ended. ``--force`` ends the builds and upgrades now. Reports ``drain_exited``
+  and ``already_running`` — the two fields that can carry a FAILED upgrade — and
+  sets ``status: error`` with a ``reason`` when no new daemon took over, so a
+  caller never has to read success out of the word alone.
 * ``logs`` — read-only, project-scoped inspection of the daemon's central
   ``interaction-audit.log`` (the derived per-project view); never mutates it.
   Each row is rendered with an explicit ``kind`` label, and an interaction row
   carries its request-scoped ``request_status`` and the job's ``fate`` as two
   separate columns, so a per-request row can never be misread as a job record.
 * ``config get`` — report the machine-global build-slot cap with its source and
-  path, plus the caller project's per-repo ``build.queue.max_slots``: ``absent``,
-  or its value together with ``in_effect: false``. Read-only.
+  path, the memory rule with its reserve, plus the caller project's per-repo
+  ``build.queue.max_slots``: ``absent``, or its value together with
+  ``in_effect: false``. Read-only.
 * ``config set --max-slots N`` — set the machine-global cap. The unconditional
   writer, and therefore the only verb that can repair an invalid or unreadable
   machine-config value. A running daemon applies it on its next submit.
+* ``config set --memory-reserve-mb N`` — set the memory that must stay available
+  before one more build starts; ``0`` turns the rule off. Alone or with
+  ``--max-slots``.
 * ``config migrate`` — move the caller repository's ``build.queue.max_slots`` to
   its machine-global home in one step. It copies the value ONLY when nothing is
   set machine-wide, then removes the per-repo key; when the two values differ it
@@ -86,20 +92,26 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
 import sys
 import time
 from argparse import Namespace
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import marshalld
+from _build_directory_state import process_identity, record_is_live
 from _build_execute_factory import routable_notations
+from _build_memory import memory_rule
+from _build_server_handover import clear_handover, handover_path, read_handover
 from _build_server_protocol import FrameError, queue_view, recv_frame, send_frame
 from _build_server_registry import (
     canonicalize_root,
@@ -121,6 +133,7 @@ from _machine_config import (
     resolve_max_slots,
     write_max_slots,
     write_max_slots_if_unset,
+    write_memory_reserve,
 )
 from _marshalld_audit import (
     FATE_UNKNOWN,
@@ -327,16 +340,17 @@ def _signal(pid: int, sig: int) -> None:
         pass
 
 
-def _ask(op: str, *, timeout: float = _PING_TIMEOUT_SECONDS) -> dict[str, Any] | None:
-    """Send the daemon one request without arguments, returning the reply or ``None``.
+def _ask(op: str, *, timeout: float = _PING_TIMEOUT_SECONDS, **fields: Any) -> dict[str, Any] | None:
+    """Send the daemon one request, returning the reply or ``None``.
 
     Opens a short-lived blocking connection to the ``0600`` socket. Any failure —
     the socket is absent, the connection is refused, the peer closes early, or a
     frame decode fails — returns ``None``.
 
     Args:
-        op: The daemon operation (``ping``, ``queue``).
+        op: The daemon operation (``ping``, ``queue``, ``upgrade``, ``handover``).
         timeout: Socket connect / I/O timeout in seconds.
+        **fields: The arguments of the request.
     """
     sock_path = marshalld.socket_path()
     if not sock_path.exists():
@@ -345,7 +359,7 @@ def _ask(op: str, *, timeout: float = _PING_TIMEOUT_SECONDS) -> dict[str, Any] |
     sock.settimeout(timeout)
     try:
         sock.connect(str(sock_path))
-        send_frame(sock, {'op': op})
+        send_frame(sock, {'op': op, **fields})
         return recv_frame(sock)
     except (OSError, FrameError):
         return None
@@ -555,8 +569,11 @@ def _down_reason() -> str:
     return 'unreachable'
 
 
-def _cleanup_stale_state(*, record_death: bool = True) -> list[str]:
+def _cleanup_stale_state(*, record_death: bool = True, exited: int | None = None) -> list[str]:
     """Remove the socket and pidfile after the daemon has exited.
+
+    ``exited`` is the pid of the daemon the caller saw exit. Nothing is removed when
+    another daemon serves or starts by then: the files are that one's.
 
     When state is actually removed and the daemon left no exit record, a
     ``stale_state_cleaned`` lifecycle line is appended naming what was cleaned up
@@ -568,6 +585,8 @@ def _cleanup_stale_state(*, record_death: bool = True) -> list[str]:
         The state-file names removed (``socket`` and/or ``pidfile``).
     """
     removed: list[str] = []
+    if exited is not None and (_running_pid() not in (None, exited) or _live_starting_pid() not in (None, exited)):
+        return removed
     if marshalld.socket_path().exists():
         marshalld.socket_path().unlink(missing_ok=True)
         removed.append('socket')
@@ -692,6 +711,30 @@ def _release_start_lock(descriptor: int | None) -> None:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
     finally:
         os.close(descriptor)
+
+
+_START_LOCK_WAIT_SECONDS = 35.0
+"""How long ``stop`` waits for another control verb. A start holds the lock for up to 30 seconds."""
+
+_START_LOCK_POLL_SECONDS = 0.1
+
+
+@contextlib.contextmanager
+def _holding_start_lock(*, wait_seconds: float = 0.0) -> Iterator[bool]:
+    """Keep every start out while the block runs; yields ``False`` when another control verb has the lock.
+
+    Without the lock another server may be there at any moment, so a caller that got
+    ``False`` kills no server and ends no build.
+    """
+    deadline = time.monotonic() + wait_seconds
+    descriptor = _acquire_start_lock()
+    while descriptor is None and time.monotonic() < deadline:
+        time.sleep(_START_LOCK_POLL_SECONDS)
+        descriptor = _acquire_start_lock()
+    try:
+        yield descriptor is not None
+    finally:
+        _release_start_lock(descriptor)
 
 
 def _is_foreign_pid(pid: int) -> bool:
@@ -924,7 +967,7 @@ def run_unregister(args: Namespace) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _start_daemon() -> dict[str, Any]:
+def _start_daemon(*, record_death: bool = True, handover_of: int | None = None) -> dict[str, Any]:
     """Start the version-pinned daemon, or report it already running / starting.
 
     Shared by ``start``, ``install`` and ``upgrade``. It no longer reports
@@ -939,6 +982,12 @@ def _start_daemon() -> dict[str, Any]:
     the verb waits for that daemon instead. A live pidfile whose pid is
     positively a non-marshalld process (a reused pid) is treated as stale state,
     never as a running daemon.
+
+    ``record_death=False`` is for a caller that ended the old daemon itself and
+    records that (:func:`_cleanup_stale_state`). ``handover_of`` is for the process that
+    carries an upgrade out: it spawns only while the handover of that server is there. It
+    looks under the lock that ``stop`` and ``drain`` hold, so a handover they take back is
+    never followed by a server.
     """
     existing = _running_pid()
     if existing is not None:
@@ -1031,8 +1080,10 @@ def _start_daemon() -> dict[str, Any]:
                     already_running=False,
                     pid=starting_pid,
                 )
+        if handover_of is not None and not _was_handed_over_by(handover_of):
+            return _readiness_payload(action='start', ready=False, response=None, waited=0.0, already_running=False)
         marshalld.clear_starting_marker()
-        _cleanup_stale_state()
+        _cleanup_stale_state(record_death=record_death)
         command, env, binary_path = _resolve_daemon_command()
         _spawn_detached(command, env)
         _append_lifecycle_audit('start', binary_path=binary_path, version=marshalld.VERSION)
@@ -1061,14 +1112,67 @@ def run_install(_args: Namespace) -> dict[str, Any]:
     return result
 
 
-def _stale_pid_result(action: str, pid: int) -> dict[str, Any]:
-    """Clean the state of a server whose pid another program has, and say so.
+REASON_SERVER_CHANGING = 'server_changing'
+"""``reason`` of a verb that signalled nothing because the server is changing at that moment.
 
-    The pidfile's pid is alive but positively not a build server, so the server is
-    gone and its pid was given away. That program gets no signal.
+A server is being started, or another control verb is starting or stopping one. ``stop``
+and ``upgrade`` answer it as an error when a server lives that they left alone."""
+
+REASON_HANDOVER_NOT_REMOVED = 'handover_not_removed'
+"""``reason`` of a ``stop`` or a ``drain`` that left a handed-over queue behind."""
+
+
+def _was_handed_over_by(server_pid: int) -> bool:
+    """Tell whether the handover that is there now is the one of ``server_pid``."""
+    return (read_handover() or {}).get('server_pid') == server_pid
+
+
+def _nothing_to_stop(action: str, pid: int | None, *, ends_upgrade: bool, starts_kept_out: bool) -> dict[str, Any]:
+    """Clean up after a server that is gone, and return the answer of a verb that signalled nothing.
+
+    ``pid`` is the pid the pidfile names when another program has it by now: the server
+    is gone, its pid was given away, and that program gets no signal. A queue the server
+    handed over before it went is taken back, so that no new one follows. While a server
+    is being started nothing is touched: the socket and the handover are that one's.
     """
+    result: dict[str, Any] = {'status': 'success', 'action': action, 'was_running': False}
+    if not starts_kept_out or _running_pid() not in (None, pid) or _live_starting_pid() is not None:
+        return {**result, 'reason': REASON_SERVER_CHANGING}
+    kept = ends_upgrade and not clear_handover()
     _cleanup_stale_state()
-    return {'status': 'success', 'action': action, 'was_running': False, 'reason': 'stale_pid', 'pid': pid}
+    if pid is not None:
+        result = {**result, 'reason': 'stale_pid', 'pid': pid}
+    return _with_kept_handover(result) if kept else result
+
+
+def _left_to_other_verb(action: str, pid: int) -> dict[str, Any]:
+    """Return the answer of a verb that left a live server alone because another verb has the start lock."""
+    return {
+        'status': 'error',
+        'action': action,
+        'was_running': True,
+        'pid': pid,
+        'reason': REASON_SERVER_CHANGING,
+        'error': REASON_SERVER_CHANGING,
+        'message': (
+            f'Another control verb is starting or stopping the build server (pid {pid}), so nothing was '
+            f'changed. Run `{action}` again in a moment.'
+        ),
+    }
+
+
+def _with_kept_handover(result: dict[str, Any]) -> dict[str, Any]:
+    """Return the answer of a ``stop`` or a ``drain`` that could not take a handed-over queue back."""
+    return {
+        **result,
+        'status': 'error',
+        'reason': REASON_HANDOVER_NOT_REMOVED,
+        'error': REASON_HANDOVER_NOT_REMOVED,
+        'message': (
+            f'The queue handed over for an upgrade could not be removed for good ({handover_path()}), so the '
+            f'process of that upgrade may still start a server. Run `{result["action"]}` again.'
+        ),
+    }
 
 
 def run_stop(_args: Namespace) -> dict[str, Any]:
@@ -1076,34 +1180,60 @@ def run_stop(_args: Namespace) -> dict[str, Any]:
 
     Sends ``SIGTERM``; if the daemon has not exited within
     :data:`_STOP_GRACE_SECONDS`, escalates to ``SIGKILL``. Cleans the socket and
-    pidfile afterwards and audits the stop. Stopping an already-down daemon is an
-    idempotent no-op success (``was_running: false``), and so is a pidfile whose
-    pid belongs to another program: nothing is signalled, the stale socket and
-    pidfile are removed, and the result carries ``reason: stale_pid``.
+    pidfile afterwards and audits the stop. A server that had handed its queue over for
+    an upgrade is not followed by the new one: no start gets through while this verb runs,
+    and the handover is taken back once the server is gone and can write none any more.
+    Stopping an already-down daemon is an idempotent no-op success (``was_running:
+    false``), and so is a pidfile whose pid belongs to another program: nothing is
+    signalled, the stale socket and pidfile are removed, and the result carries
+    ``reason: stale_pid``. A server that is being started cannot be stopped yet: nothing
+    is changed and the reason is :data:`REASON_SERVER_CHANGING`. A running server is
+    stopped only while every start is kept out, because the builds that are ended after a
+    kill could otherwise be those of a new server: this verb waits for another control
+    verb, and one that takes too long makes the same reason an error. A handover that cannot be
+    removed is an error (:data:`REASON_HANDOVER_NOT_REMOVED`): a server may still follow.
     """
-    pid = _running_pid()
-    if pid is None:
-        _cleanup_stale_state()
-        return {'status': 'success', 'action': 'stop', 'was_running': False}
-    if _is_foreign_pid(pid):
-        return _stale_pid_result('stop', pid)
+    found = _running_pid()
+    lives = found is not None and not _is_foreign_pid(found)
+    with _holding_start_lock(wait_seconds=_START_LOCK_WAIT_SECONDS if lives else 0.0) as starts_kept_out:
+        pid = _running_pid()
+        if pid is None or _is_foreign_pid(pid):
+            return _nothing_to_stop('stop', pid, ends_upgrade=True, starts_kept_out=starts_kept_out)
+        if not starts_kept_out:
+            return _left_to_other_verb('stop', pid)
 
-    _signal(pid, signal.SIGTERM)
-    forced = False
-    if not _wait_for_exit(pid, _STOP_GRACE_SECONDS):
-        _signal(pid, signal.SIGKILL)
-        _wait_for_exit(pid, _STOP_GRACE_SECONDS)
-        forced = True
-    # A daemon this verb killed has its record in the `stop` line below.
-    _cleanup_stale_state(record_death=not forced)
-    _append_lifecycle_audit('stop', pid=pid, forced=forced)
-    return {
+        _signal(pid, signal.SIGTERM)
+        forced = False
+        killed_builds: list[str] = []
+        if not _wait_for_exit(pid, _STOP_GRACE_SECONDS):
+            _signal(pid, signal.SIGKILL)
+            forced = True
+            if _wait_for_exit(pid, _STOP_GRACE_SECONDS):
+                killed_builds = _end_builds_of_killed_server()
+        kept = _was_handed_over_by(pid) and not clear_handover()
+        # A daemon this verb killed has its record in the `stop` line below.
+        _cleanup_stale_state(record_death=not forced, exited=pid)
+    _append_lifecycle_audit('stop', pid=pid, forced=forced, **({'killed_builds': killed_builds} if forced else {}))
+    result = {
         'status': 'success',
         'action': 'stop',
         'was_running': True,
         'pid': pid,
         'forced': forced,
+        'killed_builds': killed_builds,
     }
+    return _with_kept_handover(result) if kept else result
+
+
+def _end_builds_of_killed_server() -> list[str]:
+    """End the builds of a server this verb killed, and return the ids of their jobs.
+
+    A killed server ends nothing itself, and its builds run in process groups of their
+    own. Only a group whose recorded pid and start time match is ended
+    (:func:`marshalld.log_builds_left_behind`); ``daemon.log`` names every other job.
+    Called only once the server is gone: a server that still lives may be ending them.
+    """
+    return marshalld.log_builds_left_behind(marshalld.Journal().directory)
 
 
 def run_drain(_args: Namespace) -> dict[str, Any]:
@@ -1114,27 +1244,40 @@ def run_drain(_args: Namespace) -> dict[str, Any]:
     ends its running and its queued jobs itself and records each as ``killed``
     before it exits. Draining an already-down daemon is an
     idempotent no-op success (``was_running: false``); a pidfile whose pid belongs
-    to another program is handled as :func:`run_stop` handles it.
+    to another program, a server that is being started and a queue that was handed over
+    are handled as :func:`run_stop` handles them.
+    """
+    with _holding_start_lock() as starts_kept_out:
+        return _drain(ends_upgrade=True, starts_kept_out=starts_kept_out)
+
+
+def _drain(*, ends_upgrade: bool, starts_kept_out: bool) -> dict[str, Any]:
+    """Carry :func:`run_drain` out; an ``upgrade`` that drains leaves a handed-over queue to the new server.
+
+    Called inside :func:`_holding_start_lock`, whose answer is ``starts_kept_out``. An
+    ``upgrade`` kills a server that outlives the drain and ends its builds, so without the
+    lock it signals nothing (:func:`_left_to_other_verb`). A ``drain`` does neither.
     """
     pid = _running_pid()
-    if pid is None:
-        _cleanup_stale_state()
-        return {'status': 'success', 'action': 'drain', 'was_running': False}
-    if _is_foreign_pid(pid):
-        return _stale_pid_result('drain', pid)
+    if pid is None or _is_foreign_pid(pid):
+        return _nothing_to_stop('drain', pid, ends_upgrade=ends_upgrade, starts_kept_out=starts_kept_out)
+    if not ends_upgrade and not starts_kept_out:
+        return _left_to_other_verb('upgrade', pid)
 
     _signal(pid, signal.SIGTERM)
     exited = _wait_for_exit(pid, _DRAIN_GRACE_SECONDS)
+    kept = ends_upgrade and _was_handed_over_by(pid) and not clear_handover()
     if exited:
-        _cleanup_stale_state()
+        _cleanup_stale_state(exited=pid)
     _append_lifecycle_audit('drain', pid=pid, exited=exited)
-    return {
+    result = {
         'status': 'success',
         'action': 'drain',
         'was_running': True,
         'pid': pid,
         'exited': exited,
     }
+    return _with_kept_handover(result) if kept else result
 
 
 _SERVING_NEW, _SERVING_OLD, _SERVING_NONE = 'new', 'old', 'none'
@@ -1152,19 +1295,67 @@ REASON_BUILDS_IN_FLIGHT = 'builds_in_flight'
 _REFUSAL_BUILD_FIELDS = ('job_id', 'state', 'repository', 'worktree', 'command')
 
 
-def _busy_upgrade_refusal() -> dict[str, Any] | None:
-    """Return the answer of an upgrade that must not happen, or ``None`` when it may.
+REASON_SERVER_STATE_UNKNOWN = 'server_state_unknown'
+"""``reason`` of an ``upgrade`` that left a live server alone because it does not say what it builds."""
 
-    A server that reports a running or a queued build is left as it is: nothing is
-    signalled and nothing is written. A server that does not answer, or that does not
-    report its counts, is not known to be busy, and the upgrade goes on.
+REASON_NEW_VERSION_CANNOT_START = 'new_version_cannot_start'
+"""``reason`` of an ``upgrade`` of a busy server whose new version is missing or does not load."""
+
+UPGRADE_PENDING = marshalld.UPGRADE_PENDING
+"""``upgrade`` in the result of an ``upgrade`` the server accepted and carries out when its builds end."""
+
+_CARRIER_VERB = 'carry-upgrade'
+_CARRIER_ANSWER_SECONDS = 20.0
+"""How long ``upgrade`` waits for the process it started to say what the server answered."""
+
+_NEW_VERSION_CHECK_SECONDS = 30.0
+_HANDOVER_POLL_SECONDS = 0.5
+_CARRIERS: list[subprocess.Popen[str]] = []
+"""The processes this one started to carry an upgrade out; kept so none is collected while it runs."""
+
+
+def _state_unknown_refusal(pid: Any, what: str) -> dict[str, Any]:
+    """Return the answer of an upgrade of a live server that does not say what it builds."""
+    return {
+        'status': 'error',
+        'action': 'upgrade',
+        'reason': REASON_SERVER_STATE_UNKNOWN,
+        'error': REASON_SERVER_STATE_UNKNOWN,
+        'message': (
+            f'The build server (pid {pid}) is alive and {what}, so it may be building: it was not '
+            'upgraded and nothing was changed. Run `upgrade --force` to end its builds and upgrade now.'
+        ),
+        'serving': _SERVING_OLD,
+        'running': True,
+        'pid': pid,
+        'version': marshalld.VERSION,
+    }
+
+
+def _busy_upgrade_refusal() -> dict[str, Any] | None:
+    """Return the answer of an upgrade that does not replace the server now, or ``None`` when it may.
+
+    Nothing is signalled here. A live server that does not answer, or that does not
+    report its counts, may be building and is left as it is
+    (:data:`REASON_SERVER_STATE_UNKNOWN`). A server that reports a running or a queued
+    build is handed the upgrade (:func:`_request_pending_upgrade`); one that does not
+    know the request, or whose version the new one's sessions could not talk to, is
+    left as it is with :data:`REASON_BUILDS_IN_FLIGHT`. A server with a pending upgrade
+    whose builds have ended is about to leave, or already is: it is asked too, and when
+    it no longer accepts, the answer is still ``pending``, for the upgrade under way.
     """
     response = _ping()
     if response is None or response.get('status') != 'ok':
-        return None
+        pid = _running_pid()
+        if pid is None or _is_foreign_pid(pid):
+            return None
+        return _state_unknown_refusal(pid, 'does not answer')
     in_flight = _reported_int(response, 'in_flight')
     queued = _reported_int(response, 'queued')
-    if not any(isinstance(count, int) and count > 0 for count in (in_flight, queued)):
+    if not (isinstance(in_flight, int) and isinstance(queued, int)):
+        return _state_unknown_refusal(response.get('pid'), 'does not say how many builds it has')
+    leaving = in_flight == 0 and queued == 0
+    if leaving and response.get('upgrade') != UPGRADE_PENDING:
         return None
     view = _ask('queue') or {}
     listed = view.get('builds')
@@ -1174,16 +1365,8 @@ def _busy_upgrade_refusal() -> dict[str, Any] | None:
         for row in rows
         if isinstance(row, dict) and row.get('route') == 'server'
     ]
-    return {
-        'status': 'error',
+    state = {
         'action': 'upgrade',
-        'reason': REASON_BUILDS_IN_FLIGHT,
-        'error': REASON_BUILDS_IN_FLIGHT,
-        'message': (
-            f'The build server (pid {response.get("pid")}) runs {in_flight} and holds {queued} queued '
-            'build(s), so it was not upgraded and nothing was changed. Run `upgrade` again when they '
-            'have ended, or `upgrade --force` to end them and upgrade now.'
-        ),
         'serving': _SERVING_OLD,
         'running': True,
         'pid': response.get('pid'),
@@ -1193,6 +1376,237 @@ def _busy_upgrade_refusal() -> dict[str, Any] | None:
         'queued': queued,
         'builds': builds,
     }
+    refusal = {
+        'status': 'error',
+        'reason': REASON_BUILDS_IN_FLIGHT,
+        'error': REASON_BUILDS_IN_FLIGHT,
+        'message': (
+            f'The build server (pid {response.get("pid")}) runs {in_flight} and holds {queued} queued '
+            'build(s), so it was not upgraded and nothing was changed. Run `upgrade` again when they '
+            'have ended, or `upgrade --force` to end them and upgrade now.'
+        ),
+        **state,
+    }
+    if leaving:
+        refusal = {
+            **state,
+            'status': 'success',
+            'upgrade': UPGRADE_PENDING,
+            'replaced_pending_upgrade': False,
+            'waits_for': [],
+            'message': (
+                f'The build server (pid {response.get("pid")}) is already leaving for the upgrade that was '
+                'asked for before this one, so nothing was changed. Read `status` in a moment, and run '
+                '`upgrade` again if it then says `stale`.'
+            ),
+        }
+    if response.get('version') != marshalld.VERSION or not isinstance(response.get('pid'), int):
+        # The sessions of the queued builds could not talk to the new version, so the
+        # queue is not carried over to it.
+        return refusal
+    answer = _request_pending_upgrade(int(response['pid']), state, refusal)
+    # Another server came between the ping and the request: it is looked at like the first one.
+    return _busy_upgrade_refusal() if answer is None else answer
+
+
+def _new_version_problem() -> str:
+    """Return why the new version cannot start, or ``''`` when it loads.
+
+    Asked before a busy server is told to leave: a server that exits for a version that
+    is not there would leave the machine without one.
+    """
+    command, env, binary_path = _resolve_daemon_command()
+    if not Path(binary_path).is_file():
+        return f'{binary_path} does not exist'
+    try:
+        probe = subprocess.run(
+            [*command[:-1], '--help'],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=_NEW_VERSION_CHECK_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f'{binary_path} could not be run: {type(exc).__name__}'
+    if probe.returncode != 0:
+        tail = (probe.stderr or '').strip().splitlines()[-1:] or ['no output']
+        return f'{binary_path} does not load: {tail[0]}'
+    return ''
+
+
+def _start_carrier(server_pid: int) -> tuple[dict[str, Any], int]:
+    """Start the process that carries the upgrade out; return what the server answered it, and its pid.
+
+    The process ends by itself on any answer but ``pending``. One that says nothing in
+    :data:`_CARRIER_ANSWER_SECONDS` is ended here, so that it asks for nothing later, and
+    the answer is then empty.
+    """
+    env = dict(os.environ)
+    env['PYTHONPATH'] = os.pathsep.join(p for p in sys.path if p)
+    carrier = subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), _CARRIER_VERB, '--server-pid', str(server_pid)],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
+    _CARRIERS.append(carrier)
+    reply: dict[str, Any] = {}
+    assert carrier.stdout is not None
+    readable, _, _ = select.select([carrier.stdout], [], [], _CARRIER_ANSWER_SECONDS)
+    if readable:
+        try:
+            parsed = json.loads(carrier.stdout.readline() or '{}')
+            reply = parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            reply = {}
+    else:
+        carrier.kill()
+    carrier.stdout.close()
+    return reply, carrier.pid
+
+
+def _request_pending_upgrade(server_pid: int, state: dict[str, Any], refusal: dict[str, Any]) -> dict[str, Any] | None:
+    """Hand a busy server the upgrade and answer at once that it is pending.
+
+    Returns ``None``, with nothing changed, when another server answers in place of ``server_pid``.
+
+    A process of this script is started detached (:func:`run_carry_upgrade`). It asks the
+    server, says here what the server answered, and then starts the new version when
+    the server has handed its queue over and is gone. The server gets its process id
+    and start time and which server is meant: no request names a path or a command. A
+    server that does not know the request is left as it is, with ``refusal``.
+    """
+    problem = _new_version_problem()
+    if problem:
+        return {
+            **state,
+            'status': 'error',
+            'reason': REASON_NEW_VERSION_CANNOT_START,
+            'error': REASON_NEW_VERSION_CANNOT_START,
+            'message': f'The new version cannot start ({problem}), so the build server was not asked to '
+            'leave and nothing was changed.',
+        }
+    reply, carrier_pid = _start_carrier(server_pid)
+    if reply.get('reason') == marshalld.REFUSE_OTHER_SERVER:
+        return None
+    if reply.get('status') != UPGRADE_PENDING:
+        # An older server answers `unknown_op`, and nothing was changed.
+        return refusal
+    waits_for = reply.get('waits_for')
+    _append_lifecycle_audit('upgrade_pending', pid=server_pid, version=marshalld.VERSION, carrier_pid=carrier_pid)
+    return {
+        **state,
+        'status': 'success',
+        'upgrade': UPGRADE_PENDING,
+        'replaced_pending_upgrade': bool(reply.get('replaced', False)),
+        'waits_for': waits_for if isinstance(waits_for, list) else [],
+        'carrier_pid': carrier_pid,
+        'message': (
+            f'The build server (pid {server_pid}) accepted the upgrade. It starts no queued build from '
+            f'now on, ends none, and hands its queue to version {marshalld.VERSION} when the builds in '
+            '`waits_for` have ended. Read `status` for the progress, or run `upgrade --force` to end '
+            'the builds and upgrade now.'
+        ),
+    }
+
+
+def run_carry_upgrade(args: Namespace) -> dict[str, Any]:
+    """Carry a pending upgrade out: the body of the process ``upgrade`` starts for a busy server.
+
+    Not an operator verb. It asks the server for the upgrade under its own process
+    identity and prints the answer as one line for the ``upgrade`` that started it. Then
+    it asks for the handover until the server grants it, waits for the server to exit
+    and starts the new version. It ends without starting anything when a later
+    ``upgrade`` replaced it, when the server is stopped or took the upgrade back, and
+    when the new version does not load: the server then sees that it is gone and goes on
+    with its queue.
+    """
+    server_pid = int(args.server_pid)
+    # Before the request: the pid is that of the server that accepts it, or of one that is gone.
+    server = process_identity(server_pid)
+    me = process_identity(os.getpid())
+    reply = _ask('upgrade', carrier=me, server_pid=server_pid) or {}
+    print(json.dumps(reply), flush=True)
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 1)
+    os.close(devnull)
+    outcome: dict[str, Any] = {'status': 'success', 'action': _CARRIER_VERB, 'started': False}
+    if reply.get('status') != UPGRADE_PENDING:
+        return {**outcome, 'reason': 'not_accepted'}
+    reason = _await_handover(server_pid, me)
+    if reason:
+        return {**outcome, 'reason': reason}
+    return {**outcome, **_start_after_handover(server)}
+
+
+def _await_handover(server_pid: int, me: dict[str, Any]) -> str:
+    """Ask the server for its queue until it hands it over; return ``''``, or why no server is to be started.
+
+    A server that is gone may have handed its queue to the process of a later upgrade,
+    while this one slept. The handover names that process, and it starts the server.
+    """
+    while True:
+        state = _ping()
+        if state is None:
+            if not marshalld.pid_alive(server_pid) or _is_foreign_pid(server_pid):
+                left = read_handover() or {}
+                if left.get('server_pid') != server_pid:
+                    return 'server_gone'
+                return '' if left.get('carrier', me) == me else marshalld.REFUSE_SUPERSEDED
+        elif state.get('upgrade') != UPGRADE_PENDING:
+            return 'upgrade_taken_back'
+        elif not state.get('upgrade_waits_for'):
+            if _new_version_problem():
+                return REASON_NEW_VERSION_CANNOT_START
+            granted = _ask('handover', carrier=me)
+            # No answer says nothing: the server may have handed its queue over all the
+            # same. It is asked again, or found gone with its handover written.
+            if granted is not None:
+                if granted.get('status') == 'ok':
+                    return ''
+                if granted.get('reason') != marshalld.REFUSE_BUILDS_OPEN:
+                    return str(granted.get('reason') or 'handover_refused')
+        time.sleep(_HANDOVER_POLL_SECONDS)
+
+
+def _start_after_handover(server: dict[str, Any]) -> dict[str, Any]:
+    """Start the new version once the server that handed its queue over is gone; return what serves.
+
+    ``server`` is its process identity. A server that does not exit is killed, and never
+    another one that was given its pid. Nothing is started when the handover is gone too:
+    another server has taken it, or a ``stop`` or a ``drain`` took it back
+    (:func:`run_stop`) and the server stays stopped.
+    """
+    server_pid = int(server['pid'])
+    killed = False
+    if (
+        not _wait_for_exit(server_pid, _DRAIN_GRACE_SECONDS)
+        and record_is_live(server)
+        and not _is_foreign_pid(server_pid)
+    ):
+        # It handed its queue over and holds no build; left alone it would keep the new one out.
+        _signal(server_pid, signal.SIGKILL)
+        killed = _wait_for_exit(server_pid, _STOP_GRACE_SECONDS)
+    # The start cleans up after the old server under its lock: another start may already
+    # have a server up. A server this process killed has its record in the line below.
+    started = _start_daemon(record_death=not killed, handover_of=server_pid)
+    if not started.get('running') and not _was_handed_over_by(server_pid):
+        return {'started': False, 'serving': _SERVING_NONE, 'pid': None, 'reason': 'stopped'}
+    serving = _SERVING_NEW if started.get('running') and started.get('pid') != server_pid else _SERVING_NONE
+    _append_lifecycle_audit(
+        'upgrade',
+        drained=True,
+        version=marshalld.VERSION,
+        serving=serving,
+        pending=True,
+        **({'old_daemon_killed': True} if killed else {}),
+    )
+    return {'started': serving == _SERVING_NEW, 'serving': serving, 'pid': started.get('pid')}
 
 
 def _builds_ended_by_shutdown(since: float) -> list[str]:
@@ -1227,9 +1641,14 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
     launch the verified bundle copy. When no daemon is running the drain is a
     no-op and this reduces to a plain start.
 
-    A server that runs or holds builds is not upgraded unless ``--force`` is given:
-    the verb answers ``builds_in_flight``, names the builds and changes nothing
-    (:func:`_busy_upgrade_refusal`). With ``--force``, and for a build that arrives
+    A server that runs or holds builds ends none of them unless ``--force`` is given
+    (:func:`_busy_upgrade_refusal`): it accepts the upgrade and the verb answers
+    ``upgrade: pending`` at once, or the verb changes nothing and answers
+    ``builds_in_flight`` (a server that cannot accept one), ``server_state_unknown``
+    (a live server that does not say what it builds) or ``new_version_cannot_start``.
+    Forced or not, it changes nothing and answers ``server_changing`` while another
+    control verb starts or stops a server.
+    With ``--force``, and for a build that arrives
     after that check, the stopping server ends the builds and ``ended_builds`` names
     them. ``serving`` says which server serves afterwards — ``new``, ``old`` or
     ``none`` — and ``none`` is an error. ``old`` is only ever a server that got no
@@ -1250,10 +1669,11 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
       outlived the window; ``old_daemon_killed`` says whether it was ended after
       it. An upgrade with nothing to drain reports ``True``: there was no process
       that failed to exit.
-    * ``already_running`` — whether the start half found a daemon still up. For
-      an upgrade this is a failure signal, not an idempotent no-op: the drain was
-      supposed to have removed it, so a live daemon here means the old one was
-      never replaced.
+    * ``already_running`` — whether the start half found a daemon up that is not
+      the new one. For an upgrade this is a failure signal, not an idempotent
+      no-op: the version it was to start does not serve. A daemon that another
+      process started in place of the drained one, from the code this upgrade would
+      have started, IS the new one and is reported as such.
 
     A daemon found up by the start half, an old daemon that could not be ended and
     a result without a serving server each set ``status: error``.
@@ -1274,26 +1694,33 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         if refusal is not None:
             return refusal
     signalled_at = time.time()
-    drain_result = run_drain(_args)
-    # Absent `exited` means the drain had no daemon to wait for, which is not a
-    # failure — nothing was left running.
-    drain_exited = bool(drain_result.get('exited', True))
-    old_pid = drain_result.get('pid')
-    signalled = isinstance(old_pid, int) and bool(drain_result.get('was_running'))
     old_daemon_killed = False
-    if not drain_exited and isinstance(old_pid, int) and _is_foreign_pid(old_pid):
-        # The pid was the server's when the drain signalled it and is another program's
-        # now: the server exited and its pid was given away. That program gets no signal.
-        _cleanup_stale_state()
-        drain_exited = True
-    if not drain_exited and isinstance(old_pid, int):
-        # It was told to stop: whether it still answers or not, it takes no build and
-        # exits at a moment of its own, and until then it keeps the new server from
-        # starting. Left alone it would leave the machine without a server.
-        _signal(old_pid, signal.SIGKILL)
-        old_daemon_killed = _wait_for_exit(old_pid, _STOP_GRACE_SECONDS)
-        if old_daemon_killed:
-            _cleanup_stale_state(record_death=False)
+    killed_builds: list[str] = []
+    # No other start gets through until the old server and its builds are gone: what
+    # follows here would end the builds of the server that start had brought up.
+    with _holding_start_lock() as starts_kept_out:
+        drain_result = _drain(ends_upgrade=False, starts_kept_out=starts_kept_out)
+        if drain_result.get('error') == REASON_SERVER_CHANGING:
+            return {**drain_result, 'serving': _SERVING_OLD, 'running': True, 'version': marshalld.VERSION}
+        # Absent `exited` means the drain had no daemon to wait for, which is not a
+        # failure — nothing was left running.
+        drain_exited = bool(drain_result.get('exited', True))
+        old_pid = drain_result.get('pid')
+        signalled = isinstance(old_pid, int) and bool(drain_result.get('was_running'))
+        if not drain_exited and isinstance(old_pid, int) and _is_foreign_pid(old_pid):
+            # The pid was the server's when the drain signalled it and is another program's
+            # now: the server exited and its pid was given away. That program gets no signal.
+            _cleanup_stale_state(exited=old_pid)
+            drain_exited = True
+        if not drain_exited and isinstance(old_pid, int):
+            # It was told to stop: whether it still answers or not, it takes no build and
+            # exits at a moment of its own, and until then it keeps the new server from
+            # starting. Left alone it would leave the machine without a server.
+            _signal(old_pid, signal.SIGKILL)
+            old_daemon_killed = _wait_for_exit(old_pid, _STOP_GRACE_SECONDS)
+            if old_daemon_killed:
+                killed_builds = _end_builds_of_killed_server()
+                _cleanup_stale_state(record_death=False, exited=old_pid)
     old_daemon_stays = not drain_exited and not old_daemon_killed
     if old_daemon_stays:
         # A start would only wait for the server that is stopping, and report it.
@@ -1305,11 +1732,17 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         }
     else:
         start_result = _start_daemon()
-    already_running = bool(start_result.get('already_running', False))
-    # The start half reports `running` only for a server that answered a ping. One it
-    # found already up is not the new one, and the one this verb told to stop serves
-    # nobody, even while it still answers.
+    # The start half reports `running` only for a server that answered a ping. The one
+    # this verb told to stop serves nobody, even while it still answers. One that was up
+    # already is the new one only when it took the old one's place with the new code.
     answering_pid = start_result.get('pid') if start_result.get('running') else None
+    took_its_place = (
+        signalled
+        and isinstance(answering_pid, int)
+        and answering_pid != old_pid
+        and _running_binary_path(answering_pid) == _resolve_daemon_command()[2]
+    )
+    already_running = bool(start_result.get('already_running', False)) and not took_its_place
     if answering_pid is None or (signalled and answering_pid == old_pid):
         serving, answering_pid = _SERVING_NONE, None
     elif already_running:
@@ -1333,6 +1766,8 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         'serving': serving,
         'pid': answering_pid,
         'ended_builds': _builds_ended_by_shutdown(signalled_at),
+        # The builds of an old server that had to be killed: it ended none itself.
+        'killed_builds': killed_builds,
         # The start half is a readiness WAIT now, so `running` is true only when
         # the new daemon answered a ping; a bound the new daemon missed surfaces
         # as `readiness: starting` with `running: false` rather than as a start
@@ -1364,8 +1799,8 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
         _fail(
             'already_running_after_drain',
             'A daemon was already running when the upgrade tried to start version '
-            f'{marshalld.VERSION}; the drain reported a clean exit, so the old daemon '
-            'was never actually replaced.',
+            f'{marshalld.VERSION}, and it is not known to run that code, so that version was '
+            'not started. Read `status`, and run `upgrade` again if it says `stale`.',
         )
     elif serving == _SERVING_NONE:
         _fail(
@@ -1374,6 +1809,26 @@ def run_upgrade(_args: Namespace) -> dict[str, Any]:
             f'(readiness: {result["readiness"]}). Run `start`, and read `status` for the cause.',
         )
     return result
+
+
+def _code_changed(response: dict[str, Any]) -> bool | str:
+    """Return whether the daemon's code changed on disk since it started, or ``unknown``.
+
+    The daemon reports the digest of its code as it started and the directories it was
+    taken of; it is compared with the digest of those directories now. This script may be
+    another copy, so its own files say nothing about the daemon's. A daemon that reports
+    either not, and files that cannot be read now, give ``unknown``: neither is evidence
+    of a current daemon.
+    """
+    reported = response.get(marshalld.CODE_DIGEST_FIELD)
+    stated = response.get(marshalld.CODE_DIRECTORIES_FIELD)
+    directories = [Path(name) for name in stated if isinstance(name, str) and name] if isinstance(stated, list) else []
+    if not isinstance(reported, str) or not reported or not directories:
+        return _UNREPORTED
+    present = marshalld.code_digest(directories)
+    if not present:
+        return _UNREPORTED
+    return reported != present
 
 
 def run_status(_args: Namespace) -> dict[str, Any]:
@@ -1423,6 +1878,9 @@ def run_status(_args: Namespace) -> dict[str, Any]:
         pid = response.get('pid')
         running_binary_path = _running_binary_path(pid) if isinstance(pid, int) else None
         diverges = running_binary_path is not None and running_binary_path != resolved_binary_path
+        code_changed = _code_changed(response)
+        waits_for = response.get('upgrade_waits_for')
+        reserve_detail = response.get('memory_reserve_detail')
         result: dict[str, Any] = {
             'status': 'success',
             'action': 'status',
@@ -1435,6 +1893,14 @@ def run_status(_args: Namespace) -> dict[str, Any]:
             # The resolve-now path: which binary a fresh start would launch today.
             'resolved_binary_path': resolved_binary_path,
             'binary_diverges': diverges,
+            # Whether the code at the daemon's own path changed since it started. A
+            # daemon that sends no digest is of unknown age, never a current one.
+            'code_changed': code_changed,
+            'stale': True if diverges or code_changed is True else code_changed,
+            # A pending upgrade and the builds it waits for; `unknown` from a daemon
+            # that predates the request.
+            'upgrade': _reported_text(response, 'upgrade'),
+            **({'upgrade_waits_for': waits_for} if isinstance(waits_for, list) else {}),
             # Reported only when the daemon actually sent them; an absent count
             # is `unknown`, NEVER 0 — see `_reported_int`.
             'in_flight': _reported_int(response, 'in_flight'),
@@ -1445,6 +1911,14 @@ def run_status(_args: Namespace) -> dict[str, Any]:
             # question. An older daemon sends neither and both read `unknown`.
             'max_slots': _reported_int(response, 'max_slots'),
             'max_slots_source': _reported_text(response, 'max_slots_source'),
+            # The memory rule as the RUNNING daemon applies it: whether it holds builds
+            # back, the reserve and the reading. `not_in_effect` says that the available
+            # memory cannot be read here; an older daemon sends none and all read `unknown`.
+            'memory_rule': _reported_text(response, 'memory_rule'),
+            'memory_reserve_mb': _reported_int(response, 'memory_reserve_mb'),
+            'memory_reserve_source': _reported_text(response, 'memory_reserve_source'),
+            **({'memory_reserve_detail': reserve_detail} if isinstance(reserve_detail, str) else {}),
+            'memory_available_mb': _reported_int(response, 'memory_available_mb'),
             'socket_path': str(marshalld.socket_path()),
             'caller_root': caller_root,
             'registered': registered,
@@ -1462,6 +1936,21 @@ def run_status(_args: Namespace) -> dict[str, Any]:
                 'running daemon provenance is unknown (could not read the live process argv); '
                 'the resolved-now path is NOT substituted for it'
             )
+        elif code_changed is True:
+            result['note'] = (
+                f'running daemon is STALE: the code at {running_binary_path} changed after it started; '
+                'run `upgrade` to start the present code'
+            )
+        elif code_changed is not False:
+            result['note'] = (
+                'running daemon reports no digest of its code, so it is of unknown age and may predate '
+                'the present code; run `upgrade` to start the present code'
+            )
+        if result['upgrade'] == UPGRADE_PENDING:
+            result['upgrade_note'] = (
+                'an upgrade is pending: the server starts no queued build, and the new version takes '
+                'the queue over when the builds in `upgrade_waits_for` have ended'
+            )
         return {**result, **_queue_fields(queue_view(_ask('queue'), remedy=''))}
 
     reason = _down_reason()
@@ -1472,6 +1961,8 @@ def run_status(_args: Namespace) -> dict[str, Any]:
         'reason': reason,
         # A live daemon that does not answer has to be replaced; a start would find it.
         **_queue_fields(queue_view(None, remedy='upgrade' if reason == 'unreachable' else 'start')),
+        # What a build in process applies while no server answers.
+        **_memory_report(),
         # No running process to read provenance from — report only the resolve-now
         # path, explicitly named so it is never misread as the running binary.
         'resolved_binary_path': resolved_binary_path,
@@ -1675,9 +2166,9 @@ def _per_repo_report() -> dict[str, Any]:
 
 
 def run_config_get(_args: Namespace) -> dict[str, Any]:
-    """Report the machine-global build-slot cap and the caller's demoted key.
+    """Report the machine-global build-slot cap, the memory rule and the caller's demoted key.
 
-    Read-only: it writes neither file. The two halves are reported together
+    Read-only: it writes neither file. The cap and the demoted key are reported together
     because that pairing IS the operator's question — "what cap am I running
     under, and is the key in my repository doing anything?" — and answering only
     one half is what leaves an operator editing an inert key.
@@ -1686,12 +2177,46 @@ def run_config_get(_args: Namespace) -> dict[str, Any]:
         'status': 'success',
         'action': 'config get',
         **_cap_report(resolve_max_slots()),
+        **_memory_report(),
         **_per_repo_report(),
     }
 
 
+def _memory_report() -> dict[str, Any]:
+    """Report the memory rule as it stands: its state, the reserve and where it comes from.
+
+    ``memory_rule`` is ``in_effect``, ``off`` for a reserve of ``0``, or ``not_in_effect``
+    where the available memory cannot be read. A setting that is invalid or unreadable is
+    named with its detail, and the default share applies in its place.
+    """
+    rule = memory_rule()
+    report = rule.report()
+    if rule.setting.detail:
+        report['memory_reserve_detail'] = rule.setting.detail
+    return report
+
+
+def _set_memory_reserve(megabytes: int) -> dict[str, Any] | None:
+    """Store the memory reserve; return an error payload when it could not be stored."""
+    try:
+        write_memory_reserve(megabytes)
+    except ValueError as exc:
+        return make_error(str(exc), code=ErrorCode.INVALID_INPUT, action='config set')
+    except TimeoutError as exc:
+        return make_error(str(exc), code=ErrorCode.TIMEOUT, action='config set')
+    except OSError as exc:
+        return make_error(str(exc), action='config set', reason='machine_config_write_failed')
+    return None
+
+
 def run_config_set(args: Namespace) -> dict[str, Any]:
-    """Set the machine-global build-slot cap to ``--max-slots N``.
+    """Set the machine-global build-slot cap (``--max-slots``), the memory reserve, or both.
+
+    ``--memory-reserve-mb N`` is the memory that must stay available before one more build
+    starts, in MiB; ``0`` turns the rule off. It is validated before anything is written,
+    so a call that names an invalid reserve changes neither setting. When the cap was
+    stored and the reserve then could not be, the error carries ``max_slots_written: true``.
+    A running daemon and every in-process build read the reserve again at each start.
 
     Rejects anything that cannot be a cap — a non-positive int, a non-int, and a
     ``bool`` (argparse ``type=int`` already excludes the latter two from the CLI,
@@ -1703,8 +2228,31 @@ def run_config_set(args: Namespace) -> dict[str, Any]:
     The reported resolution is re-read from disk after the write, so the operator
     sees what was actually persisted rather than what was requested.
     """
+    max_slots = getattr(args, 'max_slots', None)
+    reserve = getattr(args, 'memory_reserve_mb', None)
+    if reserve is not None and (isinstance(reserve, bool) or not isinstance(reserve, int) or reserve < 0):
+        return make_error(
+            f'memory_reserve_mb must be a non-negative integer, got {reserve!r}',
+            code=ErrorCode.INVALID_INPUT,
+            action='config set',
+        )
+    if max_slots is None:
+        if reserve is None:
+            return make_error(
+                'config set needs --max-slots, --memory-reserve-mb, or both',
+                code=ErrorCode.INVALID_INPUT,
+                action='config set',
+            )
+        failed = _set_memory_reserve(reserve)
+        return failed or {
+            'status': 'success',
+            'action': 'config set',
+            **_cap_report(resolve_max_slots()),
+            **_memory_report(),
+            'note': 'Every build start reads the reserve again, so no restart is required.',
+        }
     try:
-        cap = write_max_slots(args.max_slots)
+        cap = write_max_slots(max_slots)
     except ValueError as exc:
         return make_error(str(exc), code=ErrorCode.INVALID_INPUT, action='config set')
     except TimeoutError as exc:
@@ -1729,10 +2277,15 @@ def run_config_set(args: Namespace) -> dict[str, Any]:
         # specific arm must be reachable, or every guard timeout would be
         # reclassified as a write failure and lose its ``TIMEOUT`` code.
         return make_error(str(exc), action='config set', reason='machine_config_write_failed')
+    if reserve is not None:
+        failed = _set_memory_reserve(reserve)
+        if failed is not None:
+            return {**failed, 'max_slots_written': True}
     return {
         'status': 'success',
         'action': 'config set',
         **_cap_report(cap),
+        **_memory_report(),
         'note': (
             'A running daemon applies the new cap on its next submit — it re-resolves '
             'the cap per submit, so no restart is required.'
@@ -2324,8 +2877,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help=(
             'Report running version, in-flight/queued counts (unknown when the daemon did not '
             'send them, never 0), the applied build-slot cap with its source (unknown for a daemon '
-            'predating the fields; a degraded source is warned about), and running-vs-resolved '
-            'binary provenance (divergence flagged; unknown never the resolved path).'
+            'predating the fields; a degraded source is warned about), the memory rule, whether the '
+            'daemon is stale (its binary differs from the resolved one, or its code changed since it '
+            'started), and a pending upgrade with the builds it waits for.'
         ),
         allow_abbrev=False,
     ).set_defaults(func=run_status)
@@ -2334,7 +2888,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     upgrade = sub.add_parser(
         'upgrade',
-        help='Drain then start the verified version; a server with builds is left alone unless forced.',
+        help='Start the verified version; a server with builds is upgraded when they have ended, unless forced.',
         allow_abbrev=False,
     )
     upgrade.add_argument(
@@ -2343,6 +2897,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help='End the running and the queued builds of the server and upgrade it.',
     )
     upgrade.set_defaults(func=run_upgrade)
+    carry = sub.add_parser(
+        _CARRIER_VERB,
+        help='Internal: the process `upgrade` starts to carry out the upgrade of a busy server.',
+        allow_abbrev=False,
+    )
+    carry.add_argument('--server-pid', type=int, required=True, help='The process id of the server to replace.')
+    carry.set_defaults(func=run_carry_upgrade)
 
     logs = sub.add_parser(
         'logs',
@@ -2362,28 +2923,35 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     config = sub.add_parser(
         'config',
-        help='Read, set, or migrate the machine-global build-slot cap.',
+        help='Read or set the machine-global build-slot cap and memory reserve, or migrate the cap.',
         allow_abbrev=False,
     )
     config_sub = config.add_subparsers(dest='config_command', required=True)
     config_sub.add_parser(
         'get',
         help=(
-            'Report the machine-global max_slots with its source and path, plus this '
+            'Report the machine-global max_slots with its source and path, the memory rule, plus this '
             "project's per-repo key (absent, or its value with in_effect: false)."
         ),
         allow_abbrev=False,
     ).set_defaults(func=run_config_get)
     config_set = config_sub.add_parser(
         'set',
-        help='Set the machine-global max_slots (a running daemon applies it on its next submit).',
+        help='Set the machine-global max_slots, the memory reserve, or both (no restart is required).',
         allow_abbrev=False,
     )
     config_set.add_argument(
         '--max-slots',
         type=int,
-        required=True,
         help='The machine-global build-slot cap — a positive integer.',
+    )
+    config_set.add_argument(
+        '--memory-reserve-mb',
+        type=int,
+        help=(
+            'The memory that must stay available before one more build starts, in MiB; '
+            '0 turns the rule off. Unset, it is a third of the memory of the machine.'
+        ),
     )
     config_set.set_defaults(func=run_config_set)
     config_sub.add_parser(

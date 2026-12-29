@@ -100,6 +100,7 @@ from pathlib import Path
 from typing import Any
 
 from _build_directory_state import WAITS_FOR_DIRECTORY, WAITS_FOR_NO_PARALLEL, MachineBuild
+from _build_memory import WAITS_FOR_MEMORY, describe_amounts
 from file_ops import get_marshal_path, read_json
 from marketplace_bundles import resolve_sibling_skill_path
 from marketplace_paths import NO_PLAN_SENTINEL, names_real_plan
@@ -552,6 +553,15 @@ def describe_lone_wait(reason: str, blocker: dict[str, Any]) -> str:
     return f'this build runs alone (--no-parallel) and {who} goes first'
 
 
+def describe_memory_wait(memory: Any) -> str:
+    """Say how much memory is available and how much a build needs before it starts.
+
+    Args:
+        memory: The ``memory`` field of the acquire (``available_mb``, ``required_mb``).
+    """
+    return f'{describe_amounts(memory)} while another build runs or waits ahead'
+
+
 class DirectoryLockUnavailable(RuntimeError):
     """Raised when the per-directory lock answers an error instead of a decision.
 
@@ -677,6 +687,10 @@ def directory_lock(
     one that runs alone runs or is ahead. Both waits share the one wait bound and
     neither is part of the build's own timeout, which starts with the build.
 
+    The acquire also holds a build back while the machine is short of memory and another
+    build runs (``_build_memory``). That wait shares the bound too, but it never fails the
+    build: when the bound ends on memory alone, the build starts.
+
     Args:
         directory: The build's working directory (canonicalised here, so two
             spellings of one worktree are one key).
@@ -713,6 +727,7 @@ def directory_lock(
     # the directory's FIFO with a live pid, so a leak would pin the directory for
     # everyone until the process dies. Releasing here is the guarantee; the
     # age-based reclaim in `build_queue` is the backstop.
+    ignore_memory = False
     try:
         while True:
             result = _directory_acquire(
@@ -725,6 +740,7 @@ def directory_lock(
                 notation=notation,
                 build_timeout_seconds=build_timeout_seconds,
                 variant=variant,
+                ignore_memory=ignore_memory,
             )
             if result.get('status') != 'success':
                 raise DirectoryLockUnavailable(key, str(result.get('error')))
@@ -733,6 +749,19 @@ def directory_lock(
             waiting_on = result.get('waiting_on') or {}
             reason = str(result.get('waiting_reason') or WAITS_FOR_DIRECTORY)
             waited = time.monotonic() - started
+            if reason == WAITS_FOR_MEMORY:
+                if waited >= bound:
+                    # Memory alone never fails a build: it asks once more without the rule,
+                    # and whatever else holds it back then is the reason it does not start.
+                    _announce('[BUILD-QUEUE] the wait for memory ran out; the build starts without it')
+                    ignore_memory = True
+                    continue
+                if announced != WAITS_FOR_MEMORY:
+                    # The available amount changes at every ask, so the wait is said once.
+                    _announce(f'[BUILD-QUEUE] waiting ({reason}): {describe_memory_wait(result.get("memory"))}')
+                    announced = WAITS_FOR_MEMORY
+                time.sleep(_DIRECTORY_POLL_SECONDS)
+                continue
             if waited >= bound:
                 raise DirectoryBusy(key, waiting_on, waited, reason)
             if reason != WAITS_FOR_DIRECTORY:

@@ -8,8 +8,8 @@ ORCHESTRATION (``reconcile``) is driven with injected fakes so the safety
 properties are asserted without a real daemon:
 
 * idle-and-stale → upgrade (reconciled);
-* BUSY-and-stale → NOT drained (no reconcile verb runs at all), deferral marker
-  written, the in-flight job left untouched — the deliverable that matters most;
+* BUSY-and-stale → the ``upgrade`` that ends no build is asked for; a server that
+  does not know the request refuses it and the deferral marker is written;
 * down-but-enrolled (socket_absent) → plain start, no drain;
 * running the fresh pin → no-op;
 * not enrolled / status unavailable → silent no-op;
@@ -68,21 +68,16 @@ def test_idle_and_stale_decides_upgrade():
     assert rd.decide(status) == rd.ReconcileDecision(rd.ACTION_UPGRADE, 'idle_and_stale')
 
 
-def test_busy_and_stale_decides_defer_not_upgrade():
-    # The BUSY case: something is in flight, so the reconcile must DEFER, never
-    # drain. This is the safety property the whole gate exists to protect.
+def test_busy_and_stale_decides_the_upgrade_that_ends_no_build():
+    # The BUSY case: `upgrade` without `--force` hands a busy server the request and
+    # ends no build, so the reconcile asks for it under a reason of its own.
     status = _status(running_binary_path=_RUNNING_STALE, binary_diverges=True, in_flight=1, queued=0)
-    decision = rd.decide(status)
-    assert decision.action == rd.ACTION_DEFER
-    assert decision.action != rd.ACTION_UPGRADE
-    assert decision.reason == 'busy'
+    assert rd.decide(status) == rd.ReconcileDecision(rd.ACTION_UPGRADE, 'busy_and_stale')
 
 
 def test_queued_work_also_counts_as_busy():
-    # A queued-but-not-running job would be silently lost on a drain, so a nonzero
-    # queue is busy too.
     status = _status(running_binary_path=_RUNNING_STALE, binary_diverges=True, in_flight=0, queued=2)
-    assert rd.decide(status).action == rd.ACTION_DEFER
+    assert rd.decide(status) == rd.ReconcileDecision(rd.ACTION_UPGRADE, 'busy_and_stale')
 
 
 def test_socket_absent_but_enrolled_decides_plain_start():
@@ -164,7 +159,7 @@ def test_counts_arriving_as_strings_are_still_counts():
     assert rd.decide(idle) == rd.ReconcileDecision(rd.ACTION_UPGRADE, 'idle_and_stale')
 
     busy = _status(running_binary_path=_RUNNING_STALE, binary_diverges=True, in_flight='1', queued='0')
-    assert rd.decide(busy).reason == 'busy'
+    assert rd.decide(busy).reason == 'busy_and_stale'
 
 
 # =============================================================================
@@ -233,11 +228,13 @@ def test_idle_and_stale_runs_upgrade_and_clears_marker(marker):
     assert summary['owed_cleared'] is True
 
 
-def test_busy_defer_never_runs_a_reconcile_verb_and_writes_marker(marker):
-    # THE critical test: a busy-and-stale daemon is left entirely untouched — no
-    # upgrade, no start, no drain — so the in-flight job cannot be drained. Only a
-    # readable deferral marker is written.
-    runner = _Runner()
+_REFUSED_FOR_BUILDS = {'status': 'error', 'reason': 'builds_in_flight', 'in_flight': 1, 'queued': 0}
+
+
+def test_a_busy_server_that_does_not_know_the_request_is_left_alone_and_owed(marker):
+    # The only verb that runs is `upgrade` without `--force`, which ends no build. A
+    # server that does not know the request refuses it, and the marker says it is owed.
+    runner = _Runner(_REFUSED_FOR_BUILDS)
     status = _status(running_binary_path=_RUNNING_STALE, binary_diverges=True, in_flight=1)
 
     summary = rd.reconcile(
@@ -247,12 +244,8 @@ def test_busy_defer_never_runs_a_reconcile_verb_and_writes_marker(marker):
         now='T1',
     )
 
-    assert summary['action'] == rd.ACTION_DEFER
-    # No mutating control verb was issued — the daemon (and its in-flight job) is
-    # untouched. A deferral log with a killed job would be a failed deliverable.
-    assert runner.calls == []
-    # The deferral is observable after the fact without a raw log scan.
-    assert marker.exists()
+    assert (summary['action'], summary['reconcile_result']) == (rd.ACTION_UPGRADE, 'deferred')
+    assert runner.calls == ['upgrade']
     recorded = json.loads(marker.read_text(encoding='utf-8'))
     assert recorded['owed'] is True
     assert recorded['reason'] == 'busy'
@@ -261,7 +254,7 @@ def test_busy_defer_never_runs_a_reconcile_verb_and_writes_marker(marker):
 
 
 def test_defer_count_increments_across_busy_syncs(marker):
-    runner = _Runner()
+    runner = _Runner(_REFUSED_FOR_BUILDS)
     status = _status(running_binary_path=_RUNNING_STALE, binary_diverges=True, in_flight=1)
 
     first = rd.reconcile(status_reader=lambda: status, action_runner=runner, marker=marker, now='T1')
@@ -275,8 +268,8 @@ def test_defer_count_increments_across_busy_syncs(marker):
     assert recorded['since'] == 'T1'
     assert recorded['last_deferred'] == 'T3'
     assert recorded['defer_count'] == 3
-    # Still no reconcile verb ever ran across the three busy syncs.
-    assert runner.calls == []
+    # Nothing but the upgrade that ends no build ran across the three busy syncs.
+    assert runner.calls == ['upgrade'] * 3
 
 
 def test_socket_absent_runs_start(marker):

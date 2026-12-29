@@ -5,7 +5,7 @@
 Notation: ``plan-marshall:build-server-client:build_server``
 
 This is the tiny, deterministic consumption surface a build-dispatching context
-uses to talk to ``marshalld``. It owns five verbs and NOTHING else — it never
+uses to talk to ``marshalld``. It owns the verbs below and NOTHING else — it never
 provisions, starts, registers, or enrols anything (that is the separate
 user-invocable ``manage-build-server`` control skill, the anti-laundering wall):
 
@@ -24,6 +24,8 @@ user-invocable ``manage-build-server`` control skill, the anti-laundering wall):
   plan.
 * ``queue`` — list every build of the machine, whoever started it, with its expected
   start and end. A daemon that is down or predates the list is named with the remedy.
+* ``cancel`` — end one build of the daemon and never the daemon. A build of another
+  working tree, or one that several submits stand behind, is ended only with ``--force``.
 * ``ping`` — the identity handshake alone: report the daemon version/pid, or
   ``down`` + a named reason.
 * ``preflight`` — F2, ONE deterministic call returning exactly one of
@@ -32,7 +34,7 @@ user-invocable ``manage-build-server`` control skill, the anti-laundering wall):
 
 The daemon answers one op per connection (it reads one frame, replies, closes), so
 the S3 handshake is its own short-lived ``ping`` connection distinct from the
-follow-up ``submit`` / ``wait`` / ``queue`` connection. The socket lives beside the registry
+connection of the request that follows it. The socket lives beside the registry
 under the machine-global marshalld state dir; the client resolves it from
 :func:`_build_server_registry.registry_dir` rather than importing the daemon.
 
@@ -50,18 +52,43 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import socket
+import time
+import uuid
 from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
+from _build_server_handover import (
+    HANDOVER_RETRY_SECONDS,
+    HANDOVER_SUBMIT_FLAG,
+    REASON_HANDOVER_VOID,
+    REFUSE_HANDOVER,
+    REFUSE_SUBMIT_TOO_OLD,
+    STATE_VOID,
+    SUBMIT_FIRST_SENT_FIELD,
+    SUBMIT_ID_FIELD,
+    announced_until,
+    give_up_handover,
+    had_queued,
+    look_at_handover,
+    server_has_job,
+)
 from _build_server_protocol import (
     APPLIED_BOUND_WIRE_FIELDS,
+    CANCEL_FORCIBLE,
+    ERROR_SUBMIT_NOT_CONFIRMED,
     LIVE_STATUSES,
     PROTOCOL_VERSION,
+    REASON_CANCELLED,
+    REFUSE_IN_PROCESS_BUILD,
+    REFUSE_OTHER_TREE,
+    REFUSE_SEVERAL_SUBMITS,
     STATUS_KILLED,
+    STATUS_NOT_FOUND,
     STATUS_QUEUED,
     STATUS_REFUSED,
     TERMINAL_STATUSES,
@@ -114,7 +141,25 @@ REASON_UNREACHABLE = 'unreachable'
 REASON_VERSION_MISMATCH = 'version_mismatch'
 REASON_HANDSHAKE_FAILED = 'handshake_failed'
 
+REASON_REPLY_LOST = 'reply_lost'
+"""``reason`` of a cancel or a submit that was sent and whose answer did not arrive.
+
+It is not one of the fallback reasons: a submit reports it with
+:data:`ERROR_SUBMIT_NOT_CONFIRMED`."""
+
+UNANSWERED_FIELD = 'unanswered'
+"""Key of a ``wait`` result: why the server that has the job did not answer this session.
+
+``job_status`` is then ``queued`` because nothing better is known; the job may have ended."""
+
+_LOST_SUBMIT_SECONDS = 90.0
+"""How long a submit whose answer was lost asks a server that may have its job.
+
+A server that lives and answers nobody for that long is not waited for. It may still go on and
+build the job, so the session reports :data:`ERROR_SUBMIT_NOT_CONFIRMED` and builds nothing."""
+
 _KILLED_MESSAGE = 'externally killed — not flaky, do not blind-retry'
+_CANCELLED_MESSAGE = 'cancelled with `build_server cancel` — the build was ended on request and has no result'
 
 # Fields passed through from a daemon status payload to the client-facing TOON. What a
 # job's reply says about its place in the queue is added by `job_view`.
@@ -145,6 +190,7 @@ _PASSTHROUGH_STATUS_FIELDS = (
     'project_dir',
     # How long an admitted-but-not-started job has waited, or a started one did.
     'queued_seconds',
+    UNANSWERED_FIELD,
 )
 
 
@@ -210,6 +256,10 @@ def _socket_owner_reason(sock_path: Path) -> str | None:
     return None
 
 
+class ReplyLost(FrameError):
+    """The daemon got the request and its answer did not arrive: it may have carried the request out."""
+
+
 def _call_daemon(request: dict[str, Any], *, timeout: float) -> dict[str, Any]:
     """Open a short-lived connection, send one request frame, return the response.
 
@@ -224,15 +274,18 @@ def _call_daemon(request: dict[str, Any], *, timeout: float) -> dict[str, Any]:
         The decoded response payload.
 
     Raises:
-        OSError: on connect / I/O failure.
-        FrameError: on a truncated or malformed response frame.
+        OSError: on connect / send failure; the daemon has not read the request.
+        ReplyLost: when the request was sent and no readable answer came back.
     """
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
     try:
         sock.connect(str(_socket_path()))
         send_frame(sock, request)
-        return recv_frame(sock)
+        try:
+            return recv_frame(sock)
+        except (OSError, FrameError) as exc:
+            raise ReplyLost(str(exc)) from exc
     finally:
         sock.close()
 
@@ -262,6 +315,138 @@ def _handshake(sock_path: Path) -> tuple[dict[str, Any] | None, str | None]:
     if str(response.get('version', '')) != PROTOCOL_VERSION:
         return None, REASON_VERSION_MISMATCH
     return response, None
+
+
+def _ask_for_job(request: dict[str, Any], *, timeout: float, bound: float) -> tuple[dict[str, Any] | None, str | None]:
+    """Ask for a job a server has or may have, and return without an answer only when this session may build it.
+
+    The request is a ``wait``, whose job a server has queued, or a ``submit``. A submit that
+    was sent and whose answer was lost may be queued too, so it is sent again: its id makes
+    it the same one. A submit that reached no server has no job there.
+
+    :func:`_ask_through_handover` ends when the announced time is over. The new server may
+    have the job by then and serve a moment later, so this session first says that it takes
+    the job back (:func:`_build_server_handover.give_up_handover`). When the server was
+    faster the job is the server's for as long as its process lives, because it may go on
+    at any moment and build it. That holds also after the server served and removed the
+    handover (:func:`_build_server_handover.server_has_job`), and while nobody has said yet
+    who builds the job. The server is asked on until ``bound`` seconds have passed. A ``wait``
+    is then answered that its job is queued, as by a server that has not started it, and once no
+    change of servers is announced any more also why no server answered (:data:`UNANSWERED_FIELD`).
+    A submit has no job id to answer with, so its reason is :data:`ERROR_SUBMIT_NOT_CONFIRMED`: the one
+    reason after which this session must not build.
+
+    That is also the reason when the submit is sent again and the answer names no job, or none
+    comes. Both speak of the later try. The first may have been accepted, by this server or
+    by one before it, and the build may have run. So after a lost answer this session builds
+    only a job that it took back, which is one that the handover had queued
+    (:func:`_build_server_handover.had_queued`): a build that ended before is not in it.
+
+    Returns:
+        ``(response, None)`` or ``(None, reason)``, with the reasons of
+        :func:`_ask_through_handover` and the one above.
+    """
+    waits = request['op'] == 'wait'
+    may_be_queued = waits
+    ends = time.monotonic() + bound
+    # Read before the first try, because a server that serves during it removes the file.
+    handed_over = bool(look_at_handover())
+    asked_again = False
+    while True:
+        response, reason = _ask_through_handover(
+            request, timeout=timeout, lost_reply='' if waits else REASON_REPLY_LOST, ends=ends
+        )
+        may_be_queued = may_be_queued or reason == REASON_REPLY_LOST
+        if response is not None:
+            settled = waits or not may_be_queued or response.get('status') == STATUS_QUEUED
+            if settled or response.get('reason') == REFUSE_SUBMIT_TOO_OLD:
+                return response, None
+            return None, ERROR_SUBMIT_NOT_CONFIRMED
+        if not may_be_queued:
+            return None, reason
+        found = give_up_handover()
+        if not found and not (waits and server_has_job(request['job_id'])):
+            # The new server removed the handover once it served, so it answers now, or there was none.
+            # A server that loses the answer again still takes requests, so it is asked until the end.
+            once_more = not asked_again and (handed_over or reason in (REASON_HANDOVER_VOID, REASON_REPLY_LOST))
+            if not once_more and (reason != REASON_REPLY_LOST or time.monotonic() >= ends):
+                return None, reason if waits else ERROR_SUBMIT_NOT_CONFIRMED
+            if asked_again:
+                time.sleep(HANDOVER_RETRY_SECONDS)
+            asked_again = True
+            continue
+        handed_over = True
+        if found.get('state') == STATE_VOID:
+            taken_back = waits or had_queued(found, request[SUBMIT_ID_FIELD])
+            return None, REASON_HANDOVER_VOID if taken_back else ERROR_SUBMIT_NOT_CONFIRMED
+        if time.monotonic() >= ends:
+            if not waits:
+                return None, ERROR_SUBMIT_NOT_CONFIRMED
+            # During an announced change nothing is wrong yet: the new server is starting.
+            unanswered = {} if reason == REASON_HANDOVER_VOID else {UNANSWERED_FIELD: reason}
+            return {'status': STATUS_QUEUED, 'job_id': request['job_id'], **unanswered}, None
+        time.sleep(HANDOVER_RETRY_SECONDS)
+
+
+def _ask_through_handover(
+    request: dict[str, Any] | None, *, timeout: float, lost_reply: str = '', ends: float | None = None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Hand the daemon one request after the handshake, and wait through a change of servers.
+
+    With no ``request`` the answer to the handshake is the response.
+
+    While a server has announced that it hands its queue to the next one
+    (:func:`_build_server_handover.announced_until`), a request that finds no server, or
+    that the leaving server answers with the handover mark, is tried again until the
+    announced time has passed. Without an announcement nothing is tried twice, so a
+    server that is only down costs the caller no time. A try may take long, so whether
+    a change is announced is read before the first one.
+
+    ``lost_reply`` is for a request that must not count as undone when its answer is lost
+    (:class:`ReplyLost`): it is then the reason, whatever a later try finds.
+
+    ``ends`` is the ``time.monotonic()`` at which the request is over. No try follows it,
+    also while the change is still announced. Each try of a ``wait`` asks the server to
+    answer within what is left of it, in whole seconds, and ``timeout`` comes on top.
+
+    Returns:
+        ``(response, None)``, or ``(None, reason)`` with the degraded reason of the last
+        try. After a wait for a new server that did not come the reason is
+        :data:`REASON_HANDOVER_VOID`: no server is known to be down, the announced one
+        was not there in time, so the fallback record counts no degraded build. A response
+        that follows a lost answer comes with ``lost_reply`` as the reason.
+    """
+    waited = announced_until() is not None
+    waits = request is not None and request['op'] == 'wait'
+    last_try = False
+    lost = ''
+    while True:
+        response, reason = _handshake(_socket_path())
+        if request is not None and reason is None:
+            bound = max(0, math.ceil(ends - time.monotonic())) if waits and ends is not None else 0
+            asked = {**request, 'bound': bound} if waits else request
+            try:
+                response = _call_daemon(asked, timeout=timeout + bound)
+            except (OSError, FrameError) as exc:
+                response, reason = None, REASON_UNREACHABLE
+                if isinstance(exc, ReplyLost):
+                    lost = lost_reply
+        if response is not None and response.get(HANDOVER_SUBMIT_FLAG) is not True:
+            return response, lost or None
+        until = announced_until()
+        if until is None:
+            if response is not None:
+                return response, lost or None
+            if waited and not last_try:
+                # The announcement ended while this try ran: the new server may have
+                # taken it a moment ago, so it is asked once more.
+                last_try = True
+                continue
+            return None, lost or (REASON_HANDOVER_VOID if waited else reason)
+        waited = True
+        if ends is not None and time.monotonic() >= ends:
+            return None, lost or REASON_HANDOVER_VOID
+        time.sleep(max(0.0, min(HANDOVER_RETRY_SECONDS, until - time.time())))
 
 
 # ---------------------------------------------------------------------------
@@ -360,7 +545,15 @@ def _render_job_status(response: dict[str, Any]) -> dict[str, Any]:
     if 'errors' in response:
         out['errors'] = response['errors']
     if job_status == STATUS_KILLED:
-        out['message'] = _KILLED_MESSAGE
+        cancelled = response.get('reason') == REASON_CANCELLED
+        out['message'] = _CANCELLED_MESSAGE if cancelled else _KILLED_MESSAGE
+    if UNANSWERED_FIELD in out:
+        why = out[UNANSWERED_FIELD]
+        out['message'] = (
+            f'the server that took this build did not answer this session ({why}), so the build may be queued, '
+            'running or ended there. Do not build it in process. Asking again does not help while the reason stays: '
+            f'see `manage_build_server {_QUEUE_REMEDIES.get(why, "status")}`.'
+        )
     return out
 
 
@@ -533,6 +726,25 @@ def _notation_from_command(command: list[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _submit_not_confirmed(plan_id: str, notation: str, reason: str) -> dict[str, Any]:
+    """Report a submit that a server may have accepted; it is no reason to build in process."""
+    _audit_log(
+        plan_id,
+        'WARNING',
+        f'build-server submit not confirmed: reason={reason} notation={notation}; nothing was built in this session',
+    )
+    return {
+        'status': 'error',
+        'error': ERROR_SUBMIT_NOT_CONFIRMED,
+        'reason': reason,
+        'message': f'a build server may have accepted this build without this session getting its answer ({reason}), '
+        'so whether it runs or has run there is unknown. This session built nothing. Find out what became of it '
+        'before you run the build again, which may build it a second time: `build_server queue` lists it while it '
+        'is queued or running, and `manage_build_server logs` shows submits the server accepted and how their '
+        'jobs ended, but not which submit a job belongs to. A job that neither names may have run all the same.',
+    }
+
+
 def run_submit(args: Namespace) -> dict[str, Any]:
     """Verify the daemon, submit a job, and record the ``job_id`` for re-attach."""
     try:
@@ -570,25 +782,27 @@ def run_submit(args: Namespace) -> dict[str, Any]:
         timeout=args.timeout,
     )
 
-    _, reason = _handshake(_socket_path())
-    if reason is not None:
+    # The flag says that this session waits through a change of servers, so the job
+    # may be handed to the next one. The id and the time are the same each time this submit is sent.
+    request = {
+        'op': 'submit',
+        'job': spec.to_dict(),
+        HANDOVER_SUBMIT_FLAG: True,
+        SUBMIT_ID_FIELD: uuid.uuid4().hex,
+        SUBMIT_FIRST_SENT_FIELD: time.time(),
+    }
+    response, reason = _ask_for_job(request, timeout=_CONNECT_TIMEOUT_SECONDS, bound=_LOST_SUBMIT_SECONDS)
+    if reason == ERROR_SUBMIT_NOT_CONFIRMED:
+        return _submit_not_confirmed(plan_id, notation, REASON_REPLY_LOST)
+    if response is not None and response.get('reason') == REFUSE_SUBMIT_TOO_OLD:
+        return _submit_not_confirmed(plan_id, notation, REFUSE_SUBMIT_TOO_OLD)
+    if response is None:
         _audit_log(
             plan_id,
             'WARNING',
             f'build-server submit degraded: reason={reason} notation={notation} mechanism=in_process_fallback',
         )
-        return _degraded(reason)
-
-    try:
-        response = _call_daemon({'op': 'submit', 'job': spec.to_dict()}, timeout=_CONNECT_TIMEOUT_SECONDS)
-    except (OSError, FrameError):
-        _audit_log(
-            plan_id,
-            'WARNING',
-            f'build-server submit degraded: reason={REASON_UNREACHABLE} notation={notation} '
-            f'mechanism=in_process_fallback',
-        )
-        return _degraded(REASON_UNREACHABLE)
+        return _degraded(reason or REASON_UNREACHABLE)
 
     status = str(response.get('status', ''))
     if status == STATUS_REFUSED:
@@ -671,23 +885,16 @@ def run_wait(args: Namespace) -> dict[str, Any]:
     plan_id = record_plan_id if isinstance(record_plan_id, str) and record_plan_id.strip() else requested_plan_id
 
     bound = args.bound if args.bound is not None else _DEFAULT_WAIT_BOUND
-    _, reason = _handshake(_socket_path())
-    if reason is not None:
+    response, reason = _ask_for_job({'op': 'wait', 'job_id': job_id}, timeout=_WAIT_TIMEOUT_MARGIN_SECONDS, bound=bound)
+    if response is not None and (response.get('status'), response.get('reason')) == (
+        STATUS_KILLED,
+        REASON_HANDOVER_VOID,
+    ):
+        # No server took the job over in time, so nobody built it: this session does.
+        response, reason = None, REASON_HANDOVER_VOID
+    if response is None:
         _audit_log(plan_id, 'WARNING', f'build-server wait degraded: reason={reason} mechanism=in_process_fallback')
-        return _degraded(reason)
-
-    try:
-        response = _call_daemon(
-            {'op': 'wait', 'job_id': job_id, 'bound': bound},
-            timeout=float(bound) + _WAIT_TIMEOUT_MARGIN_SECONDS,
-        )
-    except (OSError, FrameError):
-        _audit_log(
-            plan_id,
-            'WARNING',
-            f'build-server wait degraded: reason={REASON_UNREACHABLE} mechanism=in_process_fallback',
-        )
-        return _degraded(REASON_UNREACHABLE)
+        return _degraded(reason or REASON_UNREACHABLE)
 
     result = _render_job_status(response)
     # Name the tree from the submission record, never from the daemon payload:
@@ -739,6 +946,104 @@ def run_queue(_args: Namespace) -> dict[str, Any]:
     return {'status': 'success', 'daemon': 'up', **queue_view(reply)}
 
 
+_CANCEL_REFUSALS = {
+    REFUSE_OTHER_TREE: 'the build belongs to another working tree',
+    REFUSE_SEVERAL_SUBMITS: 'more than one submit waits for the build',
+    REFUSE_IN_PROCESS_BUILD: 'the build runs in its own session and not in the build server; end it there',
+    REFUSE_HANDOVER: 'the server that had the build is being replaced; ask again when the new one serves',
+}
+"""What :func:`run_cancel` says per reason the daemon refuses a cancel with."""
+
+
+def run_cancel(args: Namespace) -> dict[str, Any]:
+    """End one build of the build server: a queued one leaves the queue, a running one is ended.
+
+    Without ``--force`` the daemon ends only a build of this working tree that a single
+    submit waits for. Every session that waits for the build reads ``killed`` with the
+    reason ``cancelled``. A build that has ended is left as it is. ``cancelled: true`` for a
+    running build says that its end was requested; ``wait`` tells when it has ended. A cancel
+    whose answer is lost is reported as not confirmed, because the daemon may have done it.
+    """
+    job_id = args.job_id
+    project_path = canonicalize_root(args.project_path or os.getcwd())
+    response, reason = _ask_through_handover(
+        {'op': 'cancel', 'job_id': job_id, 'project_path': project_path, 'force': bool(args.force)},
+        timeout=_CONNECT_TIMEOUT_SECONDS,
+        lost_reply=REASON_REPLY_LOST,
+    )
+    if response is None and reason == REASON_REPLY_LOST:
+        return {
+            'status': 'error',
+            'error': 'cancel_not_confirmed',
+            'reason': reason,
+            'job_id': job_id,
+            'message': 'the build server got the request and its answer was lost, so whether the build was '
+            'cancelled is unknown. Read `wait --job-id` or `queue`, or run `cancel` again.',
+        }
+    if response is None:
+        return {
+            'status': 'error',
+            'error': 'build_server_down',
+            'reason': reason,
+            'job_id': job_id,
+            'message': f'no build server answered ({reason}), so nothing was cancelled',
+        }
+    status = str(response.get('status', ''))
+    if response.get('error') == 'unknown_op':
+        return {
+            'status': 'error',
+            'error': 'cancel_not_supported',
+            'job_id': job_id,
+            'message': 'the running build server does not know `cancel`; nothing was cancelled. '
+            'Upgrade it with `manage_build_server upgrade`.',
+        }
+    if status == STATUS_NOT_FOUND:
+        return {
+            'status': 'error',
+            'error': 'job_not_found',
+            'job_id': job_id,
+            'message': f'the build server knows no build {job_id}; nothing was cancelled',
+        }
+    if status == STATUS_REFUSED:
+        refused = str(response.get('reason', ''))
+        way_on = ' Pass --force to cancel it anyway.' if refused in CANCEL_FORCIBLE else ''
+        return {
+            'status': 'refused',
+            'reason': refused,
+            'job_id': job_id,
+            **({'submits': response['submits']} if 'submits' in response else {}),
+            'message': f'not cancelled: {_CANCEL_REFUSALS.get(refused, refused)}.{way_on}',
+        }
+    if status != 'ok':
+        return {
+            'status': 'error',
+            'error': 'unexpected_answer',
+            'job_id': job_id,
+            'message': 'the build server gave no answer this client can read; whether the build was cancelled is unknown',
+        }
+    cancelled = response.get('cancelled') is True
+    job_status = str(response.get('job_status', ''))
+    _audit_log(
+        str((_job_row(job_id) or {}).get('plan_id') or NO_PLAN_SENTINEL),
+        'INFO',
+        f'build-server cancel: job_id={_sanitize_for_log(job_id)} cancelled={cancelled} '
+        f'job_status={_sanitize_for_log(job_status)} forced={bool(args.force)}',
+    )
+    if cancelled and job_status == STATUS_QUEUED:
+        message = f'cancelled: the queued build has ended as killed with the reason {REASON_CANCELLED}'
+    elif cancelled:
+        message = (
+            f'the end of the running build was requested: it ends as killed with the reason {REASON_CANCELLED}, '
+            'and `wait` tells when it has ended'
+        )
+    elif response.get('ending') is True:
+        message = 'the build is already being cancelled; nothing was changed'
+    else:
+        why = str(response.get('job_reason') or '')
+        message = f'the build has already ended ({job_status}{f": {why}" if why else ""}); nothing was changed'
+    return {'status': 'success', 'job_id': job_id, 'cancelled': cancelled, 'job_status': job_status, 'message': message}
+
+
 def run_ping(_args: Namespace) -> dict[str, Any]:
     """Report the daemon identity (version + pid), or ``down`` + a named reason."""
     response, reason = _handshake(_socket_path())
@@ -764,6 +1069,8 @@ def run_preflight(args: Namespace) -> dict[str, Any]:
     ``disabled`` when the project is not registered (NO daemon round-trip —
     an unregistered project must never touch the socket); otherwise a verified
     handshake decides ``ready`` (daemon answered) or ``down`` (+ named reason).
+    While an announced change of servers runs, it waits for the new one as ``submit``
+    does, so a build asked for in those seconds is not sent past the server.
     """
     project_root = _resolve_project_root(args.project_path)
     registry = read_registry()
@@ -776,7 +1083,7 @@ def run_preflight(args: Namespace) -> dict[str, Any]:
             'message': 'project not registered — build server disabled (no daemon probe)',
         }
 
-    response, reason = _handshake(_socket_path())
+    response, reason = _ask_through_handover(None, timeout=_CONNECT_TIMEOUT_SECONDS)
     if response is not None:
         return {
             'status': 'success',
@@ -800,10 +1107,10 @@ def run_preflight(args: Namespace) -> dict[str, Any]:
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
-    """Build the client argparse surface (submit / wait / queue / ping / preflight)."""
+    """Build the client argparse surface (submit / wait / queue / cancel / ping / preflight)."""
     parser = argparse.ArgumentParser(
         prog='build_server',
-        description='marshalld build-server client (submit / wait / queue / ping / preflight).',
+        description='marshalld build-server client (submit / wait / queue / cancel / ping / preflight).',
         allow_abbrev=False,
     )
     sub = parser.add_subparsers(dest='command', required=True)
@@ -846,6 +1153,20 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     queue.set_defaults(func=run_queue)
+
+    cancel = sub.add_parser(
+        'cancel',
+        help='End one build of the build server; its waiting sessions read killed with the reason cancelled.',
+        allow_abbrev=False,
+    )
+    cancel.add_argument('--job-id', required=True, help='The job to cancel, as `queue` lists it.')
+    cancel.add_argument('--project-path', help='The working tree that asks (default: cwd).')
+    cancel.add_argument(
+        '--force',
+        action='store_true',
+        help='Cancel also a build of another working tree, and one that more than one submit waits for.',
+    )
+    cancel.set_defaults(func=run_cancel)
 
     ping = sub.add_parser('ping', help='Report the daemon identity, or down + reason.', allow_abbrev=False)
     ping.set_defaults(func=run_ping)

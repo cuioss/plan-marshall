@@ -12,6 +12,12 @@ rule and not a second statement of it. It also plays what comes after the admiss
 turn at the directory and the slots of the plans, which the builds outside the server use
 too. Nothing here admits, reorders or ends a job.
 
+While an upgrade is pending, the jobs the server keeps for the next one start in the play
+only when the builds the upgrade waits for have ended (:class:`Pause`).
+
+While memory holds a build back, no build that has not started has a time: nobody knows
+when memory comes back.
+
 A build without an estimate, or past it, has no expected end. The queue is played forward
 until such an end could change which build starts next; what starts from there on depends
 on it and gets no time. The latest end comes from the same play over the timeout bounds:
@@ -34,6 +40,7 @@ from datetime import datetime
 from typing import Any
 
 from _build_directory_state import WAITS_FOR_DIRECTORY, WAITS_FOR_SLOT, MachineBuild, lone_block, lone_reason
+from _build_memory import MEMORY_AMOUNTS_FIELD, WAITS_FOR_FIELD, WAITS_FOR_MEMORY, describe_amounts
 from _build_server_protocol import NOT_AVAILABLE, STATUS_QUEUED, STATUS_RUNNING
 from _machine_config import report_safe
 from _marshalld_history import Estimate
@@ -150,6 +157,20 @@ class Play:
 
 
 @dataclass(frozen=True)
+class Pause:
+    """The pause of a pending upgrade, as :func:`project` plays it.
+
+    Attributes:
+        waits_for: The builds that end on this server before it leaves.
+        kept: The queued jobs that start only when the last of those has ended: the
+            server that follows starts them.
+    """
+
+    waits_for: Set[str]
+    kept: Set[str]
+
+
+@dataclass(frozen=True)
 class Span:
     """When a build starts and ends in a projection, in seconds from now."""
 
@@ -158,7 +179,12 @@ class Span:
     end: float
 
 
-def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mapping[str, Play]) -> dict[str, Span]:
+def project(
+    scheduler: Scheduler,
+    outside: Sequence[MachineBuild],
+    plays: Mapping[str, Play],
+    pause: Pause | None = None,
+) -> dict[str, Span]:
     """Play the queue forward and return the span of every build whose start follows from ``plays``.
 
     A server job is admitted, takes its directory and, for a plan, a slot; a build outside
@@ -173,7 +199,11 @@ def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mappin
         outside: The builds that are not jobs of ``scheduler``, running and waiting.
         plays: What is known of each build, by build id. A build that is in neither of the
             other two only takes its slot.
+        pause: The pause of a pending upgrade, or ``None`` without one. The time the
+            change of servers takes is not counted.
     """
+    paused = pause or Pause(frozenset(), frozenset())
+    finished: set[str] = set()
     ahead = scheduler.copy()
     beside = {build.build_id: build for build in outside}
     stages: dict[str, str] = {}
@@ -202,7 +232,9 @@ def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mappin
                 return build_id, _RUNS
         held = {plays[build_id].directory for build_id, stage in present.items() if stage != _ADMITTED}
         others = [build for build_id, build in beside.items() if build_id not in gone]
-        entry = jobs.admit_next(held, others)
+        # Until the last build the upgrade waits for has ended, the kept jobs do not start.
+        kept = paused.kept if paused.waits_for - finished - gone else frozenset()
+        entry = jobs.admit_next(held, others, kept)
         if entry is not None:
             return entry.job_id, _ADMITTED
         own = {job.job_id: job.as_build() for job in jobs.entries()}
@@ -244,6 +276,7 @@ def project(scheduler: Scheduler, outside: Sequence[MachineBuild], plays: Mappin
             return spans
         now, _, ended = heapq.heappop(ends)
         stages.pop(ended)
+        finished.add(ended)
         beside.pop(ended, None)
         ahead.complete(ended)
 
@@ -265,7 +298,11 @@ def outside_wait_cause(
     holder = next((other for other in same if other.running), None)
     if holder is None and same and same[0].build_id != build.build_id:
         holder = same[0]
-    return (name(holder), WAITS_FOR_DIRECTORY) if holder is not None else ('', '')
+    if holder is not None:
+        return name(holder), WAITS_FOR_DIRECTORY
+    if build.record.get(WAITS_FOR_FIELD) == WAITS_FOR_MEMORY:
+        return describe_amounts(build.record.get(MEMORY_AMOUNTS_FIELD)), WAITS_FOR_MEMORY
+    return '', ''
 
 
 def queue_rows(
@@ -274,6 +311,7 @@ def queue_rows(
     builds: Sequence[ViewedBuild],
     now: float,
     slots_elsewhere: int = 0,
+    pause: Pause | None = None,
 ) -> list[dict[str, Any]]:
     """Return one row per build: the running ones first, then the rest as they will start.
 
@@ -288,6 +326,7 @@ def queue_rows(
         now: The present time in epoch seconds, which the clock times are counted from.
         slots_elsewhere: How many slots of the plans are taken by builds that are not in
             ``builds``, for a time that nothing tells.
+        pause: The pause of a pending upgrade, or ``None`` without one.
     """
 
     def spans(duration: Callable[[ViewedBuild], float], unknown: float = math.inf) -> dict[str, Span]:
@@ -298,7 +337,7 @@ def queue_rows(
             for viewed in builds
         }
         elsewhere = {f'slot {number}': Play(_RUNS, '', unknown, True) for number in range(slots_elsewhere)}
-        return project(scheduler, outside, {**elsewhere, **plays})
+        return project(scheduler, outside, {**elsewhere, **plays}, pause)
 
     never = Span(position=len(builds), start=math.inf, end=math.inf)
     try:
@@ -307,6 +346,10 @@ def queue_rows(
         latest = spans(lambda viewed: viewed.latest_remaining)
     except Exception:  # the times are a convenience, never a reason to fail a request
         expected = order = latest = {}
+    if any(viewed.waiting_reason == WAITS_FOR_MEMORY for viewed in builds):
+        # Nobody knows when memory comes back, so no build that has not started yet has
+        # a time. The order stays: memory delays a start and changes no order.
+        expected = latest = {}
 
     def place(viewed: ViewedBuild) -> tuple[bool, float]:
         if viewed.runs:

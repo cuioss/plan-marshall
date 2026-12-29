@@ -36,10 +36,12 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 from _marshalld_audit import DEFAULT_AUDIT_RETENTION_SECONDS
+from _marshalld_orphans import PROCESS_FIELD
 from file_ops import atomic_write_file, now_utc_iso, read_json
 from marketplace_paths import ensure_home_root, home_root
 
@@ -144,6 +146,25 @@ class Journal:
         self._write_entry(entry)
         return entry
 
+    def record_process(self, job_id: str, process: dict[str, int]) -> dict[str, Any] | None:
+        """Record the process that runs a job, for whoever finds this server gone.
+
+        Args:
+            job_id: The job identifier.
+            process: ``{pid, pid_started}`` of the leader of the job's process group
+                (:func:`_build_directory_state.process_identity`).
+
+        Returns:
+            The updated entry, or ``None`` when the job is unknown.
+        """
+        entry = self.get(job_id)
+        if entry is None:
+            return None
+        entry[PROCESS_FIELD] = process
+        entry['updated_epoch'] = time.time()
+        self._write_entry(entry)
+        return entry
+
     def record_result(self, job_id: str, result: dict[str, Any]) -> dict[str, Any] | None:
         """Persist a job's terminal result and terminal status.
 
@@ -194,19 +215,23 @@ class Journal:
 
     # -- restart replay / GC ----------------------------------------------
 
-    def replay_on_restart(self) -> list[str]:
+    def replay_on_restart(self, keep: Collection[str] = ()) -> list[str]:
         """Mark every non-terminal job ``killed`` (restart replay).
 
         A job left ``queued`` / ``running`` when the daemon died lost its child
         with the supervisor — it is transitioned to ``killed`` (its own terminal
         state), NEVER silently resumed. Terminal results are untouched.
 
+        Args:
+            keep: The ids of the queued jobs the starting server took over from the
+                one before it. They stay as they are; every other open job is ended.
+
         Returns:
             The job ids that were transitioned to ``killed``.
         """
         killed: list[str] = []
         for entry in self._iter_entries():
-            if entry.get('status') not in _TERMINAL:
+            if entry.get('status') not in _TERMINAL and entry.get('job_id') not in keep:
                 entry['status'] = _STATUS_KILLED
                 if not isinstance(entry.get('result'), dict):
                     entry['result'] = {'status': _STATUS_KILLED}

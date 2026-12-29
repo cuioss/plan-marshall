@@ -102,6 +102,20 @@ def test_streak_is_per_plan():
     assert suppress is False
 
 
+def test_a_wait_between_two_servers_does_not_count_toward_the_streak():
+    """A session that waited for an announced server and built itself met no server that is down."""
+    for _ in range(factory._FALLBACK_WARN_STREAK):
+        _fallback()
+
+    for _ in range(3):
+        assert _fallback(reason='handover_void') == (None, False)
+
+    # CONTROL: the streak stands where it stood, so the next unreachable server crosses the threshold.
+    message, suppress = _fallback()
+    assert message is not None
+    assert suppress is True
+
+
 def test_disabled_reason_does_not_count_toward_the_streak():
     # A by-design in-process routing (unregistered project) is not a degradation.
     for _ in range(factory._FALLBACK_WARN_STREAK + 5):

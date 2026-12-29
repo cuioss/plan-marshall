@@ -17,9 +17,12 @@ from argparse import Namespace
 from types import SimpleNamespace
 from typing import Any
 
+import _build_memory
 import _build_queue_slot
 import marshalld
 import pytest
+from _build_directory_state import process_identity
+from _build_server_handover import HANDOVER_SUBMIT_FLAG
 from _build_server_protocol import make_job_spec
 from _marshalld_journal import Journal
 from _marshalld_scheduler import Scheduler
@@ -30,6 +33,27 @@ NOTATION = 'plan-marshall:build-pyproject:pyproject_build'
 def near(expected: Any) -> Any:
     """Match a time in seconds, give or take what the test itself takes; other values exactly."""
     return pytest.approx(expected, abs=2) if isinstance(expected, (int, float)) else expected
+
+
+class Clock:
+    """The time of the given modules, which passes only while one of them sleeps.
+
+    How fast the machine is then decides nothing. It starts at the real time, so a record
+    that was written before it is not from the future.
+    """
+
+    def __init__(self, monkeypatch, *modules: Any) -> None:
+        self.now = time.time()
+        for module in modules:
+            monkeypatch.setattr(module, 'time', self)
+
+    def time(self) -> float:
+        return self.now
+
+    monotonic = time
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
 
 
 class Server:
@@ -63,6 +87,17 @@ class Server:
         monkeypatch.setattr(marshalld, 'run_job', run_job)
         monkeypatch.setattr(marshalld, 'read_registry', lambda: self._registry)
         monkeypatch.setattr(marshalld, 'verify_submit', verify)
+        self._monkeypatch = monkeypatch
+        self.memory(None)
+
+    def memory(self, available_mb: int | None, *, total_mb: int = 10_000) -> None:
+        """Give the reading of the machine's memory; ``None`` is a machine that offers none.
+
+        No verdict depends on the memory of the machine that runs the tests.
+        """
+        mib = 1024 * 1024
+        reading = None if available_mb is None else _build_memory.MemoryReading(available_mb * mib, total_mb * mib)
+        self._monkeypatch.setattr(_build_memory, 'read_memory', lambda _path=None: reading)
 
     def run(self, scenario, *, slots: int = 3) -> None:
         """Run ``scenario(self)`` against a fresh daemon and end every job it left."""
@@ -87,8 +122,14 @@ class Server:
 
     def configure_slots(self, slots: int) -> None:
         """Set the machine's slot cap, which the daemon reads at the next submit."""
-        config = {'version': 1, 'build': {'queue': {'max_slots': slots}}}
-        (self.home / 'marshalld' / 'machine-config.json').write_text(json.dumps(config), encoding='utf-8')
+        self.configure(max_slots=slots)
+
+    def configure(self, **settings: Any) -> None:
+        """Set keys of ``build.queue`` in the machine's config and keep the others."""
+        path = self.home / 'marshalld' / 'machine-config.json'
+        config: dict[str, Any] = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'version': 1}
+        config.setdefault('build', {}).setdefault('queue', {}).update(settings)
+        path.write_text(json.dumps(config), encoding='utf-8')
 
     def tree(self, name: str) -> str:
         return str(self._tmp_path / name)
@@ -102,16 +143,66 @@ class Server:
         """Let the daemon know one successful run of ``args`` in ``repository``."""
         self.daemon._history.record(NOTATION, self.tree(repository), args, seconds)
 
-    async def submit(self, name: str, *extra: str, args: str = 'verify', timeout: int | None = None) -> str:
-        return str((await self.submit_reply(name, *extra, args=args, timeout=timeout))['job_id'])
+    async def submit(
+        self, name: str, *extra: str, args: str = 'verify', timeout: int | None = None, waits_through: bool = False
+    ) -> str:
+        reply = await self.submit_reply(name, *extra, args=args, timeout=timeout, waits_through=waits_through)
+        return str(reply['job_id'])
 
     async def submit_reply(
-        self, name: str, *extra: str, args: str = 'verify', timeout: int | None = None
+        self,
+        name: str,
+        *extra: str,
+        args: str = 'verify',
+        timeout: int | None = None,
+        waits_through: bool = False,
+        submit_id: Any = None,
+        first_sent: Any = None,
     ) -> dict[str, Any]:
+        """Submit a build; ``waits_through`` is a session that waits through a change of servers.
+
+        A session that sends the same submit again sends the same ``submit_id``, and states
+        when it sent it the first time.
+        """
         tree = self.tree(name)
+        os.makedirs(tree, exist_ok=True)
         command = ['python3', f'{tree}/.plan/execute-script.py', NOTATION, 'run', '--command-args', args, *extra]
         spec = make_job_spec(command, tree, tree, f'plan-{os.path.basename(name)}', timeout=timeout)
-        reply: dict[str, Any] = await self.daemon.handle_request({'op': 'submit', 'job': spec.to_dict()})
+        request = {'op': 'submit', 'job': spec.to_dict(), **({HANDOVER_SUBMIT_FLAG: True} if waits_through else {})}
+        if submit_id is not None:
+            request['submit_id'] = submit_id
+        if first_sent is not None:
+            request['submit_first_sent'] = first_sent
+        reply: dict[str, Any] = await self.daemon.handle_request(request)
+        return reply
+
+    def hand_over(self) -> dict[str, Any]:
+        """Ask for the handover of the upgrade that :meth:`upgrade` made pending."""
+        return self.answer({'op': 'handover', 'carrier': process_identity(os.getpid())})
+
+    def next_server(self, slots: int, *, serves: bool = True) -> set[str]:
+        """Start the next server over the same records and return the ids of the jobs it took.
+
+        One that does not serve was killed between its take of the queue and its first answer.
+        """
+        daemon = marshalld.Daemon(
+            scheduler=Scheduler(max_slots=slots),
+            journal=Journal(),
+            log_dir=self.home / 'job-logs',
+            poll_interval=0.01,
+        )
+        taken: set[str] = daemon._take_handover()
+        daemon._journal.replay_on_restart(keep=taken)
+        daemon._claim_queue(taken)
+        if serves:
+            daemon._end_handover()
+        self.daemon = daemon
+        return taken
+
+    async def upgrade(self) -> dict[str, Any]:
+        """Ask for an upgrade that this test process would carry out."""
+        carrier = process_identity(os.getpid())
+        reply: dict[str, Any] = await self.daemon.handle_request({'op': 'upgrade', 'carrier': carrier})
         return reply
 
     async def status(self, job_id: str) -> dict[str, Any]:

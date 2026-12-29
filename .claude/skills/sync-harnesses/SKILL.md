@@ -188,11 +188,26 @@ does **not** skip the reconcile: the cache is complete, and the cache is what
 the daemon is reconciled against.
 
 A successful Claude sync is what makes a running `marshalld` stale: the daemon
-is pinned to the previous bundle copy. The reconcile upgrades an **idle** stale
-daemon to the verified pin and leaves a **busy** one running with the deferral
-recorded in a `reconcile-owed` marker. An absent or disabled build server is a
-silent no-op. Read the TOON `action` / `display_detail` and surface it; a
-`defer` is reported, never swallowed.
+is pinned to the previous bundle copy, or runs code that changed at its own
+path. The reconcile reads both from the server's `status` (`binary_diverges` and
+`code_changed`) and runs `upgrade` on a stale server, whether it builds or not:
+
+- An **idle** stale server is replaced at once.
+- A **busy** stale server accepts the upgrade and ends no build. The reconcile
+  reports that as `reconcile_result: deferred` with the reason `upgrade_pending`
+  and records it in the `reconcile-owed` marker; the server changes to the new
+  version by itself when its builds have ended. A later reconcile that finds the
+  upgrade still pending answers `defer` with `upgrade_pending`, keeps the marker
+  and counts the deferral in it. One that finds the new version serving clears
+  the marker.
+- A server of **unknown age** — one that reports no code digest, or whose build
+  counts cannot be read — is left alone (`defer`, reason `age_unknown` for the
+  first); the operator's `upgrade` settles it.
+
+An absent or disabled build server is a silent no-op. Read the TOON `action` /
+`display_detail` and surface it; a `defer` is reported, never swallowed. What a
+pending upgrade does is stated at
+[`manage-build-server` § Upgrading a server that builds](../../../marketplace/bundles/plan-marshall/skills/manage-build-server/SKILL.md#upgrading-a-server-that-builds).
 
 ### Step 5: Report the registry pin when the Claude cache synced
 

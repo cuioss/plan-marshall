@@ -1,6 +1,6 @@
 ---
 name: manage-build-server
-description: Operator control surface for the marshalld build server — enrol/drop a project in the machine-global registry (the opt-in enable signal and anti-laundering wall), manage the daemon lifecycle (start, stop, drain, status, install, upgrade) version-pinned to the verified bundle copy, read/set/migrate the machine-global build-slot cap held in machine-config.json, and inspect the daemon's per-project interaction-audit log (read-only)
+description: Operator control surface for the marshalld build server — enrol/drop a project in the machine-global registry (the opt-in enable signal and anti-laundering wall), manage the daemon lifecycle (start, stop, drain, status, install, upgrade) version-pinned to the verified bundle copy, read/set/migrate the machine-global build-slot cap and read/set the memory reserve held in machine-config.json, and inspect the daemon's per-project interaction-audit log (read-only)
 user-invocable: true
 mode: script-executor
 scope: global
@@ -12,8 +12,9 @@ The operator's control surface for `marshalld`, the machine-global plan-marshall
 build server. This skill is `script-deterministic` — every verb is a deterministic
 executor script call, no LLM judgement. It owns three responsibilities: **project
 enrolment** (the opt-in registry), the **daemon lifecycle** (start/stop/drain/
-status/install/upgrade), and the **machine-global build-slot cap** (`config
-get`/`set`/`migrate`). Build *consumption* (submit/wait/queue/ping/preflight) lives in
+status/install/upgrade), and the **machine-global build settings**, the build-slot
+cap and the memory reserve (`config get`/`set`/`migrate`). Build *consumption*
+(submit/wait/queue/cancel/ping/preflight) lives in
 the separate `build-server-client` skill — this skill never submits work.
 
 `marshalld` is strictly opt-in: **registration IS the enable signal.** There is no
@@ -22,11 +23,11 @@ is served by the daemon only after an operator runs `register` here; an
 unregistered project's builds never touch the daemon or its socket and behave
 byte-identically to a machine with no build server.
 
-That statement is about the **enable signal** specifically. The build-slot cap DOES
-have a machine-wide setting — reached through the `config` verbs below and stored in
-the machine-global `machine-config.json` — but it is host state, so still nothing
-git-tracked, and it governs how many builds run at once, never whether the daemon
-serves a project.
+That statement is about the **enable signal** specifically. The build-slot cap and the
+memory reserve DO have a machine-wide setting — reached through the `config` verbs
+below and stored in the machine-global `machine-config.json` — but it is host state, so
+still nothing git-tracked, and it governs how many builds run at once and when one more
+may start, never whether the daemon serves a project.
 
 ## Enforcement
 
@@ -108,9 +109,10 @@ All daemon state lives under the machine-global home root
 | `socket` | Unix domain socket (`0600`, owner-only) |
 | `daemon.pid` | Running daemon pid |
 | `daemon.starting` | Readiness marker: the starting daemon's pid, present only until the socket is bound and the pidfile written |
-| `daemon.log` | The daemon's own log (`0600`): `started` / `signal` / `exit` / `uncaught_exception` / `start_refused` JSON lines. Rotated to `daemon.log.1` past an 8 MiB cap |
+| `daemon.log` | The daemon's own log (`0600`): `started` / `signal` / `exit` / `uncaught_exception` / `start_refused` JSON lines, and the lines of an upgrade (`upgrade_pending`, `upgrade_cancelled`, `handed_over`, `handover_not_written`, `handover_taken`, `handover_void`, `handover_not_removed`), of a cancelled job (`job_cancelled`) and of builds a killed server left behind (`builds_ended_after_kill`, `build_left_running`). Rotated to `daemon.log.1` past an 8 MiB cap |
+| `handover.json` | The queue a server hands to the version that replaces it (`0600`); written before the old server exits, marked as taken by the new one, and removed once that one serves. See **Upgrading a server that builds** |
 | `registry.json` | Machine-global project registry (`0600`) |
-| `machine-config.json` | Machine-global build configuration — the build-slot cap's single home (`0600`); written only by `config set` / `config migrate`, serialized on a `machine-config.json.lock` guard |
+| `machine-config.json` | Machine-global build configuration — the single home of the build-slot cap and the memory reserve (`0600`); written only by `config set` / `config migrate`, serialized on a `machine-config.json.lock` guard |
 | `registry-audit.log` | Append-only registration audit |
 | `lifecycle-audit.log` | Append-only start/stop/drain/install/upgrade audit, plus the daemon's own `daemon_exit` / `daemon_uncaught_exception` / `daemon_start_refused` lines and the control verbs' `stale_state_cleaned` lines |
 | `interaction-audit.log` | Append-only per-request interaction audit (`0600`); bounded at runtime — rotated to `interaction-audit.log.1` past an 8 MiB cap and pruned by the seven-day retention pass |
@@ -140,7 +142,7 @@ kinds, discriminated by an explicit `kind` field:
 
 | `kind` | Written when | Fields |
 |--------|--------------|--------|
-| `interaction` | Every request the daemon dispatches (`ping` / `submit` / `wait` / `queue`) | `op`, `project_root`, `plan_id`, `job_id`, `request_status`, `timestamp` (plus a non-secret `reason`) |
+| `interaction` | Every request the daemon dispatches (`ping` / `submit` / `wait` / `queue` / `cancel` / `upgrade` / `handover`) | `op`, `project_root`, `plan_id`, `job_id`, `request_status`, `timestamp` (plus a non-secret `reason`) |
 | `job_fate` | A job terminalizes — after the journal records its result, and once per job the restart replay forces to `killed` | `job_id`, `fate`, `project_root`, `plan_id`, `timestamp` |
 
 `request_status` is the **request's** response status (e.g. `queued` for an
@@ -185,7 +187,13 @@ happened".
   starting daemon's socket or pidfile; it waits on the `daemon.starting` marker.
 - **stop** (forced kill) — send `SIGTERM`, then escalate to `SIGKILL` after a grace
   window, then remove the socket and pidfile. Use `stop` when the daemon is wedged.
-  `forced` says whether the `SIGKILL` was needed.
+  `forced` says whether the `SIGKILL` was needed. A server that is killed cannot end
+  its builds, so the verb ends the process groups of that server's running jobs
+  itself, as `upgrade` does when it has to kill the old server, and names them in
+  `killed_builds`. A group is ended only when the process id and the start time
+  recorded for the job both match; in doubt nothing is ended and the log names the job.
+  A group whose first process is gone while others of it live is such a doubt
+  (`leader_gone`).
 - **drain** (graceful) — request a graceful shutdown (`SIGTERM`) and wait for the
   daemon to exit on its own, never escalating to `SIGKILL`. Prefer `drain` for
   planned restarts. What the daemon does with its builds on either verb is in
@@ -194,7 +202,14 @@ happened".
   Both verbs signal only a build server. A pidfile whose pid is alive but belongs to
   another program (the `stale_pid` state of `status`) gets no signal: the verb
   removes the stale socket and pidfile and answers `was_running: false` with
-  `reason: stale_pid` and the `pid` it found.
+  `reason: stale_pid` and the `pid` it found. While a server is being started, or another
+  control verb starts or stops one, there may be none to signal: the verb then changes
+  nothing and answers `was_running: false` with `reason: server_changing`. Run it again.
+
+  `stop` signals a running server only while no other control verb can start one, because
+  the builds it ends after a kill could otherwise be those of a new server. It waits up to
+  35 seconds for the other verb. After that it changes nothing and answers `status: error`
+  with the reason `server_changing`. Run it again.
 - **status** — ping the daemon over its socket and report the running version, the
   daemon's in-flight / queued job counts — reported as `unknown` when the daemon
   did not send them (a daemon pinned to a copy predating the counts extension
@@ -207,7 +222,10 @@ happened".
   the resolve-now path a fresh start would launch (`resolved_binary_path`).
   `binary_diverges` flags a stale daemon — one still executing an older pinned copy
   after a plugin-cache bump — and an undeterminable running provenance is reported
-  as `unknown`, **never** the resolved-now path (S5, D4). A daemon predating the
+  as `unknown`, **never** the resolved-now path (S5, D4). `code_changed` and `stale`
+  say whether the server is the present code (see **A stale server** below), and
+  `upgrade` with `upgrade_waits_for` shows an upgrade the server has accepted and
+  carries out when its builds have ended. A daemon predating the
   cap-reporting extension sends neither cap field, so both render `unknown`, and a
   degraded source (`invalid` / `unreadable`) additionally gets a
   `max_slots_warning` line naming the fallback being admitted against. Reports
@@ -223,14 +241,12 @@ happened".
   the remedy in `queue_view_message` and no `builds`. The rows and their fields are those of
   [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when).
 - **install** — idempotent version-pinned start (a no-op when already running).
-- **upgrade** — drain the running daemon, then start the verified version (S7).
-  A server that runs or holds builds is left alone: the verb sends no signal and
-  writes nothing, and answers `status: error` with the reason `builds_in_flight`,
-  `serving: old`, the counts `in_flight` and `queued`, and the builds of the
-  server in `builds` (`job_id`, `state`, `repository`, `worktree`, `command`). The
-  way on is to run it again when they have ended, or `upgrade --force`, which ends
-  them and upgrades. A server that does not answer or does not report its counts
-  is not known to build and is upgraded. `ended_builds` names the jobs that the
+- **upgrade** — replace the running daemon by the verified version (S7). An idle
+  server is drained and the new one started. A server that runs or holds builds is
+  handed the request and ends none of them: the verb answers at once with
+  `upgrade: pending` — see **Upgrading a server that builds** below, which also
+  states the answers that leave the server as it is. `upgrade --force` ends the
+  builds and upgrades now. `ended_builds` names the jobs that the
   stopping server ended — those of a forced upgrade, and a job that was submitted
   after the verb had looked. `serving` says which server serves afterwards:
   `new`, `old`, or `none`, and `pid` is its process id. `old` is only ever a server
@@ -246,27 +262,118 @@ happened".
   (whether the old daemon actually exited within the drain grace window — an
   upgrade with nothing to drain reports `true`; beside a `false`,
   `old_daemon_killed` says whether it was ended afterwards) and `already_running`
-  (whether the start half found a daemon still up, which for an upgrade is a
-  failure, not an idempotent no-op, because the drain was supposed to have removed
-  it). A caller gates on `status`, which is `error` whenever no new server took
+  (whether the start half found a daemon up that is not the new one, which for an
+  upgrade is a failure, not an idempotent no-op, because the version it was to start
+  does not serve; a daemon that another process started in place of the old one from
+  the same code is the new one). A caller gates on `status`, which is `error` whenever no new server took
   over, rather than on the word `success` alone. The failure payload carries
   the full shared error shape — `error` (the machine-readable code) and `message`
   (what failed, in words) per `ref-workflow-architecture/standards/manage-contract.md`
   — alongside `reason`, which `reconcile_daemon` reads. `error` and `reason` always
-  carry the same value, drawn from the closed set `builds_in_flight` (the server
-  builds and was not touched; `reconcile_daemon` defers on it), `drain_did_not_exit`
+  carry the same value, drawn from the closed set `builds_in_flight`,
+  `server_state_unknown` and `new_version_cannot_start` (the server was not touched;
+  **Upgrading a server that builds** states each), `server_changing` (another control verb
+  starts or stops a server, so the server was not touched, forced or not; run it again), `drain_did_not_exit`
   (the old daemon outlived the drain grace window and could not be ended after it;
   `serving: none`),
-  `already_running_after_drain` (the drain reported a clean exit, yet the start half
-  still found a daemon up) and `no_server_after_upgrade` (the old daemon is gone and
+  `already_running_after_drain` (the start half found a daemon up that is not known to
+  run the new code) and `no_server_after_upgrade` (the old daemon is gone and
   the new one does not answer; `serving: none`). Its `running` is the
   start half's readiness verdict — true only once the new daemon answered a ping —
   with `readiness` and `readiness_wait_seconds` beside it. That makes `upgrade` the
   restart path when the daemon is down: a drain of a down daemon is a no-op and the
   start half runs.
 
-**A server that stops.** On `SIGTERM` or `SIGINT` — sent by `stop`, `drain` and
-`upgrade` — the daemon takes no more jobs: a submit is refused with the reason
+### Upgrading a server that builds
+
+`upgrade` without `--force` never ends or shortens a build the server reports, with one
+exception: a build that an idle server accepts in the moment between the answer that it
+has none and its `SIGTERM` is ended with that server and named in `ended_builds`. What the
+verb does depends on what the server answers:
+
+| The server | Answer of `upgrade` | What changes |
+|------------|---------------------|--------------|
+| reports no running and no queued build | the drain-and-start result | the new version serves |
+| runs or holds builds, and knows the request | `status: success`, `upgrade: pending`, `serving: old`, with `waits_for`, `carrier_pid` and `replaced_pending_upgrade` | see below |
+| has an upgrade pending, and its last build has ended | the same answer; without `carrier_pid` when the server has already handed its queue over | this upgrade replaces the pending one, or nothing when the queue is already handed over |
+| runs or holds builds, and does not know the request or has another protocol version | `status: error`, reason `builds_in_flight`, with the counts and the `builds` of the server | nothing |
+| is alive and does not answer, or does not report its counts | `status: error`, reason `server_state_unknown` | nothing |
+| runs or holds builds, and the new version is missing or does not load | `status: error`, reason `new_version_cannot_start` | nothing |
+
+**A pending upgrade.** From the answer on the server starts no queued job that can
+be handed over. It still takes new jobs and puts them in the queue. The builds named
+in `waits_for` end normally: the running ones, and a queued job that one of its
+sessions would build in process as soon as it loses the server, which therefore runs
+on this server first. When the last of them has its result stored and answered, the
+server writes the queued jobs to `handover.json` beside its socket and exits, and the
+new version starts and takes them with their job ids, their arrival times and their
+order, including whose project's turn it is. It checks each job against the
+registration again; one that no longer passes, or whose directory is gone, ends as
+`killed` with the reason `not_taken_over` and the cause in `refusal`. A session that
+waits for a job waits through the change and gets the result of the same job id, so no
+build runs twice.
+
+The new version is the copy beside the control script that was called. A detached
+process of that script carries the upgrade out; the server is told its process id
+and start time and which server is meant, so no request over the socket names a path or
+a command, and a server that came meanwhile does not leave for an upgrade of the one
+before it. A second `upgrade` while one is pending replaces it
+(`replaced_pending_upgrade: true`): the newest wins and one server starts.
+
+**When it does not go through.** The server takes the upgrade back and goes on with
+its queue when the carrying process is gone — it exits when the new version no
+longer loads — or when the handover cannot be written. `daemon.log` says so as
+`upgrade_cancelled` with the reason `carrier_gone` or `handover_not_written`. `stop`, `drain`
+and `upgrade --force` do to a server with a pending upgrade what they do to any
+other. A `stop` or a `drain` that comes before the new version is being started also
+takes a written handover back: no new version starts, and the sessions of the queued jobs
+build in process, as after any server that is down. One that comes while the new server is
+being started answers `server_changing`. When either verb cannot remove the handover file, or
+another process that is writing the file may put it back, it answers `status: error` with the reason `handover_not_removed`: the process that carries
+the upgrade may still start a server, so run the verb again. A handover that no server takes
+within 40 seconds is void, and so is one whose taker ended before it served: its jobs end as
+`killed` with the reason `handover_void`, the sessions that waited build in process once,
+and a server started later builds none of them. After a crash or a kill nothing is handed
+over, and every open job is `killed`.
+
+**Who builds a job when the time runs out.** A session that has waited its whole time and the
+new server that is about to serve both want the same job. The first of them to say so in the
+handover file has it: the server says that it builds the jobs before it opens its socket, and
+the session says that it gave up before it builds in process. A server that comes second
+builds none of the jobs, and they end as `killed` with the reason `handover_void`. A session
+that waits for a job and comes second asks the server on for as long as its process lives, however
+long that server pauses, and builds in process only when the process is gone. The server removes the
+handover file once it serves. Before that it writes the jobs it took and its own process to
+`handover-jobs.json`, so this holds also for a server that stops answering later. A session whose
+submit got no answer stops asking after a limit. It does not build in process either, and reports
+that the submit is not confirmed; see
+[how a session waits through a change of servers](../build-server-client/SKILL.md#waiting-through-a-change-of-servers).
+
+**What shows it.** `status` and [`build_server queue`](../build-server-client/SKILL.md#the-queue-view--who-builds-who-is-ahead-and-until-when)
+report `upgrade: pending` with `upgrade_waits_for`, and the expected start of a kept
+job is the end of the last build the upgrade waits for. `upgrade` is `none` without
+one and `unknown` from a server that predates the request.
+
+**An in-process build may pass a queued one.** In the seconds between the two
+servers nothing admits, so a build that starts in process then is not held back by a
+job that waits in the handover.
+
+### A stale server
+
+`status` reports `stale: true` for a server that is not the present code, for
+either of two reasons: `binary_diverges` (it runs another copy than a fresh start
+would launch) and `code_changed` (the code at its own path changed after it
+started, which is the case in a checkout that runs the server from its source
+tree). The server takes a digest of its own Python files and of the shared build
+modules when it starts and reports it on `ping` together with the directories it read;
+`status` compares it with the files in those directories now, also when the control script
+is another copy. A server that does not report both is of unknown age, and so is one whose
+directories cannot be read: `code_changed` and `stale` are `unknown`, never `false`.
+
+### A server that stops
+
+On `SIGTERM` or `SIGINT` — sent by `stop`, `drain`, `upgrade` of an idle server and
+`upgrade --force` — the daemon takes no more jobs: a submit is refused with the reason
 `daemon_stopping`, and no queued job starts. Every job gets the end state `killed`
 with the reason `daemon_shutdown`, in its record and in the answer to each client
 that waits for it. A queued job gets it at once. A running job gets it when its
@@ -284,7 +391,10 @@ exited before `stop` would kill it, and no build runs on without a server.
 `start` liveness-probes the recorded pid and, finding it dead, cleans the stale
 state and binds fresh. A daemon restart replays the journal: terminal results
 survive, and any job that was in flight when the daemon died is marked `killed`
-(never silently resumed). **Log rotation** is automatic — `daemon.log` rotates to
+(never silently resumed). Before it records them, the starting daemon ends the
+builds of those jobs that are still alive, under the same identity check as `stop`,
+so no build runs on without a server. A build that runs in process beside the server
+is no job of it and is not touched. **Log rotation** is automatic — `daemon.log` rotates to
 `daemon.log.1` once it passes its 8 MiB cap, so daemon logging never grows
 unbounded.
 
@@ -325,7 +435,7 @@ such line.
 
 ## What the daemon runs at once, and where
 
-Admission has three rules, and they answer different questions:
+Admission has four rules, and they answer different questions:
 
 - **The machine-global slot cap** (below) — how many jobs the daemon runs at once,
   over every registered project. The cap is one value for the whole machine; the
@@ -343,6 +453,10 @@ Admission has three rules, and they answer different questions:
   admitted while it runs or once it is its turn, so free slots stay free. Without such
   a build the rule changes nothing. What it guarantees is stated at
   [`build-api-reference.md` § Running alone](../extension-api/standards/build-api-reference.md#running-alone---no-parallel).
+- **The memory rule** — whether the machine has room for one more build. A job that
+  would run beside another build is admitted only while the available memory is above
+  the reserve; it keeps its place meanwhile, and no later job passes it (see
+  [The memory reserve](#the-memory-reserve)).
 
 The serialisation key of the per-directory rule is the job's own directory — the canonicalised
 `project_path` — NOT the registry's `canonical_root` the fairness queue uses: the
@@ -379,8 +493,8 @@ Neither counter sees the other's builds. With the daemon serving and other build
 running in process beside it, more than `max_slots` builds can therefore run on the
 machine: up to `max_slots` jobs of the daemon, up to `max_slots` in-process builds
 of plans, and any number of plan-less in-process builds of different directories.
-What the two routes do share through `build-queue.json` is the per-directory lock and
-the run-alone rule.
+What the two routes do share through `build-queue.json` is the per-directory lock,
+the run-alone rule and the memory rule.
 
 Cwd independence is the point, not a side effect: the daemon double-forks and
 `chdir('/')`, so a cwd-relative walk-up finds no repository at all, and a per-repo
@@ -488,6 +602,22 @@ not of the queue's config. A concurrent edit to `marshal.json` surfaces as
 `reason: concurrent_modification` — the guard declining to clobber another writer,
 recoverable by re-running.
 
+### The memory reserve
+
+`build.queue.memory_reserve_mb` sits beside the cap in `machine-config.json`. The
+daemon admits a job beside another build only while the available memory is above
+it, and every in-process build is held to the same rule at the per-directory lock.
+What the rule holds back, and what it never does, is stated once at
+[`parallelism-and-locking.adoc` § The memory reserve](../../../../../doc/user/parallelism-and-locking.adoc#memory-reserve).
+
+`config get` reports `memory_rule` (`in_effect`, `off`, or `not_in_effect` where the
+available memory cannot be read), `memory_reserve_mb`, `memory_reserve_source` (the
+four values of `max_slots_source`), `memory_available_mb`, and
+`memory_reserve_detail` when the stored value is invalid or unreadable. `ping` carries
+the same fields, and `status` renders the daemon's values: a daemon that
+predates them renders `unknown`, and with no daemon running `status` reports the local
+rule, which is the one an in-process build meets.
+
 ### A surviving per-repo key is reported, never honoured
 
 A `build.queue.max_slots` sitting in a repository's `marshal.json` never reaches
@@ -510,12 +640,13 @@ for the queue-side result fields and the separate cap-disagreement report.
 | `start` | Start the daemon detached, version-pinned. Reports `running: true` only once the socket answers a ping; a bound the daemon misses reports `readiness: starting` with `running: false` |
 | `stop` | Force-stop the daemon (`SIGTERM` then `SIGKILL`) |
 | `drain` | Gracefully stop the daemon (no `SIGKILL`) |
-| `status` | Report running version, in-flight/queued counts (`unknown` when the daemon did not send them — never `0`), one row per build of the machine with its expected start and end, the applied build-slot cap with its source (`unknown` for a daemon predating the fields; a degraded source gets a `max_slots_warning`), and running vs resolved binary provenance (divergence flagged; `unknown` never the resolved path) |
+| `status` | Report running version, in-flight/queued counts (`unknown` when the daemon did not send them — never `0`), one row per build of the machine with its expected start and end, the applied build-slot cap with its source (`unknown` for a daemon predating the fields; a degraded source gets a `max_slots_warning`), and running vs resolved binary provenance (divergence flagged; `unknown` never the resolved path), whether the server is `stale`, and a pending upgrade with the builds it waits for |
 | `install` | Idempotent version-pinned start |
-| `upgrade [--force]` | Drain then start the verified version. A server with running or queued builds is left alone (`builds_in_flight`) unless `--force` is given, which ends them. Reports `serving` (`new`, `old` or `none`), `ended_builds`, `drain_exited` and `already_running`; a failure returns `status: error` with `error` + `message` + `reason`, where `error` and `reason` carry the same code |
+| `upgrade [--force]` | Replace the server by the verified version. A server with running or queued builds ends none of them: it accepts the upgrade (`upgrade: pending`) and hands its queue to the new version when they have ended — see [Upgrading a server that builds](#upgrading-a-server-that-builds). `--force` ends them and upgrades now. Reports `serving` (`new`, `old` or `none`), `ended_builds`, `drain_exited` and `already_running`; a failure returns `status: error` with `error` + `message` + `reason`, where `error` and `reason` carry the same code |
 | `logs` | Read-only, project-scoped view of the daemon's interaction-audit log |
-| `config get` | Report the machine-global `max_slots` with its source, detail and path, plus the caller project's per-repo key (`absent`, or its value with `in_effect: false`). Read-only — writes neither file |
+| `config get` | Report the machine-global `max_slots` with its source, detail and path, the memory rule with its reserve, plus the caller project's per-repo key (`absent`, or its value with `in_effect: false`). Read-only — writes neither file |
 | `config set --max-slots N` | Set the machine-global cap. The **unconditional** writer, and therefore the only verb that can repair an `invalid` or `unreadable` machine-config value. A running daemon applies it on its next submit |
+| `config set --memory-reserve-mb N` | Set the memory that must stay available before one more build starts, in MiB; `0` turns the rule off. Alone or together with `--max-slots`; an invalid reserve changes neither setting. When the cap was stored and the reserve then could not be, the error carries `max_slots_written: true`. Read again at every build start — see [The memory reserve](#the-memory-reserve) |
 | `config migrate` | Move the caller repository's `build.queue.max_slots` machine-wide in one step. Copies the value **only when nothing is set machine-wide**, then removes the per-repo key; when the two values differ it changes **neither** file and reports both. Takes no flags |
 
 **Script**: `plan-marshall:manage-build-server:marshalld` — the daemon binary,
@@ -559,6 +690,21 @@ python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_s
 
 `--force` lets `upgrade` end the running and the queued builds of the server.
 
+The script has one more verb, `carry-upgrade --server-pid PID`. It is internal:
+`upgrade` starts it as the detached process that carries out the upgrade of a busy
+server, and an operator never calls it.
+
+### config
+
+```bash
+python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server config get
+python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server config set \
+  [--max-slots MAX_SLOTS] [--memory-reserve-mb MEMORY_RESERVE_MB]
+python3 .plan/execute-script.py plan-marshall:manage-build-server:manage_build_server config migrate
+```
+
+`config set` needs at least one of its two flags.
+
 ### logs
 
 ```bash
@@ -591,6 +737,6 @@ discipline as `log_absent` / `log_unreadable`.
 
 ## Related
 
-- `build-server-client` — the build-consumption surface (submit/wait/queue/ping/preflight); this skill never submits work.
-- `manage-locks` — the machine-global build-queue file: the per-directory lock and the run-alone rule the daemon shares with the builds that run in process, and the slot entries of those builds.
+- `build-server-client` — the build-consumption surface (submit/wait/queue/cancel/ping/preflight); this skill never submits work.
+- `manage-locks` — the machine-global build-queue file: the per-directory lock, the run-alone rule and the memory rule the daemon shares with the builds that run in process, and the slot entries of those builds.
 - `marshall-steward` — carries a read-only daemon-status pointer into this skill; no daemon logic lives there.

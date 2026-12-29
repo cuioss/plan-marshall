@@ -1,6 +1,6 @@
 ---
 name: build-server-client
-description: The tiny build-consumption client for the marshalld build server — submit a build job, bounded long-poll for its result, list every build of the machine with its expected start and end, ping the daemon identity, and preflight registry-plus-liveness in one call; consumption only, never provisioning or enrolment
+description: The tiny build-consumption client for the marshalld build server — submit a build job, bounded long-poll for its result, list every build of the machine with its expected start and end, cancel one job, ping the daemon identity, and preflight registry-plus-liveness in one call; consumption only, never provisioning or enrolment
 user-invocable: false
 mode: script-executor
 scope: global
@@ -103,7 +103,10 @@ properties are load-bearing:
   flaky build. A server that is stopped ends its jobs itself and answers each
   waiting client with `killed` and the daemon's reason `daemon_shutdown`; a submit
   that reaches it meanwhile is refused with the reason `daemon_stopping`. See
-  [A server that stops](../manage-build-server/SKILL.md#lifecycle-operations).
+  [A server that stops](../manage-build-server/SKILL.md#a-server-that-stops).
+  A job that was cancelled is `killed` with the reason `cancelled`, and its message
+  says that the build was cancelled, not that it was killed from outside
+  (see [Cancelling one build](#cancelling-one-build)).
 
 Terminal statuses are `success` / `failure` / `timeout` / `killed`; `running` and
 `queued` are non-terminal.
@@ -129,7 +132,7 @@ the daemon runs and holds queued, and the builds that run in process outside it.
 session may ask, whether or not it submitted a job. **Ask it before you start a long
 build and before you wait for one**: it states when the running builds are expected to
 end and which builds go first. The view only reads. It admits, reorders, cancels and
-restarts nothing.
+restarts nothing; ending one build is [`cancel`](#cancelling-one-build).
 
 | Reply field | Meaning |
 |-------------|---------|
@@ -138,6 +141,8 @@ restarts nothing.
 | `in_process` | `listed`, or `unknown` when the lock file could not be read: builds outside the daemon may then exist without a row. |
 | `no_parallel_state` | Where the first `--no-parallel` build stands: `running`, `next` (it starts before every other waiting build), `waiting` or `none`. |
 | `no_parallel_build` | The job id of that build, or its plan and pid when it runs in process; empty when there is none. |
+| `upgrade`, `upgrade_waits_for` | `pending` while the server waits for the builds named in `upgrade_waits_for` before the new version takes its queue over, `none` otherwise. See [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds). |
+| `memory_rule`, `memory_reserve_mb`, `memory_reserve_source`, `memory_available_mb` | The memory rule as the daemon applies it. See [The memory reserve](../manage-build-server/SKILL.md#the-memory-reserve). |
 | `builds` | One row per build: the running ones first, then the waiting ones in the order in which they are expected to start. |
 
 ### The fields of a row
@@ -150,8 +155,8 @@ restarts nothing.
 | `repository`, `worktree`, `command` | What is built, and where. |
 | `no_parallel` | `true` for a build that runs alone on the machine, `false` for any other, `unknown` when its record does not say. |
 | `elapsed`, `queued_seconds` | Seconds the build has run, and seconds it waited before that or has waited so far. While the child of a job holds no lock record, which is the case shortly after the admission and shortly before the job ends, `elapsed` counts from the admission. `overdue` can then be `true` for that moment. |
-| `waiting_reason` | Why a waiting build waits: `no_parallel` (a build that runs alone runs or goes first), `run_alone` (this build runs alone and another one runs or goes first), `directory` (its directory is taken) or `slot` (every slot is taken). |
-| `waiting_on` | The build it waits for: a job id, or the plan and pid of an in-process build. Empty for `slot`. |
+| `waiting_reason` | Why a waiting build waits: `no_parallel` (a build that runs alone runs or goes first), `run_alone` (this build runs alone and another one runs or goes first), `directory` (its directory is taken), `slot` (every slot is taken) or `memory` (the machine is short of memory while another build runs). |
+| `waiting_on` | The build it waits for: a job id, or the plan and pid of an in-process build. Empty for `slot`. For `memory` it states the available and the required amount. |
 | `estimate_seconds`, `samples` | The expected duration and the number of runs it rests on. |
 | `eta` | The expected **remaining** seconds of a running build. |
 | `overdue` | `true` when a running build has run for as long as expected, or longer. |
@@ -188,7 +193,9 @@ a plan, at the slots that the builds of all plans share.
 The times describe the queue at the moment of the call. A build submitted later by
 another project takes its turn and can move them. They also assume that every build
 listed keeps waiting until its turn comes, although a build gives up when its own wait
-limit ends.
+limit ends. An in-process build that waits for memory alone does not give up: it starts at
+that limit. A job of the daemon has no such limit and stays queued until the memory rule
+lets it start, which it also does when no other build is left, however short memory is.
 
 ### The caller's own job
 
@@ -205,10 +212,11 @@ What the flag guarantees and when to pass it is stated once, at
 
 ## Fallback semantics
 
-`submit` is fail-soft. Every reason that prevents reaching a trusted daemon is a
+`submit` is fail-soft. Every reason that leaves it without a trusted daemon is a
 `degraded` return with a named `reason` and `fallback: in_process`, so the caller
 falls back to an in-process build (and records the degradation) rather than
-failing the build:
+failing the build. The one answer after which it must not is
+[`submit_not_confirmed`](#waiting-through-a-change-of-servers):
 
 | `reason` | Meaning |
 |----------|---------|
@@ -217,6 +225,109 @@ failing the build:
 | `unreachable` | Connect / I/O failed, or a malformed response frame. |
 | `version_mismatch` | The daemon answered a different protocol version. |
 | `handshake_failed` | The daemon did not answer a clean `ping`. |
+| `handover_void` | A change of servers was announced and no new server came in time (see below). |
+
+### Waiting through a change of servers
+
+A server that is upgraded while it holds queued jobs hands them to the new version
+(see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)).
+While that handover is announced, a `submit`, `wait`, `cancel` or `preflight` that
+finds no server does not fall back: it tries again every half second, for up to 45
+seconds from the moment the old server wrote the handover, and a job keeps its id. The
+announcement stands until the new server serves. A submit or a cancel that reaches the
+old server between its handover and its exit is refused with `server_changing` and
+tried again in the same way. When no new server comes in that
+time the session builds in process once, and its job is void (`killed`, reason
+`handover_void`). A `wait` first takes the job back, so that a server that comes later does
+not build it too. When the new server was faster, the job is that server's while its process
+lives, also when it served already and answers nobody any more: the `wait` asks it on. To take
+such a job from a server that hangs, stop the server. A `wait` keeps its `bound` during all of this: one that reaches it
+first returns `job_status: queued`
+(see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)). Those seconds count as no degraded build in the fallback record.
+
+Without an announced handover every reason above falls back at once, with one exception: a `wait`
+for a job that a living server took from a handover. It returns `job_status: queued` after its
+`bound`, with the reason in `unanswered` and what to do in `message`. `queued` is then only the last
+thing known: the job may run or have ended on that server. Do not go on asking without end. With
+`version_mismatch` the server is healthy and speaks another protocol version, so
+`manage_build_server upgrade` brings one that answers with the result of the job; for the other
+reasons `manage_build_server status` tells what holds the socket.
+
+A `submit` whose answer is lost may have reached a server, so it is sent again also without
+an announced handover, for up to 90 seconds while a server takes it and the answer is lost again.
+During a change of servers it takes its job back as a `wait` does, but only a job that the
+handover names as queued: a build that ended before the handover has run.
+It carries the same id each time. The server that answered it, and the one that took that
+server's queue, recognise the id for ten minutes: the caller gets the job it already had, also
+when that job has ended, and the job counts no second submit. A session that was paused can come
+later than that. Its submit states when it was first sent, so the server refuses it
+(`submit_too_old`) instead of queueing a second job. The server looks at the id and the time
+before it checks the registration, so a project that was unregistered meanwhile changes neither
+answer.
+
+**When nobody can tell whether a server has the job**, `submit` returns `status: error` with
+`error: submit_not_confirmed`. That is no `degraded` return, and the caller must not build in
+process: the job may run on the server at any moment, or have run there. The `reason` is
+
+- `reply_lost`: the answer to the submit was lost, and sending it again brought no job either: it
+  was refused, its answer was lost again, or no server was there. None of these says what became
+  of the first try. The one exception is a change of servers in which the session took the job
+  back: that is `degraded` with `handover_void`; or
+- `submit_too_old`: the refusal above.
+
+The build wrapper then reports `status: indeterminate` and builds nothing. Do not simply run the
+build again: a new run is a new submit, and it starts a second build when the first has ended or the
+server cannot be reached. Find out what became of the first one:
+
+1. `build_server queue` lists the job while it is queued or running. Only a reply with
+   `queue_view: listed` says anything about it.
+2. `manage_build_server logs --root` with the directory of the build lists submits the server
+   accepted there, with the `job_id` and how the job ended. The list has the latest 50 records unless
+   `--limit` asks for more, and it does not read the older file that `older_generations_exist` names.
+3. Make sure that the job is the one of this submit. A submit without an answer has no `job_id`, and
+   the records name neither the submit nor its command, so a job of the same directory and plan can
+   be another build. It is this one only when no other build of that directory and plan was submitted
+   around that time.
+4. `build_server wait --job-id` returns the result of that job. A `degraded` answer is no result, and its
+   `fallback: in_process` does not hold here: the server may still have the job. Do not build in
+   process.
+
+When the job cannot be identified, or its `wait` is `degraded`, the outcome stays unknown. A missing
+record does not show that the build never ran. Run the build again only when a second build of the
+same tree does no harm, and report that the first one may have run.
+
+## Cancelling one build
+
+`build_server cancel --job-id ID` ends one job of the server and never the server
+itself. A queued job leaves the queue and never starts; a running one is ended with
+its whole process group, the way a stopping server ends its jobs. Every session that
+waits for the job is answered at once with `killed` and the reason `cancelled`, and
+none of them builds in process instead. The slot and the directory are free once the
+process group is gone, and the run adds nothing to the learned durations.
+
+Identical submits share one job, so a cancel can hit another session. The server
+counts the submits that stand behind a job; the count can be too high, because a
+session that submits its own build again is counted twice, and never too low.
+
+| Answer | Meaning |
+|--------|---------|
+| `status: success`, `cancelled: true` | `job_status` says what the job was. A `queued` one has ended. For a `running` one the end was requested: its processes get up to six seconds to stop, and `wait` tells when it has ended. |
+| `status: success`, `cancelled: false` | The job had already ended, and its result stands (`message` names its end state and the reason, `killed: cancelled` for a job that a cancel ended); or it is already being cancelled. Nothing was changed. |
+| `status: refused`, reason `several_submits` | More than one submit stands behind the job (`submits` states how many). Nothing was changed. |
+| `status: refused`, reason `other_working_tree` | The job belongs to another working tree than `--project-path`. Nothing was changed. |
+| `status: refused`, reason `in_process_build` | The build runs in its own session and is no job of the server. `--force` does not change that. |
+| `status: refused`, reason `server_changing` | The server had handed its queue over, and the cancel did not reach the new one. Nothing was changed; ask again. `--force` does not change that. |
+| `status: error`, `job_not_found` | The server knows no such job. |
+| `status: error`, `cancel_not_confirmed` | The request was sent and its answer was lost, so the job may or may not have been cancelled. Ask `queue` or `wait` before you cancel again. |
+| `status: error`, `cancel_not_supported` | The running server predates the request. |
+| `status: error`, `build_server_down` | No trusted server answered. |
+
+`--force` cancels a job of another working tree and one with several submits all the
+same. **It is reserved for the operator**: a session cancels its own build and never
+passes it on its own judgement. This is a rule for the caller and no access control. The
+socket answers only the user it belongs to, and every process of that user can end the
+user's builds without the server too, so the server does not try to tell a session from
+the operator. The two refusals keep a session from ending another one's build by mistake.
 
 ## Interaction audit logging (non-silent)
 
@@ -272,6 +383,9 @@ of three outcomes, doing NO daemon round-trip when the project is unregistered:
 - `down` — the project is registered but the daemon is unreachable; carries the
   named `reason` (same vocabulary as the fallback table).
 
+During an announced change of servers it waits for the new one before it answers (see
+[Waiting through a change of servers](#waiting-through-a-change-of-servers)).
+
 ## Scripts
 
 **Script**: `plan-marshall:build-server-client:build_server`
@@ -281,6 +395,7 @@ of three outcomes, doing NO daemon round-trip when the project is unregistered:
 | `submit` | S3-verify + submit a job; write `job_id` to the ledger; reply names the built tree; `degraded`/`refused` on failure |
 | `wait` | One bounded long-poll; terminal, or a live `running`/`queued` status-TOON; reply names the built tree; re-attach via the ledger |
 | `queue` | List every build of the machine with its expected start and end; `unreachable` or `unsupported` with the remedy when there is no list |
+| `cancel` | End one job of the server; refused for a job of another working tree or with several submits unless `--force` |
 | `ping` | Report the daemon identity (version + pid) or `down` + reason |
 | `preflight` | One call: `disabled` \| `ready` \| `down` + reason |
 
@@ -338,6 +453,16 @@ With no `--job-id`, the verb re-attaches via the latest `kind=job` ledger row fo
 ```bash
 python3 .plan/execute-script.py plan-marshall:build-server-client:build_server queue
 ```
+
+### build_server — cancel
+
+```bash
+python3 .plan/execute-script.py plan-marshall:build-server-client:build_server cancel \
+  --job-id JOB_ID [--project-path PROJECT_PATH] [--force]
+```
+
+`--project-path` is the working tree that asks and defaults to the current working
+directory.
 
 ### build_server — ping
 

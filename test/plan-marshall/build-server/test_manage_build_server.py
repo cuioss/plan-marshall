@@ -94,8 +94,14 @@ _CONFIG_SET_ARGS = _verb_args('config', 'set', '--max-slots', '7')
 
 @pytest.fixture
 def home(tmp_path, monkeypatch) -> Path:
-    """Point the machine-global home root at an isolated tmp dir."""
+    """Point the machine-global home root at an isolated tmp dir.
+
+    The server pids of these tests are made up, and on a busy machine such a pid can
+    belong to a live program. So the process table is not asked whose a pid is; a test
+    about another program's pid says so itself.
+    """
     monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
+    monkeypatch.setattr(mbs, '_is_foreign_pid', lambda pid: False)
     return Path(tmp_path)
 
 
@@ -535,6 +541,10 @@ def test_drain_reports_non_exit_without_sigkill(home, monkeypatch):
 # =============================================================================
 
 
+#: What a server with no build answers a ping; an upgrade drains only a server that says so.
+_IDLE = {'status': 'ok', 'version': mbs.marshalld.VERSION, 'in_flight': 0, 'queued': 0}
+
+
 def test_upgrade_drains_then_starts(home, monkeypatch):
     calls: list[str] = []
 
@@ -547,6 +557,10 @@ def test_upgrade_drains_then_starts(home, monkeypatch):
     monkeypatch.setattr(mbs, '_wait_for_exit', lambda pid, grace: True)
     monkeypatch.setattr(mbs, '_spawn_detached', lambda command, env: calls.append('spawn'))
     monkeypatch.setattr(mbs, '_wait_for_ready', _ready_wait())
+    # The old server says that it has no build; only such a server is drained without `--force`.
+    monkeypatch.setattr(
+        mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: None if calls else {**_IDLE, 'pid': 888}
+    )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
 
@@ -580,7 +594,7 @@ def test_upgrade_reports_a_failed_drain_instead_of_claiming_success(home, monkey
     monkeypatch.setattr(
         mbs,
         '_ping',
-        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 888, 'version': mbs.marshalld.VERSION},
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {**_IDLE, 'pid': 888},
     )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
@@ -610,7 +624,7 @@ def test_upgrade_reports_a_daemon_still_up_after_a_clean_drain(home, monkeypatch
     monkeypatch.setattr(
         mbs,
         '_ping',
-        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {'status': 'ok', 'pid': 999, 'version': mbs.marshalld.VERSION},
+        lambda timeout=mbs._PING_TIMEOUT_SECONDS: {**_IDLE, 'pid': 999},
     )
 
     result = mbs.run_upgrade(_UPGRADE_ARGS)
@@ -620,7 +634,7 @@ def test_upgrade_reports_a_daemon_still_up_after_a_clean_drain(home, monkeypatch
     assert result['status'] != 'success'
     assert result['reason'] == 'already_running_after_drain'
     assert result['error'] == 'already_running_after_drain'
-    assert 'never actually replaced' in result['message']
+    assert 'that version was not started' in result['message']
 
 
 def test_upgrade_with_nothing_to_drain_stays_a_success(home, monkeypatch):
@@ -692,8 +706,11 @@ def _argv_for(binary_path: str) -> list[str]:
 
 def test_status_running_reports_running_provenance_when_current(home, monkeypatch):
     # A daemon executing the resolve-now binary is NOT stale: running provenance
-    # equals the resolved path, and the divergence flag is false.
-    monkeypatch.setattr(mbs, '_ping', _fake_ping())
+    # equals the resolved path, its code is the present one, and the divergence flag is false.
+    own_code = [str(path) for path in mbs.marshalld.code_directories()]
+    digest = {mbs.marshalld.CODE_DIGEST_FIELD: mbs.marshalld.code_digest(), 'code_directories': own_code}
+    current = {**_fake_ping()(), **digest}
+    monkeypatch.setattr(mbs, '_ping', lambda timeout=mbs._PING_TIMEOUT_SECONDS: current)
     monkeypatch.setattr(mbs, '_read_process_argv', lambda pid: _argv_for(_resolved_binary()))
 
     result = mbs.run_status(_STATUS_ARGS)
