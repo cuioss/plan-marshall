@@ -49,7 +49,7 @@ there cannot be run by the lane. Each landing ends with `orchestrator archive-pl
 `--dry-run` first); `--sweep` catches stragglers and `--restore` puts a pair back. This zone keeps only
 notes the view cannot derive, for rows still live and for owed work.
 
-- **PLAN-LB-234** (WS-05, staged) holds the leftovers, now seven deliverables of at most eight: four on the review readers and the compose result, three from the landing of PLAN-LB-233. Its spec is not edited once it runs.
+- **PLAN-LB-234** (WS-05, running since 2026-12-29) holds the leftovers, now seven deliverables of at most eight: four on the review readers and the compose result, three from the landing of PLAN-LB-233. Its spec is not edited while it runs.
 > ↪ Archived to history.md § "Queue annotations settled 2026-12-29 (PLAN-LB-189, 190 and 195 to 199, and the /apply-changes list of 2026-12-05)" — landed plans whose install is done
 - **PLAN-LB-47 D5** is unwired (squash-message and trailer wiring); kept by operator decision; see Open Defects. Check whether it is still open before staging related work (`history.md:1666-1673`).
 - **PLAN-LB-31** shipped without its enrolment deliverables (D6, D7); enrolment, the six-repository observation and the measurement corrections await an operator decision (`history.md:1699-1702`).
