@@ -5255,12 +5255,16 @@ def _clause_start(lined: str, at: int) -> int:
 
     A clause starts after the last mark of :data:`_CLAUSE_BOUNDARIES`. A line break after a
     line that ends with a mark of :data:`_CLAUSE_CONTINUATIONS` is not a start: that line
-    leads into the next one, so the search goes on before it.
+    leads into the next one, so the search goes on before it. A blank line is one that held
+    only markup, and it parts the lines around it.
     """
     start = at
     while True:
         cut = max(lined.rfind(mark, 0, start) for mark in _CLAUSE_BOUNDARIES)
-        if cut == -1 or lined[cut] != '\n' or not lined[:cut].rstrip().endswith(_CLAUSE_CONTINUATIONS):
+        if cut == -1 or lined[cut] != '\n':
+            return cut + 1
+        line_above = lined[lined.rfind('\n', 0, cut) + 1 : cut]
+        if not line_above.rstrip().endswith(_CLAUSE_CONTINUATIONS):
             return cut + 1
         start = cut
 
@@ -5314,8 +5318,8 @@ def _acknowledgement_end(body: str) -> int | None:
 
     An HTML comment is no part of what the reviewer says, so neither a mark nor a word in
     one counts (:func:`_without_html_comments`). A mark inside a tag ends no sentence and
-    starts no clause either, but a negation there still counts: what looks like a tag may
-    be text.
+    starts no clause either, and an acknowledgement there is none, but a negation there still
+    counts: what looks like a tag may be text.
     """
     end: int | None = None
     words = _without_html_comments(body)
@@ -5323,6 +5327,8 @@ def _acknowledgement_end(body: str) -> int | None:
     lined = _without_tags(words)
     marks = lined.replace('\n', ' ')
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
+        if marks[match.start() : match.end()] != match.group(0):
+            continue
         boundary = max(marks.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
         stops = [marks.find(mark, match.end()) for mark in ('.', '!', '?')]
         stop = min((pos for pos in stops if pos != -1), default=len(body))

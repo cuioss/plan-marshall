@@ -216,6 +216,7 @@ def test_an_acknowledgement_of_several_commits_is_read_like_one_of_a_single_comm
         ('Addressed in commit eee04d2. The marker `<!--` is not closed by `-->`', 'thread_concern_remains'),
         ('Addressed in commit eee04d2. A <!-- starts here.\nIt is not fixed. -->', 'thread_concern_remains'),
         ('<!-- Addressed in commit eee04d2 -->', 'thread_concern_remains'),
+        ('<img alt="Addressed in commit eee04d2">', 'thread_concern_remains'),
         ('Addressed in commit eee04d2! <!-- x -->', 'all_handled'),
         ('Addressed in commit eee04d2? <!-- x -->', 'thread_concern_remains'),
         ('Addressed in commit eee04d2 <!-- x -->?', 'thread_concern_remains'),
@@ -235,6 +236,7 @@ def test_an_acknowledgement_of_several_commits_is_read_like_one_of_a_single_comm
         'comment-marks-quoted-as-code',
         'comment-mark-inside-a-line-and-closed-on-another',
         'acknowledgement-inside-a-comment',
+        'acknowledgement-inside-a-tag',
         'exclamation-mark-before-the-comment',
         'question-mark-before-the-comment',
         'question-mark-after-the-comment',
@@ -245,6 +247,28 @@ def test_an_acknowledgement_of_several_commits_is_read_like_one_of_a_single_comm
 def test_an_html_comment_beside_an_acknowledgement_is_no_part_of_its_sentence(appended: str, reason: str) -> None:
     """The only variable is the markup beside the acknowledgement, and whether it is a closed comment."""
     thread = _resolved_thread(f'The guard still applies to the retry path.\n\n{appended}')
+
+    verdict = _verdict('', thread)
+
+    assert verdict['reason'] == reason, verdict
+
+
+@pytest.mark.parametrize(
+    ('between', 'reason'),
+    [
+        ('\n', 'thread_concern_remains'),
+        ('\n<!-- marker -->\n', 'all_handled'),
+        ('\n<!-- a\nmarker -->\n', 'all_handled'),
+        ('\n<br>\n', 'all_handled'),
+        (' <!-- marker -->\n', 'thread_concern_remains'),
+    ],
+    ids=['nothing', 'comment', 'comment-over-two-lines', 'tag', 'comment-on-the-line-with-the-colon'],
+)
+def test_a_line_that_holds_only_markup_parts_an_acknowledgement_from_a_line_that_leads_into_the_next(
+    between: str, reason: str
+) -> None:
+    """The only variable is what stands between the colon and the acknowledgement."""
+    thread = _resolved_thread(f'The guard still applies to these callers:{between}Addressed in commit eee04d2')
 
     verdict = _verdict('', thread)
 

@@ -306,8 +306,9 @@ leaves the whole of it unread. Marker and acknowledgement are both read
 from the bot's own words only, so a Markdown block quote and a closed learnings section are left
 out, while a section that never closes is read as the bot's own text. An HTML comment beside an
 acknowledgement is no part of its sentence, and neither a mark nor a negation in it counts; a mark
-inside an HTML tag ends no sentence either. A comment that never closes, one quoted as code, and one
-that opens inside a line and closes on another are read as the bot's own text.
+inside an HTML tag ends no sentence either, and an acknowledgement inside a comment or a tag is none.
+A line that holds only markup parts the lines around it. A comment that never closes, one quoted as
+code, and one that opens inside a line and closes on another are read as the bot's own text.
 A last bot comment in which the bot refuses, in the first person, to mark the finding as handled is a
 remaining concern as well (`thread_concern_remains`): `I am not marking the finding as addressed`,
 `I cannot mark the finding as addressed yet`. The verb may also be `can't`, `won't` or `will not`, the
