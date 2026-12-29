@@ -52,7 +52,7 @@ from _build_result import (
     success_result,
     timeout_result,
 )
-from _build_server_protocol import JOB_VIEW_FIELDS
+from _build_server_protocol import JOB_VIEW_FIELDS, REFUSAL_FIELD, UNANSWERED_FIELD
 from marketplace_paths import names_real_plan
 
 # ---------------------------------------------------------------------------
@@ -1174,6 +1174,8 @@ def cmd_run_common(
         # separates "killed near its limit" from "killed early". The timeout
         # branch preserves it, so this one does too.
         killed_extra.update(_applied_bound_fields(result))
+        # Why a server ended the job, and what it refused, belong to the same diagnostic.
+        killed_extra.update({name: stated for name in ('reason', REFUSAL_FIELD) if (stated := result.get(name))})
         killed_output = killed_result(
             exit_code=result['exit_code'],
             duration_seconds=result['duration_seconds'],
@@ -1225,6 +1227,8 @@ def cmd_run_common(
             # `running`.
             'job_status': result.get('job_status') or STATUS_RUNNING,
         }
+        # A server that did not answer is not one that holds the job queued.
+        running_output.update({name: said for name in (UNANSWERED_FIELD, 'message') if (said := result.get(name))})
         print(formatter(running_output))
         return 0  # Status modeled in output, not exit code
 

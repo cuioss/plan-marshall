@@ -25,9 +25,10 @@ it goes on. Before it removes the file it therefore writes down which jobs it to
 :func:`server_has_job` before it builds.
 
 The daemon writes and takes the file and the client reads the announcement, so the
-names and the two bounds live here and nowhere else. Reading never raises: a file that
-is absent, unreadable or of another shape announces nothing, and the reader then
-behaves as without any handover.
+names and the two bounds live here and nowhere else. For a session reading never raises: a
+file that is absent, unreadable or of another shape announces nothing, and the session then
+behaves as without any handover. The server that is to take the jobs tells the two apart
+(:func:`open_handover`), because the jobs of a file it cannot read have no builder.
 """
 
 from __future__ import annotations
@@ -57,7 +58,9 @@ STATE_SERVED = 'served'
 """``state`` of a queue whose jobs the new server builds; ``server`` beside it names its process."""
 
 STATE_VOID = 'void'
-"""``state`` of a queue whose jobs no server builds: a session that waited for one gave up."""
+"""``state`` of a queue whose jobs no server builds.
+
+A session that waited for one gave up, or a server sent the sessions to build (:func:`void_handover`)."""
 
 STATE_UNREADABLE = 'unreadable'
 """``state`` a session reads while the file is there and cannot be read. It is never written."""
@@ -69,6 +72,12 @@ _TAKEN_JOBS_FILENAME = 'handover-jobs.json'
 
 It stays when the handover is removed. It says nothing once that process is gone, and the
 next server that takes a queue replaces it."""
+
+_WAITING_JOBS_FILENAME = 'handover-waiting.json'
+"""The jobs of the handover beside it, which the server that wrote both never started.
+
+It stands in for a handover that cannot be read. The server that takes the queue removes it
+first, because it may start the jobs."""
 
 _LOCK_WAIT_SECONDS: float = 2.0
 """How long a change of the state waits for another one, which takes a moment."""
@@ -99,7 +108,7 @@ REFUSE_HANDOVER = 'server_changing'
 """``reason`` of the refusal a submit gets between the handover and the exit."""
 
 REASON_HANDOVER_VOID = 'handover_void'
-"""``reason`` of the ``killed`` result of a job whose handover no server took in time.
+"""``reason`` of the ``killed`` result of a job whose handover no server took in time, or could read.
 
 Nobody built the job, so the session that still asks for it builds in process."""
 
@@ -136,6 +145,27 @@ def read_handover() -> dict[str, Any] | None:
         return _content(handover_path())
     except OSError:
         return None
+
+
+class UnreadableHandover(Exception):
+    """The handover file is there and gives no handover."""
+
+
+def open_handover() -> dict[str, Any] | None:
+    """Return the handover for the server that is to take it, or ``None`` when no file is there.
+
+    Raises:
+        UnreadableHandover: when the file cannot be opened, holds no JSON object, or is a link
+            that leads nowhere. An old server handed jobs over, and nobody can tell which.
+    """
+    path = handover_path()
+    try:
+        content = _content(path)
+    except OSError as exc:
+        raise UnreadableHandover(f'{type(exc).__name__}: {exc}') from exc
+    if content is None and os.path.lexists(path):
+        raise UnreadableHandover('it gives no JSON object')
+    return content
 
 
 def look_at_handover() -> dict[str, Any]:
@@ -210,12 +240,42 @@ def had_queued(handover: dict[str, Any], submit_id: str) -> bool:
 def announce_handover(payload: dict[str, Any]) -> None:
     """Write the handover of a server that leaves, while no other process changes the file.
 
+    The list of its jobs is written first (:func:`waiting_jobs`), so no handover is without
+    one and none has the list of an earlier one beside it.
+
     Raises:
-        OSError: when the file cannot be written, or another process does not finish its
+        OSError: when a file cannot be written, or another process does not finish its
             change. The caller then hands nothing over.
     """
     with _alone():
+        _write(_waiting_jobs_path(), {'jobs': [job['job_id'] for job in payload['jobs']]})
         write_handover(payload)
+
+
+def _waiting_jobs_path() -> Path:
+    return registry_dir() / _WAITING_JOBS_FILENAME
+
+
+def waiting_jobs() -> list[str]:
+    """Return the jobs of a handover that cannot be read, which no server has started.
+
+    Empty when that is not known. A job that is not named may have run: its record can say
+    ``queued`` all the same, because a job starts also when its record cannot be written.
+    """
+    try:
+        named = (_content(_waiting_jobs_path()) or {}).get('jobs')
+    except OSError:
+        return []
+    return [str(job_id) for job_id in named] if isinstance(named, list) else []
+
+
+def forget_waiting_jobs() -> bool:
+    """Remove the list behind :func:`waiting_jobs`; return whether none is left."""
+    try:
+        _waiting_jobs_path().unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
 
 
 def write_handover(payload: dict[str, Any]) -> None:
@@ -294,6 +354,19 @@ def mark_served(server: dict[str, Any]) -> bool:
     return _change_state(lambda found: found.get('state') == STATE_TAKEN, STATE_SERVED, server=server)
 
 
+def void_handover() -> bool:
+    """Offer the handover to no server any more; return whether none can take its jobs.
+
+    For a server that sends the sessions to build jobs whose results it cannot store. The
+    records of these jobs still say ``queued``, so a server that took them would build them a
+    second time. A file that cannot be read now may be read later, so the answer is then
+    ``False``.
+    """
+    _change_state(may_be_taken, STATE_VOID)
+    found = look_at_handover()
+    return found.get('state') != STATE_UNREADABLE and not may_be_taken(found)
+
+
 def give_up_handover() -> dict[str, Any]:
     """Say that no server builds the jobs of the handover; return the handover as it is afterwards.
 
@@ -352,8 +425,11 @@ def clear_handover() -> bool:
     """Remove the handover file; return whether none is left and none comes back.
 
     The file is removed also when the lock cannot be had. Another process may have it then
-    and be about to write the file again, so the answer is ``False``.
+    and be about to write the file again, so the answer is ``False``. The list of its jobs
+    goes with it; one that stays says nothing without the handover. Whoever may start one of
+    these jobs afterwards has to ask :func:`handover_remains`.
     """
+    forget_waiting_jobs()
     try:
         with _alone():
             handover_path().unlink(missing_ok=True)
@@ -364,6 +440,22 @@ def clear_handover() -> bool:
         with contextlib.suppress(OSError):
             handover_path().unlink(missing_ok=True)
         return False
+
+
+def handover_remains() -> bool:
+    """Return whether a later server may still find the handover or the list of its jobs.
+
+    Either says that nobody started the jobs. When it cannot be told, the answer is ``True``.
+    """
+    for path in (handover_path(), _waiting_jobs_path()):
+        try:
+            path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+        return True
+    return False
 
 
 def written_at(payload: dict[str, Any] | None) -> float | None:

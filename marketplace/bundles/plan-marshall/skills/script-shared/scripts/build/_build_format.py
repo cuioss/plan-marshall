@@ -27,7 +27,7 @@ import json
 from collections import OrderedDict
 from typing import Any
 
-from _build_server_protocol import JOB_VIEW_FIELDS
+from _build_server_protocol import JOB_VIEW_FIELDS, REFUSAL_FIELD, UNANSWERED_FIELD
 from toon_parser import serialize_toon
 
 # =============================================================================
@@ -43,6 +43,8 @@ EXTRA_FIELDS = [
     'error',
     'message',
     'reason',
+    REFUSAL_FIELD,
+    UNANSWERED_FIELD,
     'project_dir',
     'resolved_project_dir',
     'plan_id',
@@ -88,6 +90,11 @@ facts (see ``_build_result.LAUNCH_FAULT_ERRORS``): the command never ran, so the
 looked for, or where. They are whitelisted together because the three are only
 diagnostic as a set — the class without the reason cannot tell a missing wrapper from
 a daemon fault.
+
+``refusal`` and ``unanswered`` say why a routed build has no result: the first is the
+cause beside ``reason: not_taken_over``, the second is why the server that has the job
+did not answer the last wait. A hand-back without ``unanswered`` reads as a job that is
+queued, and its reader would ask again without end.
 
 ``resolved_project_dir`` / ``plan_id`` are the ROUTED-TREE REFUSAL's two identifying
 facts (see ``resolve_project_dir.emit_carried_tree_outside_job_error``): which tree

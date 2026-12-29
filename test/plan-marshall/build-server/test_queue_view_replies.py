@@ -4,19 +4,23 @@
 
 The client and the wrapper are the real ones and their requests are answered by a real
 in-memory daemon, so each test compares what callers read with the daemon's own list.
+The time stands still except while somebody waits, so the times are compared exactly.
 """
 
 from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime
+from collections.abc import Callable
 from typing import Any
 
 import _build_execute_factory as factory
 import _ledger_core
+import _marshalld_scheduler
+import _marshalld_submits
+import marshalld
 import pytest
-from _build_daemon_fixtures import NOTATION, Server, near
+from _build_daemon_fixtures import NOTATION, Clock, Server
 from _build_execute import CaptureStrategy
 from _build_extension_fixtures import execute_config
 from _build_server_protocol import MARSHALLD_JOB_ENV
@@ -29,8 +33,18 @@ control = load_script_module('plan-marshall', 'manage-build-server', 'manage_bui
 
 _STATUS_ARGS = parse_ns('plan-marshall', 'manage-build-server', 'manage_build_server.py', 'status', register=False)
 
-_TIMES = ('eta', 'expected_start_seconds', 'expected_end_seconds', 'latest_end_seconds')
-_CLOCK_TIMES = ('expected_start_at', 'expected_end_at', 'latest_end_at')
+_TIMES = (
+    'eta',
+    'expected_start_seconds',
+    'expected_end_seconds',
+    'latest_end_seconds',
+    'expected_start_at',
+    'expected_end_at',
+    'latest_end_at',
+)
+
+_WRAPPER_WAIT = 1
+"""The seconds one call of the wrapper waits here: one wait, which is asked for in whole seconds."""
 
 
 def _client_args(*argv: str) -> Any:
@@ -46,18 +60,39 @@ def logged(monkeypatch) -> list[str]:
 
 
 @pytest.fixture
-def server(tmp_path, monkeypatch, logged) -> Server:
+def clock(monkeypatch) -> Clock:
+    """The time of the client, the wrapper, the operator script and the daemon."""
+    clock = Clock(monkeypatch, client, factory, control, marshalld, _marshalld_scheduler, _marshalld_submits)
+    progress = marshalld.JobProgress
+    monkeypatch.setitem(progress.elapsed.__globals__, 'time', clock)
+    # A job takes its start from the function that its class was defined with, not from the module.
+    monkeypatch.setattr(marshalld, 'JobProgress', lambda: progress(start=clock.now, last_activity=clock.now))
+    return clock
+
+
+def _connect(monkeypatch, clock: Clock, answer: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+    """Let ``answer`` be the daemon that the client reaches; a wait takes its whole bound."""
+
+    def call(request: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        clock.sleep(request.get('bound', 0))
+        return answer({**request, 'bound': 0})
+
+    monkeypatch.setattr(client, '_call_daemon', call)
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch, logged, clock) -> Server:
     """A daemon that the client, the wrapper and the operator script reach."""
     bench = Server(tmp_path, monkeypatch)
     monkeypatch.delenv(MARSHALLD_JOB_ENV, raising=False)
     monkeypatch.setattr(client, '_handshake', lambda _path: ({'version': client.PROTOCOL_VERSION}, None))
-    monkeypatch.setattr(client, '_call_daemon', bench.answer)
+    _connect(monkeypatch, clock, bench.answer)
     monkeypatch.setattr(client, 'compute_worktree_sha', lambda _path: 'sha')
     monkeypatch.setattr(client, 'run_preflight', lambda _args: {'preflight': 'ready'})
     monkeypatch.setattr(control, '_ask', lambda op, **_kwargs: bench.answer({'op': op}), raising=False)
     monkeypatch.setattr(_ledger_core, 'resolve_ledger_path', lambda: tmp_path / 'ledger.jsonl')
     monkeypatch.setattr(factory, '_load_build_server', lambda: client)
-    monkeypatch.setattr(factory, '_DAEMON_WAIT_BOUND_SECONDS', 0.02)
+    monkeypatch.setattr(factory, '_DAEMON_WAIT_BOUND_SECONDS', _WRAPPER_WAIT)
     return bench
 
 
@@ -89,30 +124,34 @@ def _row(job_id: str) -> dict[str, Any]:
     return next(row for row in rows if row['job_id'] == job_id)
 
 
-def _assert_same_times(reply: dict[str, Any], row: dict[str, Any]) -> None:
-    for name in _TIMES:
-        assert reply[name] == near(row[name]), name
-    for name in _CLOCK_TIMES:
-        stated, listed = (datetime.strptime(at, '%Y-%m-%d %H:%M:%S') for at in (reply[name], row[name]))
-        assert abs((stated - listed).total_seconds()) <= 2, name
+def _times(reply: dict[str, Any]) -> dict[str, Any]:
+    return {name: reply[name] for name in _TIMES}
 
 
 @pytest.mark.parametrize('slots', [1, 2], ids=['queued', 'running'])
 def test_every_reply_states_the_expected_end_of_the_list(server, monkeypatch, slots):
+    """Each reply is compared with the list of the same moment."""
+
     async def scenario(bench: Server) -> None:
         bench.learn('a', 300)
         bench.learn('b', 100)
         await bench.submit('a/w1')
+        expected_end = 400 if slots == 1 else 100
 
         submitted = _submit(bench, 'b/w1')
-        handed_back = _hand_back(bench, monkeypatch, 'b/w1')
-        waited = _wait(submitted['job_id'])
-        row = _row(submitted['job_id'])
+        job_id = submitted['job_id']
+        waited = _wait(job_id)
+        row = _row(job_id)
 
-        assert row['expected_end_seconds'] == near(400 if slots == 1 else 100)
-        assert handed_back['job_id'] == submitted['job_id']
-        for reply in (submitted, waited, handed_back):
-            _assert_same_times(reply, row)
+        assert row['expected_end_seconds'] == expected_end
+        assert _times(submitted) == _times(waited) == _times(row)
+
+        handed_back = _hand_back(bench, monkeypatch, 'b/w1')
+        row = _row(job_id)
+
+        assert handed_back['job_id'] == job_id
+        assert row['expected_end_seconds'] == expected_end - _WRAPPER_WAIT
+        assert _times(handed_back) == _times(row)
 
     server.run(scenario, slots=slots)
 
@@ -122,11 +161,11 @@ def test_a_reply_without_an_estimate_still_states_the_latest_end(server, monkeyp
 
     async def scenario(bench: Server) -> None:
         submitted = _submit(bench, 'b/w1')
-        handed_back = _hand_back(bench, monkeypatch, 'b/w1')
+        replies = [submitted, _wait(submitted['job_id']), _hand_back(bench, monkeypatch, 'b/w1')]
 
-        for reply in (submitted, _wait(submitted['job_id']), handed_back):
+        for reply in replies:
             assert reply['eta'] == reply['expected_end_seconds'] == reply['expected_end_at'] == 'n/a'
-            assert reply['latest_end_seconds'] == near(1800)
+        assert [reply['latest_end_seconds'] for reply in replies] == [1800, 1800, 1800 - _WRAPPER_WAIT]
 
     server.run(scenario)
 
@@ -148,15 +187,15 @@ def test_every_reply_says_whether_the_build_runs_alone(server, monkeypatch, flag
     server.run(scenario)
 
 
-def test_a_daemon_that_does_not_state_the_flag_reads_unknown(server, monkeypatch):
+def test_a_daemon_that_does_not_state_the_flag_reads_unknown(server, monkeypatch, clock):
     """An install without the flag ignores it, so ``false`` would hide that it was not applied."""
 
-    def older(request, **_kwargs):
+    def older(request):
         if request['op'] == 'submit':
             return {'status': 'queued', 'job_id': 'J', 'attached': False, 'queued_behind': ''}
         return {'status': 'running', 'job_id': 'J', 'elapsed': 3, 'eta': 'n/a', 'last_progress': 0}
 
-    monkeypatch.setattr(client, '_call_daemon', older)
+    _connect(monkeypatch, clock, older)
 
     replies = [_submit(server, 'a/w1', '--no-parallel'), _wait('J'), _hand_back(server, monkeypatch, 'a/w1')]
 
@@ -204,7 +243,7 @@ def test_a_session_that_submitted_nothing_reads_the_list(server, capsys, logged)
         assert (printed['daemon'], printed['queue_view'], printed['in_process']) == ('up', 'listed', 'listed')
         assert (printed['in_flight'], printed['queued'], printed['max_slots']) == (1, 1, 1)
         assert [row['job_id'] for row in printed['builds']] == [first, second]
-        assert [row['expected_end_seconds'] for row in printed['builds']] == [near(100), near(200)]
+        assert [row['expected_end_seconds'] for row in printed['builds']] == [100, 200]
         assert [row['command'] for row in printed['builds']] == ['verify', 'verify']
         assert not [message for message in logged if 'verify' in message]
 

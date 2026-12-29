@@ -36,7 +36,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -215,7 +215,9 @@ class Journal:
 
     # -- restart replay / GC ----------------------------------------------
 
-    def replay_on_restart(self, keep: Collection[str] = ()) -> list[str]:
+    def replay_on_restart(
+        self, keep: Collection[str] = (), results: Mapping[str, dict[str, Any]] | None = None
+    ) -> list[str]:
         """Mark every non-terminal job ``killed`` (restart replay).
 
         A job left ``queued`` / ``running`` when the daemon died lost its child
@@ -225,6 +227,8 @@ class Journal:
         Args:
             keep: The ids of the queued jobs the starting server took over from the
                 one before it. They stay as they are; every other open job is ended.
+            results: The ``killed`` results that the starting server gave to open jobs and
+                could not store, by job id. Such a job gets its result instead of a bare one.
 
         Returns:
             The job ids that were transitioned to ``killed``.
@@ -233,6 +237,7 @@ class Journal:
         for entry in self._iter_entries():
             if entry.get('status') not in _TERMINAL and entry.get('job_id') not in keep:
                 entry['status'] = _STATUS_KILLED
+                entry['result'] = (results or {}).get(entry['job_id'], entry.get('result'))
                 if not isinstance(entry.get('result'), dict):
                     entry['result'] = {'status': _STATUS_KILLED}
                 else:

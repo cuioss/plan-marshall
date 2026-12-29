@@ -88,7 +88,9 @@ from _build_result import STATUS_SUCCESS as RESULT_STATUS_SUCCESS  # noqa: E402
 from _build_server_protocol import (  # noqa: E402
     ERROR_SUBMIT_NOT_CONFIRMED,
     MARSHALLD_JOB_ENV,
+    REFUSAL_FIELD,
     STATUS_SUCCESS,
+    UNANSWERED_FIELD,
     describe_command,
     job_view,
     read_log_verdict,
@@ -911,9 +913,10 @@ def _map_daemon_result(waited: dict[str, Any], command_str: str, command_key: st
             result['message'] = str(daemon_message)
         # Why the daemon ended the job, when it says so: a job that a stopping
         # server ended must not read like one that an unknown signal ended.
-        daemon_reason = waited.get('reason')
-        if isinstance(daemon_reason, str) and daemon_reason:
-            result['reason'] = daemon_reason
+        for name in ('reason', REFUSAL_FIELD):
+            stated = waited.get(name)
+            if isinstance(stated, str) and stated:
+                result[name] = stated
         return result  # type: ignore[return-value]
     if job_status == WIRE_STATUS_FAILURE:
         # A daemon that could not PREPARE or USE the job log reports its own launch
@@ -1176,7 +1179,9 @@ def _running_hand_back(
     job that had not started when the bound expired, ``running`` once it had — so a
     job that never began is not described as one that did. ``log_file`` is whatever
     the reply reported, else empty. The job's place in the queue
-    (``_build_server_protocol.JOB_VIEW_FIELDS``) travels as the reply stated it.
+    (``_build_server_protocol.JOB_VIEW_FIELDS``) travels as the reply stated it. When the
+    server did not answer the last wait, the reason (``UNANSWERED_FIELD``) and the message
+    that says what to do travel too: the job then only looks queued.
 
     Args:
         job_id: The daemon-assigned job id to re-attach to.
@@ -1201,6 +1206,8 @@ def _running_hand_back(
     observed_status = str(reply.get('job_status', '') or '')
     if observed_status in WIRE_LIVE_STATUSES:
         result['job_status'] = observed_status
+    if reply.get(UNANSWERED_FIELD):
+        result.update({name: str(reply[name]) for name in (UNANSWERED_FIELD, 'message') if reply.get(name)})
     return result  # type: ignore[return-value]
 
 

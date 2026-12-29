@@ -48,14 +48,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import hashlib
 import json
 import math
 import os
 import signal
 import sys
 import time
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -86,18 +84,25 @@ from _build_memory import (
 )
 from _build_queue_slot import LONGEST_WAIT_BEFORE_BUILD_SECONDS, exchange_server_jobs
 from _build_server_handover import (
+    HANDOVER_FILENAME,
     HANDOVER_SUBMIT_FLAG,
     REASON_HANDOVER_VOID,
     REFUSE_HANDOVER,
     REFUSE_SUBMIT_TOO_OLD,
     STATE_HANDED_OVER,
+    UnreadableHandover,
     announce_handover,
     clear_handover,
+    forget_waiting_jobs,
+    handover_remains,
     mark_served,
     mark_taken,
     may_be_taken,
     note_taken_jobs,
+    open_handover,
     read_handover,
+    void_handover,
+    waiting_jobs,
 )
 from _build_server_protocol import (
     CANCEL_FORCIBLE,
@@ -106,6 +111,7 @@ from _build_server_protocol import (
     NOT_AVAILABLE,
     NOT_REPORTED,
     REASON_CANCELLED,
+    REASON_NOT_TAKEN_OVER,
     REFUSE_IN_PROCESS_BUILD,
     REFUSE_OTHER_TREE,
     REFUSE_SEVERAL_SUBMITS,
@@ -128,6 +134,7 @@ from _build_server_protocol import (
 from _build_server_registry import canonicalize_root, find_project_for_root, read_registry
 from _machine_config import SOURCE_MACHINE_CONFIG, CapResolution, report_safe, resolve_max_slots
 from _marshalld_audit import InteractionAudit
+from _marshalld_code import code_digest, code_directories
 from _marshalld_history import BuildHistory, Estimate, samples_from_records, seconds_built
 from _marshalld_journal import Journal
 from _marshalld_orphans import end_builds_left_behind
@@ -166,40 +173,6 @@ CODE_DIRECTORIES_FIELD = 'code_directories'
 
 The control script that asks may run from another copy of the code, so it reads the files
 again where the daemon found them."""
-
-
-def code_directories() -> list[Path]:
-    """Return the directories whose Python files are the daemon's own code.
-
-    They are the directory of this module and the one of the shared build modules it
-    imports. A daemon runs the files it loaded at its start, so a change in either
-    directory makes a running daemon an old one although its path is the same.
-    """
-    shared = getattr(sys.modules.get(memory_rule.__module__), '__file__', None)
-    own = Path(__file__).resolve().parent
-    return [own] if not shared else [own, Path(shared).resolve().parent]
-
-
-def code_digest(directories: Sequence[Path] | None = None) -> str:
-    """Return a digest of the Python files in ``directories``, or ``''`` when one cannot be read.
-
-    The digest covers the name and the content of every ``*.py`` file, in the order of
-    the directories and of the names, so a changed, an added and a removed file all
-    change it and a rewritten file with the same content does not.
-
-    Args:
-        directories: The directories to read; :func:`code_directories` when omitted.
-    """
-    digest = hashlib.sha256()
-    try:
-        for directory in code_directories() if directories is None else directories:
-            for path in sorted(directory.glob('*.py')):
-                content = path.read_bytes()
-                digest.update(f'{path.name}\0{len(content)}\0'.encode())
-                digest.update(content)
-    except OSError:
-        return ''
-    return digest.hexdigest()
 
 
 _DEFAULT_JOB_TIMEOUT = 1800
@@ -261,10 +234,6 @@ REFUSE_HANDOVER_NOT_WRITTEN = 'handover_not_written'
 """The reasons a ``handover`` request is refused with: no upgrade is pending, a later
 ``upgrade`` request replaced this one, a build still runs or must run here, and the
 queue could not be written (the upgrade is then off and the server goes on)."""
-
-REASON_NOT_TAKEN_OVER = 'not_taken_over'
-"""``reason`` of the ``killed`` result of a handed-over job the new server does not take;
-``refusal`` beside it names what the registration check said."""
 
 _SHUTDOWN_POLL_SECONDS = 0.02
 """Interval at which a stopping daemon looks whether a job has its result and a client its answer."""
@@ -2053,9 +2022,11 @@ class Daemon:
         Asked by the process that carries the pending upgrade out, again and again until
         the answer is ``ok``. The jobs are named with their arrival, their order and the
         project whose turn is next; their specs stay in their records. A handover that
-        cannot be written ends the upgrade and not the server, and a server that is told to
-        stop hands nothing over. Asked again after the handover, the same process gets the
-        same answer, because the first one may not have reached it.
+        cannot be written ends the upgrade and not the server. When a part of it stays on the
+        disk, a later server may read that nobody started its jobs, so this one starts none of
+        them (:meth:`_void_queue`). A server that is told to stop hands nothing over. Asked
+        again after the handover, the same process gets the same answer, because the first one
+        may not have reached it.
         """
         if self._upgrade is None:
             return status_payload(STATUS_REFUSED, reason=REFUSE_NOT_PENDING)
@@ -2095,6 +2066,8 @@ class Daemon:
         except Exception as exc:  # the queue stays here, and so does the server
             clear_handover()  # the write may have failed after the file was in its place
             write_daemon_log('handover_not_written', error=f'{type(exc).__name__}: {exc}')
+            if handover_remains():
+                self._void_queue('not_removed')
             self._cancel_upgrade(REFUSE_HANDOVER_NOT_WRITTEN)
             return status_payload(STATUS_REFUSED, reason=REFUSE_HANDOVER_NOT_WRITTEN)
         self._handed_over = True
@@ -2114,10 +2087,22 @@ class Daemon:
         stays until this server serves (:meth:`_end_handover`): the clients that find no
         server meanwhile go on waiting. A handover that is too old, already taken, of
         another version or cannot be marked is void: its jobs end as ``killed`` with
-        :data:`REASON_HANDOVER_VOID`. Each job is checked against the registration again;
-        one that no longer passes ends as ``killed`` with :data:`REASON_NOT_TAKEN_OVER`.
+        :data:`REASON_HANDOVER_VOID`. So is one that cannot be read. The list beside it
+        (:func:`_build_server_handover.waiting_jobs`) then names the jobs that end that way,
+        and any other open job ends as after a crash. The list is removed before a job is
+        taken, and nothing is taken when that fails.
+        Each job is checked against the registration again; one that no longer passes ends
+        as ``killed`` with :data:`REASON_NOT_TAKEN_OVER`.
         """
-        handover = read_handover()
+        try:
+            handover = open_handover()
+        except UnreadableHandover as exc:
+            waiting = waiting_jobs()
+            write_daemon_log(
+                'handover_void', reason='unreadable', file=HANDOVER_FILENAME, error=str(exc), job_ids=waiting
+            )
+            self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in waiting]}, but=set())
+            return set()
         if handover is None:
             return set()
         named = handover.get('jobs')
@@ -2129,7 +2114,7 @@ class Daemon:
         elif handover.get('version') != VERSION:
             void = 'version'
         else:
-            void = '' if mark_taken(process_identity(os.getpid())) else 'not_marked'
+            void = '' if forget_waiting_jobs() and mark_taken(process_identity(os.getpid())) else 'not_marked'
         if void:
             write_daemon_log('handover_void', reason=void)
             self._end_unbuilt_jobs(handover, but=set())
@@ -2166,10 +2151,35 @@ class Daemon:
             self._end_unbuilt_jobs(read_handover(), but=taken)
             return taken
 
+    def _end_open_jobs(self, taken: set[str]) -> list[str]:
+        """Mark the jobs the server before this one left open as ``killed``; return their ids.
+
+        A job of the handover whose result could not be stored a moment ago gets that
+        result, so the reason in it outlives this server.
+        """
+        kept = {
+            job_id: {name: value for name, value in result.items() if name != 'store_fault'}
+            for job_id, result in self._kept_results.items()
+        }
+        try:
+            replayed = self._journal.replay_on_restart(keep=taken, results=kept)
+        except OSError:
+            # Journal replay is best-effort — it reads and rewrites the on-disk
+            # journal, either of which can raise OSError. A replay failure must
+            # never abort daemon startup; the unreplayed records are simply
+            # carried to the next start's replay.
+            return []
+        for job_id in replayed:
+            self._kept_results.pop(job_id, None)
+        return replayed
+
     def _end_unbuilt_jobs(self, handover: dict[str, Any] | None, *, but: set[str]) -> None:
         """Give the queued jobs of a handover the result that nobody built them.
 
-        A session that still asks for one builds it in process.
+        A session that still asks for one builds it in process. It is sent to build only when
+        no later server can build the job as well: its result is stored, or the handover can
+        no longer be taken (:func:`_build_server_handover.void_handover`). Otherwise the job
+        ends as ``killed`` without a reason, and no session builds it.
 
         Args:
             handover: The handover that names the jobs.
@@ -2185,7 +2195,9 @@ class Daemon:
                 if entry is None or entry.get('status') != STATUS_QUEUED:
                     continue
                 spec = entry.get('spec')
-                self._store_result(job_id, status_payload(STATUS_KILLED, reason=REASON_HANDOVER_VOID))
+                unbuilt = status_payload(STATUS_KILLED, reason=REASON_HANDOVER_VOID)
+                if not self._store_result(job_id, unbuilt) and not void_handover():
+                    self._store_result(job_id, status_payload(STATUS_KILLED))
                 self._audit_job_fate(job_id, STATUS_KILLED, spec if isinstance(spec, dict) else {})
             except Exception as exc:  # one record that fails must not keep the others open
                 write_daemon_log('job_fate_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')
@@ -2202,10 +2214,16 @@ class Daemon:
         if mark_served(process_identity(os.getpid())):
             self._from_handover = sorted(taken)
             return
-        write_daemon_log('handover_void', reason='not_claimed')
-        for entry in self._scheduler.withdraw_queued():
-            self._forget(entry.job_id)
-        self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in sorted(taken)]}, but=set())
+        self._void_queue('not_claimed')
+
+    def _void_queue(self, reason: str) -> None:
+        """End every queued job as :data:`REASON_HANDOVER_VOID`: its sessions build it, and this server does not."""
+        queued = [entry.job_id for entry in self._scheduler.withdraw_queued()]
+        write_daemon_log('handover_void', reason=reason, job_ids=queued)
+        for job_id in queued:
+            self._forget(job_id)
+        self._jobs_changed = True
+        self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in queued]}, but=set())
 
     def _end_handover(self) -> None:
         """Remove the handover, once this server answers the clients that waited for it.
@@ -2395,14 +2413,7 @@ class Daemon:
         # jobs are recorded as `killed`, so that state is true of every one of them.
         log_builds_left_behind(self._journal.directory)
         taken = self._take_queue()
-        try:
-            replayed = self._journal.replay_on_restart(keep=taken)
-        except OSError:
-            # Journal replay is best-effort — it reads and rewrites the on-disk
-            # journal, either of which can raise OSError. A replay failure must
-            # never abort daemon startup; the unreplayed records are simply
-            # carried to the next start's replay.
-            replayed = []
+        replayed = self._end_open_jobs(taken)
         # Second terminalization seam: a job the previous daemon left in flight
         # was just forced to `killed`, which IS its real fate — emit it so the
         # operator log can distinguish an abandoned job from a completed one long

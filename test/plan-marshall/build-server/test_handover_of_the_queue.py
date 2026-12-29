@@ -252,11 +252,11 @@ def _too_old() -> None:
 
 
 @pytest.mark.parametrize(
-    ('spoil', 'reason'),
-    [(_unreadable, None), (_of_another_version, 'handover_void'), (_too_old, 'handover_void'), (None, None)],
+    'spoil',
+    [_unreadable, _of_another_version, _too_old, None],
     ids=['unreadable', 'of-another-version', 'too-old', 'control-as-it-was-written'],
 )
-def test_a_handover_that_cannot_be_taken_starts_no_build(server, spoil, reason):
+def test_a_handover_that_cannot_be_taken_starts_no_build(server, spoil):
     """Its jobs end as ``killed``, so no session waits for a build that nobody runs."""
 
     async def scenario(server):
@@ -277,8 +277,7 @@ def test_a_handover_that_cannot_be_taken_starts_no_build(server, spoil, reason):
             assert (taken, _status(server, queued), server.job_env[-1]) == ({queued}, 'running', queued)
             return
         assert (taken, _status(server, queued), queued in server.job_env) == (set(), 'killed', False)
-        if reason:
-            assert (await server.status(queued))['reason'] == reason
+        assert (await server.status(queued))['reason'] == 'handover_void'
 
     server.run(scenario, slots=1)
 

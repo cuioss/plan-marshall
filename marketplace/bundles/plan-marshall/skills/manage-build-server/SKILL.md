@@ -323,7 +323,9 @@ before it. A second `upgrade` while one is pending replaces it
 **When it does not go through.** The server takes the upgrade back and goes on with
 its queue when the carrying process is gone — it exits when the new version no
 longer loads — or when the handover cannot be written. `daemon.log` says so as
-`upgrade_cancelled` with the reason `carrier_gone` or `handover_not_written`. `stop`, `drain`
+`upgrade_cancelled` with the reason `carrier_gone` or `handover_not_written`. When a handover that
+could not be written cannot be removed either, the server builds none of the jobs it had queued: they
+end as `killed` with the reason `handover_void`, and it goes on with the jobs that come later. `stop`, `drain`
 and `upgrade --force` do to a server with a pending upgrade what they do to any
 other. A `stop` or a `drain` that comes before the new version is being started also
 takes a written handover back: no new version starts, and the sessions of the queued jobs
@@ -333,7 +335,15 @@ another process that is writing the file may put it back, it answers `status: er
 the upgrade may still start a server, so run the verb again. A handover that no server takes
 within 40 seconds is void, and so is one whose taker ended before it served: its jobs end as
 `killed` with the reason `handover_void`, the sessions that waited build in process once,
-and a server started later builds none of them. After a crash or a kill nothing is handed
+and a server started later builds none of them. The same holds for a handover file that the
+new server cannot open or that holds no JSON object: `daemon.log` then has a `handover_void`
+line with the reason `unreadable`, the name of the file and the jobs that end that way. They are
+those of `handover-waiting.json`, the list of its waiting jobs that the old server writes before the
+handover, and that the new server removes before it takes one. A job that this list does not name may
+have run already: it ends as after a crash, and no session builds it again. A job gets the reason
+`handover_void` only when no later server can build it too. When its result cannot be stored, the
+server first marks the handover as void; when that fails as well, the job ends as `killed` without
+a reason, and no session builds it in process. After a crash or a kill nothing is handed
 over, and every open job is `killed`.
 
 **Who builds a job when the time runs out.** A session that has waited its whole time and the
@@ -364,11 +374,18 @@ job that waits in the handover.
 either of two reasons: `binary_diverges` (it runs another copy than a fresh start
 would launch) and `code_changed` (the code at its own path changed after it
 started, which is the case in a checkout that runs the server from its source
-tree). The server takes a digest of its own Python files and of the shared build
-modules when it starts and reports it on `ping` together with the directories it read;
-`status` compares it with the files in those directories now, also when the control script
-is another copy. A server that does not report both is of unknown age, and so is one whose
-directories cannot be read: `code_changed` and `stale` are `unknown`, never `false`.
+tree). The server takes a digest of its code when it starts and reports it on `ping`
+together with the directories it was taken of; `status` compares it with the files there
+now, also when the control script is another copy. A server that does not report both is of
+unknown age, and so is one with a file that cannot be read: `code_changed` and `stale` are
+`unknown`, never `false`.
+
+The digest covers every plan-marshall module the server runs: all Python files of its own
+directory and of the shared build modules, and in the other skills each module that the
+server or the queue code imports (`build_queue.py` of `manage-locks`, which the server loads
+only when it first needs it). A changed, an added or a removed module makes the server stale;
+a change in a file that it does not run does not. A server that reports only the first two
+directories is compared by those.
 
 ### A server that stops
 

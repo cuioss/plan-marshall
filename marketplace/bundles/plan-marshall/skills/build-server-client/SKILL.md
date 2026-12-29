@@ -107,6 +107,9 @@ properties are load-bearing:
   A job that was cancelled is `killed` with the reason `cancelled`, and its message
   says that the build was cancelled, not that it was killed from outside
   (see [Cancelling one build](#cancelling-one-build)).
+  A job that a new server did not take over from the one before it is `killed` with the
+  reason `not_taken_over` and the cause in `refusal`, and its message says so. Its build
+  never ran (see [Upgrading a server that builds](../manage-build-server/SKILL.md#upgrading-a-server-that-builds)).
 
 Terminal statuses are `success` / `failure` / `timeout` / `killed`; `running` and
 `queued` are non-terminal.
@@ -225,7 +228,7 @@ failing the build. The one answer after which it must not is
 | `unreachable` | Connect / I/O failed, or a malformed response frame. |
 | `version_mismatch` | The daemon answered a different protocol version. |
 | `handshake_failed` | The daemon did not answer a clean `ping`. |
-| `handover_void` | A change of servers was announced and no new server came in time (see below). |
+| `handover_void` | A change of servers was announced and no new server took the job in time, or the new one could not read the handover (see below). |
 
 ### Waiting through a change of servers
 
@@ -248,7 +251,8 @@ first returns `job_status: queued`
 Without an announced handover every reason above falls back at once, with one exception: a `wait`
 for a job that a living server took from a handover. It returns `job_status: queued` after its
 `bound`, with the reason in `unanswered` and what to do in `message`. `queued` is then only the last
-thing known: the job may run or have ended on that server. Do not go on asking without end. With
+thing known: the job may run or have ended on that server. The live status that the build wrapper
+hands back carries both fields too. Do not go on asking without end. With
 `version_mismatch` the server is healthy and speaks another protocol version, so
 `manage_build_server upgrade` brings one that answers with the result of the job; for the other
 reasons `manage_build_server status` tells what holds the socket.

@@ -1656,13 +1656,18 @@ def _evidence_named_verdict(comment: dict, merge_candidate_sha: str) -> bool | N
 #: against lower-cased, whitespace-collapsed prose with ``fullmatch``: a comment that
 #: acknowledges the fix and says anything else beside it does not match, so what it
 #: adds is filed. The commit is required, as in the lane's own acknowledgement reading: a
-#: bare "fixed" also occurs inside a restatement of the defect. The pattern only places
-#: the word that must be a commit; whether it is one is ``commit_tokens``' answer, the
-#: single commit recogniser.
+#: bare "fixed" also occurs inside a restatement of the defect. After "commits" it may name
+#: several, as a range ("commits abc1234 to def5678") or a list. The pattern only places
+#: the words that must be commits; whether each is one is ``commit_tokens``' answer, the
+#: single commit recogniser. A question mark and a strike mark are no mere punctuation
+#: beside the statement: one asks whether it was fixed, the other withdraws the statement.
+_COMMIT_SEPARATOR = r'(?:,? (?:to|and) |, ?)'
 _FIX_ACKNOWLEDGEMENT = re.compile(
-    r'[^a-z0-9]*(?:(?:this|it)(?: issue| comment| finding)? (?:has been|was|is) (?:now )?)?'
-    r'(?:addressed|fixed|resolved) in (?:commit )?`?(?P<commit>[0-9a-z]+)`?'
-    r'[^a-z0-9]*(?:thanks?(?: you)?[^a-z0-9]*)?'
+    r'[^a-z0-9?~]*(?:(?:this|it)(?: issue| comment| finding)? (?:has been|was|is) (?:now )?)?'
+    r'(?:addressed|fixed|resolved) in '
+    r'(?:(?:commit )?`?(?P<commit>[0-9a-z]+)`?'
+    rf'|commits (?P<commits>`?[0-9a-z]+`?(?:{_COMMIT_SEPARATOR}(?!thank)`?[0-9a-z]+`?)*))'
+    r'[^a-z0-9?~]*(?:thanks?(?: you)?[^a-z0-9?~]*)?'
 )
 
 #: An HTML comment: a marker a bot puts around its text, and no word of it.
@@ -1676,9 +1681,15 @@ _RESOLVED_NOISE = ''
 
 
 def _states_only_a_fix(prose: str) -> bool:
-    """Whether lower-cased, whitespace-collapsed ``prose`` is one fix acknowledgement naming a commit."""
+    """Whether lower-cased, whitespace-collapsed ``prose`` is one fix acknowledgement naming its commits.
+
+    One named word that is no commit leaves the whole statement unread.
+    """
     match = _FIX_ACKNOWLEDGEMENT.fullmatch(prose)
-    return match is not None and commit_tokens(match.group('commit')) == [match.group('commit')]
+    if match is None:
+        return False
+    named = re.split(_COMMIT_SEPARATOR, match.group('commits') or match.group('commit'))
+    return all(commit_tokens(word) == [word] for word in (name.strip('`') for name in named))
 
 
 def _is_fix_acknowledgement(body: str) -> bool:

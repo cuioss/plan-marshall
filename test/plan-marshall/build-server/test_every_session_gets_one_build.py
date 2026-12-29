@@ -60,19 +60,12 @@ def sessions():
 def _session(tree: Path, name: str) -> str:
     """Build ``name`` as a session does; return ``server``, or why the session built in process."""
     root = str(tree)
-    script = f'{root}/.plan/execute-script.py'
-    arguments = [NOTATION, 'run', '--command-args', name]
-
-    def in_process(reason: str) -> str:
-        subprocess.run([sys.executable, script, *arguments], check=True, timeout=30)
-        return reason
-
     ready = client.run_preflight(Namespace(project_path=root))
     if ready['preflight'] != 'ready':
-        return in_process(ready.get('reason', ready['preflight']))
+        return _in_process(tree, name, ready.get('reason', ready['preflight']))
     submitted = client.run_submit(
         Namespace(
-            command=json.dumps(['python3', script, *arguments]),
+            command=json.dumps(['python3', *_command(tree, name)]),
             exec_path=root,
             project_path=root,
             plan_id=f'plan-{name.partition(":")[0]}',
@@ -80,11 +73,25 @@ def _session(tree: Path, name: str) -> str:
         )
     )
     if submitted['status'] != 'success':
-        return in_process(submitted['reason'])
+        return _in_process(tree, name, submitted['reason'])
+    return _wait_for(tree, name, submitted['job_id'])
+
+
+def _command(tree: Path, name: str) -> list[str]:
+    return [f'{tree}/.plan/execute-script.py', NOTATION, 'run', '--command-args', name]
+
+
+def _in_process(tree: Path, name: str, reason: str) -> str:
+    subprocess.run([sys.executable, *_command(tree, name)], check=True, timeout=30)
+    return reason
+
+
+def _wait_for(tree: Path, name: str, job_id: str) -> str:
+    """Wait for the job of a session, and build in process when the client sends the session back."""
     while True:
-        waited = client.run_wait(Namespace(job_id=submitted['job_id'], plan_id=None, bound=2))
+        waited = client.run_wait(Namespace(job_id=job_id, plan_id=None, bound=2))
         if waited['status'] != 'success':
-            return in_process(waited['reason'])
+            return _in_process(tree, name, waited['reason'])
         if waited['job_status'] not in LIVE_STATUSES:
             return 'server' if waited['job_status'] == 'success' else str(waited)
 
@@ -148,6 +155,26 @@ def test_every_session_of_a_changed_server_gets_its_build_once(site, sessions, m
         poll_until(lambda: _queued(site) == 0, timeout_seconds=20, description='the late server to have no queue')
     assert fates == ['server' if comes else 'handover_void'] * 3
     assert [site.runs(name) for name in ('two', 'three', 'four')] == [1, 1, 1]
+
+
+@pytest.mark.parametrize('damaged', [True, False], ids=['the-handover-is-cut-off', 'control-it-is-whole'])
+def test_the_build_of_an_unreadable_handover_runs_once(site, damaged):
+    """The new server cannot read whose jobs it has, so the session that asks for its job builds it."""
+    old = site.start()
+    site.submit('one:held', waits_through=True)
+    poll_until(lambda: site.started('one'), timeout_seconds=20, description='the first build to run')
+    job = site.submit('two:brief', waits_through=True)
+    _leave(site, old)
+    if damaged:
+        written = handover.handover_path().read_text(encoding='utf-8')
+        handover.handover_path().write_text(written[:40], encoding='utf-8')
+    site.start()
+
+    fate = _wait_for(site.tree, 'two:brief', job)
+
+    assert (fate, site.runs('two')) == ('handover_void' if damaged else 'server', 1)
+    void = [line.get('reason') for line in site.daemon_log() if line['event'] == 'handover_void']
+    assert void == (['unreadable'] if damaged else [])
 
 
 @pytest.mark.parametrize('stored', [False, True], ids=['its-record-cannot-be-written', 'control-it-can'])
