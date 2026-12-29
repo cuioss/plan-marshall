@@ -300,9 +300,14 @@ mark (`has this been addressed in …?`) and one that is struck through (`~~fixe
 `<s>`, `<strike>`) discharge nothing either. The lead is not read across a plain line break: a
 negating phrase that a hard wrap puts on the line above the acknowledgement (`No part of it was` /
 `fixed in …`) is not seen unless it holds `not`, `never` or a word ending in `n't`, and that
-acknowledgement discharges. Marker and acknowledgement are both read
+acknowledgement discharges. An acknowledgement may name several commits, as a range
+(`addressed in commits … to …`) or a list (`commits …, … and …`); one named word that is no commit
+leaves the whole of it unread. Marker and acknowledgement are both read
 from the bot's own words only, so a Markdown block quote and a closed learnings section are left
-out, while a section that never closes is read as the bot's own text;
+out, while a section that never closes is read as the bot's own text. An HTML comment beside an
+acknowledgement is no part of its sentence, and neither a mark nor a negation in it counts; a mark
+inside an HTML tag ends no sentence either. A comment that never closes, one quoted as code, and one
+that opens inside a line and closes on another are read as the bot's own text;
 a disposition line names no real evidence
 (`disposition_unparsable` — a commit sha or a stated reason; a placeholder such as `TBD`, `-` or
 `n/a` is not evidence); or the read is undecidable (`undecidable_read`) — a failed or truncated

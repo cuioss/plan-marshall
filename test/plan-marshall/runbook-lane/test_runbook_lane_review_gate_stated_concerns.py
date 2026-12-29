@@ -137,6 +137,120 @@ def test_an_acknowledgement_on_its_own_line_is_read_apart_from_the_text_above_it
     assert same_line['reason'] == 'thread_concern_remains', same_line
 
 
+# --- an acknowledgement that names several commits ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('acknowledgement', 'reason'),
+    [
+        ('\u2705 Addressed in commits eee04d2 to c5429c2', 'all_handled'),
+        ('Addressed in commits `eee04d2` to `c5429c2`.', 'all_handled'),
+        (f'Addressed in commits {"a1" * 20} to {"b2" * 20}', 'all_handled'),
+        ('Fixed in commits eee04d2 and c5429c2.', 'all_handled'),
+        ('Fixed in commits eee04d2, `abc1234` and c5429c2, thanks.', 'all_handled'),
+        ('Addressed in commits eee04d2, abc1234,', 'all_handled'),
+        ('Addressed in commits eee04d2', 'all_handled'),
+        ('Addressed in commits eee04d2 to come', 'thread_concern_remains'),
+        ('Addressed in commits eee04d2 to cafe', 'thread_concern_remains'),
+        ('Addressed in commits eee04d2, later and c5429c2', 'thread_concern_remains'),
+        ('Addressed in commits later to c5429c2', 'thread_concern_remains'),
+        (f'Addressed in commits eee04d2 to {"b2" * 20}b', 'thread_concern_remains'),
+        ('Addressed in commits `eee04d2` to `c5429c2-zzz`', 'thread_concern_remains'),
+        ('Addressed in commit eee04d2 to c5429c2', 'thread_concern_remains'),
+        ('Not addressed in commits eee04d2 to c5429c2', 'thread_concern_remains'),
+        ('No part of it was addressed in commits eee04d2 to c5429c2', 'thread_concern_remains'),
+        ('Addressed in commits eee04d2 to c5429c2?', 'thread_concern_remains'),
+        ('~~Addressed in commits eee04d2 to c5429c2~~', 'thread_concern_remains'),
+        ('Addressed in commits eee04d2 to c5429c2 only partially', 'thread_concern_remains'),
+        ('Addressed in commits eee04d2 to c5429c2. That is not correct.', 'thread_concern_remains'),
+    ],
+    ids=[
+        'range',
+        'range-with-backticks',
+        'range-of-full-ids',
+        'two-commits',
+        'list-and-thanks',
+        'list-ending-in-a-comma',
+        'one-commit-after-the-plural',
+        'range-to-a-word',
+        'range-to-a-word-of-hex-letters',
+        'list-holding-a-word',
+        'range-from-a-word',
+        'range-to-a-token-too-long',
+        'range-to-a-malformed-token',
+        'range-after-the-singular',
+        'negated',
+        'led-up-to-by-another-word',
+        'questioned',
+        'struck-through',
+        'taken-back-in-its-sentence',
+        'taken-back-after-its-sentence',
+    ],
+)
+def test_an_acknowledgement_of_several_commits_is_read_like_one_of_a_single_commit(
+    acknowledgement: str, reason: str
+) -> None:
+    """The only variable is the wording of the acknowledgement below the defect text."""
+    thread = _resolved_thread(f'The guard still applies to the retry path.\n\n{acknowledgement}')
+
+    verdict = _verdict('', thread)
+
+    assert verdict['reason'] == reason, verdict
+
+
+# --- an acknowledgement beside an HTML comment -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('appended', 'reason'),
+    [
+        ('Addressed in commit eee04d2\n<!-- auto-generated reply -->', 'all_handled'),
+        ('Addressed in commits eee04d2 to c5429c2 <!-- a.b! c? -->', 'all_handled'),
+        ('<!-- a marker, v1.0! --> Addressed in commit eee04d2', 'all_handled'),
+        ('<img src="a.svg"> Addressed in commit eee04d2', 'all_handled'),
+        ('Addressed in commit eee04d2 <!-- this is not a reply -->', 'all_handled'),
+        ('Addressed in commit eee04d2 this is not a reply', 'thread_concern_remains'),
+        ('Addressed in commit eee04d2 <!-- this is not a reply', 'thread_concern_remains'),
+        ('Addressed in commit eee04d2 <!-- not really >', 'thread_concern_remains'),
+        ('Addressed in commit eee04d2 <!--> not really <!-- x -->', 'thread_concern_remains'),
+        ('Addressed in commit eee04d2. The marker `<!--` is not closed by `-->`', 'thread_concern_remains'),
+        ('Addressed in commit eee04d2. A <!-- starts here.\nIt is not fixed. -->', 'thread_concern_remains'),
+        ('<!-- Addressed in commit eee04d2 -->', 'thread_concern_remains'),
+        ('Addressed in commit eee04d2! <!-- x -->', 'all_handled'),
+        ('Addressed in commit eee04d2? <!-- x -->', 'thread_concern_remains'),
+        ('Addressed in commit eee04d2 <!-- x -->?', 'thread_concern_remains'),
+        ('Addressed in commit eee04d2 <!-- x --> only partially', 'thread_concern_remains'),
+        ('No part of it <!-- x! --> was addressed in commit eee04d2', 'thread_concern_remains'),
+    ],
+    ids=[
+        'comment-on-the-next-line',
+        'comment-holding-sentence-marks',
+        'comment-before-it-on-the-same-line',
+        'tag-before-it-on-the-same-line',
+        'comment-holding-a-negation',
+        'the-same-negation-as-text',
+        'comment-that-never-closes',
+        'comment-that-a-single-bracket-does-not-close',
+        'text-after-an-empty-comment',
+        'comment-marks-quoted-as-code',
+        'comment-mark-inside-a-line-and-closed-on-another',
+        'acknowledgement-inside-a-comment',
+        'exclamation-mark-before-the-comment',
+        'question-mark-before-the-comment',
+        'question-mark-after-the-comment',
+        'taken-back-after-the-comment',
+        'led-up-to-by-another-word-before-the-comment',
+    ],
+)
+def test_an_html_comment_beside_an_acknowledgement_is_no_part_of_its_sentence(appended: str, reason: str) -> None:
+    """The only variable is the markup beside the acknowledgement, and whether it is a closed comment."""
+    thread = _resolved_thread(f'The guard still applies to the retry path.\n\n{appended}')
+
+    verdict = _verdict('', thread)
+
+    assert verdict['reason'] == reason, verdict
+
+
 # --- an inline entry outside every group -------------------------------------------------
 
 

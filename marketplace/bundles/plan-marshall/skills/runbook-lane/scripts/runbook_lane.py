@@ -3191,10 +3191,18 @@ _CONCERN_REMAINS_MARKERS = (
 #: statement and never counts (:func:`_acknowledgement_end`). The SHA token must
 #: be a COMPLETE hexagonal token: a backticked run carries its closing backtick,
 #: and a bare run is not followed by a word or hyphen character, so
-#: "`abcdef1-zzz`" is a malformed token rather than a match of its prefix.
+#: "`abcdef1-zzz`" is a malformed token rather than a match of its prefix. The provider's
+#: ``commit_tokens`` says what a commit token is; its length and digits are repeated here
+#: because this pattern places the acknowledgement inside a longer body and must know where
+#: it ends, and it is stricter on what may touch the token.
+_ACK_COMMIT = r'(?:`[0-9a-f]{7,40}`|[0-9a-f]{7,40}(?![0-9a-z_-]))'
+
+#: After "commits" the acknowledgement may name several, as a range ("commits `<sha>` to
+#: `<sha>`") or a list. A word in the place of a commit ends the match before it, so the word
+#: stands behind the acknowledgement and :func:`_closes_an_acknowledgement` refuses it.
 _CONCERN_DISCHARGE_RE = re.compile(
-    r'\b(?:addressed|fixed) in (?:commit\s+)?`[0-9a-f]{7,40}`'
-    r'|\b(?:addressed|fixed) in (?:commit\s+)?[0-9a-f]{7,40}(?![0-9a-z_-])',
+    rf'\b(?:addressed|fixed) in (?:(?:commit\s+)?{_ACK_COMMIT}'
+    rf'|commits\s+{_ACK_COMMIT}(?:(?:,?\s+(?:to|and)\s+|,\s*){_ACK_COMMIT})*)',
     re.IGNORECASE,
 )
 
@@ -3231,8 +3239,11 @@ _ACK_LEAD_MARKS = frozenset(('\u2705', '\u2714', '\u2611'))
 #: with the variation selector an emoji may carry.
 _ACK_LEAD_EDGES = ',;:()[]"*_~#-\u2013\u2014\ufe0f'
 
-#: An HTML comment or tag, which is markup around a statement and no word of it.
-_MARKUP_RE = re.compile(r'<!--.*?-->|<[^<>]*>', re.DOTALL)
+#: A CLOSED HTML comment, the empty ``<!-->`` included, which is no word of the reviewer.
+_HTML_COMMENT_RE = re.compile(r'(?<!\\)<!--(?:-?>|.*?-->)', re.DOTALL)
+
+#: An HTML tag, which is markup around a statement. ``a < b`` and a linked address are none.
+_HTML_TAG_RE = re.compile(r'</?[a-z][a-z0-9-]*(?:\s[^<>]*)?/?>', re.IGNORECASE)
 
 #: The words that may follow an acknowledgement inside its sentence without changing what it
 #: says ("fixed in … now, thanks"). The set is closed on purpose, like the lead words: a word
@@ -5137,20 +5148,51 @@ def _own_lines(body: str) -> str:
     return re.sub(r'\s+', lambda run: '\n' if '\n' in run.group(0) else ' ', own)
 
 
+def _without_html_comments(lined: str) -> str:
+    """Return :func:`_own_lines` text with its closed HTML comments blanked, offsets unchanged.
+
+    Text that Markdown shows is never blanked. A comment mark quoted as code opens nothing. A
+    comment that opens inside a line must close on that line, because across a paragraph break
+    Markdown shows it as text. A comment that never closes stays the reviewer's own text.
+    """
+    unfenced = _mask_fenced_code(lined, lined)
+    blanked = lined
+    position = 0
+    while (comment := _HTML_COMMENT_RE.search(lined, position)) is not None:
+        start, end = comment.span()
+        spans = [(position + first, position + last) for first, last in _code_span_contents(unfenced[position:])]
+        quoted_to = next((last for first, last in spans if first <= start < last), None)
+        inside_a_line = start > 0 and lined[start - 1] != '\n'
+        if quoted_to is not None:
+            position = quoted_to + len(unfenced[quoted_to:]) - len(unfenced[quoted_to:].lstrip('`'))
+        elif unfenced[start] != '<' or (inside_a_line and '\n' in comment.group(0)):
+            position = start + len('<!--')
+        else:
+            blanked = blanked[:start] + ' ' * (end - start) + blanked[end:]
+            position = end
+    return blanked
+
+
+def _without_tags(text: str) -> str:
+    """Return ``text`` with its HTML tags blanked, offsets unchanged."""
+    return _HTML_TAG_RE.sub(lambda tag: ' ' * len(tag.group(0)), text)
+
+
 def _leads_up_to_an_acknowledgement(lead: str) -> bool:
     """Whether every token of ``lead`` is one a plain acknowledgement is led up to by.
 
     ``lead`` is the text between the start of the acknowledgement's clause and the
-    acknowledgement. A word outside :data:`_ACK_LEAD_WORDS` may turn the statement into its
-    opposite ("cannot be considered", "no part of it was", "only partly"), and the ways to
-    say so are not enumerable, so any such word leaves the acknowledgement unread.
+    acknowledgement, without its markup. A word outside :data:`_ACK_LEAD_WORDS` may turn
+    the statement into its opposite ("cannot be considered", "no part of it was", "only
+    partly"), and the ways to say so are not enumerable, so any such word leaves the
+    acknowledgement unread.
 
     The same holds for what is no ASCII word at all — a figure ("0%"), a word in another
     script, a symbol: each is a token, and a token that is neither a listed word nor a
     listed check mark leaves the acknowledgement unread. Only punctuation at the edge of a
     token is dropped before the comparison.
     """
-    text = _MARKUP_RE.sub(' ', lead).lower().replace('\u2019', "'").replace('\u2018', "'")
+    text = lead.lower().replace('\u2019', "'").replace('\u2018', "'")
     for token in text.split():
         word = token.strip(_ACK_LEAD_EDGES)
         if word and word not in _ACK_LEAD_WORDS and word not in _ACK_LEAD_MARKS:
@@ -5161,13 +5203,12 @@ def _leads_up_to_an_acknowledgement(lead: str) -> bool:
 def _closes_an_acknowledgement(tail: str) -> bool:
     """Whether every token of ``tail`` is one a plain acknowledgement may be followed by.
 
-    ``tail`` is the text between the acknowledgement and the mark that ends its sentence. A
-    word outside :data:`_ACK_TAIL_WORDS` may take the acknowledgement back ("cannot be
-    confirmed", "only partially"), so any such word leaves the acknowledgement unread; a
-    check mark and punctuation say nothing.
+    ``tail`` is the text between the acknowledgement and the mark that ends its sentence,
+    without its markup. A word outside :data:`_ACK_TAIL_WORDS` may take the acknowledgement
+    back ("cannot be confirmed", "only partially"), so any such word leaves the
+    acknowledgement unread; a check mark and punctuation say nothing.
     """
-    text = _MARKUP_RE.sub(' ', tail).lower()
-    for token in text.split():
+    for token in tail.lower().split():
         word = token.strip(_ACK_LEAD_EDGES)
         if word and word not in _ACK_TAIL_WORDS and word not in _ACK_LEAD_MARKS:
             return False
@@ -5253,19 +5294,27 @@ def _acknowledgement_end(body: str) -> int | None:
     confirmed", :func:`_closes_an_acknowledgement`), and one that is struck through
     (:func:`_is_struck_through`). The sentence ends at the next sentence mark, not
     at a line break, so text on the following line counts as following it.
+
+    An HTML comment is no part of what the reviewer says, so neither a mark nor a word in
+    one counts (:func:`_without_html_comments`). A mark inside a tag ends no sentence and
+    starts no clause either, but a negation there still counts: what looks like a tag may
+    be text.
     """
     end: int | None = None
-    lined, body = body, body.replace('\n', ' ')
+    words = _without_html_comments(body)
+    body = words.replace('\n', ' ')
+    lined = _without_tags(words)
+    marks = lined.replace('\n', ' ')
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
-        boundary = max(body.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
-        stops = [body.find(mark, match.end()) for mark in ('.', '!', '?')]
+        boundary = max(marks.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
+        stops = [marks.find(mark, match.end()) for mark in ('.', '!', '?')]
         stop = min((pos for pos in stops if pos != -1), default=len(body))
         statement = body[boundary + 1 : stop]
         if _has_negation(statement):
             continue
         if not _leads_up_to_an_acknowledgement(lined[_clause_start(lined, match.start()) : match.start()]):
             continue
-        if body[stop : stop + 1] == '?' or not _closes_an_acknowledgement(body[match.end() : stop]):
+        if marks[stop : stop + 1] == '?' or not _closes_an_acknowledgement(marks[match.end() : stop]):
             continue
         if _is_struck_through(body, match.start()):
             continue
