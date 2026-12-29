@@ -37,7 +37,7 @@ Consumers reference the rubric — they MUST NOT restate its content — so the 
 Read: standards/rubric.md
 ```
 
-The rubric covers: the empirical grounding for agentfile hygiene; the three section classifications (`always-on-justified` | `demotable-to-skill` | `inert/deletable`) with concrete criteria; the always-on line budget (default 200 lines, with the per-consumer budget note); and the directory-tree anti-pattern.
+The rubric covers: the empirical grounding for agentfile hygiene; the three section classifications (`always-on-justified` | `demotable-to-skill` | `inert/deletable`) with concrete criteria; the rule that import lines are kept; the always-on line budget (default 200 lines, with the per-consumer budget note); and the directory-tree anti-pattern.
 
 ## Related Skills
 
