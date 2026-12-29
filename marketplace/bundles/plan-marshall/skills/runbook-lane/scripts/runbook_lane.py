@@ -3180,6 +3180,23 @@ _CONCERN_REMAINS_MARKERS = (
     'remains unresolved',
 )
 
+#: The statement in which a reviewer refuses to call its finding handled, OBSERVED on
+#: ``cuioss/plan-marshall#2221`` ("I am not marking the finding as addressed."). It is read in
+#: the first person only: text about code that "does not mark the finding as resolved"
+#: describes a defect. The pattern expects the text :func:`_states_an_objection` prepares.
+_OBJECTION_RE = re.compile(
+    r"\bi(?:(?: am|'m) not marking| (?:cannot|can not|can't|won't|will not) mark)"
+    r' (?:the finding|this finding|this|it) as (?:addressed|resolved|fixed)\b(?: yet)?[.!]?',
+    re.IGNORECASE,
+)
+
+#: The marks that turn an objection standing alone between them into a quoted one.
+_OBJECTION_QUOTES = {'"': '"', '\u201c': '\u201d', "'": "'", '`': '`'}
+
+#: The one form in which the provider states a time. It is UTC and of one width, so two of
+#: them are ordered as text.
+_COMMENT_TIME_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
+
 #: The acknowledgement a reviewer APPENDS when it discharges its own finding by
 #: editing the original comment in place ("Addressed in `<sha>`"): the defect
 #: wording — concern marker and all — stays in the body above the appendage, so
@@ -5326,6 +5343,39 @@ def _acknowledgement_end(body: str) -> int | None:
     return end
 
 
+def _states_an_objection(lined: str, start: int = 0) -> bool:
+    """Whether :func:`_own_lines` text refuses, from offset ``start`` on, to call the finding handled.
+
+    HTML comments, tags and emphasis marks are dropped first. A statement that stands alone
+    between quotation marks or in a code span is somebody's words that the reviewer repeats;
+    one that is only part of a quotation cannot be told from the reviewer's own and counts.
+    """
+    shown = _without_tags(_without_html_comments(lined))[start:]
+    text = ' '.join(re.sub(r'[*_]', ' ', shown).replace('\u2019', "'").replace('\u2018', "'").split())
+    for objection in _OBJECTION_RE.finditer(text):
+        opened_by = text[objection.start() - 1] if objection.start() else ''
+        closing_mark = _OBJECTION_QUOTES.get(opened_by)
+        if closing_mark is None or text[objection.end() : objection.end() + 1] != closing_mark:
+            return True
+    return False
+
+
+def _opening_answers_an_objection(opening: dict[str, Any], objection: dict[str, Any]) -> bool:
+    """Whether the bot marked its own ``opening`` comment as handled AFTER it wrote ``objection``.
+
+    The bot marks a finding by editing the opening comment, so the time of that edit is
+    compared with the time of the objection. A time that is missing, equal or of another form
+    decides nothing, and the objection stands.
+    """
+    if _bot_of(opening) != _bot_of(objection):
+        return False
+    edited, objected = (str(comment.get('updated_at') or '') for comment in (opening, objection))
+    if not all(_COMMENT_TIME_RE.fullmatch(time) for time in (edited, objected)) or edited <= objected:
+        return False
+    lined = _own_lines(str(opening.get('body') or ''))
+    return _acknowledgement_end(lined) is not None and not _thread_concern_remains([opening])
+
+
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     """Whether a RESOLVED thread's last BOT comment says the concern remains.
 
@@ -5344,20 +5394,27 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     thread is discharged. A comment it cannot place this way fails closed — the
     marker stands.
 
-    Marker and acknowledgement are both read from the reviewer's own words
+    A refusal to call the finding handled (:func:`_states_an_objection`) is a concern too. In
+    the opening comment its position decides, as for a marker. In a reply it counts wherever
+    it stands, because an acknowledgement beside it speaks of the part that is fixed. A later
+    bot comment discharges it as above, and so does an acknowledgement that the bot adds to
+    its opening comment afterwards (:func:`_opening_answers_an_objection`).
+
+    Marker, objection and acknowledgement are all read from the reviewer's own words
     (:func:`_own_words`), so ``thread`` carries RAW comment bodies.
     """
     last = next((comment for comment in reversed(thread) if _bot_of(comment)), None)
     if last is None:
         return False
     lined = _own_lines(str(last.get('body') or ''))
-    body = lined.replace('\n', ' ')
-    ack_end = _acknowledgement_end(lined)
-    if ack_end is not None:
-        body = body[ack_end:].lower()
-    else:
-        body = body.lower()
-    return any(marker in body for marker in _CONCERN_REMAINS_MARKERS)
+    ack_end = _acknowledgement_end(lined) or 0
+    body = lined.replace('\n', ' ')[ack_end:].lower()
+    if any(marker in body for marker in _CONCERN_REMAINS_MARKERS):
+        return True
+    opening = thread[0]
+    if last is opening:
+        return _states_an_objection(lined, ack_end)
+    return _states_an_objection(lined) and not _opening_answers_an_objection(opening, last)
 
 
 def _review_thread_rows(threads: dict[str, list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
