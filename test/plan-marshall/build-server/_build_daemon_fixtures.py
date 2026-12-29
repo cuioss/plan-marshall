@@ -192,7 +192,7 @@ class Server:
             poll_interval=0.01,
         )
         taken: set[str] = daemon._take_handover()
-        daemon._journal.replay_on_restart(keep=taken)
+        daemon._end_open_jobs(taken)
         daemon._claim_queue(taken)
         if serves:
             daemon._end_handover()

@@ -323,7 +323,9 @@ before it. A second `upgrade` while one is pending replaces it
 **When it does not go through.** The server takes the upgrade back and goes on with
 its queue when the carrying process is gone — it exits when the new version no
 longer loads — or when the handover cannot be written. `daemon.log` says so as
-`upgrade_cancelled` with the reason `carrier_gone` or `handover_not_written`. `stop`, `drain`
+`upgrade_cancelled` with the reason `carrier_gone` or `handover_not_written`. When a handover that
+could not be written cannot be removed either, the server builds none of the jobs it had queued: they
+end as `killed` with the reason `handover_void`, and it goes on with the jobs that come later. `stop`, `drain`
 and `upgrade --force` do to a server with a pending upgrade what they do to any
 other. A `stop` or a `drain` that comes before the new version is being started also
 takes a written handover back: no new version starts, and the sessions of the queued jobs

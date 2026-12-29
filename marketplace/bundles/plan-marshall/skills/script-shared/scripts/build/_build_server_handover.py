@@ -411,7 +411,8 @@ def clear_handover() -> bool:
 
     The file is removed also when the lock cannot be had. Another process may have it then
     and be about to write the file again, so the answer is ``False``. The list of its jobs
-    goes with it; one that stays says nothing without the handover.
+    goes with it; one that stays says nothing without the handover. Whoever may start one of
+    these jobs afterwards has to ask :func:`handover_remains`.
     """
     forget_waiting_jobs()
     try:
@@ -424,6 +425,22 @@ def clear_handover() -> bool:
         with contextlib.suppress(OSError):
             handover_path().unlink(missing_ok=True)
         return False
+
+
+def handover_remains() -> bool:
+    """Return whether a later server may still find the handover or the list of its jobs.
+
+    Either says that nobody started the jobs. When it cannot be told, the answer is ``True``.
+    """
+    for path in (handover_path(), _waiting_jobs_path()):
+        try:
+            path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+        return True
+    return False
 
 
 def written_at(payload: dict[str, Any] | None) -> float | None:

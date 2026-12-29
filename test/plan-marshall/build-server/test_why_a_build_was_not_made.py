@@ -204,6 +204,70 @@ def test_a_server_that_cannot_remove_the_list_takes_no_job(server, monkeypatch):
     server.run(scenario, slots=1)
 
 
+@pytest.mark.parametrize('stays', ['handover-waiting.json', 'handover.json', None], ids=['list', 'handover', 'control'])
+def test_a_failed_handover_that_cannot_be_removed_leaves_its_jobs_to_their_sessions(server, monkeypatch, stays):
+    """A later server may read from what stays that nobody started the jobs, so this one starts none.
+
+    The control removes both files, and the server builds its queue as before.
+    """
+    unlink, write = Path.unlink, handover.write_handover
+
+    def refuse(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path.name == stays:
+            raise PermissionError('not removable')
+        unlink(path, *args, **kwargs)
+
+    def write_and_fail(payload: dict[str, Any]) -> None:
+        write(payload)
+        _fail()
+
+    async def scenario(server):
+        ran = await server.submit('a/w1', waits_through=True)
+        queued = await server.submit('b/w1', waits_through=True)
+        await server.upgrade()
+        await server.finish('a/w1')
+        with monkeypatch.context() as patch:
+            patch.setattr(handover, 'write_handover', write_and_fail)
+            patch.setattr(Path, 'unlink', refuse)
+            assert server.hand_over()['reason'] == 'handover_not_written'
+
+        if stays is None:
+            assert (await server.status(queued))['status'] == 'running'
+            return
+        assert _wait(monkeypatch, server.answer, queued)['reason'] == 'handover_void'
+        later = await server.submit('c/w1')
+        await server.finish('b/w1')
+        assert server.job_env == [ran, later]
+
+    server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize('failures', [1, 0], ids=['the-first-write-fails', 'control-none-fails'])
+def test_the_reason_outlives_a_result_that_could_not_be_written_at_first(server, monkeypatch, failures):
+    """The start that ends the open jobs writes the reason too, so the server after it still states it."""
+    record_result = marshalld.Journal.record_result
+    left = [None] * failures
+
+    def fail_first(*args: Any) -> Any:
+        if left:
+            left.pop()
+            _fail()
+        return record_result(*args)
+
+    async def scenario(server):
+        _ended, queued, _taken = await _replace(
+            server, lambda: (_cut_off(), monkeypatch.setattr(marshalld.Journal, 'record_result', fail_first))
+        )
+        assert not left
+        assert _wait(monkeypatch, server.answer, queued)['reason'] == 'handover_void'
+
+        server.next_server(1)
+
+        assert _wait(monkeypatch, server.answer, queued)['reason'] == 'handover_void'
+
+    server.run(scenario, slots=1)
+
+
 def test_a_server_that_cannot_write_the_list_hands_nothing_over(server, monkeypatch):
     """The handover would have no list beside it, so the server keeps its queue and builds it."""
     write = handover.atomic_write_file

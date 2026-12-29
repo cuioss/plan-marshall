@@ -94,6 +94,7 @@ from _build_server_handover import (
     announce_handover,
     clear_handover,
     forget_waiting_jobs,
+    handover_remains,
     mark_served,
     mark_taken,
     may_be_taken,
@@ -2020,9 +2021,11 @@ class Daemon:
         Asked by the process that carries the pending upgrade out, again and again until
         the answer is ``ok``. The jobs are named with their arrival, their order and the
         project whose turn is next; their specs stay in their records. A handover that
-        cannot be written ends the upgrade and not the server, and a server that is told to
-        stop hands nothing over. Asked again after the handover, the same process gets the
-        same answer, because the first one may not have reached it.
+        cannot be written ends the upgrade and not the server. When a part of it stays on the
+        disk, a later server may read that nobody started its jobs, so this one starts none of
+        them (:meth:`_void_queue`). A server that is told to stop hands nothing over. Asked
+        again after the handover, the same process gets the same answer, because the first one
+        may not have reached it.
         """
         if self._upgrade is None:
             return status_payload(STATUS_REFUSED, reason=REFUSE_NOT_PENDING)
@@ -2062,6 +2065,8 @@ class Daemon:
         except Exception as exc:  # the queue stays here, and so does the server
             clear_handover()  # the write may have failed after the file was in its place
             write_daemon_log('handover_not_written', error=f'{type(exc).__name__}: {exc}')
+            if handover_remains():
+                self._void_queue('not_removed')
             self._cancel_upgrade(REFUSE_HANDOVER_NOT_WRITTEN)
             return status_payload(STATUS_REFUSED, reason=REFUSE_HANDOVER_NOT_WRITTEN)
         self._handed_over = True
@@ -2145,6 +2150,28 @@ class Daemon:
             self._end_unbuilt_jobs(read_handover(), but=taken)
             return taken
 
+    def _end_open_jobs(self, taken: set[str]) -> list[str]:
+        """Mark the jobs the server before this one left open as ``killed``; return their ids.
+
+        A job of the handover whose result could not be stored a moment ago gets that
+        result, so the reason in it outlives this server.
+        """
+        kept = {
+            job_id: {name: value for name, value in result.items() if name != 'store_fault'}
+            for job_id, result in self._kept_results.items()
+        }
+        try:
+            replayed = self._journal.replay_on_restart(keep=taken, results=kept)
+        except OSError:
+            # Journal replay is best-effort — it reads and rewrites the on-disk
+            # journal, either of which can raise OSError. A replay failure must
+            # never abort daemon startup; the unreplayed records are simply
+            # carried to the next start's replay.
+            return []
+        for job_id in replayed:
+            self._kept_results.pop(job_id, None)
+        return replayed
+
     def _end_unbuilt_jobs(self, handover: dict[str, Any] | None, *, but: set[str]) -> None:
         """Give the queued jobs of a handover the result that nobody built them.
 
@@ -2181,10 +2208,16 @@ class Daemon:
         if mark_served(process_identity(os.getpid())):
             self._from_handover = sorted(taken)
             return
-        write_daemon_log('handover_void', reason='not_claimed')
-        for entry in self._scheduler.withdraw_queued():
-            self._forget(entry.job_id)
-        self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in sorted(taken)]}, but=set())
+        self._void_queue('not_claimed')
+
+    def _void_queue(self, reason: str) -> None:
+        """End every queued job as :data:`REASON_HANDOVER_VOID`: its sessions build it, and this server does not."""
+        queued = [entry.job_id for entry in self._scheduler.withdraw_queued()]
+        write_daemon_log('handover_void', reason=reason, job_ids=queued)
+        for job_id in queued:
+            self._forget(job_id)
+        self._jobs_changed = True
+        self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in queued]}, but=set())
 
     def _end_handover(self) -> None:
         """Remove the handover, once this server answers the clients that waited for it.
@@ -2374,14 +2407,7 @@ class Daemon:
         # jobs are recorded as `killed`, so that state is true of every one of them.
         log_builds_left_behind(self._journal.directory)
         taken = self._take_queue()
-        try:
-            replayed = self._journal.replay_on_restart(keep=taken)
-        except OSError:
-            # Journal replay is best-effort — it reads and rewrites the on-disk
-            # journal, either of which can raise OSError. A replay failure must
-            # never abort daemon startup; the unreplayed records are simply
-            # carried to the next start's replay.
-            replayed = []
+        replayed = self._end_open_jobs(taken)
         # Second terminalization seam: a job the previous daemon left in flight
         # was just forced to `killed`, which IS its real fate — emit it so the
         # operator log can distinguish an abandoned job from a completed one long
