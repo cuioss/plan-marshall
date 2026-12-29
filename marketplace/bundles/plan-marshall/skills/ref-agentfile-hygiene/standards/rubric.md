@@ -56,6 +56,14 @@ Content that earns no always-on place and has no better home:
 
 Remediation: delete outright.
 
+## Import lines
+
+A line that imports another file, such as `@AGENTS.md` in a `CLAUDE.md`, is how the imported rules get loaded. Deleting or demoting it silently stops them from loading.
+
+- Keep every import of a file in the project: it is `always-on-justified`, and no remediation removes, trims or moves it.
+- An agentfile holding only a heading and an import is compliant.
+- Classify the sections of the imported file once, as that file's own content.
+
 ## Always-on line budget
 
 An agentfile's always-on cost scales with its length, so total length is a useful proxy signal for accumulated bloat.
