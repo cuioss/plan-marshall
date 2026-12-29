@@ -3287,6 +3287,10 @@ _LEARNINGS_TITLES = ('learnings used', 'learnings added')
 _QUOTE_LINE_RE = re.compile(r' {0,3}>(?P<text>.*)$')
 _ALERT_RE = re.compile(r'\s*\[![A-Za-z]+\]')
 
+#: What stands in for the mark of an alert line until the reviewer's words are laid out
+#: (:func:`_own_statements`). It is one character and no whitespace, so it moves no offset.
+_ALERT_MARK_STAND_IN = '\x00'
+
 #: A line that opens an HTML comment and leaves it open.
 _COMMENT_OPENING_LINE_RE = re.compile(r'(?!.*-->) {0,3}<!--')
 
@@ -5134,13 +5138,17 @@ def _without_learnings(body: str) -> str:
     return '\n'.join(pieces)
 
 
-def _without_block_quotes(body: str) -> str:
+def _without_block_quotes(body: str, alert_mark: str = '>') -> str:
     """Return ``body`` without the lines of its Markdown block quotes.
 
     An alert (``> [!WARNING]``) is written with the quote prefix but is the reviewer's own
     statement, and a ``>`` line inside a code fence is code; both are kept. An HTML
     ``<blockquote>`` is kept too: the reviewer lays out its own findings in one. A ``>`` line
     that closes an HTML comment is no quote either: it is kept from the closing mark on.
+
+    ``alert_mark`` is the one character written in the place of the mark that starts a line of
+    an alert. Only that mark is replaced: the ``>`` of a quote inside the alert and of a line
+    in a code fence stay.
     """
     kept: list[str] = []
     fence: str | None = None
@@ -5166,7 +5174,8 @@ def _without_block_quotes(body: str) -> str:
         if not in_quote:
             in_quote, in_alert = True, _ALERT_RE.match(quote.group('text')) is not None
         if in_alert:
-            kept.append(line)
+            mark_at = quote.start('text') - 1
+            kept.append(line[:mark_at] + alert_mark + line[mark_at + 1 :])
     return '\n'.join(kept)
 
 
@@ -5200,14 +5209,27 @@ def _own_words(body: str) -> str:
     return _own_lines(body).replace('\n', ' ')
 
 
-def _own_lines(body: str) -> str:
+def _own_lines(body: str, alert_mark: str = '>') -> str:
     """Return :func:`_own_words` with every run of whitespace that held a line break as ``\\n``.
 
     Offsets are the same in both forms. The line break is kept because it ends a clause: an
-    acknowledgement on its own line is not led up to by the line above it.
+    acknowledgement on its own line is not led up to by the line above it. ``alert_mark`` is
+    :func:`_without_block_quotes`'s.
     """
-    own = _without_block_quotes(_without_learnings(_with_wrapped_quotes_joined(body))).strip()
+    own = _without_block_quotes(_without_learnings(_with_wrapped_quotes_joined(body)), alert_mark).strip()
     return re.sub(r'\s+', lambda run: '\n' if '\n' in run.group(0) else ' ', own)
+
+
+def _own_statements(body: str) -> str:
+    """Return :func:`_own_lines` text in which the mark of each alert line is a space.
+
+    The mark is no word of the reviewer, so a refusal or a concern phrase that wraps over two
+    lines of an alert is read as one statement. An acknowledgement is not read from this form:
+    one inside an alert discharges nothing, which the mark in :func:`_own_lines` text sees to.
+    Offsets are the same in both forms, because the stand-in is one character that is no
+    whitespace until the text is laid out.
+    """
+    return _own_lines(body, _ALERT_MARK_STAND_IN).replace(_ALERT_MARK_STAND_IN, ' ')
 
 
 def _without_html_comments(lined: str) -> str:
@@ -5443,10 +5465,12 @@ def _refuses_to_call_it_handled(comment: dict[str, Any], *, opens_the_thread: bo
     In the comment that opens the thread the position decides, as for a concern marker: a
     refusal above the last acknowledgement is the text that acknowledgement answers. In a reply
     the refusal counts wherever it stands, because an acknowledgement beside it speaks of the
-    part that is fixed.
+    part that is fixed. The refusal is read with the marks of an alert dropped
+    (:func:`_own_statements`), the acknowledgement with them kept.
     """
-    lined = _own_lines(str(comment.get('body') or ''))
-    return _states_an_objection(lined, (_acknowledgement_end(lined) or 0) if opens_the_thread else 0)
+    raw = str(comment.get('body') or '')
+    ack_end = (_acknowledgement_end(_own_lines(raw)) or 0) if opens_the_thread else 0
+    return _states_an_objection(_own_statements(raw), ack_end)
 
 
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
@@ -5475,7 +5499,9 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     was edited.
 
     Marker, objection and acknowledgement are all read from the reviewer's own words
-    (:func:`_own_words`), so ``thread`` carries RAW comment bodies.
+    (:func:`_own_words`), so ``thread`` carries RAW comment bodies. A marker and an objection
+    are read with the marks of an alert dropped (:func:`_own_statements`), so one that wraps
+    over two lines of an alert is read like one on a single line.
     """
     last_of: dict[str, dict[str, Any]] = {}
     for comment in thread:
@@ -5485,9 +5511,9 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     if not last_of:
         return False
     last = next(comment for comment in reversed(thread) if _bot_of(comment))
-    lined = _own_lines(str(last.get('body') or ''))
-    ack_end = _acknowledgement_end(lined) or 0
-    body = lined.replace('\n', ' ')[ack_end:].lower()
+    raw = str(last.get('body') or '')
+    ack_end = _acknowledgement_end(_own_lines(raw)) or 0
+    body = ' '.join(_own_statements(raw)[ack_end:].split()).lower()
     if any(marker in body for marker in _CONCERN_REMAINS_MARKERS):
         return True
     opening = thread[0]

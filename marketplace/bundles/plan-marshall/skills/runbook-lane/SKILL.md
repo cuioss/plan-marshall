@@ -304,7 +304,10 @@ acknowledgement discharges. An acknowledgement may name several commits, as a ra
 (`addressed in commits … to …`) or a list (`commits …, … and …`); one named word that is no commit
 leaves the whole of it unread. Marker and acknowledgement are both read
 from the bot's own words only, so a Markdown block quote and a closed learnings section are left
-out, while a section that never closes is read as the bot's own text. An HTML comment beside an
+out, while a section that never closes is read as the bot's own text. An alert (`> [!NOTE]`) is the
+bot's own text too: the mark that starts each of its lines is no word, so a refusal or a concern
+phrase that wraps over its lines is read as one statement, while an acknowledgement inside an alert
+discharges nothing. An HTML comment beside an
 acknowledgement is no part of its sentence, and neither a mark nor a negation in it counts; a mark
 inside an HTML tag ends no sentence either, and an acknowledgement inside a comment or a tag is none.
 A line that holds only markup parts the lines around it. A line that holds only closed HTML comments

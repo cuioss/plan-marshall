@@ -123,3 +123,83 @@ def test_text_that_only_looks_quoted_is_the_reviewers_own(own_text: str, looks: 
     """The control turns the one feature that makes the text the reviewer's own into a quote."""
     _assert_blocks(_verdict(_THANKS + own_text))
     _assert_discharged(_verdict(_THANKS + own_text.replace(looks, quotes)))
+
+
+# --- a statement that wraps inside an alert ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'alert',
+    [
+        '> [!NOTE]\n> I am not marking\n> the finding as addressed.\n',
+        '> [!NOTE]\n> I am not\n> marking the finding\n> as addressed.\n',
+        '> [!WARNING]\n> The defect still\n> applies.\n',
+        '> [!WARNING]\n> The defect\n> still\n> applies.\n',
+        '>[!NOTE]\n>I am not marking\n>the finding as addressed.\n',
+        '>[!WARNING]\n>The defect still\n>applies.\n',
+        '> [!NOTE] I am not marking\n> the finding as addressed.\n',
+    ],
+    ids=[
+        'refusal-over-two-lines',
+        'refusal-over-three-lines',
+        'concern-over-two-lines',
+        'concern-over-three-lines',
+        'refusal-without-a-space-after-the-mark',
+        'concern-without-a-space-after-the-mark',
+        'refusal-that-starts-on-the-line-of-the-alert',
+    ],
+)
+def test_a_statement_that_wraps_inside_an_alert_blocks(alert: str) -> None:
+    """The control takes the line that makes the quote an alert out, which leaves a plain block quote."""
+    first_line, _, rest = alert.partition('\n')
+    plain_quote = '> Earlier text.\n' + rest
+
+    assert first_line.lstrip('> ').startswith('[!')
+    _assert_blocks(_verdict(_THANKS + alert))
+    _assert_discharged(_verdict(_THANKS + plain_quote))
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        '> [!NOTE]\n> > I am not marking\n> > the finding as addressed.\n',
+        '```text\n> I am not marking\n> the finding as addressed.\n```\n',
+        '> [!NOTE]\n> > The defect still\n> > applies.\n',
+        '```text\n> The defect still\n> applies.\n```\n',
+    ],
+    ids=[
+        'refusal-quoted-in-the-alert',
+        'refusal-in-a-code-fence',
+        'concern-quoted-in-the-alert',
+        'concern-in-a-code-fence',
+    ],
+)
+def test_a_quote_mark_that_is_not_the_mark_of_an_alert_line_stays_in_the_statement(body: str) -> None:
+    """The control drops the one mark that stands in the middle of the statement."""
+    joined = body.replace('\n> > ', '\n> ') if '> >' in body else body.replace('\n> ', '\n')
+
+    _assert_discharged(_verdict(_THANKS + body))
+    _assert_blocks(_verdict(_THANKS + joined))
+
+
+def test_a_statement_that_ends_on_the_first_line_below_an_alert_blocks() -> None:
+    """The control takes the negation out of the same wrapped statement."""
+    _assert_blocks(_verdict(_THANKS + '> [!NOTE]\n> I am not marking\nthe finding as addressed.\n'))
+    _assert_discharged(_verdict(_THANKS + '> [!NOTE]\n> I am marking\nthe finding as addressed.\n'))
+
+
+@pytest.mark.parametrize(
+    'acknowledged',
+    [
+        '> [!NOTE]\n> Addressed in `abc1234`.\n',
+        '> [!NOTE] Addressed in `abc1234`.\n',
+        '> [!NOTE]\n> The first caller is done.\n> Addressed in `abc1234`.\n',
+    ],
+    ids=['on-its-own-line', 'on-the-line-of-the-alert', 'below-another-line'],
+)
+def test_an_acknowledgement_inside_an_alert_discharges_nothing(acknowledged: str) -> None:
+    """The control states the same acknowledgement outside the alert."""
+    original = 'The defect still applies.\n\n'
+
+    _assert_blocks(_verdict(original + acknowledged))
+    _assert_discharged(_verdict(f'{original}{_ACK}\n'))
