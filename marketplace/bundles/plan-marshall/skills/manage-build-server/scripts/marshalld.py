@@ -84,17 +84,20 @@ from _build_memory import (
 )
 from _build_queue_slot import LONGEST_WAIT_BEFORE_BUILD_SECONDS, exchange_server_jobs
 from _build_server_handover import (
+    HANDOVER_FILENAME,
     HANDOVER_SUBMIT_FLAG,
     REASON_HANDOVER_VOID,
     REFUSE_HANDOVER,
     REFUSE_SUBMIT_TOO_OLD,
     STATE_HANDED_OVER,
+    UnreadableHandover,
     announce_handover,
     clear_handover,
     mark_served,
     mark_taken,
     may_be_taken,
     note_taken_jobs,
+    open_handover,
     read_handover,
 )
 from _build_server_protocol import (
@@ -104,6 +107,7 @@ from _build_server_protocol import (
     NOT_AVAILABLE,
     NOT_REPORTED,
     REASON_CANCELLED,
+    REASON_NOT_TAKEN_OVER,
     REFUSE_IN_PROCESS_BUILD,
     REFUSE_OTHER_TREE,
     REFUSE_SEVERAL_SUBMITS,
@@ -226,10 +230,6 @@ REFUSE_HANDOVER_NOT_WRITTEN = 'handover_not_written'
 """The reasons a ``handover`` request is refused with: no upgrade is pending, a later
 ``upgrade`` request replaced this one, a build still runs or must run here, and the
 queue could not be written (the upgrade is then off and the server goes on)."""
-
-REASON_NOT_TAKEN_OVER = 'not_taken_over'
-"""``reason`` of the ``killed`` result of a handed-over job the new server does not take;
-``refusal`` beside it names what the registration check said."""
 
 _SHUTDOWN_POLL_SECONDS = 0.02
 """Interval at which a stopping daemon looks whether a job has its result and a client its answer."""
@@ -2079,10 +2079,17 @@ class Daemon:
         stays until this server serves (:meth:`_end_handover`): the clients that find no
         server meanwhile go on waiting. A handover that is too old, already taken, of
         another version or cannot be marked is void: its jobs end as ``killed`` with
-        :data:`REASON_HANDOVER_VOID`. Each job is checked against the registration again;
-        one that no longer passes ends as ``killed`` with :data:`REASON_NOT_TAKEN_OVER`.
+        :data:`REASON_HANDOVER_VOID`. So is one that cannot be read. It names no job, so
+        every job that is recorded as queued ends that way: none of them was ever started.
+        Each job is checked against the registration again; one that no longer passes ends
+        as ``killed`` with :data:`REASON_NOT_TAKEN_OVER`.
         """
-        handover = read_handover()
+        try:
+            handover = open_handover()
+        except UnreadableHandover as exc:
+            write_daemon_log('handover_void', reason='unreadable', file=HANDOVER_FILENAME, error=str(exc))
+            self._end_unbuilt_jobs({'jobs': [{'job_id': job_id} for job_id in self._journal.queued()]}, but=set())
+            return set()
         if handover is None:
             return set()
         named = handover.get('jobs')

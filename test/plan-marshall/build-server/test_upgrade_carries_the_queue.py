@@ -277,6 +277,13 @@ def test_a_handed_over_job_is_checked_against_the_registration_again(site, lost)
         assert (record['status'], record['result']['reason']) == ('killed', 'not_taken_over')
         assert record['result']['refusal']
         assert (record['result']['refusal'] == 'project_path_missing') is (lost == 'tree')
+        told = _session(other)
+        assert (told['status'], told['job_status'], told['refusal']) == (
+            'success',
+            'killed',
+            record['result']['refusal'],
+        )
+        assert 'externally killed' not in told['message']
     assert (site.runs('two'), site.runs('three')) == (1, 0 if lost else 1)
 
 

@@ -25,9 +25,10 @@ it goes on. Before it removes the file it therefore writes down which jobs it to
 :func:`server_has_job` before it builds.
 
 The daemon writes and takes the file and the client reads the announcement, so the
-names and the two bounds live here and nowhere else. Reading never raises: a file that
-is absent, unreadable or of another shape announces nothing, and the reader then
-behaves as without any handover.
+names and the two bounds live here and nowhere else. For a session reading never raises: a
+file that is absent, unreadable or of another shape announces nothing, and the session then
+behaves as without any handover. The server that is to take the jobs tells the two apart
+(:func:`open_handover`), because the jobs of a file it cannot read have no builder.
 """
 
 from __future__ import annotations
@@ -99,7 +100,7 @@ REFUSE_HANDOVER = 'server_changing'
 """``reason`` of the refusal a submit gets between the handover and the exit."""
 
 REASON_HANDOVER_VOID = 'handover_void'
-"""``reason`` of the ``killed`` result of a job whose handover no server took in time.
+"""``reason`` of the ``killed`` result of a job whose handover no server took in time, or could read.
 
 Nobody built the job, so the session that still asks for it builds in process."""
 
@@ -136,6 +137,28 @@ def read_handover() -> dict[str, Any] | None:
         return _content(handover_path())
     except OSError:
         return None
+
+
+class UnreadableHandover(Exception):
+    """The handover file is there and gives no handover."""
+
+
+def open_handover() -> dict[str, Any] | None:
+    """Return the handover for the server that is to take it, or ``None`` when no file is there.
+
+    Raises:
+        UnreadableHandover: when the file cannot be opened, or holds no JSON object. An old
+            server handed jobs over, and nobody can tell which.
+    """
+    path = handover_path()
+    try:
+        content = _content(path)
+        missing = content is None and not path.exists()
+    except OSError as exc:
+        raise UnreadableHandover(f'{type(exc).__name__}: {exc}') from exc
+    if content is None and not missing:
+        raise UnreadableHandover('it holds no JSON object')
+    return content
 
 
 def look_at_handover() -> dict[str, Any]:

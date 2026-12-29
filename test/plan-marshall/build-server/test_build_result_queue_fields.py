@@ -142,6 +142,43 @@ def test_a_hand_back_of_an_older_daemon_states_no_time(printed, monkeypatch, out
 
 
 @_FORMATS
+@pytest.mark.parametrize('after_a_wait', [True, False], ids=['after-a-wait', 'before-the-next-wait'])
+@pytest.mark.parametrize(
+    'said',
+    [{'unanswered': 'version_mismatch', 'message': 'the server did not answer (version_mismatch)'}, {}],
+    ids=['no-answer', 'control-the-server-answers'],
+)
+def test_the_running_hand_back_says_that_the_server_did_not_answer(
+    printed, in_process, monkeypatch, output_format, after_a_wait, said
+):
+    """Without it the caller would go on asking for a build that looks merely queued."""
+    started = in_process(status='success')
+    _expire(monkeypatch, after_a_wait=after_a_wait)
+
+    result = printed(output_format, [], {'job_status': 'queued', 'queued_seconds': 12, **said})
+
+    assert (result['status'], result['job_status'], result['job_id']) == ('running', 'queued', 'JOB-1')
+    assert {name: result[name] for name in ('unanswered', 'message') if name in result} == said
+    assert started == {}, 'a build in process could be the second one'
+
+
+@_FORMATS
+@pytest.mark.parametrize(
+    'said',
+    [{'reason': 'not_taken_over', 'refusal': 'project_path_missing'}, {'reason': 'not_taken_over'}, {}],
+    ids=['with-its-cause', 'control-a-server-that-states-none', 'control-no-reason'],
+)
+def test_a_routed_killed_result_says_why_the_job_was_not_taken_over(printed, in_process, output_format, said):
+    started = in_process(status='success')
+
+    result = printed(output_format, [], {'job_status': 'killed', 'exit_code': -1, 'message': 'as told', **said})
+
+    assert (result['status'], result['message']) == ('killed', 'as told')
+    assert {name: result[name] for name in ('reason', 'refusal') if name in result} == said
+    assert started == {}
+
+
+@_FORMATS
 @_FLAG
 @pytest.mark.parametrize('job_status', ['success', 'failure', 'timeout', 'killed'])
 def test_a_routed_result_says_whether_the_build_ran_alone(printed, output_format, flags, alone, job_status):

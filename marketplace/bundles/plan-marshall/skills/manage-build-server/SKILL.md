@@ -333,7 +333,10 @@ another process that is writing the file may put it back, it answers `status: er
 the upgrade may still start a server, so run the verb again. A handover that no server takes
 within 40 seconds is void, and so is one whose taker ended before it served: its jobs end as
 `killed` with the reason `handover_void`, the sessions that waited build in process once,
-and a server started later builds none of them. After a crash or a kill nothing is handed
+and a server started later builds none of them. The same holds for a handover file that the
+new server cannot open or that holds no JSON object: `daemon.log` then has a `handover_void`
+line with the reason `unreadable` and the name of the file, and every job that is recorded as
+queued ends that way, because the file cannot say which ones it held. After a crash or a kill nothing is handed
 over, and every open job is `killed`.
 
 **Who builds a job when the time runs out.** A session that has waited its whole time and the

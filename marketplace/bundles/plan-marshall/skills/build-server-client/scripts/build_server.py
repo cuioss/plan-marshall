@@ -84,6 +84,8 @@ from _build_server_protocol import (
     LIVE_STATUSES,
     PROTOCOL_VERSION,
     REASON_CANCELLED,
+    REASON_NOT_TAKEN_OVER,
+    REFUSAL_FIELD,
     REFUSE_IN_PROCESS_BUILD,
     REFUSE_OTHER_TREE,
     REFUSE_SEVERAL_SUBMITS,
@@ -92,6 +94,7 @@ from _build_server_protocol import (
     STATUS_QUEUED,
     STATUS_REFUSED,
     TERMINAL_STATUSES,
+    UNANSWERED_FIELD,
     FrameError,
     job_view,
     make_job_spec,
@@ -147,11 +150,6 @@ REASON_REPLY_LOST = 'reply_lost'
 It is not one of the fallback reasons: a submit reports it with
 :data:`ERROR_SUBMIT_NOT_CONFIRMED`."""
 
-UNANSWERED_FIELD = 'unanswered'
-"""Key of a ``wait`` result: why the server that has the job did not answer this session.
-
-``job_status`` is then ``queued`` because nothing better is known; the job may have ended."""
-
 _LOST_SUBMIT_SECONDS = 90.0
 """How long a submit whose answer was lost asks a server that may have its job.
 
@@ -181,6 +179,7 @@ _PASSTHROUGH_STATUS_FIELDS = (
     # detail in `reason`; without it here the wait path silently drops the only
     # field saying WHY the job was refused.
     'reason',
+    REFUSAL_FIELD,
     # A daemon that could not prepare or use the job log reports a LAUNCH fault
     # (`error`) with where it looked (`wrapper`, `project_dir`) and no log to read.
     # Without these the routed client cannot tell a log-file fault from a red build,
@@ -527,7 +526,8 @@ def _render_job_status(response: dict[str, Any]) -> dict[str, Any]:
     stays free to report the CLIENT outcome); the running / terminal detail
     fields pass through, and a job's place in the queue is added by
     :func:`_build_server_protocol.job_view`. A ``killed`` job carries the
-    no-blind-retry message so a harness reap is never mistaken for a flaky build.
+    no-blind-retry message so a harness reap is never mistaken for a flaky build. One that
+    was cancelled, or that a new server did not take over, says that instead.
 
     Args:
         response: The decoded daemon status payload.
@@ -545,8 +545,7 @@ def _render_job_status(response: dict[str, Any]) -> dict[str, Any]:
     if 'errors' in response:
         out['errors'] = response['errors']
     if job_status == STATUS_KILLED:
-        cancelled = response.get('reason') == REASON_CANCELLED
-        out['message'] = _CANCELLED_MESSAGE if cancelled else _KILLED_MESSAGE
+        out['message'] = _killed_message(response)
     if UNANSWERED_FIELD in out:
         why = out[UNANSWERED_FIELD]
         out['message'] = (
@@ -555,6 +554,21 @@ def _render_job_status(response: dict[str, Any]) -> dict[str, Any]:
             f'see `manage_build_server {_QUEUE_REMEDIES.get(why, "status")}`.'
         )
     return out
+
+
+def _killed_message(response: dict[str, Any]) -> str:
+    """Say what ended a ``killed`` job, as far as the server states it."""
+    reason = response.get('reason')
+    if reason == REASON_CANCELLED:
+        return _CANCELLED_MESSAGE
+    if reason != REASON_NOT_TAKEN_OVER:
+        return _KILLED_MESSAGE
+    refusal = response.get(REFUSAL_FIELD)
+    cause = f' ({refusal})' if refusal else ''
+    return (
+        f'not taken over by the new build server{cause} — the build never ran. '
+        'Running it again helps only when the cause is gone'
+    )
 
 
 # ---------------------------------------------------------------------------

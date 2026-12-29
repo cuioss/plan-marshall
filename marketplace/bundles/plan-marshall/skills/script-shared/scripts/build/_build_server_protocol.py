@@ -118,6 +118,18 @@ comfortably under this bound; the daemon truncates oversized captures upstream.
 REASON_CANCELLED = 'cancelled'
 """``reason`` of the ``killed`` result of a job that a ``cancel`` request ended."""
 
+REASON_NOT_TAKEN_OVER = 'not_taken_over'
+"""``reason`` of the ``killed`` result of a handed-over job that the new server does not take."""
+
+REFUSAL_FIELD = 'refusal'
+"""Key beside :data:`REASON_NOT_TAKEN_OVER`: what the check of the job against the registration said."""
+
+UNANSWERED_FIELD = 'unanswered'
+"""Key of a ``wait`` result: why the server that has the job did not answer this session.
+
+The client writes it, no server sends it. ``job_status`` is then ``queued`` because nothing
+better is known; the job may have ended."""
+
 ERROR_SUBMIT_NOT_CONFIRMED = 'submit_not_confirmed'
 """``error`` of a submit that a server may have accepted without the client getting to know it.
 
