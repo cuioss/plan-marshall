@@ -101,6 +101,7 @@ from _build_server_handover import (
     note_taken_jobs,
     open_handover,
     read_handover,
+    void_handover,
     waiting_jobs,
 )
 from _build_server_protocol import (
@@ -2175,7 +2176,10 @@ class Daemon:
     def _end_unbuilt_jobs(self, handover: dict[str, Any] | None, *, but: set[str]) -> None:
         """Give the queued jobs of a handover the result that nobody built them.
 
-        A session that still asks for one builds it in process.
+        A session that still asks for one builds it in process. It is sent to build only when
+        no later server can build the job as well: its result is stored, or the handover can
+        no longer be taken (:func:`_build_server_handover.void_handover`). Otherwise the job
+        ends as ``killed`` without a reason, and no session builds it.
 
         Args:
             handover: The handover that names the jobs.
@@ -2191,7 +2195,9 @@ class Daemon:
                 if entry is None or entry.get('status') != STATUS_QUEUED:
                     continue
                 spec = entry.get('spec')
-                self._store_result(job_id, status_payload(STATUS_KILLED, reason=REASON_HANDOVER_VOID))
+                unbuilt = status_payload(STATUS_KILLED, reason=REASON_HANDOVER_VOID)
+                if not self._store_result(job_id, unbuilt) and not void_handover():
+                    self._store_result(job_id, status_payload(STATUS_KILLED))
                 self._audit_job_fate(job_id, STATUS_KILLED, spec if isinstance(spec, dict) else {})
             except Exception as exc:  # one record that fails must not keep the others open
                 write_daemon_log('job_fate_not_stored', job_id=job_id, error=f'{type(exc).__name__}: {exc}')

@@ -242,6 +242,74 @@ def test_a_failed_handover_that_cannot_be_removed_leaves_its_jobs_to_their_sessi
     server.run(scenario, slots=1)
 
 
+def _refuse_to_remove(patch: pytest.MonkeyPatch, *names: str) -> None:
+    unlink = Path.unlink
+
+    def refuse(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path.name in names:
+            raise PermissionError('not removable')
+        unlink(path, *args, **kwargs)
+
+    patch.setattr(Path, 'unlink', refuse)
+
+
+@pytest.mark.parametrize('voided', [True, False], ids=['it-can-be-voided', 'it-cannot-be-voided'])
+def test_a_job_whose_result_is_not_stored_has_one_builder_after_a_restart(server, monkeypatch, voided):
+    """The failed handover stays readable, and the record of the job still says that it is queued.
+
+    The session builds it when no later server can take it, and is not sent to build otherwise.
+    """
+    write = handover.write_handover
+    written: list[str] = []
+
+    def write_and_fail_once(payload: dict[str, Any]) -> None:
+        if not written or voided:
+            write(payload)
+        written.append(payload['state'])
+        if len(written) == 1 or not voided:
+            _fail()
+
+    async def scenario(server):
+        await server.submit('a/w1', waits_through=True)
+        queued = await server.submit('b/w1', waits_through=True)
+        await server.upgrade()
+        await server.finish('a/w1')
+        with monkeypatch.context() as patch:
+            patch.setattr(handover, 'write_handover', write_and_fail_once)
+            patch.setattr(marshalld.Journal, 'record_result', _fail)
+            _refuse_to_remove(patch, 'handover.json')
+            assert server.hand_over()['reason'] == 'handover_not_written'
+            told = _wait(monkeypatch, server.answer, queued)
+
+        taken = server.next_server(1)
+        assert ('fallback' in told, taken) == ((True, set()) if voided else (False, {queued}))
+        if not voided:
+            _assert_not_built_again(told)
+        assert written == ['handed_over', 'void']
+
+    server.run(scenario, slots=1)
+
+
+def test_a_start_that_can_store_nothing_leaves_no_job_for_the_next_one(server, monkeypatch):
+    """The start sends the session to build, so a start after it must not take the same job."""
+
+    async def scenario(server):
+        with monkeypatch.context() as patch:
+
+            def spoil() -> None:
+                for write in ('record_result', 'replay_on_restart'):
+                    patch.setattr(marshalld.Journal, write, _fail)
+                _refuse_to_remove(patch, 'handover.json', 'handover-waiting.json')
+
+            _ended, queued, taken = await _replace(server, spoil)
+            assert taken == set()
+            assert _wait(monkeypatch, server.answer, queued)['reason'] == 'handover_void'
+
+        assert server.next_server(1) == set()
+
+    server.run(scenario, slots=1)
+
+
 @pytest.mark.parametrize('failures', [1, 0], ids=['the-first-write-fails', 'control-none-fails'])
 def test_the_reason_outlives_a_result_that_could_not_be_written_at_first(server, monkeypatch, failures):
     """The start that ends the open jobs writes the reason too, so the server after it still states it."""

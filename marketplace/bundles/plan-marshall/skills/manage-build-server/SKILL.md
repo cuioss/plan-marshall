@@ -340,7 +340,10 @@ new server cannot open or that holds no JSON object: `daemon.log` then has a `ha
 line with the reason `unreadable`, the name of the file and the jobs that end that way. They are
 those of `handover-waiting.json`, the list of its waiting jobs that the old server writes before the
 handover, and that the new server removes before it takes one. A job that this list does not name may
-have run already: it ends as after a crash, and no session builds it again. After a crash or a kill nothing is handed
+have run already: it ends as after a crash, and no session builds it again. A job gets the reason
+`handover_void` only when no later server can build it too. When its result cannot be stored, the
+server first marks the handover as void; when that fails as well, the job ends as `killed` without
+a reason, and no session builds it in process. After a crash or a kill nothing is handed
 over, and every open job is `killed`.
 
 **Who builds a job when the time runs out.** A session that has waited its whole time and the

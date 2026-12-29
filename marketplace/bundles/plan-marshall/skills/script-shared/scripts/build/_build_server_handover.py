@@ -58,7 +58,9 @@ STATE_SERVED = 'served'
 """``state`` of a queue whose jobs the new server builds; ``server`` beside it names its process."""
 
 STATE_VOID = 'void'
-"""``state`` of a queue whose jobs no server builds: a session that waited for one gave up."""
+"""``state`` of a queue whose jobs no server builds.
+
+A session that waited for one gave up, or a server sent the sessions to build (:func:`void_handover`)."""
 
 STATE_UNREADABLE = 'unreadable'
 """``state`` a session reads while the file is there and cannot be read. It is never written."""
@@ -350,6 +352,19 @@ def mark_served(server: dict[str, Any]) -> bool:
         server: The identity of the server's process, for a session that waits for it.
     """
     return _change_state(lambda found: found.get('state') == STATE_TAKEN, STATE_SERVED, server=server)
+
+
+def void_handover() -> bool:
+    """Offer the handover to no server any more; return whether none can take its jobs.
+
+    For a server that sends the sessions to build jobs whose results it cannot store. The
+    records of these jobs still say ``queued``, so a server that took them would build them a
+    second time. A file that cannot be read now may be read later, so the answer is then
+    ``False``.
+    """
+    _change_state(may_be_taken, STATE_VOID)
+    found = look_at_handover()
+    return found.get('state') != STATE_UNREADABLE and not may_be_taken(found)
 
 
 def give_up_handover() -> dict[str, Any]:
