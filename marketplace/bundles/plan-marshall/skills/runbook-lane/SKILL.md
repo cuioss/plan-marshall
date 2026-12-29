@@ -316,12 +316,14 @@ last word `resolved` or `fixed`, and the object `it`, `this` or `this finding`. 
 the same reply does not discharge it, because it may speak of one part only; in the opening comment one
 that follows the refusal does. Text about code that does not mark something as resolved is no such
 refusal, and neither is one that stands alone between quotation marks or in a code span. A code span that
-wraps is recognised inside a plain paragraph or list entry only. There are two
-ways out: a later reply of the bot that carries no refusal and no concern phrase, or, for a refusing
-reply that holds no concern phrase, an acknowledgement in the bot's own opening comment when that
-comment was edited later than the refusal. The provider states only the time of the last edit, so an
-equal or unreadable time discharges nothing, and an opening that was acknowledged before the refusal and
-edited for another reason after it does discharge. Any other wording of a disagreement (`the thread remains
+wraps is recognised inside a plain paragraph or list entry only. There is one
+way out: a later reply of the same bot that carries no refusal and no concern phrase. A reply of the
+lane, of a human or of another bot is none, and neither is anything in the opening comment below a
+refusing reply, whenever that comment was edited: the provider states only the time of the last edit,
+so an acknowledgement there cannot be placed after the refusal. When the reviewer only edited its
+opening comment, the run answers in the thread (`ci pr thread-reply`), asks the reviewer to confirm
+that the finding is handled, and waits for its reply (`ci pr wait-for-comments`). The gate opens on
+that reply and on nothing the run writes itself. Any other wording of a disagreement (`the thread remains
 open`) is not recognised: read the bot's last reply in every resolved thread;
 a disposition line names no real evidence
 (`disposition_unparsable` — a commit sha or a stated reason; a placeholder such as `TBD`, `-` or

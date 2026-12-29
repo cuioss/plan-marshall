@@ -3193,10 +3193,6 @@ _OBJECTION_RE = re.compile(
 #: The quotation marks that turn an objection standing alone between them into a quoted one.
 _OBJECTION_QUOTES = {'"': '"', '\u201c': '\u201d', "'": "'"}
 
-#: The one form in which the provider states a time. It is UTC and of one width, so two of
-#: them are ordered as text.
-_COMMENT_TIME_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
-
 #: The acknowledgement a reviewer APPENDS when it discharges its own finding by
 #: editing the original comment in place ("Addressed in `<sha>`"): the defect
 #: wording — concern marker and all — stays in the body above the appendage, so
@@ -5428,20 +5424,16 @@ def _states_an_objection(lined: str, start: int = 0) -> bool:
     return False
 
 
-def _opening_answers_an_objection(opening: dict[str, Any], objection: dict[str, Any]) -> bool:
-    """Whether the bot marked its own ``opening`` comment as handled AFTER it wrote ``objection``.
+def _refuses_to_call_it_handled(comment: dict[str, Any], *, opens_the_thread: bool) -> bool:
+    """Whether a bot's ``comment`` refuses to call the finding handled (:func:`_states_an_objection`).
 
-    The bot marks a finding by editing the opening comment, so the time of that edit is
-    compared with the time of the objection. A time that is missing, equal or of another form
-    decides nothing, and the objection stands.
+    In the comment that opens the thread the position decides, as for a concern marker: a
+    refusal above the last acknowledgement is the text that acknowledgement answers. In a reply
+    the refusal counts wherever it stands, because an acknowledgement beside it speaks of the
+    part that is fixed.
     """
-    if _bot_of(opening) != _bot_of(objection):
-        return False
-    edited, objected = (str(comment.get('updated_at') or '') for comment in (opening, objection))
-    if not all(_COMMENT_TIME_RE.fullmatch(time) for time in (edited, objected)) or edited <= objected:
-        return False
-    lined = _own_lines(str(opening.get('body') or ''))
-    return _acknowledgement_end(lined) is not None and not _thread_concern_remains([opening])
+    lined = _own_lines(str(comment.get('body') or ''))
+    return _states_an_objection(lined, (_acknowledgement_end(lined) or 0) if opens_the_thread else 0)
 
 
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
@@ -5462,27 +5454,33 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     thread is discharged. A comment it cannot place this way fails closed — the
     marker stands.
 
-    A refusal to call the finding handled (:func:`_states_an_objection`) is a concern too. In
-    the opening comment its position decides, as for a marker. In a reply it counts wherever
-    it stands, because an acknowledgement beside it speaks of the part that is fixed. A later
-    bot comment discharges it as above, and so does an acknowledgement that the bot adds to
-    its opening comment afterwards (:func:`_opening_answers_an_objection`).
+    A refusal to call the finding handled (:func:`_refuses_to_call_it_handled`) is a concern
+    too, and it is the last word of the bot that wrote it: only a later comment of the SAME bot
+    lifts it. A reply of another bot does not, and neither does anything in the opening comment
+    below a refusing reply. The provider states one time of the last edit per comment, so an
+    acknowledgement there cannot be placed before or after the refusal, whenever the comment
+    was edited.
 
     Marker, objection and acknowledgement are all read from the reviewer's own words
     (:func:`_own_words`), so ``thread`` carries RAW comment bodies.
     """
-    last = next((comment for comment in reversed(thread) if _bot_of(comment)), None)
-    if last is None:
+    last_of: dict[str, dict[str, Any]] = {}
+    for comment in thread:
+        bot = _bot_of(comment)
+        if bot:
+            last_of[bot] = comment
+    if not last_of:
         return False
+    last = next(comment for comment in reversed(thread) if _bot_of(comment))
     lined = _own_lines(str(last.get('body') or ''))
     ack_end = _acknowledgement_end(lined) or 0
     body = lined.replace('\n', ' ')[ack_end:].lower()
     if any(marker in body for marker in _CONCERN_REMAINS_MARKERS):
         return True
     opening = thread[0]
-    if last is opening:
-        return _states_an_objection(lined, ack_end)
-    return _states_an_objection(lined) and not _opening_answers_an_objection(opening, last)
+    return any(
+        _refuses_to_call_it_handled(comment, opens_the_thread=comment is opening) for comment in last_of.values()
+    )
 
 
 def _review_thread_rows(threads: dict[str, list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
