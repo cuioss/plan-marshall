@@ -20,7 +20,7 @@ import _build_execute_factory as factory
 import _build_server_handover as handover
 import _ledger_core as ledger_core
 import pytest
-from _build_daemon_fixtures import Server
+from _build_daemon_fixtures import Clock, Server
 from _build_directory_state import process_identity
 from _build_execute import CaptureStrategy
 from _build_extension_fixtures import execute_config
@@ -52,34 +52,16 @@ def _own_home(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(client, 'HANDOVER_RETRY_SECONDS', 0.05)
 
 
-class _Clock:
-    """A time that passes only while somebody sleeps."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def time(self) -> float:
-        return self.now
-
-    monotonic = time
-
-    def sleep(self, seconds: float) -> None:
-        self.now += seconds
-
-
 @pytest.fixture
-def clock(monkeypatch) -> _Clock:
-    clock = _Clock()
-    monkeypatch.setattr(client, 'time', clock)
-    monkeypatch.setattr(handover, 'time', clock)
-    return clock
+def clock(monkeypatch) -> Clock:
+    return Clock(monkeypatch, client, handover)
 
 
 def _claimed(*, lives: bool, state: str = handover.STATE_SERVED, written: float | None = None) -> None:
     """Write the handover of a server that has said that it builds the jobs, long after it was written."""
     handover.handover_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     server = process_identity(os.getpid()) if lives else {'pid': 0}
-    epoch = time.time() - 3600 if written is None else written
+    epoch = handover.time.time() - 3600 if written is None else written
     handover.write_handover({'state': state, 'written_epoch': epoch, 'server': server})
 
 
@@ -113,6 +95,7 @@ def _outcome(result: dict[str, Any]) -> tuple[Any, ...]:
 
 
 @_LIVES
+@pytest.mark.usefixtures('clock')
 def test_a_session_asks_on_until_the_server_answers_or_is_gone(monkeypatch, lives):
     """Its waiting time is over, but the job is the server's."""
     _claimed(lives=lives)
@@ -167,6 +150,7 @@ def test_a_wait_keeps_its_bound_while_the_change_is_announced(monkeypatch, clock
 
 
 @_LIVES
+@pytest.mark.usefixtures('clock')
 def test_a_server_that_serves_right_after_the_look_at_the_file_is_not_gone(monkeypatch, lives):
     """It removes the file once it serves, so a missing file does not say that its process is gone."""
     _claimed(lives=lives)
@@ -184,6 +168,7 @@ def test_a_server_that_serves_right_after_the_look_at_the_file_is_not_gone(monke
 
 
 @pytest.mark.parametrize('claimed', [True, False], ids=['it-has-the-jobs', 'control-there-is-no-handover'])
+@pytest.mark.usefixtures('clock')
 def test_a_server_that_serves_during_the_only_try_is_asked_again(monkeypatch, claimed):
     """The session starts to wait when the announced time is over, and the server removes the file meanwhile."""
     if claimed:
@@ -274,6 +259,7 @@ def test_a_session_that_pauses_before_the_lock_decides_from_what_is_there_afterw
 
 
 @pytest.mark.parametrize('hands_on', [True, False], ids=['it-hands-the-job-on', 'control-it-only-ends'])
+@pytest.mark.usefixtures('clock')
 def test_a_server_that_handed_the_job_on_before_it_ended_is_not_the_last_one(monkeypatch, hands_on):
     """The session looks whether the process lives after the server served, was replaced and is gone."""
     _claimed(lives=False)
@@ -281,7 +267,7 @@ def test_a_server_that_handed_the_job_on_before_it_ended_is_not_the_last_one(mon
 
     def look(_server: dict[str, Any]) -> bool:
         if hands_on:
-            handover.write_handover({'state': handover.STATE_HANDED_OVER, 'written_epoch': time.time()})
+            handover.write_handover({'state': handover.STATE_HANDED_OVER, 'written_epoch': handover.time.time()})
         return False
 
     monkeypatch.setattr(handover, 'record_is_live', look)
@@ -330,6 +316,7 @@ def test_a_handover_that_cannot_be_read_does_not_say_that_there_is_none(tmp_path
     assert _outcome(_wait()) == expected
 
 
+@pytest.mark.usefixtures('clock')
 def test_a_handover_that_cannot_be_read_for_a_moment_leaves_the_job_to_the_server(tmp_path, monkeypatch):
     """The server that has the job answers when the session asks again."""
     _claimed(lives=True)

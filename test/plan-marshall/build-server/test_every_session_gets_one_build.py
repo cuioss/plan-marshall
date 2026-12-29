@@ -13,9 +13,11 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import _build_server_handover as handover
 import _ledger_core as ledger_core
@@ -111,7 +113,15 @@ def test_every_session_of_a_changed_server_gets_its_build_once(site, sessions, m
     The new server runs all three. When none comes, each session builds in process, and a
     server that is started later runs none of them.
     """
-    monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 20.0 if comes else 3.0)
+    monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 60.0)
+    asking: set[int] = set()
+    handshake = client._handshake
+
+    def noted(path: Path) -> Any:
+        asking.add(threading.get_ident())
+        return handshake(path)
+
+    monkeypatch.setattr(client, '_handshake', noted)
     trees = [site.add_tree(name) for name in ('a', 'b', 'c')]
     old = site.start()
     site.submit('one:held', waits_through=True)
@@ -120,13 +130,17 @@ def test_every_session_of_a_changed_server_gets_its_build_once(site, sessions, m
     poll_until(lambda: _queued(site) == 2, timeout_seconds=20, description='both builds to be queued')
     _leave(site, old)
 
+    asking.clear()
     between = sessions.submit(_session, trees[2], 'four:brief')
 
     if comes:
         site.start()
+    else:
+        poll_until(lambda: len(asking) == 3, timeout_seconds=20, description='every session to look for the new server')
+        monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 0.0)
     fates = [session.result(timeout=60) for session in (*waiting, between)]
     if not comes:
-        # The sessions' wait is shortened above and the server's own limit is not: age the file past it.
+        # The sessions' wait is ended above and the server's own limit is not: age the file past it.
         written = handover.read_handover()
         assert written is not None
         handover.write_handover({**written, 'written_epoch': written['written_epoch'] - 3600})

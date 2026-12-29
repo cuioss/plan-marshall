@@ -24,7 +24,7 @@ import _ledger_core as ledger_core
 import _marshalld_submits
 import marshalld
 import pytest
-from _build_daemon_fixtures import NOTATION, Server
+from _build_daemon_fixtures import NOTATION, Clock, Server
 from _build_directory_state import process_identity
 from _build_execute import CaptureStrategy
 from _build_extension_fixtures import execute_config
@@ -276,7 +276,7 @@ def test_a_server_writes_its_queue_over_no_change_of_another_process(server, mon
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch) -> Path:
+def home_in_real_time(tmp_path, monkeypatch) -> Path:
     """Keep the client's handover and ledger in the test's own directory, and its waits short."""
     monkeypatch.setenv('PLAN_MARSHALL_HOME', str(tmp_path))
     monkeypatch.setattr(ledger_core, 'resolve_ledger_path', lambda: Path(tmp_path) / 'change-ledger.jsonl')
@@ -288,6 +288,17 @@ def home(tmp_path, monkeypatch) -> Path:
     return Path(tmp_path)
 
 
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    return Clock(monkeypatch, client, handover)
+
+
+@pytest.fixture
+def home(home_in_real_time, clock) -> Path:
+    """The same for a client without a real server: its time is the one of the test."""
+    return Path(home_in_real_time)
+
+
 def _submit(home: Path) -> dict[str, Any]:
     args = copy.copy(_SUBMIT_ARGS)
     args.project_path = str(home)
@@ -296,7 +307,7 @@ def _submit(home: Path) -> dict[str, Any]:
 
 
 def _announce(state: str = handover.STATE_HANDED_OVER, **fields: Any) -> None:
-    handover.write_handover({'state': state, 'written_epoch': time.time(), **fields})
+    handover.write_handover({'state': state, 'written_epoch': handover.time.time(), **fields})
 
 
 def _name_in_the_handover(submit_id: str, job: str = 'queued') -> None:
@@ -452,17 +463,19 @@ def test_an_answer_that_gives_no_job_does_not_undo_a_submit_whose_answer_was_los
     [(_LOST, ('error', 'reply_lost')), (None, ('degraded', 'handover_void'))],
     ids=['its-answer-was-lost', 'it-reached-no-server'],
 )
-def test_a_submit_keeps_its_own_limit_while_a_change_of_servers_stays_announced(home, monkeypatch, first, outcome):
+def test_a_submit_keeps_its_own_limit_while_a_change_of_servers_stays_announced(
+    home, clock, monkeypatch, first, outcome
+):
     """Another upgrade announces the change anew, so the announcement alone would never end it."""
     monkeypatch.setattr(client, '_LOST_SUBMIT_SECONDS', 0.2)
     monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 4.0)
     _announce()
     _answers(monkeypatch, first)
-    started = time.monotonic()
+    started = clock.now
 
     result = _submit(home)
 
-    assert time.monotonic() - started < 2.0
+    assert clock.now - started < 2.0
     assert (result['status'], result['reason']) == outcome
 
 
@@ -497,7 +510,8 @@ def _route_build(monkeypatch, directory: str) -> tuple[Any, str]:
 
 
 @_HANDED_ON
-def test_a_server_that_goes_on_after_the_session_gave_up_makes_the_only_build(home, server, monkeypatch, handed_on):
+@pytest.mark.usefixtures('home_in_real_time')
+def test_a_server_that_goes_on_after_the_session_gave_up_makes_the_only_build(server, monkeypatch, handed_on):
     """The paused server got every try and reads them only when it goes on."""
     monkeypatch.setattr(client, '_LOST_SUBMIT_SECONDS', 0.3)
     tree = Path(server.tree('a/w1'))
@@ -520,6 +534,7 @@ def test_a_server_that_goes_on_after_the_session_gave_up_makes_the_only_build(ho
             assert len(server.next_server(1, serves=False)) == 1
             assert (handover.read_handover() or {})['state'] == handover.STATE_SERVED
 
+        Clock(monkeypatch, client, handover)  # from here on; the server above needs the real time
         result, _reason = _route_build(monkeypatch, str(tree))
         built_in_process = result is None
 
@@ -536,7 +551,8 @@ def test_a_server_that_goes_on_after_the_session_gave_up_makes_the_only_build(ho
 
 
 @pytest.mark.parametrize('ended', [True, False], ids=['its-build-ended', 'control-its-build-is-queued'])
-def test_a_build_that_ended_before_a_handover_nobody_takes_is_not_made_again(home, server, monkeypatch, ended):
+@pytest.mark.usefixtures('home_in_real_time')
+def test_a_build_that_ended_before_a_handover_nobody_takes_is_not_made_again(server, monkeypatch, ended):
     """The session never got the answer to its submit. It takes back the queue, which is not the build that ran."""
     tree = Path(server.tree('a/w1'))
     tree.mkdir(parents=True)

@@ -220,7 +220,7 @@ def test_a_live_server_that_does_not_answer_keeps_its_builds_until_forced(site, 
 @pytest.mark.parametrize('taken', [True, False], ids=['a-server-starts-in-time', 'no-server-takes-it'])
 def test_a_handover_nobody_takes_is_void_and_its_session_builds_in_process(site, monkeypatch, sessions, taken):
     """A job that no server took is built by its session alone; a server started later runs none of it."""
-    monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 4.0)
+    monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', 30.0 if taken else 4.0)
     old = site.start()
     one = site.submit('one:held', waits_through=True)
     poll_until(lambda: site.started('one'), timeout_seconds=20, description='the first build to run')

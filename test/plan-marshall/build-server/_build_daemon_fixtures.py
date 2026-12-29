@@ -35,6 +35,27 @@ def near(expected: Any) -> Any:
     return pytest.approx(expected, abs=2) if isinstance(expected, (int, float)) else expected
 
 
+class Clock:
+    """The time of the given modules, which passes only while one of them sleeps.
+
+    How fast the machine is then decides nothing. It starts at the real time, so a record
+    that was written before it is not from the future.
+    """
+
+    def __init__(self, monkeypatch, *modules: Any) -> None:
+        self.now = time.time()
+        for module in modules:
+            monkeypatch.setattr(module, 'time', self)
+
+    def time(self) -> float:
+        return self.now
+
+    monotonic = time
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
 class Server:
     """One daemon whose jobs run until :meth:`finish`, and the builds beside it.
 

@@ -14,7 +14,6 @@ import json
 import shutil
 import socket
 import tempfile
-import time
 from argparse import Namespace
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +24,7 @@ import _build_execute_factory as factory
 import _build_server_handover as handover
 import _ledger_core as ledger_core
 import pytest
+from _build_daemon_fixtures import Clock
 from _build_execute import CaptureStrategy
 from _build_extension_fixtures import execute_config
 from _build_server_protocol import MARSHALLD_JOB_ENV, PROTOCOL_VERSION, recv_frame, send_frame
@@ -59,10 +59,15 @@ def _own_home(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(handover, 'HANDOVER_WAIT_SECONDS', _ANNOUNCED_SECONDS)
 
 
+@pytest.fixture(autouse=True)
+def clock(monkeypatch) -> Clock:
+    return Clock(monkeypatch, client, handover)
+
+
 def _announce() -> None:
     """Write the handover a leaving server writes, as of now."""
     handover.handover_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    handover.write_handover({'state': handover.STATE_HANDED_OVER, 'written_epoch': time.time()})
+    handover.write_handover({'state': handover.STATE_HANDED_OVER, 'written_epoch': handover.time.time()})
 
 
 def _submit(tmp_path: Path) -> dict[str, Any]:
@@ -98,26 +103,26 @@ def _server_after(monkeypatch, answers: list[dict[str, Any] | None]) -> list[dic
     return sent
 
 
-def test_a_submit_without_an_announced_server_falls_back_at_once(tmp_path):
+def test_a_submit_without_an_announced_server_falls_back_at_once(tmp_path, clock):
     """CONTROL: a server that is only down costs the session no time and is a degraded build."""
-    began = time.monotonic()
+    began = clock.now
 
     result = _submit(tmp_path)
 
     assert (result['status'], result['reason'], result['fallback']) == ('degraded', 'socket_absent', 'in_process')
-    assert time.monotonic() - began < _ANNOUNCED_SECONDS / 2
+    assert clock.now == began
 
 
 @pytest.mark.parametrize('verb', ['submit', 'wait'])
-def test_a_request_waits_for_the_announced_server_and_then_builds_in_process(tmp_path, verb):
+def test_a_request_waits_for_the_announced_server_and_then_builds_in_process(tmp_path, clock, verb):
     """No server came in the announced time: the session builds itself, and no server is called down."""
     _announce()
-    began = time.monotonic()
+    began = clock.now
 
     result = _submit(tmp_path) if verb == 'submit' else _wait()
 
     assert (result['status'], result['reason'], result['fallback']) == ('degraded', 'handover_void', 'in_process')
-    assert time.monotonic() - began >= _ANNOUNCED_SECONDS / 2
+    assert clock.now - began >= _ANNOUNCED_SECONDS / 2
 
 
 def test_a_submit_goes_to_the_new_server_as_soon_as_it_answers(tmp_path, monkeypatch):
@@ -230,7 +235,7 @@ def test_a_cancel_the_leaving_server_refuses_is_sent_to_the_new_one(tmp_path, mo
     ids=['the-new-server-is-there', 'it-does-not-come', 'control-nothing-announced'],
 )
 def test_an_announcement_that_ends_during_the_first_try_still_gives_one_more(
-    tmp_path, monkeypatch, announced, comes, expected
+    tmp_path, monkeypatch, clock, announced, comes, expected
 ):
     if announced:
         _announce()
@@ -238,7 +243,7 @@ def test_an_announcement_that_ends_during_the_first_try_still_gives_one_more(
     handshake = client._handshake
 
     def slow(path: Path) -> Any:
-        time.sleep(_ANNOUNCED_SECONDS + 0.1)
+        clock.sleep(_ANNOUNCED_SECONDS + 0.1)
         return handshake(path)
 
     monkeypatch.setattr(client, '_handshake', slow)
