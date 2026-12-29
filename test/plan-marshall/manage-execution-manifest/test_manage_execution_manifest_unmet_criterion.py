@@ -7,6 +7,7 @@ compose result and the decision log say which criterion is unmet, whatever pass 
 """
 
 import json
+import sys
 
 import pytest
 from _manage_execution_manifest_manage_execution_manifest_compose_fixtures import (
@@ -24,14 +25,9 @@ from _manage_execution_manifest_manage_execution_manifest_compose_fixtures impor
     read_manifest,
 )
 
-_POSTURES = ['minimal', 'standard', 'full']
-_CEREMONY_STEPS = [
-    'pre-push-quality-gate',
-    'functional-review',
-    'code-review',
-    'finalize-step-simplify',
-    'finalize-step-security-audit',
-]
+_POSTURES = list(sys.modules['_manifest_lanes'].LANE_TIERS)
+_CEREMONY_STEPS = [step for _forms, step in sys.modules['_manifest_rules']._CEREMONY_FINALIZE_STEP_MAP.values()]
+assert _POSTURES and _CEREMONY_STEPS, 'the tests below would have no case'
 _BLOCKS = {
     **{step: {'class': 'adversarial', 'tier': 'minimal', 'cost_size': 'S'} for step in _CEREMONY_STEPS},
     **_LANE_BLOCKS,
