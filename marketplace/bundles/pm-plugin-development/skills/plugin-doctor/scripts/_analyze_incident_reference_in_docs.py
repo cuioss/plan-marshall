@@ -9,8 +9,8 @@ detects references to specific past plan-marshall PRs/issues used as
 
 Such a reference reasons from an incident the reader **cannot see**: it costs
 context on every load and teaches the reader to reason from a PR number
-instead of from the mechanism in front of them. ``CLAUDE.md`` § Documentation
-Standards already forbids this ("No version history", "No timestamps",
+instead of from the mechanism in front of them. ``AGENTS.md`` § Documentation
+standards already forbids this ("No version history", "No timestamps",
 "Current state only"); this rule enforces it so the pattern cannot regress.
 
 Pattern alignment

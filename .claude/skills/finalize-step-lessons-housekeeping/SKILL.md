@@ -27,7 +27,7 @@ implements: plan-marshall:extension-api/standards/ext-point-finalize-step
 Perform lessons-learned housekeeping after a plan finishes. Reason from the just-completed plan's outcome (what it changed, what it codified, which failure modes it eliminated) about the standing lessons-learned corpus, reconciling it into an actionable-by-construction queue rather than running a plain remove/trim pass:
 
 - **Remove** lessons the plan made wholly redundant — the guarded failure mode can no longer occur, or the recommended practice is now codified/enforced, and no durable reusable rule remains to relocate.
-- **Promote-then-retire** lessons that are completely covered *and* whose residue is a durable reusable rule — promote that rule into the governing skill's `standards/`/`references/` (or `CLAUDE.md` for repo-wide rules), then tombstone + remove the now-promoted lesson.
+- **Promote-then-retire** lessons that are completely covered *and* whose residue is a durable reusable rule — promote that rule into the governing skill's `standards/`/`references/` (or `AGENTS.md` for repo-wide rules), then tombstone + remove the now-promoted lesson.
 - **Trim** lessons the plan made only partly redundant, removing the now-covered portion while preserving the still-relevant guidance.
 - **Retain** everything else, biasing toward retention whenever coverage is ambiguous.
 
@@ -79,13 +79,13 @@ A glob can name none of the first two inputs, and the third is discovered rather
 
 ## Direct-file-access allowance
 
-This step is granted **direct `Read`/`Edit` access to `.plan/local/lessons-learned/**`** as a documented exception to the CLAUDE.md "`.plan/` access: scripts only" hard rule. That rule itself carves out the exception: *"Never Read/Write/Edit `.plan/` files directly unless a loaded skill's workflow explicitly documents it."* This section is that explicit documentation.
+This step is granted **direct `Read`/`Edit` access to `.plan/local/lessons-learned/**`** as a documented exception to the AGENTS.md "`.plan/` access through scripts" hard rule. That rule itself carves out the exception: *"Never Read/Write/Edit `.plan/` files directly unless a loaded skill's workflow explicitly documents it."* This section is that explicit documentation.
 
 The exception is deliberately narrow:
 
 - **Removals still route through `manage-lessons remove`** — never delete a lesson `.md` file directly. The script writes an auditable tombstone carrying the retirement verdict and its evidence (`coverage_verdict`, `covering_clause`, `covering_input`), which the direct-`Edit` path cannot. Deleting the file directly would bypass the required `--coverage-verdict` and its evidence pair entirely — i.e. it would retire a lesson with no recorded justification, which is exactly what the two-key path exists to prevent. This applies equally to the promote-then-retire disposition (Step 4b): after the residue is promoted and the Step 4b.2 gate passes, the lesson is retired via `manage-lessons remove`, never by deleting the file. A removal the script **rejects** (a `completely_covered` verdict without both evidence flags) is likewise never to be completed by hand — see Error Handling.
 - **Only the partial-coverage *adaptation* edits touch lesson `.md` bodies directly** — trimming the now-covered portion of a lesson is a surgical body edit that no `manage-lessons` verb expresses, so it is performed with `Edit` against `.plan/local/lessons-learned/{id}.md`.
-- **Promotion edits target governing-skill docs — outside the lessons corpus.** The promote-then-retire disposition (Step 4b) uses `Edit` against the governing skill's `standards/*.md` / `references/*.md` (or `CLAUDE.md` for repo-wide rules) — a path *outside* `.plan/local/lessons-learned/**`. These are ordinary source-doc edits, not `.plan/` edits, so they fall outside the `.plan/`-scoped hard rule entirely; they are noted here only so the full set of files this step may write is documented in one place. The subsequent lesson retirement still routes through `manage-lessons remove`.
+- **Promotion edits target governing-skill docs — outside the lessons corpus.** The promote-then-retire disposition (Step 4b) uses `Edit` against the governing skill's `standards/*.md` / `references/*.md` (or `AGENTS.md` for repo-wide rules) — a path *outside* `.plan/local/lessons-learned/**`. These are ordinary source-doc edits, not `.plan/` edits, so they fall outside the `.plan/`-scoped hard rule entirely; they are noted here only so the full set of files this step may write is documented in one place. The subsequent lesson retirement still routes through `manage-lessons remove`.
 - **Reads** of lesson bodies for classification go through `manage-lessons list --full` / `manage-lessons get` where possible; direct `Read` of a lesson `.md` is permitted only to inspect the exact body region an adaptation will trim.
 
 ## Ordering
@@ -278,7 +278,7 @@ When the call returns no payload at all, there is no `{firing_started_at}` eithe
 For each lesson Step 2b selected — the `affected` lessons on `mode: delta`, the whole corpus on `mode: full` — classify it against the plan outcome using a **conservative subsumption bar**:
 
 - **Completely covered** — requires that the lesson's guarded failure mode can no longer occur, **OR** its recommended practice is now codified/enforced by this plan. Nothing weaker qualifies, and the **Evidence bar** below must additionally be met. The residue is already codified elsewhere, so the lesson is removed outright (Step 4).
-- **Completely covered, residue is a reusable rule** — the lesson's guarded failure mode can no longer occur (so it qualifies as completely covered, **Evidence bar** included) **AND** the lesson body still carries a durable reusable rule — an operating rule, a convention, an anti-pattern, or a contract-guard — whose correct home is the governing skill's `standards/`/`references/` (or `CLAUDE.md` for repo-wide rules) rather than the lessons queue. Distinguish it from plain "Completely covered" (residue already codified elsewhere → remove outright) using the **Placement test** below. This classification routes to the promote-then-retire disposition (Step 4b).
+- **Completely covered, residue is a reusable rule** — the lesson's guarded failure mode can no longer occur (so it qualifies as completely covered, **Evidence bar** included) **AND** the lesson body still carries a durable reusable rule — an operating rule, a convention, an anti-pattern, or a contract-guard — whose correct home is the governing skill's `standards/`/`references/` (or `AGENTS.md` for repo-wide rules) rather than the lessons queue. Distinguish it from plain "Completely covered" (residue already codified elsewhere → remove outright) using the **Placement test** below. This classification routes to the promote-then-retire disposition (Step 4b).
 - **Partially covered** — the plan eliminated or codified *part* of what the lesson guards, but a residual concern remains.
 - **Ambiguous / none** — anything that does not clearly meet the bar above. **Leave untouched (bias to retain)** and count it as retained for the Step 6 aggregate entry.
 
@@ -288,7 +288,7 @@ When in doubt, retain. The cost of keeping a stale lesson is far lower than the 
 
 Both completely-covered classifications above carry an evidence requirement that a verdict must satisfy *before* it is allowed to become a removal. The verdict must be expressible as **one sentence** that names two things:
 
-1. **The clause** that codifies the rule the lesson taught — a specific, re-readable location (a named section of a `standards/*.md`, a `SKILL.md` heading, a `CLAUDE.md` hard rule), not "the docs" or "the new implementation".
+1. **The clause** that codifies the rule the lesson taught — a specific, re-readable location (a named section of a `standards/*.md`, a `SKILL.md` heading, an `AGENTS.md` hard rule), not "the docs" or "the new implementation".
 2. **The concrete input** on which *that clause's own worked example* produces the correct result — an actual value, invocation, or case, checked against the example the clause itself carries.
 
 The second half is the load-bearing half. A clause can codify a rule correctly and still ship a worked example that contradicts it; a verdict resting on such a clause is asserting coverage the corpus does not actually have. Naming the input forces the claim to be checked against the example rather than against the clause's title.
@@ -305,12 +305,12 @@ When a completely-covered lesson still carries durable knowledge, decide where t
 |--------------|-------------------|
 | Operating rule / convention / anti-pattern | The governing skill's `standards/*.md` |
 | Contract + recurrence-guard | The owning skill's `references/*.md` |
-| Repo-wide workflow / process hard rule | `CLAUDE.md` / `persona-plan-marshall-agent` |
+| Repo-wide workflow / process hard rule | `AGENTS.md` / `persona-plan-marshall-agent` |
 | Decision with weighed alternatives | An ADR (NOT a convention/bug record) |
 | Open, un-shipped recurrence | Stays in `lessons-learned/` (retain) |
 | Pure "this bug was fixed", no reusable rule | Delete (remove outright, Step 4) |
 
-**Promotion-vs-ADR note**: a closed lesson's residue is a **standard, not an ADR**. A standard codifies *what to do* (a rule, convention, or contract a skill loads to change behavior); an ADR records *why a decision was made among weighed alternatives*. Promote a reusable rule into `standards/`/`references/` (or `CLAUDE.md`); reach for an ADR only when the residue is genuinely a decision with documented trade-offs, not an operating rule.
+**Promotion-vs-ADR note**: a closed lesson's residue is a **standard, not an ADR**. A standard codifies *what to do* (a rule, convention, or contract a skill loads to change behavior); an ADR records *why a decision was made among weighed alternatives*. Promote a reusable rule into `standards/`/`references/` (or `AGENTS.md`); reach for an ADR only when the residue is genuinely a decision with documented trade-offs, not an operating rule.
 
 ### Step 4: Remove completely-covered lessons
 
@@ -343,10 +343,10 @@ This writes a tombstone carrying `coverage_verdict`, `covering_clause`, and `cov
 
 For each lesson classified **completely covered, residue is a reusable rule**, promote the residue into its load-bearing home *before* retiring the lesson — never the reverse, so the rule is never momentarily lost:
 
-1. **Promote** the reusable rule into the home selected by the **Placement test** — the governing skill's `standards/*.md` / `references/*.md` (or `CLAUDE.md` for repo-wide rules) — using the `Edit` tool:
+1. **Promote** the reusable rule into the home selected by the **Placement test** — the governing skill's `standards/*.md` / `references/*.md` (or `AGENTS.md` for repo-wide rules) — using the `Edit` tool:
 
    ```text
-   Edit: marketplace/bundles/{bundle}/skills/{skill}/standards/{file}.md   (or references/{file}.md, or CLAUDE.md)
+   Edit: marketplace/bundles/{bundle}/skills/{skill}/standards/{file}.md   (or references/{file}.md, or AGENTS.md)
    ```
 
    Write the rule as a durable standard in the host doc's voice (not a transcription of the lesson record).
@@ -495,9 +495,5 @@ Returns `mode: full` (with a `reason`), `mode: delta` (with `affected`, `examine
 
 ## Related
 
-- [.claude/skills/finalize-step-plugin-doctor/SKILL.md](../finalize-step-plugin-doctor/SKILL.md) — sibling project-local finalize step (reads references.json, acts per-item)
-- [.claude/skills/finalize-step-deploy-target/SKILL.md](../finalize-step-deploy-target/SKILL.md) — sibling project-local finalize step
-- [.claude/skills/finalize-step-sync-plugin-cache/SKILL.md](../finalize-step-sync-plugin-cache/SKILL.md) — sibling project-local finalize step
 - `plan-marshall:manage-lessons` — lesson corpus management (list, remove with tombstone)
-- `plan-marshall:manage-logging` — decision-log infrastructure used to audit every change
 - [marketplace/bundles/plan-marshall/skills/phase-6-finalize/SKILL.md](../../../marketplace/bundles/plan-marshall/skills/phase-6-finalize/SKILL.md) — finalize phase that invokes this wrapper

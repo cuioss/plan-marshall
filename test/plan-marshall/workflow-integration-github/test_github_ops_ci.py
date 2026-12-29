@@ -626,6 +626,8 @@ def test_cmd_ci_logs_returns_error_context_window_not_head(monkeypatch):
 
     assert result['status'] == 'success', result
     content = result['content']
+    # A reduced view says how long the fetched log was.
+    assert result['total_log_lines'] == len(setup_lines)
     # The failure tail (past line 200) is present — the head-200 path dropped it.
     assert 'Traceback (most recent call last):' in content
     assert 'IndexError: list index out of range' in content

@@ -55,6 +55,7 @@ EXTRA_FIELDS = [
     'wrapper',
     'command_type',
     'truncated',
+    'warnings_truncated',
     'tests_run',
     'tests_population',
     'analyses_examined',
@@ -116,6 +117,9 @@ from, while the JSON path still said.
 the true total (see ``_build_shared._cap_errors_with_truncation``); it must be in
 this whitelist or ``format_toon`` silently drops it and ``errors`` count-vs-shown
 can disagree in TOON output (the JSON path already passes it through).
+
+``warnings_truncated`` is the number of warnings left out of the capped
+``warnings`` array, and is listed here for the same reason.
 
 ``tool_duration_seconds`` is the test tool's own reported run duration, surfaced
 next to ``duration_seconds`` (wall clock) so a run killed before it finished shows

@@ -3,7 +3,8 @@
 """The standing-rules bridge shared by the OpenCode and Antigravity runtimes.
 
 Both harnesses deliver the repository's standing rules by writing a bridge file
-that CARRIES the ``CLAUDE.md`` baseline and records the baseline's SHA-256, so an
+that CARRIES the ``CLAUDE.md`` baseline, its ``@AGENTS.md`` import expanded, and
+records the SHA-256 of that carried text, so an
 agent reads the rules from the bridge file alone and drift is a content
 comparison. Everything here is harness-independent; the runtime supplies the
 only two things that differ — its bridge path (``.opencode/rules`` versus
@@ -22,6 +23,8 @@ import re
 import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple
+
+from marketplace_paths import expand_agents_import
 
 #: Version of the standing-rules bridge format written by project setup. Bumped
 #: only when the bridge file layout changes; drift detection compares the marker
@@ -117,7 +120,8 @@ def _bridge_mode(baseline_path: Path) -> int:
     The bridge republishes the baseline's text, so a private ``CLAUDE.md`` must
     not become a world-readable bridge in a traversable project directory. Execute
     bits are dropped — a rules file is never executable — and a baseline with no
-    read bits of its own yields a private bridge rather than a public one.
+    read bits of its own yields a private bridge rather than a public one. An
+    imported ``AGENTS.md`` is copied too, so its mode narrows the result.
     """
     try:
         baseline_mode = baseline_path.stat().st_mode & 0o666
@@ -125,18 +129,28 @@ def _bridge_mode(baseline_path: Path) -> int:
         return _DEFAULT_BRIDGE_MODE
     if not baseline_path.is_file():
         return _DEFAULT_BRIDGE_MODE
+    try:
+        text = baseline_path.read_text(encoding='utf-8')
+        if expand_agents_import(text, baseline_path) != text:
+            baseline_mode &= baseline_path.with_name('AGENTS.md').stat().st_mode
+    except (OSError, UnicodeDecodeError):
+        baseline_mode = 0
     return baseline_mode or 0o600
 
 
 def baseline_text(project_dir: Path, baseline: str = BASELINE) -> str | None:
     """Return the standing-rules baseline's text, or ``None`` when unreadable.
 
+    An ``@AGENTS.md`` import line is expanded: the harnesses this bridge serves do
+    not follow it, so the rules it stands for would otherwise be missing.
+
     Unreadable covers BOTH a file the process cannot read (``OSError``) and a
     file whose bytes are not UTF-8 (``UnicodeDecodeError``): each leaves nothing
     to bridge, so the caller keeps the existing bridge instead of failing.
     """
+    path = project_dir / baseline
     try:
-        return (project_dir / baseline).read_text(encoding='utf-8')
+        return expand_agents_import(path.read_text(encoding='utf-8'), path)
     except (OSError, UnicodeDecodeError):
         return None
 

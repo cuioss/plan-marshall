@@ -181,6 +181,7 @@ from marketplace_bundles import (  # noqa: E402
 )
 from marketplace_paths import (  # noqa: E402
     agent_instructions_filename,
+    expand_agents_import,
     iter_project_skill_dirs,
     resolve_main_anchored_path,
 )
@@ -699,6 +700,21 @@ def resolve_doc_file(project_root: Path, file_name: str) -> tuple[Path | None, b
     return None, any(name.casefold() == folded for name in names)
 
 
+def _read_instructions(file_path: Path) -> str:
+    """Return an instruction file's text as Claude Code loads it.
+
+    A ``CLAUDE.md`` that imports ``AGENTS.md`` says what both say. An unreadable
+    import leaves the file's own text.
+    """
+    content = file_path.read_text()
+    if file_path.name != 'CLAUDE.md':
+        return content
+    try:
+        return expand_agents_import(content, file_path)
+    except (OSError, UnicodeDecodeError):
+        return content
+
+
 def check_docs(project_root: Path) -> tuple[str, list[dict[str, str]]]:
     """
     Check if project documentation files contain all required content.
@@ -746,7 +762,7 @@ def check_docs(project_root: Path) -> tuple[str, list[dict[str, str]]]:
                     # fix_docs must not treat it as fixable content drift.
                     missing.append({'file': str(file_name), 'check': str(check['key']), 'reason': 'wrong_case'})
                 continue  # Genuinely absent file — only check content in existing files
-            content = file_path.read_text()
+            content = _read_instructions(file_path)
             if pattern not in content:
                 missing.append({'file': str(file_name), 'check': str(check['key']), 'reason': 'content_missing'})
                 continue
@@ -791,7 +807,9 @@ def fix_docs(project_root: Path) -> tuple[str, list[str]]:
         return 'ok', []
 
     fixes: list[str] = []
-    for entry in missing:
+    patterns = {str(check['key']): str(check['pattern']) for check in CONTENT_CHECKS}
+    # AGENTS.md first: a CLAUDE.md that imports it then already carries the block.
+    for entry in sorted(missing, key=lambda item: item['file'] != 'AGENTS.md'):
         # Drift entries (section present-but-short) cannot be fixed by
         # appending — that would create a duplicate section. Leave the file
         # untouched and let the operator reconcile manually; the doctor
@@ -812,6 +830,9 @@ def fix_docs(project_root: Path) -> tuple[str, list[str]]:
 
         file_path, _wrong_case = resolve_doc_file(project_root, file_name)
         if file_path is None:
+            continue
+
+        if patterns[check_key] in _read_instructions(file_path):
             continue
 
         existing = file_path.read_text()

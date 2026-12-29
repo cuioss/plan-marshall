@@ -2032,6 +2032,9 @@ def cmd_ci_logs(args: argparse.Namespace) -> dict:
             payload['match_count'] = match_count
         content, line_count = render_log_lines(lines), len(lines)
     payload['log_lines'] = line_count
+    total_lines = len(stdout.splitlines())
+    if match is None and line_count < total_lines:
+        payload['total_log_lines'] = total_lines
     payload['content'] = content
     return payload
 

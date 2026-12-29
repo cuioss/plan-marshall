@@ -5,7 +5,7 @@
 Three divergences remain after PLAN-LB-79:
 
 * ``./pw generate`` is admitted by the guard's R4 and refused by the hook's R4,
-  although ``CLAUDE.md`` § Multi-Assistant Support prescribes it. The verdict is
+  although ``AGENTS.md`` § Harness sync and targets prescribes it. The verdict is
   DECIDED here: ``generate`` is admitted on both, and the decision is DATA in the
   ONE shared table (``build_wrapper_admission``), not a branch in each file;
 * the absent-table branch refuses only when a RAW token is an interpreter, so

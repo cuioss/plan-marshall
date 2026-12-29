@@ -238,7 +238,7 @@ Applied to one measured slice, this is the difference between a usable rule and 
 
 **Suggested remediation**: Rewrite the docstring to state the invariant in the present tense. Where the invariant is genuinely non-obvious, a second paragraph explains *why it is load-bearing* — which stays true after the next refactor, unlike the citation. See `plan-marshall:persona-module-tester` § "Test Docstring Content" for a worked before/after.
 
-**Why**: This is `CLAUDE.md` § Documentation Standards ("No version history", "Current state only") applied to a tree those standards were never scoped over. It is the same rule the `no-historical-prose-in-skills`, `no-incident-references`, and `no-lesson-id-in-skill-prose` rules already enforce across `marketplace/bundles/**` — this rule extends the identical detection to `test/`, where nothing previously enforced it. A citation reasons from something the reader cannot see: it costs context on every read and teaches the reader to reason from a PR number instead of from the mechanism in front of them.
+**Why**: This is `AGENTS.md` § Documentation standards ("No version history", "Current state only") applied to a tree those standards were never scoped over. It is the same rule the `no-historical-prose-in-skills`, `no-incident-references`, and `no-lesson-id-in-skill-prose` rules already enforce across `marketplace/bundles/**` — this rule extends the identical detection to `test/`, where nothing previously enforced it. A citation reasons from something the reader cannot see: it costs context on every read and teaches the reader to reason from a PR number instead of from the mechanism in front of them.
 
 ## Rule 3 — Validator Registry
 

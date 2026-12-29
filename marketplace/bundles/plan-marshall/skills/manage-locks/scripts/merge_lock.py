@@ -383,7 +383,7 @@ _DEFAULT_WINDOW_SECONDS = 5400.0
 
 # Default bounds for the `poll-delay` jitter, in seconds — 5 to 20 minutes.
 #
-# The range is CORROBORATED, not invented: `.claude/skills/cloud-plan-lane/SKILL.md`
+# The range is CORROBORATED, not invented: `.claude/skills/cloud-plan-lane/standards/step-7-review-cycle.md`
 # § "A `Reopens? yes` refusal is RETRIED, not recorded" instructs a cloud-lane run to
 # "wait the window the notice states, then add jitter — a random 5-20 minutes on top".
 # Matching it keeps one jitter magnitude across both lanes.

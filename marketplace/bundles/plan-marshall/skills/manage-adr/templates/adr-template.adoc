@@ -17,7 +17,7 @@
 
 // Authoring discipline (see manage-adr SKILL.md → "Authoring Discipline"):
 // ADRs are durable architectural statements, not incident write-ups. No PR numbers,
-// commit SHAs, dates, or lesson IDs anywhere in the body. CLAUDE.md's "current state
+// commit SHAs, dates, or lesson IDs anywhere in the body. AGENTS.md's "current state
 // only" rule applies — describe the architecture, not the chronology.
 
 == Status

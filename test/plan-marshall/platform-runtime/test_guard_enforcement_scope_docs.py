@@ -11,7 +11,7 @@ Three documents make claims a reader acts on:
   applies to;
 * the same document must say how an operator verifies that the hook is actually
   installed, because the install is machine-local and a fresh clone has none;
-* ``CLAUDE.md`` § Standalone Plan Lane must stop saying the gate fires only inside
+* the ``cloud-plan-lane`` skill § Scope and precedence must not say the gate fires only inside
   a plan context — since PLAN-LB-79 D3 the hook binds a root session of this
   repository too — while keeping the lane's own reason for the relaxations (a
   fresh clone carries no hook).
@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 _ENFORCEMENT_DOC = (
     REPO_ROOT / 'marketplace/bundles/plan-marshall/skills/platform-runtime/standards/pretooluse-enforcement.md'
 )
-_CLAUDE_MD = REPO_ROOT / 'CLAUDE.md'
+_LANE_SKILL = REPO_ROOT / '.claude/skills/cloud-plan-lane/SKILL.md'
 
 #: The decision sentence D1 of PLAN-LB-79 asked for and never recorded.
 _GIT_GREP_DECISION = "Decision — the file-search git verbs join the hook's enforced set"
@@ -49,14 +49,14 @@ def test_the_git_grep_decision_is_recorded() -> None:
     assert 'reason' in decision_paragraph.lower(), 'the decision must carry its reason'
 
 
-def test_claude_md_no_longer_claims_the_gate_is_plan_context_only() -> None:
-    """The Standalone Plan Lane row says what is true and keeps the lane's reason."""
-    text = _CLAUDE_MD.read_text(encoding='utf-8')
+def test_lane_carve_out_does_not_claim_the_gate_is_plan_context_only() -> None:
+    """The lane's Bash carve-out row says what is true and keeps the lane's reason."""
+    text = _LANE_SKILL.read_text(encoding='utf-8')
     assert 'fires only inside a plan context' not in text, (
-        'CLAUDE.md still says the PreToolUse gate fires only inside a plan context'
+        'the lane skill says the PreToolUse gate fires only inside a plan context'
     )
     row = next((line for line in text.splitlines() if line.startswith('| Bash: one command per call')), None)
-    assert row is not None, 'CLAUDE.md lost the Bash hard-rule row'
+    assert row is not None, 'the lane skill lost the Bash hard-rule row'
     assert 'root session of this repository' in row, 'the row must say a root session of this repository is bound'
     assert 'fresh clone' in row, 'the row must keep the lane reason (a fresh clone carries no hook)'
     assert 'OpenCode guard' in row, (

@@ -76,12 +76,12 @@ only on the operator's word.}
 
 ### Conformance to the Project's Own Rules
 
-{The project's own rules — `CLAUDE.md` and the code rules it names — checked
+{The project's own rules — `CLAUDE.md`, `AGENTS.md` and the code rules they name — checked
 against the merged code. Each row names the rule source and its verdict.}
 
 | Rule source | Rule | Verdict | Evidence |
 |-------------|------|---------|----------|
-| {CLAUDE.md § …} | {rule} | {conforms \| deviates \| not_shown_by_reading} | {file:line} |
+| {AGENTS.md § …} | {rule} | {conforms \| deviates \| not_shown_by_reading} | {file:line} |
 
 ## Minors kept here (no deliverable)
 

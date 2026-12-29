@@ -194,7 +194,7 @@ state it reaches. It is never the fix for a test that leaks by accident.
 ## Running the suite
 
 Build commands are resolved through the build system, never hard-coded — see
-[`CLAUDE.md`](../CLAUDE.md) § Build Commands for the canonical invocations and
+[`AGENTS.md`](../AGENTS.md) § Scripts and builds for the canonical invocations and
 `doc/developer/build.adoc` for the build system itself.
 
 ### Reading the two run conditions off the canonical command

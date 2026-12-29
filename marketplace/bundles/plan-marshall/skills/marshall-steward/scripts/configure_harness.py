@@ -42,6 +42,7 @@ from determine_mode import (
 )
 from file_ops import atomic_write_file, safe_main
 from input_validation import parse_args_with_toon_errors
+from marketplace_paths import expand_agents_import
 from opencode_runtime import (
     STANDING_RULES_BRIDGE_MARKER as _OPENCODE_BRIDGE_MARKER,
 )
@@ -118,7 +119,7 @@ def _reconcile_standing_rules_bridge(harness: str, project_dir: Path) -> bool:
         baseline = proj / 'CLAUDE.md'
         if baseline.is_file():
             try:
-                baseline.read_text(encoding='utf-8')
+                expand_agents_import(baseline.read_text(encoding='utf-8'), baseline)
             except (OSError, UnicodeDecodeError):
                 return False
     if harness == 'claude':

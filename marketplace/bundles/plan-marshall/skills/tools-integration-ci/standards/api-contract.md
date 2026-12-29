@@ -499,6 +499,7 @@ content: [log output, newlines escaped]
 | `job` | only with `--job` | The job name that was selected. |
 | `match_count` | only with `--match` | The number of lines of the fetched log containing the literal. Absent when no match was requested — never `0` in that case. |
 | `log_lines` | always | The number of lines in `content`. Equals `match_count` when `--match` was given. |
+| `total_log_lines` | only when the failed-scope view left lines out | The number of lines in the fetched log. Its presence means `content` is a reduced view: the failure may sit in a part not shown, so read it with `--scope full` or `--match`. |
 | `content` | always | The selected lines, joined with escaped newlines. |
 
 **`--match` selects from the whole fetched log.** The scope decides which log is fetched;

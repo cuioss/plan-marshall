@@ -266,7 +266,8 @@ _R3_REASON = (
 )
 _R4_REASON = (
     'plan-marshall: never hard-code build commands (./pw, mvn, npm, gradle) — '
-    'resolve via plan-marshall:manage-architecture:architecture resolve.'
+    'resolve via plan-marshall:manage-architecture:architecture resolve. '
+    'Only ./pw generate is called directly.'
 )
 _R5_REASON = (
     'plan-marshall: direct python interpreter calls (python -c, script paths, '
@@ -612,7 +613,7 @@ def _pw_admitted(verb: str) -> bool:
 
     The decision lives once, in ``r5-wrappers.json`` under
     ``build_wrapper_admission``, so the hook and the OpenCode guard cannot
-    disagree on ``./pw generate`` (the command ``CLAUDE.md`` prescribes).
+    disagree on ``./pw generate`` (the command ``AGENTS.md`` prescribes).
     """
     admission = _wrapper_table().get('build_wrapper_admission') or {}
     if not verb:
