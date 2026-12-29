@@ -313,13 +313,14 @@ A last bot comment in which the bot refuses, in the first person, to mark the fi
 remaining concern as well (`thread_concern_remains`): `I am not marking the finding as addressed`,
 `I cannot mark the finding as addressed yet`. The verb may also be `can't`, `won't` or `will not`, the
 last word `resolved` or `fixed`, and the object `it`, `this` or `this finding`. An acknowledgement in
-the same reply does not discharge it, because it may speak of one part only. Text about code that does
-not mark something as resolved is no such refusal, and neither is one that stands alone between
-quotation marks or in a code span. There are two ways out: a later reply of the bot that carries no
-refusal and no concern phrase, or an acknowledgement in the bot's own opening comment when that comment
-was edited later than the refusal. The provider states only the time of the last edit, so an equal or
-unreadable time discharges nothing, and an opening that was acknowledged before the refusal and edited
-for another reason after it does discharge. Any other wording of a disagreement (`the thread remains
+the same reply does not discharge it, because it may speak of one part only; in the opening comment one
+that follows the refusal does. Text about code that does not mark something as resolved is no such
+refusal, and neither is one that stands alone between quotation marks or in a code span. There are two
+ways out: a later reply of the bot that carries no refusal and no concern phrase, or, for a refusing
+reply that holds no concern phrase, an acknowledgement in the bot's own opening comment when that
+comment was edited later than the refusal. The provider states only the time of the last edit, so an
+equal or unreadable time discharges nothing, and an opening that was acknowledged before the refusal and
+edited for another reason after it does discharge. Any other wording of a disagreement (`the thread remains
 open`) is not recognised: read the bot's last reply in every resolved thread;
 a disposition line names no real evidence
 (`disposition_unparsable` — a commit sha or a stated reason; a placeholder such as `TBD`, `-` or

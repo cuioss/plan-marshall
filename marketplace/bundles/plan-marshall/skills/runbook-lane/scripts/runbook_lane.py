@@ -5176,7 +5176,9 @@ def _own_lines(body: str) -> str:
 def _without_html_comments(lined: str) -> str:
     """Return :func:`_own_lines` text with its closed HTML comments blanked, offsets unchanged.
 
-    Text that Markdown shows is never blanked. A comment mark quoted as code opens nothing. A
+    Text that Markdown shows is never blanked. A comment mark quoted as code opens nothing; the
+    backticks are paired over the whole text and over the line alone, because a code span may
+    wrap and a lone backtick further up must not take the partner of one in this line. A
     comment that opens inside a line must close on that line, because across a paragraph break
     Markdown shows it as text. A comment that never closes stays the reviewer's own text.
     """
@@ -5185,7 +5187,13 @@ def _without_html_comments(lined: str) -> str:
     position = 0
     while (comment := _HTML_COMMENT_RE.search(lined, position)) is not None:
         start, end = comment.span()
-        spans = [(position + first, position + last) for first, last in _code_span_contents(unfenced[position:])]
+        line_start = max(position, lined.rfind('\n', 0, start) + 1)
+        line_end = start + len(lined[start:].partition('\n')[0])
+        spans = [
+            (offset + first, offset + last)
+            for offset, text in ((position, unfenced[position:]), (line_start, unfenced[line_start:line_end]))
+            for first, last in _code_span_contents(text)
+        ]
         quoted_to = next((last for first, last in spans if first <= start < last), None)
         inside_a_line = start > 0 and lined[start - 1] != '\n'
         if quoted_to is not None:
