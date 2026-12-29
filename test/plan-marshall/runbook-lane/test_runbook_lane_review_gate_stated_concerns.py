@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """``review-gate`` lets no stated concern pass as handled.
 
-Four readings: an acknowledgement that any word negates, an inline entry outside every
-group, a ``<details>`` tag quoted as a code span, and a ``Critical`` group. The markup comes
-from the layout test module's fixtures.
+Four readings: an acknowledgement that any word negates, with the line of HTML comments that
+ends the statement the negation counts in, an inline entry outside every group, a
+``<details>`` tag quoted as a code span, and a ``Critical`` group. The markup comes from the
+layout test module's fixtures.
 """
 
 from __future__ import annotations
@@ -288,6 +289,68 @@ def test_a_line_that_holds_only_markup_parts_an_acknowledgement_from_a_line_that
     verdict = _verdict('', thread)
 
     assert verdict['reason'] == reason, verdict
+
+
+_UNENDED_SAMPLE = 'The guard still applies to the retry path.\n\n```python\nif not ready:\n    retry()\n```\n\n'
+_APPENDED = 'Addressed in commit eee04d2'
+
+
+@pytest.mark.parametrize(
+    ('below_the_sample', 'reason'),
+    [
+        (f'<!-- marker -->\n\n{_APPENDED}', 'all_handled'),
+        (f'<!-- one --> <!-- two -->\n\n{_APPENDED}', 'all_handled'),
+        (f'<!-- a\nmarker -->\n\n{_APPENDED}', 'all_handled'),
+        (_APPENDED, 'thread_concern_remains'),
+        (f'\n\n{_APPENDED}', 'thread_concern_remains'),
+        (f'See <!-- marker -->\n\n{_APPENDED}', 'thread_concern_remains'),
+        (f'<!-- marker --> see\n\n{_APPENDED}', 'thread_concern_remains'),
+        (f'<br>\n\n{_APPENDED}', 'thread_concern_remains'),
+        (f'`<!-- marker -->`\n\n{_APPENDED}', 'all_handled'),
+        (f'<!-- marker\n\n{_APPENDED}', 'all_handled'),
+        (f'`<-- marker -->`\n\n{_APPENDED}', 'thread_concern_remains'),
+        (f'<!-- marker -->\n\nif not done:\n\n{_APPENDED}', 'thread_concern_remains'),
+        (f'<!-- marker -->\n\nit never was\n{_APPENDED}', 'thread_concern_remains'),
+        (f'<!-- marker -->\n\n{_APPENDED}\n\nThat is not correct.', 'thread_concern_remains'),
+    ],
+    ids=[
+        'comment-line',
+        'line-of-two-comments',
+        'comment-over-two-lines',
+        'no-line-between',
+        'blank-lines-only',
+        'comment-behind-other-text',
+        'comment-before-other-text',
+        'line-with-only-a-tag',
+        'comment-quoted-as-code-ends-it-with-its-own-mark',
+        'comment-that-never-closes-ends-it-with-its-own-mark',
+        'code-span-without-a-sentence-mark',
+        'negation-below-the-comment-line',
+        'negation-on-the-line-above-the-acknowledgement',
+        'negation-after-the-acknowledgement',
+    ],
+)
+def test_a_line_that_holds_only_html_comments_ends_the_statement_a_negation_counts_in(
+    below_the_sample: str, reason: str
+) -> None:
+    """The only variable is what stands between a code sample with an unended negation and the acknowledgement.
+
+    A comment mark that Markdown shows as text ends the statement with the ``!`` it holds, like
+    any other sentence mark; only a line of closed comments ends it as a line.
+    """
+    thread = _resolved_thread(_UNENDED_SAMPLE + below_the_sample)
+
+    verdict = _verdict('', thread)
+
+    assert verdict['reason'] == reason, verdict
+
+
+def test_the_sample_above_a_comment_line_negates_only_through_its_unended_negation() -> None:
+    """The control ends the negation of the sample with a full stop, and takes the comment line out."""
+    ended = _UNENDED_SAMPLE.replace('if not ready:', 'It is not ready.')
+
+    assert _verdict('', _resolved_thread(_UNENDED_SAMPLE + _APPENDED))['reason'] == 'thread_concern_remains'
+    assert _verdict('', _resolved_thread(ended + _APPENDED))['reason'] == 'all_handled'
 
 
 # --- an inline entry outside every group -------------------------------------------------

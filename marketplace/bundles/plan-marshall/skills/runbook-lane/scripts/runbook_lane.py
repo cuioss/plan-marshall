@@ -3255,6 +3255,11 @@ _ACK_LEAD_EDGES = ',;:()[]"*_~#-\u2013\u2014\ufe0f'
 #: A CLOSED HTML comment, the empty ``<!-->`` included, which is no word of the reviewer.
 _HTML_COMMENT_RE = re.compile(r'(?<!\\)<!--(?:-?>|.*?-->)', re.DOTALL)
 
+#: A line that held closed HTML comments and nothing else, in :func:`_own_lines` text whose
+#: comments :func:`_without_html_comments` blanked. That text has no blank line of its own,
+#: because every run of whitespace with a line break in it is one line break there.
+_COMMENT_ONLY_LINE_RE = re.compile(r'^ +$', re.MULTILINE)
+
 #: An HTML tag, which is markup around a statement. ``a < b`` and a linked address are none,
 #: and neither are words between angle brackets that are no attributes (``<is it?>``): a mark
 #: may stand in the value of an attribute, not in its name.
@@ -5364,6 +5369,12 @@ def _acknowledgement_end(body: str) -> int | None:
     (:func:`_is_struck_through`). The sentence ends at the next sentence mark, not
     at a line break, so text on the following line counts as following it.
 
+    A line that holds closed HTML comments and nothing else ends the statement too
+    (:data:`_COMMENT_ONLY_LINE_RE`): Markdown shows the text above and below it as two
+    blocks, so a negation above it that no sentence mark ends (a code sample with
+    ``if not ready:``) is not said of an acknowledgement below it. Nothing else of a
+    line does: not its break, not a tag alone on it, not a comment beside other text.
+
     An HTML comment is no part of what the reviewer says, so neither a mark nor a word in
     one counts (:func:`_without_html_comments`). A mark inside a tag ends no sentence and
     starts no clause either, and an acknowledgement there is none, but a negation there still
@@ -5374,10 +5385,12 @@ def _acknowledgement_end(body: str) -> int | None:
     body = words.replace('\n', ' ')
     lined = _without_tags(words)
     marks = lined.replace('\n', ' ')
+    comment_lines = [line.end() for line in _COMMENT_ONLY_LINE_RE.finditer(words)]
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
         if marks[match.start() : match.end()] != match.group(0):
             continue
         boundary = max(marks.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
+        boundary = max([boundary, *(end for end in comment_lines if end <= match.start())])
         stops = [marks.find(mark, match.end()) for mark in ('.', '!', '?')]
         stop = min((pos for pos in stops if pos != -1), default=len(body))
         statement = body[boundary + 1 : stop]

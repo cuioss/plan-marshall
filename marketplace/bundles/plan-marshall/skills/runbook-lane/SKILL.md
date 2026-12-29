@@ -307,7 +307,10 @@ from the bot's own words only, so a Markdown block quote and a closed learnings 
 out, while a section that never closes is read as the bot's own text. An HTML comment beside an
 acknowledgement is no part of its sentence, and neither a mark nor a negation in it counts; a mark
 inside an HTML tag ends no sentence either, and an acknowledgement inside a comment or a tag is none.
-A line that holds only markup parts the lines around it. A comment that never closes, one quoted as
+A line that holds only markup parts the lines around it. A line that holds only closed HTML comments
+also ends the statement in which a negation counts, so a negation above it that no sentence mark ends
+(`if not ready:` in a code sample) does not negate an acknowledgement below it; a line break, a blank
+line, a line that holds only a tag and a comment beside other text end no statement. A comment that never closes, one quoted as
 code, and one that opens inside a line and closes on another are read as the bot's own text.
 A last bot comment in which the bot refuses, in the first person, to mark the finding as handled is a
 remaining concern as well (`thread_concern_remains`): `I am not marking the finding as addressed`,
