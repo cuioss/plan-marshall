@@ -2536,6 +2536,43 @@ def _ceremony_prefilter_warnings(
     return warnings
 
 
+def _unmet_criterion_warnings(
+    plan_id: str,
+    configured_steps: list[str],
+    composed_steps: list[str],
+    marshal_phase_6_map: dict[str, dict] | None,
+) -> list[tuple[str, str]]:
+    """Warnings for plan criteria that an explicit ``off`` leaves unmet.
+
+    Third producer on the ``lane_warnings`` channel. It looks at the finished list, not at
+    the pass that removed the step: a ceremony gate turns ``off`` into ``never`` before the
+    lane resolution runs, and does so under ``full`` too. It is no part of
+    :func:`_apply_lane_resolution`, because ``lanes preview`` reads that pass's warnings as
+    neutralised declarations, and this ``off`` is in force.
+
+    Criteria that are ``absent`` name nothing yet (the init compose). Criteria that are
+    ``unreadable`` may name the step, so each step that is off says it was not checked.
+    """
+    composed = set(composed_steps)
+    off_steps = [
+        step
+        for step in dict.fromkeys(configured_steps)
+        if step not in composed and _lane_override_for(step, marshal_phase_6_map) == 'off'
+    ]
+    if not off_steps:
+        return []
+    criteria, state = _manifest_criteria.plan_criteria(plan_id)
+    opening = "unmet criterion — the step is declared 'off' and is not in the composed list"
+    if state == _manifest_criteria.CRITERIA_UNREADABLE:
+        return [
+            (step, f'{opening}; whether a plan criterion names it could not be checked ({state})') for step in off_steps
+        ]
+    named = _criteria_named_steps(off_steps, criteria)
+    return [
+        (step, f'{opening}, although the plan criteria name it: {named[step]}') for step in off_steps if step in named
+    ]
+
+
 def _sum_lane_cost(steps: list[str], table: dict[str, str]) -> int:
     """Sum each element's ``cost_size`` through the token table (§4.6 cost preview)."""
     total = 0
@@ -3324,8 +3361,8 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
     # when it cannot be read at all the pass fails CLOSED (keep the steps the
     # cutoff would drop, and warn), because "unreadable" is not "names nothing". An
     # explicit per-element ``off`` is the operator's own decision and is never
-    # overturned by this immunity. ``full`` drops nothing, so no criteria are
-    # consulted there and the state says exactly that.
+    # overturned by this immunity. The pass drops nothing under ``full``, so it
+    # consults no criteria there and the state says exactly that.
     criteria_named: dict[str, str] = {}
     if execution_profile == 'full':
         criteria_state = _manifest_criteria.CRITERIA_NOT_APPLIED
@@ -3358,6 +3395,11 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
             execution_profile,
             marshal_phase_6_map,
         )
+    )
+
+    # No later pass adds or removes a step, so the list is final here in membership.
+    lane_warnings.extend(
+        _unmet_criterion_warnings(plan_id, phase_6_candidate_snapshot, body['phase_6']['steps'], marshal_phase_6_map)
     )
 
     # Enforce ascending frontmatter-order emission on the FINAL phase_6.steps.
@@ -3679,7 +3721,7 @@ def cmd_compose(args: argparse.Namespace) -> dict[str, Any] | None:
         # parse or whose freeze refuses it). The last two fail closed, so this
         # field is what tells a reader whether an unpruned list means "nothing
         # required was dropped" or "the criteria could not be read".
-        # ``not_applied`` means the ``full`` posture consulted no criteria at all.
+        # ``not_applied`` means the lane pass consulted no criteria (``full``).
         'criteria_state': criteria_state,
         'lane_dropped': lane_dropped,
         'lane_warnings': [{'step': s, 'warning': w} for s, w in lane_warnings],

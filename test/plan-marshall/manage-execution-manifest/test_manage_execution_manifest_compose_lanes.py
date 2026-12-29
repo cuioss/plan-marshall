@@ -364,8 +364,8 @@ def test_explicit_off_opt_out_is_not_overturned_by_a_criterion(plan_context, mon
     dropped = {record['step']: record['reason'] for record in result['lane_dropped']}
     assert 'sonar-roundtrip' in dropped
     assert "'off'" in dropped['sonar-roundtrip']
-    warned = {entry['step']: entry['warning'] for entry in result['lane_warnings']}
-    assert 'sonar-roundtrip' not in warned
+    warned = [entry['warning'] for entry in result['lane_warnings'] if entry['step'] == 'sonar-roundtrip']
+    assert ['required-step immunity' in warning for warning in warned] == [False]
 
 
 def test_declared_name_scalar_is_a_registered_identity(plan_context, monkeypatch):
