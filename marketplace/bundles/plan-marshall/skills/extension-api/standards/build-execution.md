@@ -88,9 +88,13 @@ them — both are reserved for the `error` path, which asserts the build ran and
 failed.
 
 A `killed` result additionally carries a `message`: the no-blind-retry sentence
-(`externally killed — not flaky, do not blind-retry`), or, for a build ended with
-`build_server cancel` (`reason: cancelled`), that it was ended on request. On either,
-a consumer must not re-dispatch the identical command as a retry.
+(`externally killed — not flaky, do not blind-retry`); for a build ended with
+`build_server cancel` (`reason: cancelled`), that it was ended on request; or, for a build
+that a new build server did not take over (`reason: not_taken_over`), that it never ran, with
+the cause in `refusal`
+([Upgrading a server that builds](../../manage-build-server/SKILL.md#upgrading-a-server-that-builds)).
+On any of them, a consumer must not re-dispatch the identical command as a retry; a build
+that was not taken over can run again once the cause in `refusal` is gone.
 
 #### Error Context (Conditional)
 
@@ -99,7 +103,7 @@ Present when `status` is `error`, `timeout`, `killed`, or `indeterminate`.
 | Field | Type | Description |
 |-------|------|-------------|
 | `error` | string | Error type identifier (e.g., `build_failed`, `timeout`, `killed`, `indeterminate`, `execution_failed`) |
-| `message` | string | Operator-facing detail. On `killed` it carries the no-blind-retry sentence, or that the build was cancelled on request; on `indeterminate` it is the **only** actionable content the result has, naming why nothing could be concluded |
+| `message` | string | Operator-facing detail. On `killed` it is one of the messages § Status values names; on `indeterminate` it is the **only** actionable content the result has, naming why nothing could be concluded |
 | `reason` | string | Why a launch fault could not run the build: the wrapper-not-found leg's `python wrapper not found: pwx`, or the `log_file_failed` leg's own reason (the tree that cannot hold the log, the directory that could not be created, the log that vanished). A routed result carries the daemon's stated reason on the same key. The launch-fault leg is keyed on the `error` CLASS (`LAUNCH_FAULT_ERRORS`), not on `exit_code == -1`, because a log fault detected after the child ran carries the child's observed code: such a result is still a launch fault, never a `build_failed`. The same key also appears on a `daemon_required` envelope, where it names why routing was unavailable — that is a routing refusal, not a launch fault |
 | `project_dir` | string | On a wrapper-not-found fault: the absolute project directory the wrapper was looked for in. Paired with `wrapper` and `reason`, it is what separates a missing wrapper from a daemon fault. (Other error envelopes reuse the key for the caller's raw `--project-dir` value) |
 
@@ -503,7 +507,7 @@ All `execute_direct()` implementations return `DirectCommandResult` (TypedDict f
 | `timeout_source` | string | Origin of that bound (on timeout/killed): `explicit`, `learned`, `default`, `floor` or `daemon_default` — see [Execution Metadata](#execution-metadata-optional) |
 | `command_key` | string | Key the learned bound is stored under (on timeout/killed) |
 | `error` | string | Error type identifier (on error/timeout/killed/indeterminate only) |
-| `message` | string | Operator-facing detail (on `killed`: the no-blind-retry sentence, or that the build was cancelled on request; on `indeterminate`: why nothing could be concluded) |
+| `message` | string | Operator-facing detail (on `killed`: one of the messages § Status values names; on `indeterminate`: why nothing could be concluded) |
 
 ### Implementation
 

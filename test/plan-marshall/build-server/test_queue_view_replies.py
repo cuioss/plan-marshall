@@ -18,7 +18,6 @@ import _build_execute_factory as factory
 import _ledger_core
 import _marshalld_scheduler
 import _marshalld_submits
-import _marshalld_supervisor
 import marshalld
 import pytest
 from _build_daemon_fixtures import NOTATION, Clock, Server
@@ -63,10 +62,10 @@ def logged(monkeypatch) -> list[str]:
 @pytest.fixture
 def clock(monkeypatch) -> Clock:
     """The time of the client, the wrapper, the operator script and the daemon."""
-    daemon = (marshalld, _marshalld_scheduler, _marshalld_submits, _marshalld_supervisor)
-    clock = Clock(monkeypatch, client, factory, control, *daemon)
+    clock = Clock(monkeypatch, client, factory, control, marshalld, _marshalld_scheduler, _marshalld_submits)
+    progress = marshalld.JobProgress
+    monkeypatch.setitem(progress.elapsed.__globals__, 'time', clock)
     # A job takes its start from the function that its class was defined with, not from the module.
-    progress = _marshalld_supervisor.JobProgress
     monkeypatch.setattr(marshalld, 'JobProgress', lambda: progress(start=clock.now, last_activity=clock.now))
     return clock
 

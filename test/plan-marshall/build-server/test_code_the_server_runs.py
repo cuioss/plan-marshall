@@ -25,6 +25,7 @@ STATUS = parse_ns(*_SCRIPT, 'status', register=False)
 SKILLS = Path(mbs.__file__).resolve().parents[2]
 
 SERVER = 'manage-build-server/scripts/marshalld.py'
+SERVER_HELPER = 'manage-build-server/scripts/_marshalld_journal.py'
 SHARED_BUILD = 'script-shared/scripts/build/_build_memory.py'
 QUEUE = 'manage-locks/scripts/build_queue.py'
 QUEUE_HELPERS = [
@@ -112,7 +113,7 @@ def test_a_changed_file_that_the_server_does_not_run_leaves_it_current(install, 
     assert install.age() == (False, False)
 
 
-@pytest.mark.parametrize('name', [SHARED_BUILD, QUEUE, *QUEUE_HELPERS])
+@pytest.mark.parametrize('name', [SERVER_HELPER, SHARED_BUILD, QUEUE, *QUEUE_HELPERS])
 def test_a_removed_file_makes_the_server_stale(install, name):
     install.start()
 
@@ -121,7 +122,7 @@ def test_a_removed_file_makes_the_server_stale(install, name):
     assert install.age() == (True, True)
 
 
-@pytest.mark.parametrize('name', [SHARED_BUILD, *QUEUE_HELPERS])
+@pytest.mark.parametrize('name', [SERVER_HELPER, SHARED_BUILD, QUEUE, *QUEUE_HELPERS])
 def test_an_added_file_makes_the_server_stale(install, name):
     path = install.path(name)
     content = path.read_bytes()
@@ -151,7 +152,8 @@ def test_a_file_that_cannot_be_read_leaves_the_age_unknown(install, monkeypatch,
     def refuse(path: Path) -> bytes:
         if path.resolve() == blocked:
             raise PermissionError(path)
-        return read_bytes(path)
+        content: bytes = read_bytes(path)
+        return content
 
     if when == 'at-the-start':
         monkeypatch.setattr(Path, 'read_bytes', refuse)
