@@ -3259,8 +3259,16 @@ _ACK_LEAD_EDGES = ',;:()[]"*_~#-\u2013\u2014\ufe0f'
 #: A CLOSED HTML comment, the empty ``<!-->`` included, which is no word of the reviewer.
 _HTML_COMMENT_RE = re.compile(r'(?<!\\)<!--(?:-?>|.*?-->)', re.DOTALL)
 
-#: An HTML tag, which is markup around a statement. ``a < b`` and a linked address are none.
-_HTML_TAG_RE = re.compile(r'</?[a-z][a-z0-9-]*(?:\s[^<>]*)?/?>', re.IGNORECASE)
+#: An HTML tag, which is markup around a statement. ``a < b`` and a linked address are none,
+#: and neither are words between angle brackets that are no attributes (``<is it?>``): a mark
+#: may stand in the value of an attribute, not in its name.
+_HTML_TAG_RE = re.compile(
+    r'</[a-z][a-z0-9-]*\s*>'
+    r'|<[a-z][a-z0-9-]*'
+    r'(?:\s+[a-z_:][a-z0-9_:-]*(?:\s*=\s*(?:"[^"<>]*"|\'[^\'<>]*\'|[^\s"\'=<>`]+))?)*'
+    r'\s*/?>',
+    re.IGNORECASE,
+)
 
 #: The words that may follow an acknowledgement inside its sentence without changing what it
 #: says ("fixed in … now, thanks"). The set is closed on purpose, like the lead words: a word
