@@ -51,7 +51,6 @@ from marketplace_paths import ensure_home_root, home_root
 # journal only ever compares status strings.
 _TERMINAL = frozenset({'success', 'failure', 'timeout', 'killed'})
 _STATUS_KILLED = 'killed'
-_STATUS_QUEUED = 'queued'
 
 _JOURNAL_SUBDIR = 'journal'
 _DIR_MODE = 0o700
@@ -213,13 +212,6 @@ class Journal:
             if isinstance(data, dict) and 'job_id' in data:
                 entries.append(data)
         return entries
-
-    def queued(self) -> list[str]:
-        """Return the ids of the jobs that are recorded as queued.
-
-        One of them may have run all the same, when the write that says so failed.
-        """
-        return [str(entry['job_id']) for entry in self._iter_entries() if entry.get('status') == _STATUS_QUEUED]
 
     # -- restart replay / GC ----------------------------------------------
 

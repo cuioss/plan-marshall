@@ -71,6 +71,12 @@ _TAKEN_JOBS_FILENAME = 'handover-jobs.json'
 It stays when the handover is removed. It says nothing once that process is gone, and the
 next server that takes a queue replaces it."""
 
+_WAITING_JOBS_FILENAME = 'handover-waiting.json'
+"""The jobs of the handover beside it, which the server that wrote both never started.
+
+It stands in for a handover that cannot be read. The server that takes the queue removes it
+first, because it may start the jobs."""
+
 _LOCK_WAIT_SECONDS: float = 2.0
 """How long a change of the state waits for another one, which takes a moment."""
 
@@ -232,12 +238,42 @@ def had_queued(handover: dict[str, Any], submit_id: str) -> bool:
 def announce_handover(payload: dict[str, Any]) -> None:
     """Write the handover of a server that leaves, while no other process changes the file.
 
+    The list of its jobs is written first (:func:`waiting_jobs`), so no handover is without
+    one and none has the list of an earlier one beside it.
+
     Raises:
-        OSError: when the file cannot be written, or another process does not finish its
+        OSError: when a file cannot be written, or another process does not finish its
             change. The caller then hands nothing over.
     """
     with _alone():
+        _write(_waiting_jobs_path(), {'jobs': [job['job_id'] for job in payload['jobs']]})
         write_handover(payload)
+
+
+def _waiting_jobs_path() -> Path:
+    return registry_dir() / _WAITING_JOBS_FILENAME
+
+
+def waiting_jobs() -> list[str]:
+    """Return the jobs of a handover that cannot be read, which no server has started.
+
+    Empty when that is not known. A job that is not named may have run: its record can say
+    ``queued`` all the same, because a job starts also when its record cannot be written.
+    """
+    try:
+        named = (_content(_waiting_jobs_path()) or {}).get('jobs')
+    except OSError:
+        return []
+    return [str(job_id) for job_id in named] if isinstance(named, list) else []
+
+
+def forget_waiting_jobs() -> bool:
+    """Remove the list behind :func:`waiting_jobs`; return whether none is left."""
+    try:
+        _waiting_jobs_path().unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
 
 
 def write_handover(payload: dict[str, Any]) -> None:
@@ -374,8 +410,10 @@ def clear_handover() -> bool:
     """Remove the handover file; return whether none is left and none comes back.
 
     The file is removed also when the lock cannot be had. Another process may have it then
-    and be about to write the file again, so the answer is ``False``.
+    and be about to write the file again, so the answer is ``False``. The list of its jobs
+    goes with it; one that stays says nothing without the handover.
     """
+    forget_waiting_jobs()
     try:
         with _alone():
             handover_path().unlink(missing_ok=True)

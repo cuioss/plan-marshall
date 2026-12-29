@@ -83,7 +83,7 @@ def _log(event: str) -> list[dict[str, Any]]:
     return [record for record in map(json.loads, lines) if record['event'] == event]
 
 
-async def _replace(server: Server, spoil: Any) -> tuple[str, str, set[str]]:
+async def _replace(server: Server, spoil: Any, *, serves: bool = True) -> tuple[str, str, set[str]]:
     """Hand one queued build over and start the next server; return an ended job, the queued one and what it took."""
     ended = await server.submit('a/w1', waits_through=True)
     queued = await server.submit('b/w1', waits_through=True)
@@ -92,7 +92,7 @@ async def _replace(server: Server, spoil: Any) -> tuple[str, str, set[str]]:
     assert server.hand_over()['handed_over'] == [queued]
     if spoil is not None:
         spoil()
-    return ended, queued, server.next_server(1)
+    return ended, queued, server.next_server(1, serves=serves)
 
 
 @pytest.mark.parametrize(
@@ -121,32 +121,108 @@ def test_the_jobs_of_an_unreadable_handover_are_built_by_their_sessions(server, 
 
 
 def test_a_build_that_ran_without_its_record_is_not_built_again(server, monkeypatch):
-    """No write to the records succeeds, so the build that ran is still recorded as queued.
+    """No write to the records succeeds, so the build that ran is still recorded as queued. It left no log either.
 
     The control is the other job of the same queue, which waited and never started.
     """
-    run_job = marshalld.run_job
-
-    async def logged(*args: Any, log_file: str, **kwargs: Any) -> dict[str, Any]:
-        Path(log_file).write_text('', encoding='utf-8')
-        result: dict[str, Any] = await run_job(*args, **kwargs)
-        return result
-
-    def fail(*_args: Any) -> None:
-        raise OSError('disk full')
-
-    monkeypatch.setattr(marshalld, 'run_job', logged)
 
     async def scenario(server):
         for write in ('record_status', 'record_result'):
-            monkeypatch.setattr(server.daemon._journal, write, fail)
+            monkeypatch.setattr(server.daemon._journal, write, _fail)
         ran, waited, _taken = await _replace(server, _cut_off)
 
         assert server.job_env == [ran]
         assert _wait(monkeypatch, server.answer, waited)['reason'] == 'handover_void'
-        answer = _wait(monkeypatch, server.answer, ran)
-        assert (answer['status'], answer['job_status']) == ('success', 'killed')
-        assert 'fallback' not in answer
+        _assert_not_built_again(_wait(monkeypatch, server.answer, ran))
+
+    server.run(scenario, slots=1)
+
+
+def _fail(*_args: Any, **_kwargs: Any) -> None:
+    raise OSError('disk full')
+
+
+def _assert_not_built_again(answer: dict[str, Any]) -> None:
+    assert (answer['status'], answer['job_status']) == ('success', 'killed')
+    assert 'fallback' not in answer and 'reason' not in answer
+
+
+def _waiting_jobs_file() -> Path:
+    return handover.handover_path().with_name('handover-waiting.json')
+
+
+@pytest.mark.parametrize(
+    'spoil_list',
+    [lambda path: path.unlink(), lambda path: path.write_text('{"jobs": [', encoding='utf-8')],
+    ids=['gone', 'cut-off'],
+)
+def test_no_session_builds_when_nobody_can_say_what_was_waiting(server, monkeypatch, spoil_list):
+    """Without the list of the waiting jobs, a job of an unreadable handover may have run."""
+
+    def spoil() -> None:
+        _cut_off()
+        spoil_list(_waiting_jobs_file())
+
+    async def scenario(server):
+        _ended, queued, _taken = await _replace(server, spoil)
+
+        _assert_not_built_again(_wait(monkeypatch, server.answer, queued))
+
+    server.run(scenario, slots=1)
+
+
+def test_the_list_of_the_waiting_jobs_ends_when_a_server_takes_them(server, monkeypatch):
+    """That server may start them, so a later one cannot tell from the list that nobody did."""
+
+    async def scenario(server):
+        _ended, queued, taken = await _replace(server, None, serves=False)
+        assert taken == {queued}
+        assert not _waiting_jobs_file().exists()
+
+        _cut_off()
+        server.next_server(1)
+
+        _assert_not_built_again(_wait(monkeypatch, server.answer, queued))
+
+    server.run(scenario, slots=1)
+
+
+def test_a_server_that_cannot_remove_the_list_takes_no_job(server, monkeypatch):
+    unlink = Path.unlink
+
+    def refuse(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path == _waiting_jobs_file():
+            raise PermissionError('not removable')
+        unlink(path, *args, **kwargs)
+
+    async def scenario(server):
+        _ended, queued, taken = await _replace(server, lambda: monkeypatch.setattr(Path, 'unlink', refuse))
+
+        assert taken == set()
+        assert _wait(monkeypatch, server.answer, queued)['reason'] == 'handover_void'
+
+    server.run(scenario, slots=1)
+
+
+def test_a_server_that_cannot_write_the_list_hands_nothing_over(server, monkeypatch):
+    """The handover would have no list beside it, so the server keeps its queue and builds it."""
+    write = handover.atomic_write_file
+
+    def refuse(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path == _waiting_jobs_file():
+            _fail()
+        write(path, *args, **kwargs)
+
+    async def scenario(server):
+        await server.submit('a/w1', waits_through=True)
+        queued = await server.submit('b/w1', waits_through=True)
+        await server.upgrade()
+        await server.finish('a/w1')
+        monkeypatch.setattr(handover, 'atomic_write_file', refuse)
+
+        assert server.hand_over()['reason'] == 'handover_not_written'
+        assert not handover.handover_path().exists()
+        assert (await server.status(queued))['status'] == 'running'
 
     server.run(scenario, slots=1)
 

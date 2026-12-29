@@ -188,7 +188,7 @@ class Server:
         daemon = marshalld.Daemon(
             scheduler=Scheduler(max_slots=slots),
             journal=Journal(),
-            log_dir=self._tmp_path / 'job-logs',
+            log_dir=self.home / 'job-logs',
             poll_interval=0.01,
         )
         taken: set[str] = daemon._take_handover()
