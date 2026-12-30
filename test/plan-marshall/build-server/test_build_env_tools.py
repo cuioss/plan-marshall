@@ -25,6 +25,7 @@ _TOOL_SPECS = [
     (parts[1], f'{parts[2]}.py') for parts in (notation.split(':') for notation in factory.routable_notations())
 ]
 _TOOL_IDS = [skill for skill, _script in _TOOL_SPECS]
+assert _TOOL_SPECS and _TOOL_IDS
 
 _TOOL_MODULES = {
     skill: load_script_module('plan-marshall', skill, script, f'_env_test_{skill.replace("-", "_")}', register=False)
