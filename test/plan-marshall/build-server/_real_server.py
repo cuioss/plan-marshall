@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import marshalld
+from _build_directory_state import SERVER_JOBS_FIELD
 from _build_server_protocol import FrameError, make_job_spec, recv_frame, send_frame
 from _build_server_registry import register_project
 from _poll_until import poll_until
@@ -209,6 +210,27 @@ class Site:
         lines = path.read_text(encoding='utf-8').splitlines() if path.exists() else []
         records = [json.loads(line) for line in lines if line]
         return {record['job_id']: record['fate'] for record in records if record.get('kind') == 'job_fate'}
+
+    def queued_jobs(self) -> set[str]:
+        """Return the ids of the jobs the server still holds in the machine-global queue."""
+        path = marshalld.home_root() / 'build-queue.json'
+        if not path.exists():
+            return set()
+        state = json.loads(path.read_text(encoding='utf-8'))
+        return {str(job.get('job_id', '')) for job in state.get(SERVER_JOBS_FIELD, [])}
+
+    def settled(self, job_id: str) -> bool:
+        """Tell whether the server has finished with the job: every record is written and it left the queue.
+
+        The server stores the result, writes the job's fate, records the duration and only
+        then takes the job out of the queue. Waiting for this sign reads every record that
+        follows the result, and shows that a record that must not appear did not.
+        """
+        try:
+            record = self.record(job_id)
+        except FileNotFoundError:
+            return False
+        return record.get('status') not in ('queued', 'running') and job_id not in self.queued_jobs()
 
     def lifecycle(self) -> list[dict[str, Any]]:
         """Return the lines of the lifecycle audit."""
