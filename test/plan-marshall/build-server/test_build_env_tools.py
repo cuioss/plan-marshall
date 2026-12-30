@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import _build_execute_factory as factory
 import pytest
 
-from conftest import get_script_path, load_script_module, parse_ns, run_script
+from conftest import PROJECT_ROOT, load_script_module, parse_ns, run_script
 
 _TOOLS = [
     ('build-maven', 'maven.py', '_maven_execute.py'),
@@ -170,7 +170,7 @@ def test_build_env_daemon_is_refused_and_starts_no_build(monkeypatch, capsys, sk
 
 
 @pytest.mark.parametrize('skill', ['build-maven', 'build-gradle'])
-def test_build_env_without_value_still_routes(monkeypatch, skill, tmp_path):
+def test_build_env_without_env_flag_still_routes(monkeypatch, skill, tmp_path):
     """The matched control: the same invocation without --env is given to the server."""
     canned = {
         'status': 'success',
@@ -231,15 +231,15 @@ def _write_wrapper(tmp_path, name: str, body: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ('skill', 'script', 'wrapper', 'env_name'),
+    ('notation', 'wrapper', 'env_name'),
     [
-        ('build-maven', 'maven.py', 'mvnw', 'MAVEN_OPTS'),
-        ('build-gradle', 'gradle.py', 'gradlew', 'GRADLE_OPTS'),
+        ('plan-marshall:build-maven:maven', 'mvnw', 'MAVEN_OPTS'),
+        ('plan-marshall:build-gradle:gradle', 'gradlew', 'GRADLE_OPTS'),
     ],
     ids=['maven', 'gradle'],
 )
-def test_build_env_value_with_spaces_reaches_the_started_process(tmp_path, skill, script, wrapper, env_name):
-    """auto with a quoted value runs in process and the build process sees it whole."""
+def test_build_env_value_with_spaces_reaches_the_started_process(tmp_path, notation, wrapper, env_name):
+    """auto with a quoted value runs in process through the executor and reaches the child whole."""
     if wrapper == 'mvnw':
         body = (
             '#!/bin/bash\n'
@@ -255,15 +255,18 @@ def test_build_env_value_with_spaces_reaches_the_started_process(tmp_path, skill
         body = '#!/bin/bash\necho "SEEN_OPT=${GRADLE_OPTS}"\necho "[INFO] BUILD SUCCESS"\nexit 0\n'
     _write_wrapper(tmp_path, wrapper, body)
     (tmp_path / '.plan' / 'local').mkdir(parents=True)
-    script_path = get_script_path('plan-marshall', skill, script)
+    executor = PROJECT_ROOT / '.plan' / 'execute-script.py'
 
     result = run_script(
-        script_path,
+        executor,
+        notation,
         'run',
         '--command-args',
         'verify',
         '--env',
         f"{env_name}='-Xmx1g -Xss4m'",
+        '--project-dir',
+        str(tmp_path),
         cwd=tmp_path,
         env_overrides={'PLAN_BASE_DIR': str(tmp_path / '.plan'), 'HOME': str(tmp_path)},
         timeout=60,
@@ -282,26 +285,32 @@ def test_build_env_value_with_spaces_reaches_the_started_process(tmp_path, skill
 
 
 @pytest.mark.parametrize(
-    ('skill', 'script', 'wrapper'),
-    [('build-maven', 'maven.py', 'mvnw'), ('build-gradle', 'gradle.py', 'gradlew')],
+    ('notation', 'wrapper', 'env_name'),
+    [
+        ('plan-marshall:build-maven:maven', 'mvnw', 'MAVEN_OPTS'),
+        ('plan-marshall:build-gradle:gradle', 'gradlew', 'GRADLE_OPTS'),
+    ],
     ids=['maven', 'gradle'],
 )
-def test_build_env_daemon_refuses_before_the_started_process(tmp_path, skill, script, wrapper):
+def test_build_env_daemon_refuses_before_the_started_process(tmp_path, notation, wrapper, env_name):
     """daemon with --env starts nothing: the wrapper's marker file never appears."""
     marker = tmp_path / 'started'
     _write_wrapper(tmp_path, wrapper, f'#!/bin/bash\ntouch "{marker}"\nexit 0\n')
     (tmp_path / '.plan' / 'local').mkdir(parents=True)
-    script_path = get_script_path('plan-marshall', skill, script)
+    executor = PROJECT_ROOT / '.plan' / 'execute-script.py'
 
     result = run_script(
-        script_path,
+        executor,
+        notation,
         'run',
         '--command-args',
         'verify',
         '--env',
-        'MAVEN_OPTS=-Xmx1g',
+        f'{env_name}=-Xmx1g',
         '--execution-mode',
         'daemon',
+        '--project-dir',
+        str(tmp_path),
         cwd=tmp_path,
         env_overrides={'PLAN_BASE_DIR': str(tmp_path / '.plan'), 'HOME': str(tmp_path)},
         timeout=60,
@@ -310,3 +319,33 @@ def test_build_env_daemon_refuses_before_the_started_process(tmp_path, skill, sc
     data = result.toon()
     assert (result.returncode, data['error'], data['reason']) == (1, 'daemon_required', 'env_or_working_dir_set')
     assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    'notation',
+    ['plan-marshall:build-maven:maven', 'plan-marshall:build-gradle:gradle'],
+    ids=['maven', 'gradle'],
+)
+def test_build_env_reaches_the_script_through_the_executor(tmp_path, notation):
+    """The executor accepts --env for Maven and Gradle and relays invalid_env."""
+    (tmp_path / '.plan' / 'local').mkdir(parents=True)
+    executor = PROJECT_ROOT / '.plan' / 'execute-script.py'
+
+    result = run_script(
+        executor,
+        notation,
+        'run',
+        '--command-args',
+        'verify',
+        '--env',
+        '=SECRET',
+        '--project-dir',
+        str(tmp_path),
+        cwd=tmp_path,
+        env_overrides={'PLAN_BASE_DIR': str(tmp_path / '.plan'), 'HOME': str(tmp_path)},
+        timeout=60,
+    )
+
+    data = result.toon()
+    assert (result.returncode, data['error']) == (1, 'invalid_env')
+    assert 'SECRET' not in result.stdout

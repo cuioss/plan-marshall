@@ -42,7 +42,7 @@ See `build-api-reference.md` for the full subcommand API and availability matrix
 
 ### npm-Specific Behavior
 
-- **run**: Additional `--working-dir` (monorepo nested frontends) and `--env` (e.g., `"NODE_ENV=test CI=true"`) parameters. Result includes `command_type` field (`npm`/`npx`)
+- **run**: Additional `--working-dir` (monorepo nested frontends) parameter; the shared `--env` option sets environment variables for every build tool (see [`build-api-reference.md`](../extension-api/standards/build-api-reference.md) § run). Result includes `command_type` field (`npm`/`npx`)
 - **coverage-report**: Searches `coverage/coverage-summary.json` (Jest/Istanbul), `coverage/lcov.info` (LCOV), `dist/coverage/coverage-summary.json`. Reports `function`/`statement` metrics instead of JaCoCo's `instruction`/`method`
 - **check-warnings**: Additional `--warning-baseline BASELINE` parameter (npm-only; Maven/Gradle do not register this flag). When omitted, behavior is unchanged (no gate). When set, the result gains a `gate` block (`baseline`, `actual`, `status: pass|fail`) computed from `actual = fixable + unknown`, and the gate is authoritative for the exit code — 0 when `actual` is at or under `baseline`, 1 when `actual` exceeds `baseline` — overriding the base fixable/unknown exit rule
 - **discover**: Detects workspaces from `package.json` `workspaces` field (npm/yarn) and `pnpm-workspace.yaml` `packages` field (pnpm). Commands are conditional on available scripts

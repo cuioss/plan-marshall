@@ -958,9 +958,9 @@ def _variant(working_dir: str | None, env: list[str]) -> str:
     receives and a later name wins. The reader never raises here because the
     description also reads commands others submitted: an unreadable environment
     falls back to the whitespace split the history recorded before quoting. A
-    command whose pairs hold no quote therefore keeps the key its durations are
-    stored under. A flag that is absent leaves its part out, and a command with
-    neither flag has no variant.
+    command whose pairs need no shell quoting or escaping therefore keeps the key
+    its durations are stored under. A flag that is absent leaves its part out, and
+    a command with neither flag has no variant.
     """
     parts: list[str] = []
     if working_dir is not None:

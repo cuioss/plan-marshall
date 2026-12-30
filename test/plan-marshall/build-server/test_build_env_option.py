@@ -194,6 +194,15 @@ def test_no_quote_env_keeps_the_duration_key():
     assert variant == expected
 
 
+def test_unquoted_space_value_falls_back_to_the_old_duration_key():
+    """An unreadable legacy environment keeps the key the old split produced."""
+    variant = describe_command(_env_command('--env', 'MAVEN_OPTS=-Xmx1g -Xss4m')).variant
+
+    canonical = json.dumps(sorted({'MAVEN_OPTS': '-Xmx1g'}.items()), ensure_ascii=False)
+    expected = 'env=sha256:' + hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+    assert variant == expected
+
+
 def test_unreadable_env_is_described_without_an_exception():
     """A foreign submitted command with an unreadable environment is still described."""
     description = describe_command(_env_command('--env', "A='unclosed"))
