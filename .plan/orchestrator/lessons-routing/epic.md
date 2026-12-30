@@ -759,6 +759,18 @@ Operator ruling: the quoted concern phrase (`-132`), the planned-failure deadloc
   were not re-grounded: they are superseded by PM-MCP and must not be emitted. Fourteen finished sweep
   records and the retired PLAN-09 watch moved verbatim to `history.md`; sweeps that still carry an
   unreconciled note stay here.
+- 2026-12-30 — **Inbox drained (7 messages, `client-framework-aspects-091` to `-097`), nothing filed to
+  `live-blockers`, no plan staged** (operator: "drain and stage corresponding plans if high or critical").
+  Graded under RULING 2026-10-09 at `5f6265e2c`; the full texts stay in `inbox/archive/client-framework-aspects/`.
+  **Fixed since the report (stale):** `096`, the review gate reads the findings of a CodeRabbit review body:
+  run again on TokenSheriff #1022 it lists 23 findings and answers `merge_allowed: false`; the 12 architecture
+  rows of the five bodies are 11 findings and one context note inside an inline finding. `097`, a learned
+  build time now leaves twice its duration and not 1.25 times (`_build_execute.py` § `resolve_build_timeout`, #2218, landed after
+  the reported run). **Medium, open, not staged:** `091`, the agent descriptions repeat an `Examples:` block
+  (still so in both generated bases). `092`, long skill descriptions that tell internals (not re-read).
+  **Low, open, not staged:** `093`, a sentence about PR #323 in `phase-4-plan/SKILL.md:992` (still there). `094`, long
+  `SKILL.md` files (five files, 10,523 lines). `095`, words in capitals without a reason (not re-read). All
+  five cost context and reading time; none makes a run fail or a gate open.
 
 ## Open Defects
 
