@@ -26,7 +26,7 @@ _PYPROJECT = load_script_module(
     'plan-marshall', 'build-pyproject', '_pyproject_execute.py', '_env_na_pyproject', register=False
 )
 _SUPERVISOR = load_script_module(
-    'plan-marshall', 'manage-build-server', '_marshalld_supervisor.py', '_env_na_supervisor', register=False
+    'plan-marshall', 'manage-build-server', '_marshalld_supervisor.py', '_env_na_supervisor'
 )
 
 _RUN_ARGS = parse_ns(
