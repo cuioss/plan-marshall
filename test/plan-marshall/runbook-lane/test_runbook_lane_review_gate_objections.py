@@ -3,9 +3,10 @@
 """``review-gate`` lets no resolved thread pass whose reviewer refuses to call its finding handled.
 
 The refusal is a reviewer's statement in the first person ("I am not marking the finding as
-addressed."). A later reply of the reviewer discharges it, and so does an acknowledgement that
-the reviewer adds to its opening comment afterwards. The wording is captured from thread replies
-on this repository's pull requests; it is untrusted text and is used as data only.
+addressed."). Only a later reply of the same reviewer discharges it: the provider states one time
+of the last edit per comment, so an acknowledgement in the opening comment cannot be placed after
+the refusal. The wording is captured from thread replies on this repository's pull requests; it is
+untrusted text and is used as data only.
 """
 
 from __future__ import annotations
@@ -218,8 +219,15 @@ def test_an_unresolved_thread_is_refused_as_unresolved() -> None:
         ('coderabbitai', _OBJECTION, 'thread_concern_remains'),
         ('octocat', 'Review thread resolved.', 'thread_concern_remains'),
         ('octocat', 'Addressed in `abc1234`.', 'thread_concern_remains'),
+        ('sourcery-ai', 'Review thread resolved.', 'thread_concern_remains'),
     ],
-    ids=['by-the-reviewer', 'by-the-reviewer-with-a-new-objection', 'by-the-lane', 'by-the-lane-naming-a-commit'],
+    ids=[
+        'by-the-reviewer',
+        'by-the-reviewer-with-a-new-objection',
+        'by-the-lane',
+        'by-the-lane-naming-a-commit',
+        'by-another-bot',
+    ],
 )
 def test_only_a_later_reply_of_the_reviewer_without_an_objection_discharges(
     author: str, body: str, reason: str
@@ -227,67 +235,110 @@ def test_only_a_later_reply_of_the_reviewer_without_an_objection_discharges(
     assert _reason(_comment(_DEFECT), _objection(), _comment(body, author=author, updated_at=_AFTER)) == reason
 
 
-# --- the way out by the opening comment --------------------------------------------------
+# --- no way out by the opening comment ---------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ('edited', 'reason'),
+    ('edited', 'objected'),
     [
-        (_AFTER, 'all_handled'),
-        (_OBJECTED, 'thread_concern_remains'),
-        (_BEFORE, 'thread_concern_remains'),
-        ('', 'thread_concern_remains'),
-        (None, 'thread_concern_remains'),
-        ('tomorrow', 'thread_concern_remains'),
-        ('2026-01-02 12:00', 'thread_concern_remains'),
+        (_AFTER, _OBJECTED),
+        (_OBJECTED, _OBJECTED),
+        (_BEFORE, _OBJECTED),
+        ('', _OBJECTED),
+        (None, _OBJECTED),
+        ('tomorrow', _OBJECTED),
+        ('2026-01-02 12:00', _OBJECTED),
+        (_AFTER, ''),
+        (_AFTER, None),
+        (_AFTER, 'yesterday'),
     ],
-    ids=['later', 'same-second', 'older', 'empty', 'missing', 'a-word', 'another-form'],
+    ids=[
+        'edited-after-the-refusal',
+        'edited-in-the-same-second',
+        'edited-before-the-refusal',
+        'empty-time',
+        'missing-time',
+        'a-word-for-a-time',
+        'another-form-of-a-time',
+        'refusal-with-an-empty-time',
+        'refusal-without-a-time',
+        'refusal-with-a-word-for-a-time',
+    ],
 )
-def test_an_acknowledgement_in_the_opening_discharges_only_when_it_is_later(edited: Any, reason: str) -> None:
-    """The only variable is when the opening comment was edited."""
-    assert _reason(_comment(_ACKNOWLEDGED, updated_at=edited), _objection()) == reason
+def test_an_acknowledgement_in_the_opening_never_lifts_a_refusal_in_a_reply(edited: Any, objected: Any) -> None:
+    """The control adds the reviewer's later reply below the same two comments."""
+    thread = (_comment(_ACKNOWLEDGED, updated_at=edited), _objection(updated_at=objected))
 
-
-@pytest.mark.parametrize('objected', ['', None, 'yesterday'])
-def test_an_objection_without_a_readable_time_is_not_discharged_by_the_opening(objected: Any) -> None:
-    opening = _comment(_ACKNOWLEDGED, updated_at=_AFTER)
-
-    assert _reason(opening, _objection(updated_at=objected)) == 'thread_concern_remains'
-    assert _reason(opening, _objection()) == 'all_handled'
+    assert _reason(*thread) == 'thread_concern_remains'
+    assert _reason(*thread, _comment('Review thread resolved.', updated_at=_AFTER)) == 'all_handled'
 
 
 @pytest.mark.parametrize(
-    'body',
+    ('opening', 'refusal'),
     [
-        _DEFECT,
-        f'{_DEFECT}\n\nNot addressed in commits eee04d2 to c5429c2',
-        f'{_DEFECT}\n\nAddressed in commits eee04d2 to come',
-        f'{_ACKNOWLEDGED}\n\nThe defect still applies.',
-        f'{_ACKNOWLEDGED}\n\nI cannot mark it as fixed yet.',
+        (_DEFECT, _OBJECTION),
+        (f'{_DEFECT}\n\nNot addressed in commits eee04d2 to c5429c2', _OBJECTION),
+        (f'{_DEFECT}\n\nAddressed in commits eee04d2 to come', _OBJECTION),
+        (f'{_ACKNOWLEDGED}\n\nThe defect still applies.', _OBJECTION),
+        (f'{_ACKNOWLEDGED}\n\nI cannot mark it as fixed yet.', _OBJECTION),
+        (_ACKNOWLEDGED, f'{_OBJECTION} The defect still applies.'),
     ],
-    ids=['no-acknowledgement', 'negated', 'no-commit', 'followed-by-a-concern', 'followed-by-an-objection'],
+    ids=[
+        'no-acknowledgement',
+        'negated',
+        'no-commit',
+        'followed-by-a-concern',
+        'followed-by-an-objection',
+        'concern-phrase-beside-the-refusal',
+    ],
 )
-def test_a_later_edit_of_the_opening_discharges_only_with_an_acknowledgement(body: str) -> None:
-    """The control edits the opening at the same time to end in a plain acknowledgement."""
-    assert _reason(_comment(body, updated_at=_AFTER), _objection()) == 'thread_concern_remains'
-    assert _reason(_comment(_ACKNOWLEDGED, updated_at=_AFTER), _objection()) == 'all_handled'
+def test_a_refusal_stands_whatever_the_opening_edited_after_it_says(opening: str, refusal: str) -> None:
+    """The control adds the reviewer's later reply below the same two comments."""
+    thread = (_comment(opening, updated_at=_AFTER), _objection(refusal))
+
+    assert _reason(*thread) == 'thread_concern_remains'
+    assert _reason(*thread, _comment('Review thread resolved.', updated_at=_AFTER)) == 'all_handled'
 
 
-@pytest.mark.parametrize('author', ['octocat', 'sourcery-ai'])
-def test_an_acknowledgement_in_the_opening_of_someone_else_discharges_nothing(author: str) -> None:
-    """The only variable is who opened the thread."""
-    opening = _comment(_ACKNOWLEDGED, author=author, updated_at=_AFTER)
+@pytest.mark.parametrize('opener', ['coderabbitai', 'octocat', 'sourcery-ai'])
+def test_a_refusal_stands_whoever_opened_the_acknowledged_thread(opener: str) -> None:
+    """The control takes the refusal out of the reviewer's reply."""
+    opening = _comment(_ACKNOWLEDGED, author=opener, updated_at=_AFTER)
 
     assert _reason(opening, _objection()) == 'thread_concern_remains'
-    assert _reason({**opening, 'author': 'coderabbitai'}, _objection()) == 'all_handled'
+    assert _reason(opening, _objection('Thanks for the update.')) == 'all_handled'
 
 
-def test_the_opening_discharges_an_objection_and_no_concern_phrase_beside_it() -> None:
-    """The only variable is the concern phrase in the reply that objects."""
-    opening = _comment(_ACKNOWLEDGED, updated_at=_AFTER)
+def test_a_refusal_in_an_opening_stands_below_a_reply_of_another_bot() -> None:
+    """The only variable is which bot wrote the reply below the refusing opening."""
+    opening = _comment(f'{_DEFECT}\n\n{_OBJECTION}')
 
-    assert _reason(opening, _objection(f'{_OBJECTION} The defect still applies.')) == 'thread_concern_remains'
-    assert _reason(opening, _objection()) == 'all_handled'
+    assert _reason(opening, _comment('Review thread resolved.', author='sourcery-ai')) == 'thread_concern_remains'
+    assert _reason(opening, _comment('Review thread resolved.')) == 'all_handled'
+
+
+def test_a_refusal_stands_below_a_restated_concern_of_the_same_bot_and_a_reply_of_another() -> None:
+    """The only variable is whether the refusing bot's later reply states a concern or none."""
+    opening = _comment(_DEFECT)
+    of_another_bot = _comment('Review thread resolved.', author='sourcery-ai', updated_at=_AFTER)
+
+    restated = _comment('The defect still applies.', updated_at=_AFTER)
+    taken_back = _comment('Thanks, that settles it.', updated_at=_AFTER)
+
+    assert _reason(opening, _objection(), restated, of_another_bot) == 'thread_concern_remains'
+    assert _reason(opening, _objection(), taken_back, of_another_bot) == 'all_handled'
+
+
+def test_a_concern_phrase_that_a_later_reply_does_not_show_keeps_no_refusal() -> None:
+    """The only variable is whether the phrase stands in an HTML comment or in the text that is shown."""
+    opening = _comment(_DEFECT)
+    of_another_bot = _comment('Review thread resolved.', author='sourcery-ai', updated_at=_AFTER)
+
+    hidden = _comment('Thanks, that settles it. <!-- still applies -->', updated_at=_AFTER)
+    shown = _comment('Thanks, that settles it. still applies', updated_at=_AFTER)
+
+    assert _reason(opening, _objection(), hidden, of_another_bot) == 'all_handled'
+    assert _reason(opening, _objection(), shown, of_another_bot) == 'thread_concern_remains'
 
 
 def test_an_objection_in_the_opening_itself_is_placed_against_its_acknowledgement() -> None:

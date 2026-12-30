@@ -3193,10 +3193,6 @@ _OBJECTION_RE = re.compile(
 #: The quotation marks that turn an objection standing alone between them into a quoted one.
 _OBJECTION_QUOTES = {'"': '"', '\u201c': '\u201d', "'": "'"}
 
-#: The one form in which the provider states a time. It is UTC and of one width, so two of
-#: them are ordered as text.
-_COMMENT_TIME_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
-
 #: The acknowledgement a reviewer APPENDS when it discharges its own finding by
 #: editing the original comment in place ("Addressed in `<sha>`"): the defect
 #: wording — concern marker and all — stays in the body above the appendage, so
@@ -3259,6 +3255,37 @@ _ACK_LEAD_EDGES = ',;:()[]"*_~#-\u2013\u2014\ufe0f'
 #: A CLOSED HTML comment, the empty ``<!-->`` included, which is no word of the reviewer.
 _HTML_COMMENT_RE = re.compile(r'(?<!\\)<!--(?:-?>|.*?-->)', re.DOTALL)
 
+#: A line that held closed HTML comments and nothing else, in :func:`_own_lines` text whose
+#: comments :func:`_without_html_comments` blanked. That text has no blank line of its own,
+#: because every run of whitespace with a line break in it is one line break there.
+_COMMENT_ONLY_LINE_RE = re.compile(r'^ +$', re.MULTILINE)
+
+#: The indentation of a line that opens with an HTML comment four columns or more from the
+#: margin, in a RAW body. A tab counts as four columns.
+_INDENTED_COMMENT_RE = re.compile(r'^(?=[ \t]*\t| {4})[ \t]+(?=<!--)', re.MULTILINE)
+
+#: What :func:`_indented_comment_lines` writes at the end of such an indentation. It is no
+#: whitespace, so the layout keeps it.
+_INDENT_STAND_IN = '\x01'
+
+#: The opening or closing tag of an HTML element, for :func:`_ends_inside_an_element`. A tag
+#: that ends in ``/>`` opens its element too: HTML closes none but a void element that way.
+_ELEMENT_TAG_RE = re.compile(
+    r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])'
+    r'(?:=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'<>][^\s<>]*(?=[\s>]))|"[^"]*"|\'[^\']*\'|[^<>"\'=])*>'
+)
+# An unquoted value is read to its end in one way only (the lookahead), so a tag that has many
+# attributes and no end is given up in one pass over it.
+
+#: The start of a tag. One that :data:`_ELEMENT_TAG_RE` does not read to its end (an attribute
+#: value with a lone quotation mark, a tag that never closes) is left over in the text.
+_TAG_START_RE = re.compile(r'</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])')
+
+#: The elements that have no closing tag.
+_VOID_ELEMENTS = frozenset(
+    ('area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr')
+)
+
 #: An HTML tag, which is markup around a statement. ``a < b`` and a linked address are none,
 #: and neither are words between angle brackets that are no attributes (``<is it?>``): a mark
 #: may stand in the value of an attribute, not in its name.
@@ -3285,6 +3312,10 @@ _LEARNINGS_TITLES = ('learnings used', 'learnings added')
 #: A Markdown block quote line, and the first line of an alert, which shares its prefix.
 _QUOTE_LINE_RE = re.compile(r' {0,3}>(?P<text>.*)$')
 _ALERT_RE = re.compile(r'\s*\[![A-Za-z]+\]')
+
+#: What stands in for the mark of an alert line until the reviewer's words are laid out
+#: (:func:`_own_statements`). It is one character and no whitespace, so it moves no offset.
+_ALERT_MARK_STAND_IN = '\x00'
 
 #: A line that opens an HTML comment and leaves it open.
 _COMMENT_OPENING_LINE_RE = re.compile(r'(?!.*-->) {0,3}<!--')
@@ -5133,13 +5164,17 @@ def _without_learnings(body: str) -> str:
     return '\n'.join(pieces)
 
 
-def _without_block_quotes(body: str) -> str:
+def _without_block_quotes(body: str, alert_mark: str = '>') -> str:
     """Return ``body`` without the lines of its Markdown block quotes.
 
     An alert (``> [!WARNING]``) is written with the quote prefix but is the reviewer's own
     statement, and a ``>`` line inside a code fence is code; both are kept. An HTML
     ``<blockquote>`` is kept too: the reviewer lays out its own findings in one. A ``>`` line
     that closes an HTML comment is no quote either: it is kept from the closing mark on.
+
+    ``alert_mark`` is the one character written in the place of the mark that starts a line of
+    an alert. Only that mark is replaced: the ``>`` of a quote inside the alert and of a line
+    in a code fence stay.
     """
     kept: list[str] = []
     fence: str | None = None
@@ -5165,7 +5200,8 @@ def _without_block_quotes(body: str) -> str:
         if not in_quote:
             in_quote, in_alert = True, _ALERT_RE.match(quote.group('text')) is not None
         if in_alert:
-            kept.append(line)
+            mark_at = quote.start('text') - 1
+            kept.append(line[:mark_at] + alert_mark + line[mark_at + 1 :])
     return '\n'.join(kept)
 
 
@@ -5199,14 +5235,52 @@ def _own_words(body: str) -> str:
     return _own_lines(body).replace('\n', ' ')
 
 
-def _own_lines(body: str) -> str:
+def _own_lines(body: str, alert_mark: str = '>') -> str:
     """Return :func:`_own_words` with every run of whitespace that held a line break as ``\\n``.
 
     Offsets are the same in both forms. The line break is kept because it ends a clause: an
-    acknowledgement on its own line is not led up to by the line above it.
+    acknowledgement on its own line is not led up to by the line above it. ``alert_mark`` is
+    :func:`_without_block_quotes`'s.
     """
-    own = _without_block_quotes(_without_learnings(_with_wrapped_quotes_joined(body))).strip()
+    return _laid_out(_own_block(body, alert_mark))
+
+
+def _own_block(body: str, alert_mark: str = '>') -> str:
+    """Return the reviewer's own text of a RAW comment body with its whitespace as written."""
+    return _without_block_quotes(_without_learnings(_with_wrapped_quotes_joined(body)), alert_mark).strip()
+
+
+def _laid_out(own: str) -> str:
+    """Return ``own`` with each run of whitespace as one ``\\n`` when it held a line break, else one space."""
     return re.sub(r'\s+', lambda run: '\n' if '\n' in run.group(0) else ' ', own)
+
+
+def _indented_comment_lines(body: str) -> frozenset[int] | None:
+    """Return where, in :func:`_own_lines` text, a line starts that opens with an indented HTML comment.
+
+    Indented by four columns or more, a comment starts no block of its own: Markdown reads its
+    line as part of the paragraph above, so it parts nothing. A tab counts as that much. The
+    layout drops the indentation, so each such line is marked before it and found after it;
+    ``None`` says that the marks cannot be told from the body's own text.
+    """
+    own = _own_block(body)
+    if _INDENT_STAND_IN in own:
+        return None
+    marked = _laid_out(_INDENTED_COMMENT_RE.sub(lambda indent: indent.group(0)[:-1] + _INDENT_STAND_IN, own))
+    marks = [offset for offset, sign in enumerate(marked) if sign == _INDENT_STAND_IN]
+    return frozenset(offset - earlier for earlier, offset in enumerate(marks))
+
+
+def _own_statements(body: str) -> str:
+    """Return :func:`_own_lines` text in which the mark of each alert line is a space.
+
+    The mark is no word of the reviewer, so a refusal or a concern phrase that wraps over two
+    lines of an alert is read as one statement. An acknowledgement is not read from this form:
+    one inside an alert discharges nothing, which the mark in :func:`_own_lines` text sees to.
+    Offsets are the same in both forms, because the stand-in is one character that is no
+    whitespace until the text is laid out.
+    """
+    return _own_lines(body, _ALERT_MARK_STAND_IN).replace(_ALERT_MARK_STAND_IN, ' ')
 
 
 def _without_html_comments(lined: str) -> str:
@@ -5334,8 +5408,27 @@ def _has_negation(text: str) -> bool:
     return any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)
 
 
-def _acknowledgement_end(body: str) -> int | None:
-    """The end offset of the body's last discharge acknowledgement, or ``None``.
+def _ends_inside_an_element(above: str) -> bool:
+    """Whether ``above`` opens an HTML element that it does not close.
+
+    A comment line inside such an element (``<details>`` without a blank line) parts nothing:
+    Markdown shows the text above and below it as one run. Any name counts, and a closing tag
+    closes only an element that was opened above it, so text that only looks like a tag never
+    closes an element that is open.
+    """
+    if _TAG_START_RE.search(_ELEMENT_TAG_RE.sub('', above)):
+        return True  # a tag that cannot be read to its end may open an element
+    open_elements: dict[str, int] = {}
+    for tag in _ELEMENT_TAG_RE.finditer(above):
+        name = tag.group('name').lower()
+        if name not in _VOID_ELEMENTS:
+            step = -1 if tag.group('closing') else 1
+            open_elements[name] = max(0, open_elements.get(name, 0) + step)
+    return any(open_elements.values())
+
+
+def _acknowledgement_end(raw: str) -> int | None:
+    """The end offset, in :func:`_own_lines` text, of a RAW body's last discharge acknowledgement, or ``None``.
 
     A match negated in the same statement — "not addressed in `<sha>`", "has
     not been fixed in …", or a negation AFTER it in that statement ("Addressed
@@ -5357,8 +5450,8 @@ def _acknowledgement_end(body: str) -> int | None:
     A negation is not always one of the listed words ("cannot be considered fixed
     in …", "no part of it was fixed in …"), so the words that lead up to the
     acknowledgement inside its clause must all be plain ones
-    (:func:`_leads_up_to_an_acknowledgement`). ``body`` is the reviewer's words
-    with line breaks kept (:func:`_own_lines`); where the clause starts is
+    (:func:`_leads_up_to_an_acknowledgement`). The body is read as the reviewer's
+    words with line breaks kept (:func:`_own_lines`); where the clause starts is
     :func:`_clause_start`'s reading of it.
 
     Three more shapes state no acknowledgement and are skipped: one whose sentence
@@ -5368,20 +5461,40 @@ def _acknowledgement_end(body: str) -> int | None:
     (:func:`_is_struck_through`). The sentence ends at the next sentence mark, not
     at a line break, so text on the following line counts as following it.
 
+    A line above the acknowledgement that holds closed HTML comments and nothing else
+    starts its statement as a sentence mark does (:data:`_COMMENT_ONLY_LINE_RE`): Markdown
+    shows the text above and below it as two blocks, so a negation above it that no
+    sentence mark ends (a code sample with ``if not ready:``) is not said of an
+    acknowledgement below it. Nothing else of a line does: not its break, not a tag alone
+    on it, not a comment beside other text, not a comment line that is indented by
+    four columns or more (``indented``, :func:`_indented_comment_lines`), which Markdown
+    reads as part of the paragraph above it, and not one inside an HTML element that is
+    still open (:func:`_ends_inside_an_element`).
+
     An HTML comment is no part of what the reviewer says, so neither a mark nor a word in
     one counts (:func:`_without_html_comments`). A mark inside a tag ends no sentence and
     starts no clause either, and an acknowledgement there is none, but a negation there still
     counts: what looks like a tag may be text.
     """
     end: int | None = None
-    words = _without_html_comments(body)
+    indented = _indented_comment_lines(raw)
+    words = _without_html_comments(_own_lines(raw))
     body = words.replace('\n', ' ')
     lined = _without_tags(words)
     marks = lined.replace('\n', ' ')
+    unfenced = _mask_fenced_code(words, words)
+    comment_lines = [
+        line.end()
+        for line in _COMMENT_ONLY_LINE_RE.finditer(words)
+        if indented is not None
+        and line.start() not in indented
+        and not _ends_inside_an_element(unfenced[: line.start()])
+    ]
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
         if marks[match.start() : match.end()] != match.group(0):
             continue
         boundary = max(marks.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
+        boundary = max([boundary, *(line_end for line_end in comment_lines if line_end <= match.start())])
         stops = [marks.find(mark, match.end()) for mark in ('.', '!', '?')]
         stop = min((pos for pos in stops if pos != -1), default=len(body))
         statement = body[boundary + 1 : stop]
@@ -5409,15 +5522,36 @@ def _without_quoted_objections(line: str) -> str:
     return line
 
 
-def _states_an_objection(lined: str, start: int = 0) -> bool:
-    """Whether :func:`_own_lines` text refuses, from offset ``start`` on, to call the finding handled.
+def _shown_words(lined: str, alert_mark: str = '') -> str:
+    """Return :func:`_own_lines` text with its closed HTML comments and its tags blanked, offsets unchanged.
+
+    With an ``alert_mark`` the text carries that sign for the mark of each alert line. What is a
+    comment or a tag is decided with the mark in place as ``>``, and only then is the mark
+    blanked too.
+    """
+    written = lined.replace(alert_mark, '>') if alert_mark else lined
+    without_markup = _without_tags(_without_html_comments(written))
+    return ''.join(
+        ' ' if kept != sign or (alert_mark and marked == alert_mark) else sign
+        for sign, kept, marked in zip(written, without_markup, lined, strict=True)
+    )
+
+
+def _states_an_objection(lined: str, start: int = 0, *, alert_mark: str = '') -> bool:
+    """Whether the reviewer's words refuse, from offset ``start`` on, to call the finding handled.
+
+    ``lined`` is :func:`_own_lines` text. With an ``alert_mark`` it carries that sign for the
+    mark of each alert line: what is a comment or a tag is decided with the mark in place as
+    ``>``, so a dropped mark never lets a tag reach further than it does in the body as
+    written; only then is the mark dropped, as in :func:`_own_statements`. Without one the
+    marks stay.
 
     HTML comments, tags and emphasis marks are dropped first. A statement that stands alone
     between quotation marks or in a code span is somebody's words that the reviewer repeats; one
     that is only part of a quotation cannot be told from the reviewer's own and counts. A code
     span that wraps is on one line here (:func:`_with_wrapped_quotes_joined`).
     """
-    shown = _without_tags(_without_html_comments(lined))[start:]
+    shown = _shown_words(lined, alert_mark)[start:]
     plain = re.sub(r'[*_]', ' ', shown).replace('\u2019', "'").replace('\u2018', "'")
     text = ' '.join(' '.join(_without_quoted_objections(line) for line in plain.split('\n')).split())
     for objection in _OBJECTION_RE.finditer(text):
@@ -5428,30 +5562,48 @@ def _states_an_objection(lined: str, start: int = 0) -> bool:
     return False
 
 
-def _opening_answers_an_objection(opening: dict[str, Any], objection: dict[str, Any]) -> bool:
-    """Whether the bot marked its own ``opening`` comment as handled AFTER it wrote ``objection``.
+def _refuses_to_call_it_handled(comment: dict[str, Any], *, opens_the_thread: bool) -> bool:
+    """Whether a bot's ``comment`` refuses to call the finding handled (:func:`_states_an_objection`).
 
-    The bot marks a finding by editing the opening comment, so the time of that edit is
-    compared with the time of the objection. A time that is missing, equal or of another form
-    decides nothing, and the objection stands.
+    In the comment that opens the thread the position decides, as for a concern marker: a
+    refusal above the last acknowledgement is the text that acknowledgement answers. In a reply
+    the refusal counts wherever it stands, because an acknowledgement beside it speaks of the
+    part that is fixed. The refusal is read with the marks of an alert dropped
+    (:func:`_own_statements`), the acknowledgement with them kept.
     """
-    if _bot_of(opening) != _bot_of(objection):
-        return False
-    edited, objected = (str(comment.get('updated_at') or '') for comment in (opening, objection))
-    if not all(_COMMENT_TIME_RE.fullmatch(time) for time in (edited, objected)) or edited <= objected:
-        return False
-    lined = _own_lines(str(opening.get('body') or ''))
-    return _acknowledgement_end(lined) is not None and not _thread_concern_remains([opening])
+    raw = str(comment.get('body') or '')
+    ack_end = (_acknowledgement_end(raw) or 0) if opens_the_thread else 0
+    # A body that holds the stand-in itself is read with the marks kept, so that no character of
+    # the reviewer's is taken for a mark and closes a tag or a comment.
+    if _ALERT_MARK_STAND_IN in raw:
+        return _states_an_objection(_own_lines(raw), ack_end)
+    return _states_an_objection(_own_lines(raw, _ALERT_MARK_STAND_IN), ack_end, alert_mark=_ALERT_MARK_STAND_IN)
+
+
+def _states_a_concern(comment: dict[str, Any], *, shown_only: bool = False) -> bool:
+    """Whether a bot's ``comment`` holds a concern marker below its last acknowledgement.
+
+    With ``shown_only`` a marker inside a closed HTML comment or a tag is none: nobody reads
+    it. A body that holds the stand-in of the alert mark is read whole all the same.
+    """
+    raw = str(comment.get('body') or '')
+    ack_end = _acknowledgement_end(raw) or 0
+    if shown_only and _ALERT_MARK_STAND_IN not in raw:
+        words = _shown_words(_own_lines(raw, _ALERT_MARK_STAND_IN), _ALERT_MARK_STAND_IN)
+    else:
+        words = _own_statements(raw)
+    body = ' '.join(words[ack_end:].split()).lower()
+    return any(marker in body for marker in _CONCERN_REMAINS_MARKERS)
 
 
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
-    """Whether a RESOLVED thread's last BOT comment says the concern remains.
+    """Whether a RESOLVED thread's bots say, in their last comments, that the concern remains.
 
-    The last BOT-authored comment is the finding's last word: a reviewer that
-    restates the defect and is then answered by the lane (or a human) still has an
-    open concern, and a lane reply can itself carry the marker vocabulary, so the
+    For a concern marker the last BOT-authored comment is the finding's last word: a
+    reviewer that restates the defect and is then answered by the lane (or a human) still
+    has an open concern, and a lane reply can itself carry the marker vocabulary, so the
     comments after the bot's are never tested. A later bot comment WITHOUT a marker
-    (the bot's own acknowledgement, "Addressed in commit …") is the discharge; a
+    (the bot's own acknowledgement, "Addressed in commit …") discharges the marker; a
     thread with no bot comment at all carries no reviewer concern.
 
     An in-place discharge is the third shape: the bot edits its ORIGINAL comment
@@ -5462,27 +5614,33 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     thread is discharged. A comment it cannot place this way fails closed — the
     marker stands.
 
-    A refusal to call the finding handled (:func:`_states_an_objection`) is a concern too. In
-    the opening comment its position decides, as for a marker. In a reply it counts wherever
-    it stands, because an acknowledgement beside it speaks of the part that is fixed. A later
-    bot comment discharges it as above, and so does an acknowledgement that the bot adds to
-    its opening comment afterwards (:func:`_opening_answers_an_objection`).
+    A refusal to call the finding handled (:func:`_refuses_to_call_it_handled`) is a concern
+    too, and it stands until the bot that wrote it takes it back: only a later comment of the SAME
+    bot with neither a refusal nor a concern marker lifts it. A reply of another bot does not, and neither does anything in the opening comment
+    below a refusing reply. The provider states one time of the last edit per comment, so an
+    acknowledgement there cannot be placed before or after the refusal, whenever the comment
+    was edited.
 
     Marker, objection and acknowledgement are all read from the reviewer's own words
-    (:func:`_own_words`), so ``thread`` carries RAW comment bodies.
+    (:func:`_own_words`), so ``thread`` carries RAW comment bodies. A marker and an objection
+    are read with the marks of an alert dropped (:func:`_own_statements`), so one that wraps
+    over two lines of an alert is read like one on a single line.
     """
-    last = next((comment for comment in reversed(thread) if _bot_of(comment)), None)
-    if last is None:
+    of_bots = [comment for comment in thread if _bot_of(comment)]
+    if not of_bots:
         return False
-    lined = _own_lines(str(last.get('body') or ''))
-    ack_end = _acknowledgement_end(lined) or 0
-    body = lined.replace('\n', ' ')[ack_end:].lower()
-    if any(marker in body for marker in _CONCERN_REMAINS_MARKERS):
+    if _states_a_concern(of_bots[-1]):
         return True
     opening = thread[0]
-    if last is opening:
-        return _states_an_objection(lined, ack_end)
-    return _states_an_objection(lined) and not _opening_answers_an_objection(opening, last)
+    refusing: set[str] = set()
+    for comment in of_bots:
+        if _refuses_to_call_it_handled(comment, opens_the_thread=comment is opening):
+            refusing.add(_bot_of(comment))
+        elif not _states_a_concern(comment, shown_only=True):
+            # Only a comment of the same bot with neither a refusal nor a concern that it
+            # shows lifts it. The last comment of all was read whole above.
+            refusing.discard(_bot_of(comment))
+    return bool(refusing)
 
 
 def _review_thread_rows(threads: dict[str, list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
