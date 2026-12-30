@@ -14,6 +14,7 @@ import _build_execute
 import marshalld
 import pytest
 from _build_daemon_fixtures import NOTATION, Server
+from _build_server_protocol import LIVE_STATUSES
 from _poll_until import poll_until
 from _real_server import BUILD, control, gone
 
@@ -54,6 +55,23 @@ def jobs(monkeypatch):
     return started, ended
 
 
+async def _replies_once_ended(server: Server, *job_ids: str, bound_seconds: float = 30.0) -> list[dict]:
+    """Return the status of each job once every one has ended; fail with a message at the bound.
+
+    The jobs end one after the other on one slot, so how long that takes depends on the machine.
+    """
+    deadline = time.monotonic() + bound_seconds
+    while True:
+        replies = [await server.status(job_id) for job_id in job_ids]
+        open_jobs = [reply['status'] for reply in replies if reply['status'] in LIVE_STATUSES]
+        if not open_jobs:
+            return replies
+        if time.monotonic() >= deadline:
+            states = ', '.join(str(reply['status']) for reply in replies)
+            pytest.fail(f'not every job ended within {bound_seconds} seconds: {states}')
+        await asyncio.sleep(0.01)
+
+
 @pytest.mark.parametrize('stopping', [True, False], ids=['after-the-stop-signal', 'control-before-it'])
 def test_a_stopping_server_admits_nothing_more(server, jobs, stopping):
     """A submit that reaches a stopping server is refused with a reason and leaves no job."""
@@ -82,16 +100,40 @@ def test_no_queued_job_starts_during_the_shutdown(server, jobs, stopped):
         if stopped:
             server.daemon.stop_admitting()
             await server.daemon.end_jobs()
+            replies = [await server.status(job) for job in (first, second)]
         else:
             ended.set()
-            await asyncio.sleep(0.1)
-        replies = [await server.status(job) for job in (first, second)]
+            replies = await _replies_once_ended(server, first, second)
         assert started == ([first] if stopped else [first, second])
         assert [(reply['status'], reply.get('reason')) for reply in replies] == (
             [('killed', _ENDED_BY_THE_STOP)] * 2 if stopped else [('success', None)] * 2
         )
         if stopped:
             assert server.daemon._scheduler.entries() == []
+
+    server.run(scenario, slots=1)
+
+
+@pytest.mark.parametrize('second_ends', [False, True], ids=['the-second-job-never-ends', 'control-both-end'])
+def test_the_wait_for_the_end_of_the_jobs_fails_with_a_message_at_its_bound(server, monkeypatch, second_ends):
+    """The only variable is whether the second job ends."""
+    never = asyncio.Event()
+
+    async def run_job(_command, project_path, **_kwargs):
+        if project_path.endswith('b/w1') and not second_ends:
+            await never.wait()
+        return {'status': 'success', 'exit_code': 0, 'duration_seconds': 1, 'log_file': ''}
+
+    monkeypatch.setattr(marshalld, 'run_job', run_job)
+
+    async def scenario(server):
+        jobs = [await server.submit(name) for name in ('a/w1', 'b/w1')]
+        if second_ends:
+            assert [reply['status'] for reply in await _replies_once_ended(server, *jobs)] == ['success'] * 2
+            return
+        await _replies_once_ended(server, jobs[0])
+        with pytest.raises(pytest.fail.Exception, match=r'not every job ended within 0\.2 seconds: success, '):
+            await _replies_once_ended(server, *jobs, bound_seconds=0.2)
 
     server.run(scenario, slots=1)
 

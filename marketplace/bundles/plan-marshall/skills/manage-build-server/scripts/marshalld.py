@@ -711,6 +711,9 @@ class Daemon:
         self._handed_over_jobs: list[str] = []
         # The jobs this server took from the one before it and builds.
         self._from_handover: list[str] = []
+        # Whether the handover those jobs came by may still be found by a later server:
+        # this one could not end it for certain (:meth:`_end_handover`).
+        self._handover_stays = False
         # Set by serve(); what makes it return.
         self._leave: asyncio.Event | None = None
         # The queued jobs whose every submit came from a client that waits through a
@@ -1425,15 +1428,50 @@ class Daemon:
                     self._scheduler.complete(entry.job_id)
                     self._jobs_changed = True
                     continue
+                fault = ''
                 try:
-                    self._journal.record_status(entry.job_id, STATUS_RUNNING)
+                    if self._journal.record_status(entry.job_id, STATUS_RUNNING) is None:
+                        fault = _NO_RECORD_FAULT  # a journal without the job has stored no start either
                 except Exception as exc:  # the job is admitted, so it starts; the others do too
-                    write_daemon_log('job_start_not_stored', job_id=entry.job_id, error=f'{type(exc).__name__}: {exc}')
+                    fault = f'{type(exc).__name__}: {exc}'
+                if fault:
+                    # The one job that does not start: its handover stays, so a later server
+                    # could read a record that does not say `running` as a job nobody built.
+                    if self._handover_stays and entry.job_id in self._from_handover:
+                        self._end_unstarted_job(entry, fault)
+                        continue
+                    if fault != _NO_RECORD_FAULT:
+                        write_daemon_log('job_start_not_stored', job_id=entry.job_id, error=fault)
                 self._progress[entry.job_id] = JobProgress()
                 self._tasks[entry.job_id] = asyncio.create_task(self._execute(entry.job_id, entry.spec))
             if not admitted:
                 break
         self._keep_admitting()
+
+    def _end_unstarted_job(self, entry: JobEntry, fault: str) -> None:
+        """End an admitted job of a handover that stays, whose start could not be stored, before it builds.
+
+        Its record still says ``queued``, and the handover names it. Had it built here, a
+        server that starts after a kill of this one would find both and send the session to
+        build it a second time. So it does not start: it ends as ``killed``, and its slot and
+        its directory are free for the next job. Its session builds it, under the rule of
+        :meth:`_end_unbuilt_jobs`: only when no later server can build the job as well.
+
+        Args:
+            entry: The admitted job.
+            fault: Why its start could not be stored.
+        """
+        job_id = entry.job_id
+        write_daemon_log('handover_void', reason='start_not_stored', job_ids=[job_id], error=fault)
+        self._scheduler.complete(job_id)
+        self._jobs_changed = True
+        unbuilt = status_payload(STATUS_KILLED, reason=REASON_HANDOVER_VOID)
+        if not self._store_result(job_id, unbuilt) and not void_handover():
+            self._store_result(job_id, status_payload(STATUS_KILLED))
+        self._audit_job_fate(job_id, STATUS_KILLED, entry.spec)
+        self._forget(job_id)
+        # A job has ended, so the results that could not be stored earlier are tried again.
+        self._store_kept_results(but=job_id)
 
     def _exchange(self) -> list[JobEntry]:
         """Admit what may start and publish all jobs, in one mutation of the queue file.
@@ -2230,15 +2268,20 @@ class Daemon:
 
         The jobs it took are written down first, for a session that finds neither an answer
         nor the handover later. When they cannot be, the handover stays and says the same.
+
+        A handover that was not ended for certain is remembered: a later server may find it,
+        so a job of it whose start cannot be stored does not start (:meth:`_admit_ready`).
         """
         if self._from_handover:
             try:
                 note_taken_jobs(process_identity(os.getpid()), self._from_handover)
             except OSError as exc:
                 write_daemon_log('handover_not_removed', error=f'{type(exc).__name__}: {exc}')
+                self._handover_stays = True
                 return
         if not clear_handover():
             write_daemon_log('handover_not_removed')
+            self._handover_stays = True
 
     def _restore_job(self, job_id: str, entry: dict[str, Any], job: dict[str, Any], registry: dict[str, Any]) -> str:
         """Queue one handed-over job; return why not, or ``''`` when it is queued."""
