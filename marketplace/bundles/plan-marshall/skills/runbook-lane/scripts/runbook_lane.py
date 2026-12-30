@@ -68,6 +68,7 @@ import json
 import os
 import re
 import unicodedata
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -3260,15 +3261,29 @@ _HTML_COMMENT_RE = re.compile(r'(?<!\\)<!--(?:-?>|.*?-->)', re.DOTALL)
 #: because every run of whitespace with a line break in it is one line break there.
 _COMMENT_ONLY_LINE_RE = re.compile(r'^ +$', re.MULTILINE)
 
-#: The indentation of a line that opens with an HTML comment four columns or more from the
-#: margin, in a RAW body. A tab counts as four columns.
-_INDENTED_COMMENT_RE = re.compile(r'^(?=[ \t]*\t| {4})[ \t]+(?=<!--)', re.MULTILINE)
+#: The indentation of a non-blank line four columns or more from the margin, in a RAW body.
+#: A tab counts as four columns.
+_INDENTED_LINE_RE = re.compile(r'^(?=[ \t]*\t| {4})[ \t]+(?=\S)', re.MULTILINE)
 
-#: What :func:`_indented_comment_lines` writes at the end of such an indentation. It is no
+#: The block-level element names that open a CommonMark type-6 HTML block.
+_HTML_BLOCK_TAGS = frozenset(
+    (
+        'address article aside base basefont blockquote body caption center col colgroup dd details '
+        'dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 '
+        'head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option '
+        'p param search section summary table tbody td tfoot th thead title tr track ul'
+    ).split()
+)
+
+#: A CommonMark type-1 HTML block opener and a block-level tag start.
+_HTML_TYPE1_RE = re.compile(r'<(pre|script|style|textarea)(?=[\s>]|$)', re.IGNORECASE)
+_HTML_BLOCK_TAG_RE = re.compile(r'</?(?P<name>[a-z][a-z0-9-]*)(?=[\s/>]|$)', re.IGNORECASE)
+
+#: What :func:`_indented_line_starts` writes at the end of such an indentation. It is no
 #: whitespace, so the layout keeps it.
 _INDENT_STAND_IN = '\x01'
 
-#: The opening or closing tag of an HTML element, for :func:`_ends_inside_an_element`. A tag
+#: The opening or closing tag of an HTML element, for :func:`_comment_line_endings`. A tag
 #: that ends in ``/>`` opens its element too: HTML closes none but a void element that way.
 _ELEMENT_TAG_RE = re.compile(
     r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])'
@@ -3280,6 +3295,10 @@ _ELEMENT_TAG_RE = re.compile(
 #: The start of a tag. One that :data:`_ELEMENT_TAG_RE` does not read to its end (an attribute
 #: value with a lone quotation mark, a tag that never closes) is left over in the text.
 _TAG_START_RE = re.compile(r'</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])')
+
+#: An HTML tag at the beginning of a line (up to three spaces in), which opens an HTML block
+#: that runs to the next blank line.
+_LINE_TAG_START_RE = re.compile(r'^ {0,3}</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])', re.MULTILINE)
 
 #: The elements that have no closing tag.
 _VOID_ELEMENTS = frozenset(
@@ -5255,20 +5274,40 @@ def _laid_out(own: str) -> str:
     return re.sub(r'\s+', lambda run: '\n' if '\n' in run.group(0) else ' ', own)
 
 
-def _indented_comment_lines(body: str) -> frozenset[int] | None:
-    """Return where, in :func:`_own_lines` text, a line starts that opens with an indented HTML comment.
+def _indented_line_starts(body: str) -> frozenset[int] | None:
+    """Return where, in :func:`_own_lines` text, a line starts with four columns of indentation.
 
-    Indented by four columns or more, a comment starts no block of its own: Markdown reads its
-    line as part of the paragraph above, so it parts nothing. A tab counts as that much. The
-    layout drops the indentation, so each such line is marked before it and found after it;
+    Indented by four columns or more, a line is a code line rather than HTML or a comment, so it
+    opens no HTML block and its comment starts no block of its own. A tab counts as that much.
+    The layout drops the indentation, so each such line is marked before it and found after it;
     ``None`` says that the marks cannot be told from the body's own text.
     """
     own = _own_block(body)
     if _INDENT_STAND_IN in own:
         return None
-    marked = _laid_out(_INDENTED_COMMENT_RE.sub(lambda indent: indent.group(0)[:-1] + _INDENT_STAND_IN, own))
+    marked = _laid_out(_INDENTED_LINE_RE.sub(lambda indent: indent.group(0)[:-1] + _INDENT_STAND_IN, own))
     marks = [offset for offset, sign in enumerate(marked) if sign == _INDENT_STAND_IN]
     return frozenset(offset - earlier for earlier, offset in enumerate(marks))
+
+
+def _blank_break_newlines(own: str) -> frozenset[int]:
+    """Return the laid-out offsets of newlines that replace a run holding a blank line.
+
+    :func:`_laid_out` collapses every run of whitespace to one character, so a blank line
+    between two blocks leaves no character of its own. The offset of the newline it became
+    is recorded here, in the offsets of :func:`_own_lines` text.
+    """
+    offsets: set[int] = set()
+    laid_offset = 0
+    position = 0
+    for run in re.finditer(r'\s+', own):
+        laid_offset += run.start() - position
+        text = run.group(0)
+        if text.count('\n') >= 2:
+            offsets.add(laid_offset)
+        laid_offset += 1
+        position = run.end()
+    return frozenset(offsets)
 
 
 def _own_statements(body: str) -> str:
@@ -5283,6 +5322,52 @@ def _own_statements(body: str) -> str:
     return _own_lines(body, _ALERT_MARK_STAND_IN).replace(_ALERT_MARK_STAND_IN, ' ')
 
 
+def _backtick_pairing(text: str, base: int = 0) -> tuple[list[tuple[int, int]], list[int | None], list[int]]:
+    """Return the backtick runs of ``text`` and their pairing tables, read once.
+
+    The pairing of a suffix starting at a run is the one :func:`_code_span_contents` gives:
+    a run opens for the first later run of the same length, and only a run with no later
+    equal-length partner is skipped. ``next_equal`` names that later run, and
+    ``next_paired`` the first run at or after an index that can open a span. ``base`` is
+    added to every run's offset.
+    """
+    runs = [(base + match.start(), match.end() - match.start()) for match in _BACKTICK_RUN_RE.finditer(text)]
+    next_equal: list[int | None] = [None] * len(runs)
+    last_by_length: dict[int, int] = {}
+    for index in range(len(runs) - 1, -1, -1):
+        length = runs[index][1]
+        next_equal[index] = last_by_length.get(length)
+        last_by_length[length] = index
+    next_paired = [len(runs)] * (len(runs) + 1)
+    for index in range(len(runs) - 1, -1, -1):
+        next_paired[index] = index if next_equal[index] is not None else next_paired[index + 1]
+    return runs, next_equal, next_paired
+
+
+def _span_covering(
+    runs: list[tuple[int, int]],
+    next_equal: list[int | None],
+    next_paired: list[int],
+    candidate: int,
+    start: int,
+) -> tuple[int | None, int]:
+    """Return the content end of the paired span covering ``start``, and the next run index."""
+    while candidate < len(runs):
+        opener = next_paired[candidate]
+        if opener == len(runs):
+            return None, len(runs)
+        closer = next_equal[opener]
+        assert closer is not None
+        content_start = runs[opener][0] + runs[opener][1]
+        content_end = runs[closer][0]
+        if start < content_start:
+            return None, opener
+        if start < content_end:
+            return content_end, closer + 1
+        candidate = closer + 1
+    return None, candidate
+
+
 def _without_html_comments(lined: str) -> str:
     """Return :func:`_own_lines` text with its closed HTML comments blanked, offsets unchanged.
 
@@ -5290,30 +5375,60 @@ def _without_html_comments(lined: str) -> str:
     backticks are paired over the whole text and over the line alone, because a code span may
     wrap and a lone backtick further up must not take the partner of one in this line. A
     comment that opens inside a line must close on that line, because across a paragraph break
-    Markdown shows it as text. A comment that never closes stays the reviewer's own text.
+    Markdown shows it as text. A comment that never closes stays the reviewer's own text. The
+    backtick runs of the text and of each line are read once, so the cost does not grow with
+    the number of comment lines.
     """
     unfenced = _mask_fenced_code(lined, lined)
-    blanked = lined
+    runs, next_equal, next_paired = _backtick_pairing(unfenced)
+    newlines = [index for index, character in enumerate(lined) if character == '\n']
+    blanked = list(lined)
+    changed = False
     position = 0
+    newline_index = 0
+    run_index = 0
+    line_runs: list[tuple[int, int]] = []
+    line_next_equal: list[int | None] = []
+    line_next_paired: list[int] = []
+    line_run_index = 0
+    line_cache_key: tuple[int, int] | None = None
     while (comment := _HTML_COMMENT_RE.search(lined, position)) is not None:
         start, end = comment.span()
-        line_start = max(position, lined.rfind('\n', 0, start) + 1)
-        line_end = start + len(lined[start:].partition('\n')[0])
-        spans = [
-            (offset + first, offset + last)
-            for offset, text in ((position, unfenced[position:]), (line_start, unfenced[line_start:line_end]))
-            for first, last in _code_span_contents(text)
-        ]
-        quoted_to = next((last for first, last in spans if first <= start < last), None)
+        while newline_index < len(newlines) and newlines[newline_index] < start:
+            newline_index += 1
+        previous_newline = newlines[newline_index - 1] if newline_index else -1
+        raw_line_start = previous_newline + 1
+        line_start = max(position, raw_line_start)
+        line_end = newlines[newline_index] if newline_index < len(newlines) else len(lined)
+        if line_cache_key != (raw_line_start, line_end):
+            line_runs, line_next_equal, line_next_paired = _backtick_pairing(
+                unfenced[raw_line_start:line_end], base=raw_line_start
+            )
+            line_run_index = 0
+            line_cache_key = (raw_line_start, line_end)
+        while line_run_index < len(line_runs) and line_runs[line_run_index][0] < line_start:
+            line_run_index += 1
+        while run_index < len(runs) and runs[run_index][0] < position:
+            run_index += 1
+        quoted_to, run_index = _span_covering(runs, next_equal, next_paired, run_index, start)
+        line_quoted, line_run_index = _span_covering(
+            line_runs, line_next_equal, line_next_paired, line_run_index, start
+        )
+        if quoted_to is None:
+            quoted_to = line_quoted
         inside_a_line = start > 0 and lined[start - 1] != '\n'
         if quoted_to is not None:
-            position = quoted_to + len(unfenced[quoted_to:]) - len(unfenced[quoted_to:].lstrip('`'))
+            end_run = quoted_to
+            while end_run < len(unfenced) and unfenced[end_run] == '`':
+                end_run += 1
+            position = end_run
         elif unfenced[start] != '<' or (inside_a_line and '\n' in comment.group(0)):
             position = start + len('<!--')
         else:
-            blanked = blanked[:start] + ' ' * (end - start) + blanked[end:]
+            blanked[start:end] = ' ' * (end - start)
+            changed = True
             position = end
-    return blanked
+    return ''.join(blanked) if changed else lined
 
 
 def _without_tags(text: str) -> str:
@@ -5408,23 +5523,132 @@ def _has_negation(text: str) -> bool:
     return any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)
 
 
-def _ends_inside_an_element(above: str) -> bool:
-    """Whether ``above`` opens an HTML element that it does not close.
+def _unreadable_tag_starts(text: str, elements: list[re.Match[str]]) -> list[int]:
+    """Return the positions where a tag start stays after the well-formed tags are removed."""
+    pieces: list[tuple[int, int, str]] = []
+    parts: list[str] = []
+    position = 0
+    length = 0
+    for tag in elements:
+        kept = text[position : tag.start()]
+        if kept:
+            pieces.append((length, position, kept))
+            parts.append(kept)
+            length += len(kept)
+        position = tag.end()
+    tail = text[position:]
+    if tail:
+        pieces.append((length, position, tail))
+        parts.append(tail)
+    leftover = ''.join(parts)
+    starts: list[int] = []
+    segment = 0
+    for match in _TAG_START_RE.finditer(leftover):
+        while segment + 1 < len(pieces) and pieces[segment][0] + len(pieces[segment][2]) <= match.start():
+            segment += 1
+        segment_start, original_start, _segment_text = pieces[segment]
+        starts.append(original_start + (match.start() - segment_start))
+    return starts
 
-    A comment line inside such an element (``<details>`` without a blank line) parts nothing:
-    Markdown shows the text above and below it as one run. Any name counts, and a closing tag
-    closes only an element that was opened above it, so text that only looks like a tag never
-    closes an element that is open.
+
+def _html_block_spans(
+    unfenced: str, tag_lines: list[tuple[int, str]], blank_breaks: list[int]
+) -> list[tuple[int, int]]:
+    """Return merged offset spans where a Markdown HTML block opened by a line-start tag is open.
+
+    Type-1 blocks (``pre``, ``script``, ``style``, ``textarea``) end on their closing tag,
+    type-6 blocks (a block-level tag name) and type-7 blocks (a complete tag alone on its line
+    at block start) end on the next blank line. A type-7 line inside a paragraph does not open
+    a block.
     """
-    if _TAG_START_RE.search(_ELEMENT_TAG_RE.sub('', above)):
-        return True  # a tag that cannot be read to its end may open an element
-    open_elements: dict[str, int] = {}
-    for tag in _ELEMENT_TAG_RE.finditer(above):
-        name = tag.group('name').lower()
-        if name not in _VOID_ELEMENTS:
-            step = -1 if tag.group('closing') else 1
-            open_elements[name] = max(0, open_elements.get(name, 0) + step)
-    return any(open_elements.values())
+    spans: list[tuple[int, int]] = []
+    blank_set = set(blank_breaks)
+    for start, text in tag_lines:
+        type1 = _HTML_TYPE1_RE.match(text)
+        if type1 is not None:
+            closer = re.search(rf'</{type1.group(1)}\s*>', unfenced[start:], re.IGNORECASE)
+            if closer is None:
+                spans.append((start, len(unfenced) + 1))
+            else:
+                newline = unfenced.find('\n', start + closer.end())
+                spans.append((start, len(unfenced) + 1 if newline == -1 else newline + 1))
+            continue
+        block = _HTML_BLOCK_TAG_RE.match(text)
+        if block is not None and block.group('name').lower() in _HTML_BLOCK_TAGS:
+            next_blank = bisect_right(blank_breaks, start)
+            end = blank_breaks[next_blank] if next_blank < len(blank_breaks) else len(unfenced) + 1
+            spans.append((start, end))
+            continue
+        if _ELEMENT_TAG_RE.fullmatch(text.strip()) and (start == 0 or start - 1 in blank_set):
+            next_blank = bisect_right(blank_breaks, start)
+            end = blank_breaks[next_blank] if next_blank < len(blank_breaks) else len(unfenced) + 1
+            spans.append((start, end))
+    spans.sort()
+    merged: list[tuple[int, int]] = []
+    for start, end in spans:
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _comment_line_endings(raw: str, words: str, unfenced: str) -> list[int]:
+    """Return the laid-out end offsets of comment-only lines that part two Markdown blocks.
+
+    A comment-only line parts the statement above it only where Markdown shows two blocks:
+    not when it is indented four columns or more, not inside an open HTML element, and not
+    inside an HTML block opened above it. Every tag above the comment lines is read once.
+    """
+    indented = _indented_line_starts(raw)
+    if indented is None:
+        return []
+    own = _own_block(raw)
+    blank_breaks = sorted(_blank_break_newlines(own))
+    tag_lines: list[tuple[int, str]] = []
+    for match in _LINE_TAG_START_RE.finditer(unfenced):
+        if match.start() in indented:
+            continue
+        line_end = unfenced.find('\n', match.start())
+        tag_lines.append((match.start(), unfenced[match.start() : len(unfenced) if line_end == -1 else line_end]))
+    intervals = _html_block_spans(unfenced, tag_lines, blank_breaks)
+    elements = list(_ELEMENT_TAG_RE.finditer(unfenced))
+    events = sorted(
+        ((tag.end(), tag.group('name').lower(), bool(tag.group('closing'))) for tag in elements),
+        key=lambda event: event[0],
+    )
+    unreadable = _unreadable_tag_starts(unfenced, elements)
+    open_counts: dict[str, int] = {}
+    ends: list[int] = []
+    event_index = 0
+    interval_index = 0
+    started_index = 0
+    last_started: re.Match[str] | None = None
+    for line in _COMMENT_ONLY_LINE_RE.finditer(words):
+        position = line.start()
+        if position in indented:
+            continue
+        while interval_index < len(intervals) and intervals[interval_index][1] <= position:
+            interval_index += 1
+        if interval_index < len(intervals) and intervals[interval_index][0] < position:
+            continue
+        while started_index < len(elements) and elements[started_index].start() < position:
+            last_started = elements[started_index]
+            started_index += 1
+        if last_started is not None and last_started.end() > position:
+            continue
+        while event_index < len(events) and events[event_index][0] <= position:
+            _end, name, closing = events[event_index]
+            if name not in _VOID_ELEMENTS:
+                step = -1 if closing else 1
+                open_counts[name] = max(0, open_counts.get(name, 0) + step)
+            event_index += 1
+        if any(open_counts.values()):
+            continue
+        if unreadable and unreadable[0] < position:
+            continue
+        ends.append(line.end())
+    return ends
 
 
 def _acknowledgement_end(raw: str) -> int | None:
@@ -5462,14 +5686,16 @@ def _acknowledgement_end(raw: str) -> int | None:
     at a line break, so text on the following line counts as following it.
 
     A line above the acknowledgement that holds closed HTML comments and nothing else
-    starts its statement as a sentence mark does (:data:`_COMMENT_ONLY_LINE_RE`): Markdown
-    shows the text above and below it as two blocks, so a negation above it that no
-    sentence mark ends (a code sample with ``if not ready:``) is not said of an
-    acknowledgement below it. Nothing else of a line does: not its break, not a tag alone
-    on it, not a comment beside other text, not a comment line that is indented by
-    four columns or more (``indented``, :func:`_indented_comment_lines`), which Markdown
-    reads as part of the paragraph above it, and not one inside an HTML element that is
-    still open (:func:`_ends_inside_an_element`).
+    starts its statement as a sentence mark does (:data:`_COMMENT_ONLY_LINE_RE`), but
+    only where Markdown shows the text above and below it as two blocks: a negation
+    above it that no sentence mark ends (a code sample with ``if not ready:``) is not
+    said of an acknowledgement below it. Nothing else of a line does: not its break, not
+    a tag alone on it, not a comment beside other text, not a comment line that is
+    indented by four columns or more (``indented``, :func:`_indented_line_starts`),
+    not one inside an HTML element that is still open, and not one inside an HTML block
+    that a line beginning with an HTML tag opened without a blank line ending it
+    (:func:`_comment_line_endings`). In doubt it ends nothing, and the tags above the
+    comment lines are read once.
 
     An HTML comment is no part of what the reviewer says, so neither a mark nor a word in
     one counts (:func:`_without_html_comments`). A mark inside a tag ends no sentence and
@@ -5477,22 +5703,18 @@ def _acknowledgement_end(raw: str) -> int | None:
     counts: what looks like a tag may be text.
     """
     end: int | None = None
-    indented = _indented_comment_lines(raw)
     words = _without_html_comments(_own_lines(raw))
     body = words.replace('\n', ' ')
+    if _CONCERN_DISCHARGE_RE.search(body) is None:
+        return None
     lined = _without_tags(words)
     marks = lined.replace('\n', ' ')
-    unfenced = _mask_fenced_code(words, words)
-    comment_lines = [
-        line.end()
-        for line in _COMMENT_ONLY_LINE_RE.finditer(words)
-        if indented is not None
-        and line.start() not in indented
-        and not _ends_inside_an_element(unfenced[: line.start()])
-    ]
+    comment_lines: list[int] | None = None
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
         if marks[match.start() : match.end()] != match.group(0):
             continue
+        if comment_lines is None:
+            comment_lines = _comment_line_endings(raw, words, _mask_fenced_code(words, words))
         boundary = max(marks.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
         boundary = max([boundary, *(line_end for line_end in comment_lines if line_end <= match.start())])
         stops = [marks.find(mark, match.end()) for mark in ('.', '!', '?')]

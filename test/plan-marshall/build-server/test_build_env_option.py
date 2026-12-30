@@ -210,6 +210,35 @@ def test_unreadable_env_is_described_without_an_exception():
     assert isinstance(description.variant, str)
 
 
+@pytest.mark.parametrize(
+    'blank', ['', '   ', '\f', '\v', '\xa0'], ids=['empty', 'spaces', 'form-feed', 'vertical-tab', 'nbsp']
+)
+def test_a_whitespace_only_env_counts_as_not_given(monkeypatch, blank):
+    """Every whitespace-only occurrence is not given rather than an invalid value."""
+    env_vars = _capture_env_vars(monkeypatch, '--env', blank)
+
+    assert env_vars is None
+
+
+def test_an_empty_env_describes_the_same_build():
+    """An option holding no pair counts as not given; a pair beside an empty one counts."""
+    bare = describe_command(_env_command())
+    paired = describe_command(_env_command('--env', 'A=1'))
+
+    assert describe_command(_env_command('--env', '')) == bare
+    assert describe_command(_env_command('--env', '   ')) == bare
+    assert describe_command(_env_command('--env', '', '--env', 'A=1')) == paired
+
+
+def test_describe_command_with_an_invalid_byte_never_raises():
+    """A command whose --env value holds a byte that is not UTF-8 is still described."""
+    control = describe_command(_env_command('--env', 'TOKEN=ok'))
+    description = describe_command(_env_command('--env', 'TOKEN=\udcff'))
+
+    assert control.variant.startswith('env=sha256:')
+    assert isinstance(description.variant, str)
+
+
 def parse_output(text: str) -> dict:
     """Parse the TOON error envelope the refusal emitted."""
     from toon_parser import parse_toon

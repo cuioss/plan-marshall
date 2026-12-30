@@ -10,9 +10,10 @@ pyproject routes through the SHARED factory ``cmd_run`` — the same
 daemon-routing seam Maven, Gradle, and npm use — with the one-shot self-heal
 applied to the in-process leg only (a routed build runs inside the daemon
 child, which re-enters the factory and applies the self-heal there). A build
-carrying ``--env`` or ``--working-dir`` is never routable: the daemon's clean
-baseline environment cannot honour those overrides, so such a build falls back
-in-process under ``auto`` and fails loud under ``execution_mode=daemon``.
+carrying a pair-bearing ``--env`` or ``--working-dir`` is never routable: the
+daemon's clean baseline environment cannot honour those overrides, so such a
+build falls back in-process under ``auto`` and fails loud under
+``execution_mode=daemon``.
 
 The self-heal layer mitigates known worktree ``.pyprojectx``
 cache-corruption symptoms: ``uv: command not found`` (exit 127) and

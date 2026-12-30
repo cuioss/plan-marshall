@@ -27,6 +27,7 @@ The two fixtures are deliberately different:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from argparse import Namespace
@@ -34,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import load_script_module, parse_ns
+from conftest import MARKETPLACE_ROOT, load_script_module, parse_ns
 
 _GIT_WF = ('plan-marshall', 'workflow-integration-git', 'git-workflow.py')
 
@@ -259,19 +260,25 @@ def _seed_logging_module(tree: Path) -> None:
 
     ``generate_executor`` refuses a base whose ``manage-logging/scripts``
     directory is absent (``logging_module_dir_missing``), and the header it
-    emits imports five names from ``plan_logging``. A fixture marketplace
-    without that directory — or with a module missing one of the names — can
-    never produce a runnable executor, whatever else it holds.
+    emits imports its names from ``plan_logging``. The names are read from the
+    executor template so a newly imported helper cannot leave this stand-in
+    unable to start. A fixture marketplace without that directory — or with a
+    module missing one of the names — can never produce a runnable executor,
+    whatever else it holds.
     """
     scripts = tree / 'marketplace' / 'bundles' / 'plan-marshall' / 'skills' / 'manage-logging' / 'scripts'
     scripts.mkdir(parents=True, exist_ok=True)
-    names = (
-        'cleanup_old_script_logs',
-        'extract_plan_id',
-        'get_log_path',
-        'log_entry',
-        'log_script_execution',
-    )
+    template = (
+        MARKETPLACE_ROOT
+        / 'plan-marshall'
+        / 'skills'
+        / 'tools-script-executor'
+        / 'templates'
+        / 'execute-script.py.template'
+    ).read_text(encoding='utf-8')
+    block = re.search(r'from plan_logging import \((.*?)\)', template, re.DOTALL)
+    names = re.findall(r'^\s*([a-z_][a-z0-9_]*)\s*,', block.group(1), re.MULTILINE) if block is not None else []
+    assert names
     body = '"""Stand-in for the names the generated executor header imports."""\n\n'
     body += ''.join(f'def {name}(*_args, **_kwargs):\n    return None\n\n' for name in names)
     (scripts / 'plan_logging.py').write_text(body, encoding='utf-8')

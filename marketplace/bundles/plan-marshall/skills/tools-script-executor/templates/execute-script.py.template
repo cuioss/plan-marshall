@@ -27,7 +27,8 @@ Runtime side-effects:
     pure query — or for a usage probe — would let pre-commit-verify-freshness read that
     dispatch's exit 0 as proof the current working tree was built.
     The entry stamps notation, plan_id (never null — a build invoked outside any plan
-    is recorded under the NO_PLAN sentinel), args (the executor argv), command (the
+    is recorded under the NO_PLAN sentinel), args (the executor argv, with the value of
+    every --env option masked as NAME=***), command (the
     command the wrapper resolved that argv into and actually ran — a different layer
     from args), duration_seconds (the wrapper's measured build duration), outcome (the
     wrapper's whole stdout TOON as a dict), exit_code (recorded even when
@@ -417,6 +418,8 @@ try:
         get_log_path,
         log_entry,
         log_script_execution,
+        mask_env_args,
+        mask_env_text,
     )
 
     # Import the shared TOON parser so the dispatch-failure boundary can surface a
@@ -1231,7 +1234,8 @@ def _append_build_ledger_record(
             carries the ``NO_PLAN`` sentinel, so every ledger row is
             attributable.
         script_args: Arguments forwarded to the dispatched script. Joined into
-            the free-form ``args`` field — the EXECUTOR argv layer.
+            the free-form ``args`` field — the EXECUTOR argv layer — after the
+            value of every ``--env`` option has been masked as ``NAME=***``.
         exit_code: The build exit code (recorded even when non-zero).
         stdout: The captured stdout of the dispatched wrapper — the single
             source of the ``status`` derivation plus the recorded ``command``,
@@ -1262,7 +1266,7 @@ def _append_build_ledger_record(
         record = build_record(
             notation=notation,
             plan_id=plan_id,
-            args=' '.join(script_args) if script_args else None,
+            args=' '.join(mask_env_args(script_args)) if script_args else None,
             command_args=_command_args_value(script_args),
             command=_payload_str(payload, 'command'),
             duration_seconds=_payload_number(payload, 'duration_seconds'),
@@ -2423,6 +2427,21 @@ def main():
 
     script_path = resolve_notation(notation)
     if not script_path:
+        if _is_build_class_notation(notation, subcommand) and not _mentions_help(script_args):
+            try:
+                _rejected_log_file = str(get_log_path(_active_plan_id, 'script'))
+            except (ValueError, OSError):
+                _rejected_log_file = ''
+            _append_build_ledger_record(
+                notation=notation,
+                plan_id=_ledger_plan_id,
+                script_args=script_args,
+                exit_code=1,
+                stdout='',
+                log_file=_rejected_log_file,
+                tree_plan_id=_wrapper_plan_id,
+                tree_project_dir=_wrapper_project_dir,
+            )
         handle_invalid_notation(notation, remaining_args)
 
     if not Path(script_path).exists():
@@ -2521,13 +2540,13 @@ def main():
         )
         exit_code = result.returncode
         stdout_capture = result.stdout
-        stderr_capture = result.stderr
+        stderr_capture = mask_env_text(result.stderr, script_args)
 
         # Stream output to console
         if result.stdout:
             print(result.stdout, end='')
-        if result.stderr:
-            print(result.stderr, end='', file=sys.stderr)
+        if stderr_capture:
+            print(stderr_capture, end='', file=sys.stderr)
 
     except Exception as e:
         print(f"SCRIPT_ERROR\t{notation}\t1\t{str(e)}", file=sys.stderr)

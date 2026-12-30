@@ -10,7 +10,7 @@ layout test module's fixtures.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from test_runbook_lane_review_gate_layout import (
@@ -23,6 +23,7 @@ from test_runbook_lane_review_gate_layout import (
     _sections,
     _thread,
     _verdict,
+    lane,
 )
 
 _SHA = '`abc1234def`'
@@ -379,10 +380,43 @@ def test_a_comment_line_inside_an_element_that_is_still_open_ends_no_statement()
     comment_line = '<!-- marker -->\n'
 
     still_open = f'{opened}{comment_line}{_APPENDED}\n</details>'
-    closed_above = f'{opened}</details>\n{comment_line}{_APPENDED}'
+    closed_above = f'{opened}</details>\n\n{comment_line}{_APPENDED}'
 
     assert _verdict('', _resolved_thread(still_open))['reason'] == 'thread_concern_remains'
     assert _verdict('', _resolved_thread(closed_above))['reason'] == 'all_handled'
+
+
+def test_an_indented_tag_line_does_not_open_an_html_block() -> None:
+    """A four-space indented tag line is code, not an HTML block above the comment line."""
+    body = 'The defect still applies.\n    <div>not ready</div>\n<!-- marker -->\nAddressed in commit eee04d2'
+
+    assert _verdict('', _resolved_thread(body))['reason'] == 'all_handled'
+
+
+def test_a_pre_block_ends_at_its_closing_tag() -> None:
+    """A pre HTML block ends at </pre>, so the comment line below starts a block of its own."""
+    body = '<pre>\nThe defect still applies and is not\n</pre>\n<!-- marker -->\nAddressed in commit eee04d2'
+
+    assert _verdict('', _resolved_thread(body))['reason'] == 'all_handled'
+
+
+def test_an_inline_span_line_does_not_open_an_html_block() -> None:
+    """A span tag beside text is inline markup, not an HTML block over the comment line."""
+    body = 'The defect still applies and is not\n<span>ready</span>\n<!-- marker -->\nAddressed in commit eee04d2'
+
+    assert _verdict('', _resolved_thread(body))['reason'] == 'all_handled'
+
+
+def test_a_comment_line_under_a_closed_element_needs_a_blank_line_to_part_the_statement() -> None:
+    """The only variable is the blank line under the closed element."""
+    opened = '<details>\n<summary>x</summary>\nThe defect still applies and is not\n'
+    comment_line = '<!-- marker -->\n'
+
+    without_blank = f'{opened}</details>\n{comment_line}{_APPENDED}'
+    with_blank = f'{opened}</details>\n\n{comment_line}{_APPENDED}'
+
+    assert _verdict('', _resolved_thread(without_blank))['reason'] == 'thread_concern_remains'
+    assert _verdict('', _resolved_thread(with_blank))['reason'] == 'all_handled'
 
 
 @pytest.mark.parametrize(
@@ -397,7 +431,7 @@ def test_a_closing_tag_above_an_element_does_not_close_it(opening_tag: str) -> N
     below = f'<!-- marker -->\n{_APPENDED}'
 
     assert _verdict('', _resolved_thread(f'{named}{inside}{below}'))['reason'] == 'thread_concern_remains'
-    assert _verdict('', _resolved_thread(f'{inside}</details>\n{below}'))['reason'] == 'all_handled'
+    assert _verdict('', _resolved_thread(f'{inside}</details>\n\n{below}'))['reason'] == 'all_handled'
 
 
 @pytest.mark.parametrize('quote', ['"', "'"], ids=['double-quotes', 'single-quotes'])
@@ -406,7 +440,7 @@ def test_a_closing_tag_in_the_value_of_an_attribute_closes_no_element(quote: str
     opened = '<details>\nThe defect still applies and is not\n'
     below = f'<!-- marker -->\n{_APPENDED}'
     in_a_value = f'<span title={quote}</details>{quote}></span>\n'
-    outside = f'<span title={quote}x{quote}></span></details>\n'
+    outside = f'<span title={quote}x{quote}></span></details>\n\n'
 
     assert _verdict('', _resolved_thread(f'{opened}{in_a_value}{below}\n</details>'))['reason'] == (
         'thread_concern_remains'
@@ -420,12 +454,12 @@ def test_an_opening_tag_with_a_quotation_mark_in_an_unquoted_value_opens_its_ele
     below = f'<!-- marker -->\n{_APPENDED}'
 
     assert _verdict('', _resolved_thread(f'{opened}{below}\n</details>'))['reason'] == 'thread_concern_remains'
-    assert _verdict('', _resolved_thread(f'{opened}</details>\n{below}'))['reason'] == 'all_handled'
+    assert _verdict('', _resolved_thread(f'{opened}</details>\n\n{below}'))['reason'] == 'all_handled'
 
 
 def test_a_tag_that_cannot_be_read_to_its_end_may_open_an_element() -> None:
     """The control ends the value of the attribute, so that the tag and its closing tag are read."""
-    text = 'The defect still applies and is not\n</details>\n'
+    text = 'The defect still applies and is not\n</details>\n\n'
     below = f'<!-- marker -->\n{_APPENDED}'
 
     assert _verdict('', _resolved_thread(f'<details title="x>\n{text}{below}'))['reason'] == 'thread_concern_remains'
@@ -440,7 +474,64 @@ def test_a_tag_with_many_unquoted_values_and_no_end_is_given_up_at_once() -> Non
     below = f'<!-- marker -->\n{_APPENDED}'
 
     assert _verdict('', _resolved_thread(f'<a {attributes}<\n{text}{below}'))['reason'] == 'thread_concern_remains'
-    assert _verdict('', _resolved_thread(f'<a {attributes}>\n{text}</a>\n{below}'))['reason'] == 'all_handled'
+    assert _verdict('', _resolved_thread(f'<a {attributes}>\n{text}</a>\n\n{below}'))['reason'] == 'all_handled'
+
+
+class _CountingPattern:
+    """A regex stand-in that counts every read of the text it is given."""
+
+    def __init__(self, pattern: Any) -> None:
+        self._pattern = pattern
+        self.reads = 0
+
+    def finditer(self, *args: Any, **kwargs: Any) -> Any:
+        self.reads += 1
+        return self._pattern.finditer(*args, **kwargs)
+
+    def search(self, *args: Any, **kwargs: Any) -> Any:
+        self.reads += 1
+        return self._pattern.search(*args, **kwargs)
+
+    def sub(self, *args: Any, **kwargs: Any) -> Any:
+        self.reads += 1
+        return self._pattern.sub(*args, **kwargs)
+
+
+def test_the_elements_above_the_comment_lines_are_read_in_one_pass(monkeypatch) -> None:
+    """Counting the reads, not the clock: the count does not grow with the comment lines."""
+    opened = '<details title="x>\nThe defect still applies and is not\n'
+
+    def reads(count: int) -> int:
+        body = opened + '<!-- marker -->\n' * count + _APPENDED
+        elements = _CountingPattern(lane._ELEMENT_TAG_RE)
+        starts = _CountingPattern(lane._TAG_START_RE)
+        monkeypatch.setattr(lane, '_ELEMENT_TAG_RE', elements)
+        monkeypatch.setattr(lane, '_TAG_START_RE', starts)
+        assert lane._acknowledgement_end(body) is None
+        return elements.reads + starts.reads
+
+    assert reads(5) > 0
+    assert reads(100) == reads(5)
+
+
+def test_many_comment_lines_do_not_multiply_the_text_read(monkeypatch) -> None:
+    """The text read while finding comments stays linear in the body, not comments times text."""
+    read: list[int] = []
+    pairing = lane._backtick_pairing
+
+    def counted(text: str, base: int = 0) -> tuple[list[tuple[int, int]], list[int | None], list[int]]:
+        read.append(len(text))
+        return cast(tuple[list[tuple[int, int]], list[int | None], list[int]], pairing(text, base=base))
+
+    monkeypatch.setattr(lane, '_backtick_pairing', counted)
+    for body in (
+        '\n'.join('<!-- marker -->' for _ in range(200)) + '\n' + _APPENDED,
+        '<!-- marker -->' * 200 + ' ' + _APPENDED,
+    ):
+        read.clear()
+        lane._acknowledgement_end(body)
+        assert read
+        assert sum(read) <= 10 * len(body)
 
 
 def test_the_sample_above_a_comment_line_negates_only_through_its_unended_negation() -> None:

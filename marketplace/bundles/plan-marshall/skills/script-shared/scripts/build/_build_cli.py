@@ -216,7 +216,8 @@ def add_run_subparser(
         help='Environment variable for the build tool, in addition to the caller environment. '
         'Give NAME=VALUE, quote a value containing spaces inside the option '
         '("NAME=\'a value with spaces\'"), and repeat the flag to set more than one. '
-        'A build carrying it is never routed to the build server: auto runs it in process '
+        'An empty or whitespace-only occurrence holds no pair and counts as not given. '
+        'A build carrying a pair is never routed to the build server: auto runs it in process '
         'with reason env_or_working_dir_set, daemon refuses it.',
     )
     run_parser.add_argument(

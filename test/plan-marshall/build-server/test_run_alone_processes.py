@@ -44,7 +44,12 @@ with slot.directory_lock(
     job_id=os.environ.get('MARSHALLD_JOB', ''),
 ):
     start = time.time()
-    time.sleep(float(sys.argv[-1]))
+    with open({started!r}, 'w', encoding='utf-8') as marker:
+        marker.write(repr(start))
+    while {wait_for!r} and not os.path.exists({wait_for!r}):
+        time.sleep(0.01)
+    if not {wait_for!r}:
+        time.sleep(float(sys.argv[-1]))
     with open({spans!r}, 'a') as handle:
         handle.write('%s %r %r\\n' % (os.path.basename(tree), start, time.time()))
 """
@@ -61,22 +66,41 @@ class _Builds:
         )
         self._children: list[asyncio.subprocess.Process] = []
 
-    def _command(self, name: str, seconds: float, flags: tuple[str, ...]) -> tuple[list[str], str]:
+    def _started_path(self, name: str) -> Path:
+        return self._tmp_path / f'{name}.started'
+
+    def started(self, name: str) -> bool:
+        """Tell whether the build ``name`` has taken its directory and begun."""
+        return self._started_path(name).exists()
+
+    def _command(
+        self, name: str, seconds: float, flags: tuple[str, ...], hold_until: str | None = None
+    ) -> tuple[list[str], str]:
         tree = self._tmp_path / name
         script = tree / '.plan' / 'execute-script.py'
         script.parent.mkdir(parents=True, exist_ok=True)
+        wait_for = str(self._started_path(hold_until)) if hold_until else ''
         script.write_text(
             # The daemon starts its children without PYTHONPATH, so the path is stated here.
-            _BUILD.format(paths=[path for path in sys.path if path], spans=str(self._spans)),
+            _BUILD.format(
+                paths=[path for path in sys.path if path],
+                spans=str(self._spans),
+                started=str(self._started_path(name)),
+                wait_for=wait_for,
+            ),
             encoding='utf-8',
         )
         return [sys.executable, str(script), NOTATION, 'run', *flags, '--command-args', str(seconds)], str(tree)
 
     async def start(
-        self, name: str, route: str, *flags: str, seconds: float = 0.3
+        self, name: str, route: str, *flags: str, seconds: float = 0.3, hold_until: str | None = None
     ) -> asyncio.subprocess.Process | None:
-        """Start a build and return once it is known to the machine."""
-        command, tree = self._command(name, seconds, flags)
+        """Start a build and return once it is known to the machine.
+
+        ``hold_until`` keeps this build running until the build of that name has started,
+        instead of ending it after ``seconds``.
+        """
+        command, tree = self._command(name, seconds, flags, hold_until)
         if route == 'server':
             spec = make_job_spec(command, tree, tree, name)
             await self.daemon.handle_request({'op': 'submit', 'job': spec.to_dict()})
@@ -192,8 +216,14 @@ ROUTE_PAIRS = pytest.mark.parametrize(
 )
 def test_no_other_build_runs_beside_a_flagged_one(run, first, second, first_flags, second_flags, overlaps):
     async def scenario(builds):
-        await builds.start('one', first, *first_flags, seconds=1.0)
-        await builds.start('two', second, *second_flags)
+        if overlaps:
+            # The control shows that two builds may overlap: the first stays until the second starts.
+            await builds.start('one', first, *first_flags, hold_until='two')
+            await builds.until(lambda: builds.started('one'))
+            await builds.start('two', second, *second_flags)
+        else:
+            await builds.start('one', first, *first_flags, seconds=1.0)
+            await builds.start('two', second, *second_flags)
         spans = await builds.all_ran('one', 'two')
 
         assert overlap(spans['one'], spans['two']) is overlaps

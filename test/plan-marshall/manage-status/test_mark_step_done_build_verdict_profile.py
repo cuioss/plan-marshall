@@ -149,3 +149,27 @@ def test_the_reported_canonical_of_a_profile_gate_is_a_gate_arm():
 
     assert arm == 'verify'
     assert arm in _mark_step.BUILD_GATE_ARMS
+
+
+@pytest.mark.parametrize('with_field', [True, False], ids=['with-command-args', 'without-command-args'])
+def test_the_build_arm_reads_a_masked_env_value_like_the_plain_one(with_field):
+    """The build-arm reader gives the same answer for a masked row and its plain form."""
+    plain = _build_row('a-plan', args='run --command-args quality-gate --env TOKEN=SECRET')
+    masked = _build_row('a-plan', args='run --command-args quality-gate --env TOKEN=***')
+    if not with_field:
+        plain.pop('command_args', None)
+        masked.pop('command_args', None)
+
+    assert _mark_step._build_row_arm(plain) == _mark_step._build_row_arm(masked)
+    if with_field:
+        assert _mark_step._build_row_arm(plain) == 'quality-gate'
+    else:
+        assert _mark_step._build_row_arm(plain) is None
+
+
+def test_the_build_arm_still_reads_a_legacy_row_without_the_recorded_payload():
+    """The control: a legacy row carrying no --env option is still read."""
+    row = _build_row('a-plan', args='run --command-args quality-gate')
+    row.pop('command_args', None)
+
+    assert _mark_step._build_row_arm(row) == 'quality-gate'

@@ -133,7 +133,7 @@ ERROR_DIRECTORY_BUSY = 'directory_busy'
 
 ENV_NOT_APPLIED_HINT = (
     'Set these variables with --env; the build server does not pass them to the build, '
-    'and a build carrying --env runs in process.'
+    'and a build carrying an --env pair runs in process.'
 )
 """The text beside ``env_not_applied`` naming ``--env`` as the way to set them."""
 
@@ -1274,9 +1274,9 @@ path-shaped flags are checked, and none of them can arrive here relative:
   resolutions agree, and when it does not — the finalize move-back window — the tree
   the routing process resolved travels beside it as ``--resolved-project-dir`` (see
   :func:`_carry_resolved_tree`), already absolute.
-* ``--working-dir`` and ``--env`` make a build daemon-incompatible, so such a
-  build never reaches this seam at all — under ``auto`` it falls back in-process
-  before routing, and under ``daemon`` it fails loud (see ``cmd_run``).
+* ``--working-dir`` and a pair-bearing ``--env`` make a build daemon-incompatible,
+  so such a build never reaches this seam at all — under ``auto`` it falls back
+  in-process before routing, and under ``daemon`` it fails loud (see ``cmd_run``).
 * ``--root`` is declared only on the ``discover`` subcommand and on Gradle's
   ``find-project``, so it cannot appear in the routed ``run`` argv.
 """
@@ -1993,16 +1993,23 @@ def create_execute_handlers(
         env_vars = None
         raw_env = getattr(args, 'env', None)
         if raw_env is not None:
-            try:
-                env_vars = parse_env_pairs(raw_env if isinstance(raw_env, str) else list(raw_env))
-            except EnvParseError as exc:
-                return _emit_invalid_env(
-                    config.tool_name,
-                    command_args,
-                    getattr(args, 'format', 'toon'),
-                    f'invalid --env: {exc}',
-                    plan_id,
-                )
+            raw_values = [raw_env] if isinstance(raw_env, str) else list(raw_env)
+            nonblank = [value for value in raw_values if value.strip()]
+            if nonblank:
+                try:
+                    env_vars = parse_env_pairs(nonblank)
+                except EnvParseError as exc:
+                    return _emit_invalid_env(
+                        config.tool_name,
+                        command_args,
+                        getattr(args, 'format', 'toon'),
+                        f'invalid --env: {exc}',
+                        plan_id,
+                    )
+                if not env_vars:
+                    # An empty or whitespace-only option holds no pair and counts as
+                    # not given — what a caller gets from an unset shell variable.
+                    env_vars = None
 
         # Optional working_dir support
         working_dir = getattr(args, 'working_dir', None) if config.supports_working_dir else None

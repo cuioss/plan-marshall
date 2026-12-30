@@ -84,6 +84,7 @@ def test_a_cancelled_build_ends_as_killed_with_the_reason_and_no_session_builds_
     # A cancel whose first answer was lost is sent again, and still reads what ended the build.
     again = _cancel(cancelled, site.tree)
     assert (again['cancelled'], 'already ended (killed: cancelled)' in again['message']) == (False, True)
+    poll_until(lambda: site.settled(cancelled), timeout_seconds=20, description='the cancelled build to settle')
     assert site.fates()[cancelled] == 'killed'
     if state == 'queued':
         assert (site.runs('two'), site.record(other)['status'], gone(processes)) == (0, 'running', False)
@@ -150,7 +151,7 @@ def test_a_cancel_of_a_build_that_is_not_open_changes_nothing(site, known):
     """An ended build keeps its result, also after a second cancel; an unknown id is an error."""
     site.start()
     job = site.submit('two:brief')
-    poll_until(lambda: site.record(job)['status'] == 'success', timeout_seconds=20, description='the build to end')
+    poll_until(lambda: site.settled(job), timeout_seconds=20, description='the build to end')
     before = (site.record(job), site.fates())
 
     results = [_cancel(job if known else 'no-such-job', site.tree) for _ in range(2)]
@@ -321,7 +322,7 @@ def test_a_cancelled_build_adds_nothing_to_the_learned_times(site, ended_by):
         _cancel(job, site.tree)
     else:
         site.release('one')
-    poll_until(lambda: site.record(job)['status'] != 'running', timeout_seconds=20, description='the build to end')
+    poll_until(lambda: site.settled(job), timeout_seconds=20, description='the build to end')
 
     learned = marshalld.BuildHistory().estimate(NOTATION, str(site.tree), 'one:held')
     assert (learned is None) is (ended_by == 'a-cancel')

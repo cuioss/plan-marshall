@@ -458,7 +458,8 @@ TIMED OUT, a module-scoped `module-tests` that FAILED, and a single-directory
 its evidence `corroborated`.
 
 The scope needed to catch that was already in the substrate: every row records
-`args` (the executor argv) and `outcome` (the wrapper's own stdout TOON). This is
+`args` (the executor argv, with `--env` values masked as `NAME=***`) and `outcome`
+(the wrapper's own stdout TOON). This is
 a gap in the PREDICATE, not in the data. Each candidate row is therefore also
 compared on **blast radius**:
 
