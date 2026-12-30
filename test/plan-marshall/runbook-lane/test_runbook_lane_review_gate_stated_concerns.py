@@ -495,20 +495,22 @@ def test_the_elements_above_the_comment_lines_are_read_in_one_pass(monkeypatch) 
 
 def test_many_comment_lines_do_not_multiply_the_text_read(monkeypatch) -> None:
     """The text read while finding comments stays linear in the body, not comments times text."""
-    body = '\n'.join('<!-- marker -->' for _ in range(200)) + '\n' + _APPENDED
     read: list[int] = []
-    code_spans = lane._code_span_contents
+    pairing = lane._backtick_pairing
 
-    def counted(text: str) -> list[tuple[int, int]]:
+    def counted(text: str, base: int = 0) -> tuple[list[tuple[int, int]], list[int | None], list[int]]:
         read.append(len(text))
-        return code_spans(text)
+        return pairing(text, base=base)
 
-    monkeypatch.setattr(lane, '_code_span_contents', counted)
-
-    lane._acknowledgement_end(body)
-
-    assert read
-    assert sum(read) <= 10 * len(body)
+    monkeypatch.setattr(lane, '_backtick_pairing', counted)
+    for body in (
+        '\n'.join('<!-- marker -->' for _ in range(200)) + '\n' + _APPENDED,
+        '<!-- marker -->' * 200 + ' ' + _APPENDED,
+    ):
+        read.clear()
+        lane._acknowledgement_end(body)
+        assert read
+        assert sum(read) <= 10 * len(body)
 
 
 def test_the_sample_above_a_comment_line_negates_only_through_its_unended_negation() -> None:
