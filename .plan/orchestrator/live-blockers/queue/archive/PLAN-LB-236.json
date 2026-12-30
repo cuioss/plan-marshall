@@ -2,10 +2,10 @@
   "id": "PLAN-LB-236",
   "slug": "build-environment-reaches-maven-and-gradle",
   "workstream": "WS-02",
-  "status": "running",
+  "status": "shipped",
   "lane": "runbook",
   "plan_marshall_plan_id": "lb-236-build-environment-reaches-maven-and-gradle",
-  "pr": "",
-  "landing": "",
+  "pr": "2230",
+  "landing": "landings/PLAN-LB-236.md",
   "seq": 236
 }
