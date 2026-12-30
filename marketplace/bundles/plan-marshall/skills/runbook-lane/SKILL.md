@@ -314,15 +314,15 @@ around it. A line that holds only closed HTML comments also ends the statement i
 counts, so a negation above it that no sentence mark ends (`if not ready:` in a code sample) does
 not negate an acknowledgement below it; a line break, a blank line, a line that holds only a tag, a
 comment beside other text, a comment line indented by four columns or more and one inside an HTML
-element that is still open (`<details>` without its closing tag above the line) end no statement. A
+element that is still open (`<details>` with no closing tag between it and the line) end no statement. A
 comment that never closes, one quoted as code, and one that opens inside a line and closes on
 another are read as the bot's own text. A comment in which a bot refuses, in the first person, to
 mark the finding as handled is a remaining concern as well (`thread_concern_remains`) while it is
 the last comment of that bot in the thread, also below a later comment of another bot:
 `I am not marking the finding as addressed`, `I cannot mark the finding as addressed yet`. The verb
 may also be `can't`, `won't` or `will not`, the last word `resolved` or `fixed`, and the object
-`it`, `this` or `this finding`. An acknowledgement in the same reply does not discharge it, because it may speak of one part only; in the opening comment one
-that follows the refusal does. Text about code that does not mark something as resolved is no such
+`it`, `this` or `this finding`. An acknowledgement in the same reply does not discharge it, because
+it may speak of one part only; in the opening comment one that follows the refusal does. Text about code that does not mark something as resolved is no such
 refusal, and neither is one that stands alone between quotation marks or in a code span. A code span that
 wraps is recognised inside a plain paragraph or list entry only. A refusal in a reply has one
 way out: a later reply of the same bot that carries no refusal and no concern phrase. A reply of the

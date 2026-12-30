@@ -385,6 +385,21 @@ def test_a_comment_line_inside_an_element_that_is_still_open_ends_no_statement()
     assert _verdict('', _resolved_thread(closed_above))['reason'] == 'all_handled'
 
 
+@pytest.mark.parametrize(
+    'opening_tag',
+    ['<details>', '<details open>', '<details/>', '<DETAILS>'],
+    ids=['plain', 'with-an-attribute', 'written-as-an-empty-tag', 'upper-case'],
+)
+def test_a_closing_tag_above_an_element_does_not_close_it(opening_tag: str) -> None:
+    """The control moves the closing tag that is only named in the first sentence below the element's text."""
+    named = 'A `</details>` is named here.\n\n'
+    inside = f'{opening_tag}\nThe defect still applies and is not\n'
+    below = f'<!-- marker -->\n{_APPENDED}'
+
+    assert _verdict('', _resolved_thread(f'{named}{inside}{below}'))['reason'] == 'thread_concern_remains'
+    assert _verdict('', _resolved_thread(f'{inside}</details>\n{below}'))['reason'] == 'all_handled'
+
+
 def test_the_sample_above_a_comment_line_negates_only_through_its_unended_negation() -> None:
     """The control ends the negation of the sample with a full stop, and takes the comment line out."""
     ended = _UNENDED_SAMPLE.replace('if not ready:', 'It is not ready.')

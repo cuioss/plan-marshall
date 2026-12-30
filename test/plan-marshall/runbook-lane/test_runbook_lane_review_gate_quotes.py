@@ -168,6 +168,19 @@ def test_a_tag_that_never_closes_in_an_alert_takes_no_refusal_below_it_out() -> 
 
 
 @pytest.mark.parametrize(
+    'unclosed',
+    ['<a I am not marking the finding as addressed\x00', '<!-- I am not marking the finding as addressed --\x00'],
+    ids=['tag', 'comment'],
+)
+def test_a_control_character_of_the_body_closes_neither_a_tag_nor_a_comment(unclosed: str) -> None:
+    """The control says something else in place of the refusal."""
+    alert = f'> [!NOTE]\n> See {unclosed}\n'
+
+    _assert_blocks(_verdict(_THANKS + alert))
+    _assert_discharged(_verdict(_THANKS + alert.replace('I am not marking the finding as addressed', 'It is fine')))
+
+
+@pytest.mark.parametrize(
     'body',
     [
         '> [!NOTE]\n> > I am not marking\n> > the finding as addressed.\n',

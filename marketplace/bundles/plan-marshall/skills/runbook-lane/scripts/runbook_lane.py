@@ -3268,8 +3268,9 @@ _INDENTED_COMMENT_RE = re.compile(r'^(?=[ \t]*\t| {4})[ \t]+(?=<!--)', re.MULTIL
 #: whitespace, so the layout keeps it.
 _INDENT_STAND_IN = '\x01'
 
-#: The opening or closing tag of an HTML element, for :func:`_ends_inside_an_element`.
-_ELEMENT_TAG_RE = re.compile(r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])[^<>]*?(?P<empty>/)?>')
+#: The opening or closing tag of an HTML element, for :func:`_ends_inside_an_element`. A tag
+#: that ends in ``/>`` opens its element too: HTML closes none but a void element that way.
+_ELEMENT_TAG_RE = re.compile(r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])[^<>]*>')
 
 #: The elements that have no closing tag.
 _VOID_ELEMENTS = frozenset(
@@ -5402,16 +5403,17 @@ def _ends_inside_an_element(above: str) -> bool:
     """Whether ``above`` opens an HTML element that it does not close.
 
     A comment line inside such an element (``<details>`` without a blank line) parts nothing:
-    Markdown shows the text above and below it as one run. A name that is opened more often
-    than closed counts, whatever it is, so text that only looks like a tag errs toward a
-    statement that goes on.
+    Markdown shows the text above and below it as one run. Any name counts, and a closing tag
+    closes only an element that was opened above it, so text that only looks like a tag never
+    closes an element that is open.
     """
     open_elements: dict[str, int] = {}
     for tag in _ELEMENT_TAG_RE.finditer(above):
         name = tag.group('name').lower()
-        if name not in _VOID_ELEMENTS and not tag.group('empty'):
-            open_elements[name] = open_elements.get(name, 0) + (-1 if tag.group('closing') else 1)
-    return any(count > 0 for count in open_elements.values())
+        if name not in _VOID_ELEMENTS:
+            step = -1 if tag.group('closing') else 1
+            open_elements[name] = max(0, open_elements.get(name, 0) + step)
+    return any(open_elements.values())
 
 
 def _acknowledgement_end(raw: str) -> int | None:
@@ -5549,7 +5551,10 @@ def _refuses_to_call_it_handled(comment: dict[str, Any], *, opens_the_thread: bo
     """
     raw = str(comment.get('body') or '')
     ack_end = (_acknowledgement_end(raw) or 0) if opens_the_thread else 0
-    return _states_an_objection(_own_lines(raw, _ALERT_MARK_STAND_IN), ack_end)
+    # A body that holds the stand-in itself is read with the marks kept, so that no character of
+    # the reviewer's is taken for a mark and closes a tag or a comment.
+    alert_mark = '>' if _ALERT_MARK_STAND_IN in raw else _ALERT_MARK_STAND_IN
+    return _states_an_objection(_own_lines(raw, alert_mark), ack_end)
 
 
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
