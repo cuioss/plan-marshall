@@ -130,6 +130,7 @@ def test_the_wait_for_the_end_of_the_jobs_fails_with_a_message_at_its_bound(serv
         if second_ends:
             assert [reply['status'] for reply in await _replies_once_ended(server, *jobs)] == ['success'] * 2
             return
+        await _replies_once_ended(server, jobs[0])
         with pytest.raises(pytest.fail.Exception, match=r'not every job ended within 0\.2 seconds: success, '):
             await _replies_once_ended(server, *jobs, bound_seconds=0.2)
 

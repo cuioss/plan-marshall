@@ -247,8 +247,10 @@ def test_only_a_later_reply_of_the_reviewer_without_an_objection_discharges(
         ('', _OBJECTED),
         (None, _OBJECTED),
         ('tomorrow', _OBJECTED),
+        ('2026-01-02 12:00', _OBJECTED),
         (_AFTER, ''),
         (_AFTER, None),
+        (_AFTER, 'yesterday'),
     ],
     ids=[
         'edited-after-the-refusal',
@@ -257,13 +259,42 @@ def test_only_a_later_reply_of_the_reviewer_without_an_objection_discharges(
         'empty-time',
         'missing-time',
         'a-word-for-a-time',
+        'another-form-of-a-time',
         'refusal-with-an-empty-time',
         'refusal-without-a-time',
+        'refusal-with-a-word-for-a-time',
     ],
 )
 def test_an_acknowledgement_in_the_opening_never_lifts_a_refusal_in_a_reply(edited: Any, objected: Any) -> None:
     """The control adds the reviewer's later reply below the same two comments."""
     thread = (_comment(_ACKNOWLEDGED, updated_at=edited), _objection(updated_at=objected))
+
+    assert _reason(*thread) == 'thread_concern_remains'
+    assert _reason(*thread, _comment('Review thread resolved.', updated_at=_AFTER)) == 'all_handled'
+
+
+@pytest.mark.parametrize(
+    ('opening', 'refusal'),
+    [
+        (_DEFECT, _OBJECTION),
+        (f'{_DEFECT}\n\nNot addressed in commits eee04d2 to c5429c2', _OBJECTION),
+        (f'{_DEFECT}\n\nAddressed in commits eee04d2 to come', _OBJECTION),
+        (f'{_ACKNOWLEDGED}\n\nThe defect still applies.', _OBJECTION),
+        (f'{_ACKNOWLEDGED}\n\nI cannot mark it as fixed yet.', _OBJECTION),
+        (_ACKNOWLEDGED, f'{_OBJECTION} The defect still applies.'),
+    ],
+    ids=[
+        'no-acknowledgement',
+        'negated',
+        'no-commit',
+        'followed-by-a-concern',
+        'followed-by-an-objection',
+        'concern-phrase-beside-the-refusal',
+    ],
+)
+def test_a_refusal_stands_whatever_the_opening_edited_after_it_says(opening: str, refusal: str) -> None:
+    """The control adds the reviewer's later reply below the same two comments."""
+    thread = (_comment(opening, updated_at=_AFTER), _objection(refusal))
 
     assert _reason(*thread) == 'thread_concern_remains'
     assert _reason(*thread, _comment('Review thread resolved.', updated_at=_AFTER)) == 'all_handled'

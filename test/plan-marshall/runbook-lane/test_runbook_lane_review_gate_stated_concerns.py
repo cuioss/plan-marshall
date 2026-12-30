@@ -345,6 +345,34 @@ def test_a_line_that_holds_only_html_comments_ends_the_statement_a_negation_coun
     assert verdict['reason'] == reason, verdict
 
 
+@pytest.mark.parametrize(
+    ('indentation', 'reason'),
+    [
+        ('', 'all_handled'),
+        ('   ', 'all_handled'),
+        ('    ', 'thread_concern_remains'),
+        ('\t', 'thread_concern_remains'),
+        (' \t', 'thread_concern_remains'),
+    ],
+    ids=['at-the-margin', 'three-spaces', 'four-spaces', 'a-tab', 'a-space-and-a-tab'],
+)
+def test_a_comment_line_that_markdown_reads_into_the_paragraph_ends_no_statement(indentation: str, reason: str) -> None:
+    """The only variable is how far the comment line is indented below a line that negates."""
+    body = f'The guard still applies. The retry path is not\n{indentation}<!-- marker -->\n{_APPENDED}'
+
+    verdict = _verdict('', _resolved_thread(body))
+
+    assert verdict['reason'] == reason, verdict
+
+
+def test_a_body_that_holds_the_sign_an_indented_comment_line_is_marked_with_parts_at_no_comment_line() -> None:
+    """The only variable is the control character in the first sentence."""
+    body = 'The guard still applies{}. The retry path is not\n<!-- marker -->\n' + _APPENDED
+
+    assert _verdict('', _resolved_thread(body.format('\x01')))['reason'] == 'thread_concern_remains'
+    assert _verdict('', _resolved_thread(body.format('')))['reason'] == 'all_handled'
+
+
 def test_the_sample_above_a_comment_line_negates_only_through_its_unended_negation() -> None:
     """The control ends the negation of the sample with a full stop, and takes the comment line out."""
     ended = _UNENDED_SAMPLE.replace('if not ready:', 'It is not ready.')

@@ -307,30 +307,31 @@ from the bot's own words only, so a Markdown block quote and a closed learnings 
 out, while a section that never closes is read as the bot's own text. An alert (`> [!NOTE]`) is the
 bot's own text too: the mark that starts each of its lines is no word, so a refusal or a concern
 phrase that wraps over its lines is read as one statement, while an acknowledgement inside an alert
-discharges nothing. An HTML comment beside an
-acknowledgement is no part of its sentence, and neither a mark nor a negation in it counts; a mark
-inside an HTML tag ends no sentence either, and an acknowledgement inside a comment or a tag is none.
-A line that holds only markup parts the lines around it. A line that holds only closed HTML comments
-also ends the statement in which a negation counts, so a negation above it that no sentence mark ends
-(`if not ready:` in a code sample) does not negate an acknowledgement below it; a line break, a blank
-line, a line that holds only a tag and a comment beside other text end no statement. A comment that never closes, one quoted as
-code, and one that opens inside a line and closes on another are read as the bot's own text.
-A last bot comment in which the bot refuses, in the first person, to mark the finding as handled is a
-remaining concern as well (`thread_concern_remains`): `I am not marking the finding as addressed`,
-`I cannot mark the finding as addressed yet`. The verb may also be `can't`, `won't` or `will not`, the
+discharges nothing. An HTML comment beside an acknowledgement is no part of its sentence, and
+neither a mark nor a negation in it counts; a mark inside an HTML tag ends no sentence either, and
+an acknowledgement inside a comment or a tag is none. A line that holds only markup parts the lines
+around it. A line that holds only closed HTML comments also ends the statement in which a negation
+counts, so a negation above it that no sentence mark ends (`if not ready:` in a code sample) does
+not negate an acknowledgement below it; a line break, a blank line, a line that holds only a tag, a
+comment beside other text and a comment line indented by four columns or more end no statement. A
+comment that never closes, one quoted as code, and one that opens inside a line and closes on
+another are read as the bot's own text. A comment in which a bot refuses, in the first person, to
+mark the finding as handled is a remaining concern as well (`thread_concern_remains`) while it is
+the last comment of that bot in the thread, also below a later comment of another bot:
+`I am not marking the finding as addressed`, `I cannot mark the finding as addressed yet`. The verb may also be `can't`, `won't` or `will not`, the
 last word `resolved` or `fixed`, and the object `it`, `this` or `this finding`. An acknowledgement in
 the same reply does not discharge it, because it may speak of one part only; in the opening comment one
 that follows the refusal does. Text about code that does not mark something as resolved is no such
 refusal, and neither is one that stands alone between quotation marks or in a code span. A code span that
-wraps is recognised inside a plain paragraph or list entry only. There is one
+wraps is recognised inside a plain paragraph or list entry only. A refusal in a reply has one
 way out: a later reply of the same bot that carries no refusal and no concern phrase. A reply of the
 lane, of a human or of another bot is none, and neither is anything in the opening comment below a
 refusing reply, whenever that comment was edited: the provider states only the time of the last edit,
 so an acknowledgement there cannot be placed after the refusal. When the reviewer only edited its
 opening comment, the run answers in the thread (`ci pr thread-reply`), asks the reviewer to confirm
 that the finding is handled, and waits for its reply (`ci pr wait-for-comments`). The gate opens on
-that reply and on nothing the run writes itself. Any other wording of a disagreement (`the thread remains
-open`) is not recognised: read the bot's last reply in every resolved thread;
+that reply and on nothing the run writes itself. Any other wording of a disagreement
+(`the thread remains open`) is not recognised: read the bot's last reply in every resolved thread;
 a disposition line names no real evidence
 (`disposition_unparsable` — a commit sha or a stated reason; a placeholder such as `TBD`, `-` or
 `n/a` is not evidence); or the read is undecidable (`undecidable_read`) — a failed or truncated

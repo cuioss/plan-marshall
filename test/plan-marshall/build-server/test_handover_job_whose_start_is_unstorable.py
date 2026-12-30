@@ -112,8 +112,10 @@ def test_only_a_job_of_a_handover_that_stays_does_not_start_when_its_start_canno
     server.run(scenario)
 
 
-@pytest.mark.parametrize('handover', STAYS)
+@pytest.mark.parametrize('handover', [*STAYS, ENDED], ids=['note', 'removal', 'control-the-handover-was-ended'])
 def test_a_job_that_did_not_start_frees_its_directory_and_its_slot(server, monkeypatch, handover):
+    """The control ends the handover: the job then builds in its directory, and the same submit joins it."""
+
     async def scenario(server):
         job = await _next_server_with_a_job_of_the_handover(server, monkeypatch, handover)
         _let_no_start_be_stored(server, monkeypatch, lambda job_id: job_id == job)
@@ -121,17 +123,21 @@ def test_a_job_that_did_not_start_frees_its_directory_and_its_slot(server, monke
         await _free_the_directory(server)
 
         later = await server.submit('a/w1')
-
-        assert (await server.status(later))['status'] == 'running'
         await asyncio.sleep(0.01)
-        assert server.job_env == [later]
-        assert server.daemon._scheduler.entry(job) is None
+
+        freed = handover != ENDED
+        assert (await server.status(later))['status'] == 'running'
+        assert (later != job) is freed
+        assert server.job_env == ([later] if freed else [job])
+        assert (server.daemon._scheduler.entry(job) is None) is freed
 
     server.run(scenario)
 
 
-@pytest.mark.parametrize('handover', STAYS)
+@pytest.mark.parametrize('handover', [*STAYS, ENDED], ids=['note', 'removal', 'control-the-handover-was-ended'])
 def test_the_daemon_log_names_the_job_that_did_not_start_and_the_cause(server, monkeypatch, handover):
+    """The control ends the handover: the job starts, and no line says that it did not."""
+
     async def scenario(server):
         job = await _next_server_with_a_job_of_the_handover(server, monkeypatch, handover)
         before = len(_handover_voids(server))
@@ -140,8 +146,32 @@ def test_the_daemon_log_names_the_job_that_did_not_start_and_the_cause(server, m
         await _free_the_directory(server)
 
         named = _handover_voids(server)[before:]
-        assert [(event['reason'], event['job_ids']) for event in named] == [('start_not_stored', [job])]
-        assert 'No space left on device' in named[0]['error']
+        expected = [] if handover == ENDED else [('start_not_stored', [job], f'OSError: {DISK_FULL}')]
+        assert [(event['reason'], event['job_ids'], event['error']) for event in named] == expected
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize(
+    ('marked_void', 'reply'),
+    [(True, ('killed', 'handover_void')), (False, ('killed', None))],
+    ids=['the-handover-is-marked-void', 'the-handover-cannot-be-marked-void'],
+)
+def test_a_job_whose_end_cannot_be_stored_either_is_sent_to_its_session_only_below_a_void_handover(
+    server, monkeypatch, marked_void, reply
+):
+    """The only variable is whether the handover could be marked void, so that no later server builds the job."""
+
+    async def scenario(server):
+        job = await _next_server_with_a_job_of_the_handover(server, monkeypatch, 'removal')
+        _let_no_start_be_stored(server, monkeypatch, lambda job_id: job_id == job)
+        monkeypatch.setattr(server.daemon._journal, 'record_result', _refuse)
+        monkeypatch.setattr(marshalld, 'void_handover', lambda: marked_void)
+
+        await _free_the_directory(server)
+
+        answer = await server.status(job)
+        assert (answer['status'], answer.get('reason'), job in server.job_env) == (*reply, False)
 
     server.run(scenario)
 

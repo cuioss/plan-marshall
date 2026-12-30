@@ -3260,6 +3260,14 @@ _HTML_COMMENT_RE = re.compile(r'(?<!\\)<!--(?:-?>|.*?-->)', re.DOTALL)
 #: because every run of whitespace with a line break in it is one line break there.
 _COMMENT_ONLY_LINE_RE = re.compile(r'^ +$', re.MULTILINE)
 
+#: The indentation of a line that opens with an HTML comment four columns or more from the
+#: margin, in a RAW body. A tab counts as four columns.
+_INDENTED_COMMENT_RE = re.compile(r'^(?=[ \t]*\t| {4})[ \t]+(?=<!--)', re.MULTILINE)
+
+#: What :func:`_indented_comment_lines` writes at the end of such an indentation. It is no
+#: whitespace, so the layout keeps it.
+_INDENT_STAND_IN = '\x01'
+
 #: An HTML tag, which is markup around a statement. ``a < b`` and a linked address are none,
 #: and neither are words between angle brackets that are no attributes (``<is it?>``): a mark
 #: may stand in the value of an attribute, not in its name.
@@ -5216,8 +5224,33 @@ def _own_lines(body: str, alert_mark: str = '>') -> str:
     acknowledgement on its own line is not led up to by the line above it. ``alert_mark`` is
     :func:`_without_block_quotes`'s.
     """
-    own = _without_block_quotes(_without_learnings(_with_wrapped_quotes_joined(body)), alert_mark).strip()
+    return _laid_out(_own_block(body, alert_mark))
+
+
+def _own_block(body: str, alert_mark: str = '>') -> str:
+    """Return the reviewer's own text of a RAW comment body with its whitespace as written."""
+    return _without_block_quotes(_without_learnings(_with_wrapped_quotes_joined(body)), alert_mark).strip()
+
+
+def _laid_out(own: str) -> str:
+    """Return ``own`` with each run of whitespace as one ``\\n`` when it held a line break, else one space."""
     return re.sub(r'\s+', lambda run: '\n' if '\n' in run.group(0) else ' ', own)
+
+
+def _indented_comment_lines(body: str) -> frozenset[int] | None:
+    """Return where, in :func:`_own_lines` text, a line starts that opens with an indented HTML comment.
+
+    Indented by four columns or more, a comment starts no block of its own: Markdown reads its
+    line as part of the paragraph above, so it parts nothing. A tab counts as that much. The
+    layout drops the indentation, so each such line is marked before it and found after it;
+    ``None`` says that the marks cannot be told from the body's own text.
+    """
+    own = _own_block(body)
+    if _INDENT_STAND_IN in own:
+        return None
+    marked = _laid_out(_INDENTED_COMMENT_RE.sub(lambda indent: indent.group(0)[:-1] + _INDENT_STAND_IN, own))
+    marks = [offset for offset, sign in enumerate(marked) if sign == _INDENT_STAND_IN]
+    return frozenset(offset - earlier for earlier, offset in enumerate(marks))
 
 
 def _own_statements(body: str) -> str:
@@ -5357,8 +5390,8 @@ def _has_negation(text: str) -> bool:
     return any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)
 
 
-def _acknowledgement_end(body: str) -> int | None:
-    """The end offset of the body's last discharge acknowledgement, or ``None``.
+def _acknowledgement_end(raw: str) -> int | None:
+    """The end offset, in :func:`_own_lines` text, of a RAW body's last discharge acknowledgement, or ``None``.
 
     A match negated in the same statement — "not addressed in `<sha>`", "has
     not been fixed in …", or a negation AFTER it in that statement ("Addressed
@@ -5380,8 +5413,8 @@ def _acknowledgement_end(body: str) -> int | None:
     A negation is not always one of the listed words ("cannot be considered fixed
     in …", "no part of it was fixed in …"), so the words that lead up to the
     acknowledgement inside its clause must all be plain ones
-    (:func:`_leads_up_to_an_acknowledgement`). ``body`` is the reviewer's words
-    with line breaks kept (:func:`_own_lines`); where the clause starts is
+    (:func:`_leads_up_to_an_acknowledgement`). The body is read as the reviewer's
+    words with line breaks kept (:func:`_own_lines`); where the clause starts is
     :func:`_clause_start`'s reading of it.
 
     Three more shapes state no acknowledgement and are skipped: one whose sentence
@@ -5391,11 +5424,14 @@ def _acknowledgement_end(body: str) -> int | None:
     (:func:`_is_struck_through`). The sentence ends at the next sentence mark, not
     at a line break, so text on the following line counts as following it.
 
-    A line that holds closed HTML comments and nothing else ends the statement too
-    (:data:`_COMMENT_ONLY_LINE_RE`): Markdown shows the text above and below it as two
-    blocks, so a negation above it that no sentence mark ends (a code sample with
-    ``if not ready:``) is not said of an acknowledgement below it. Nothing else of a
-    line does: not its break, not a tag alone on it, not a comment beside other text.
+    A line above the acknowledgement that holds closed HTML comments and nothing else
+    starts its statement as a sentence mark does (:data:`_COMMENT_ONLY_LINE_RE`): Markdown
+    shows the text above and below it as two blocks, so a negation above it that no
+    sentence mark ends (a code sample with ``if not ready:``) is not said of an
+    acknowledgement below it. Nothing else of a line does: not its break, not a tag alone
+    on it, not a comment beside other text, and not a comment line that is indented by
+    four columns or more (``indented``, :func:`_indented_comment_lines`), which Markdown
+    reads as part of the paragraph above it.
 
     An HTML comment is no part of what the reviewer says, so neither a mark nor a word in
     one counts (:func:`_without_html_comments`). A mark inside a tag ends no sentence and
@@ -5403,16 +5439,21 @@ def _acknowledgement_end(body: str) -> int | None:
     counts: what looks like a tag may be text.
     """
     end: int | None = None
-    words = _without_html_comments(body)
+    indented = _indented_comment_lines(raw)
+    words = _without_html_comments(_own_lines(raw))
     body = words.replace('\n', ' ')
     lined = _without_tags(words)
     marks = lined.replace('\n', ' ')
-    comment_lines = [line.end() for line in _COMMENT_ONLY_LINE_RE.finditer(words)]
+    comment_lines = [
+        line.end()
+        for line in _COMMENT_ONLY_LINE_RE.finditer(words)
+        if indented is not None and line.start() not in indented
+    ]
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
         if marks[match.start() : match.end()] != match.group(0):
             continue
         boundary = max(marks.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
-        boundary = max([boundary, *(end for end in comment_lines if end <= match.start())])
+        boundary = max([boundary, *(line_end for line_end in comment_lines if line_end <= match.start())])
         stops = [marks.find(mark, match.end()) for mark in ('.', '!', '?')]
         stop = min((pos for pos in stops if pos != -1), default=len(body))
         statement = body[boundary + 1 : stop]
@@ -5441,7 +5482,7 @@ def _without_quoted_objections(line: str) -> str:
 
 
 def _states_an_objection(lined: str, start: int = 0) -> bool:
-    """Whether :func:`_own_lines` text refuses, from offset ``start`` on, to call the finding handled.
+    """Whether :func:`_own_statements` text refuses, from offset ``start`` on, to call the finding handled.
 
     HTML comments, tags and emphasis marks are dropped first. A statement that stands alone
     between quotation marks or in a code span is somebody's words that the reviewer repeats; one
@@ -5469,18 +5510,18 @@ def _refuses_to_call_it_handled(comment: dict[str, Any], *, opens_the_thread: bo
     (:func:`_own_statements`), the acknowledgement with them kept.
     """
     raw = str(comment.get('body') or '')
-    ack_end = (_acknowledgement_end(_own_lines(raw)) or 0) if opens_the_thread else 0
+    ack_end = (_acknowledgement_end(raw) or 0) if opens_the_thread else 0
     return _states_an_objection(_own_statements(raw), ack_end)
 
 
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
-    """Whether a RESOLVED thread's last BOT comment says the concern remains.
+    """Whether a RESOLVED thread's bots say, in their last comments, that the concern remains.
 
-    The last BOT-authored comment is the finding's last word: a reviewer that
-    restates the defect and is then answered by the lane (or a human) still has an
-    open concern, and a lane reply can itself carry the marker vocabulary, so the
+    For a concern marker the last BOT-authored comment is the finding's last word: a
+    reviewer that restates the defect and is then answered by the lane (or a human) still
+    has an open concern, and a lane reply can itself carry the marker vocabulary, so the
     comments after the bot's are never tested. A later bot comment WITHOUT a marker
-    (the bot's own acknowledgement, "Addressed in commit …") is the discharge; a
+    (the bot's own acknowledgement, "Addressed in commit …") discharges the marker; a
     thread with no bot comment at all carries no reviewer concern.
 
     An in-place discharge is the third shape: the bot edits its ORIGINAL comment
@@ -5512,7 +5553,7 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
         return False
     last = next(comment for comment in reversed(thread) if _bot_of(comment))
     raw = str(last.get('body') or '')
-    ack_end = _acknowledgement_end(_own_lines(raw)) or 0
+    ack_end = _acknowledgement_end(raw) or 0
     body = ' '.join(_own_statements(raw)[ack_end:].split()).lower()
     if any(marker in body for marker in _CONCERN_REMAINS_MARKERS):
         return True
