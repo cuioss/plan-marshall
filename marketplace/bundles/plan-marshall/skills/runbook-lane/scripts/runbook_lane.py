@@ -3268,7 +3268,7 @@ _INDENTED_COMMENT_RE = re.compile(r'^(?=[ \t]*\t| {4})[ \t]+(?=<!--)', re.MULTIL
 #: whitespace, so the layout keeps it.
 _INDENT_STAND_IN = '\x01'
 
-#: The opening or closing tag of an HTML element, for :func:`_ends_inside_an_element`. A tag
+#: The opening or closing tag of an HTML element, for :func:`_comment_line_endings`. A tag
 #: that ends in ``/>`` opens its element too: HTML closes none but a void element that way.
 _ELEMENT_TAG_RE = re.compile(
     r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])'
@@ -3280,6 +3280,10 @@ _ELEMENT_TAG_RE = re.compile(
 #: The start of a tag. One that :data:`_ELEMENT_TAG_RE` does not read to its end (an attribute
 #: value with a lone quotation mark, a tag that never closes) is left over in the text.
 _TAG_START_RE = re.compile(r'</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])')
+
+#: An HTML tag at the beginning of a line (up to three spaces in), which opens an HTML block
+#: that runs to the next blank line.
+_LINE_TAG_START_RE = re.compile(r'^ {0,3}</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])', re.MULTILINE)
 
 #: The elements that have no closing tag.
 _VOID_ELEMENTS = frozenset(
@@ -5271,6 +5275,26 @@ def _indented_comment_lines(body: str) -> frozenset[int] | None:
     return frozenset(offset - earlier for earlier, offset in enumerate(marks))
 
 
+def _blank_break_newlines(own: str) -> frozenset[int]:
+    """Return the laid-out offsets of newlines that replace a run holding a blank line.
+
+    :func:`_laid_out` collapses every run of whitespace to one character, so a blank line
+    between two blocks leaves no character of its own. The offset of the newline it became
+    is recorded here, in the offsets of :func:`_own_lines` text.
+    """
+    offsets: set[int] = set()
+    laid_offset = 0
+    position = 0
+    for run in re.finditer(r'\s+', own):
+        laid_offset += run.start() - position
+        text = run.group(0)
+        if text.count('\n') >= 2:
+            offsets.add(laid_offset)
+        laid_offset += 1
+        position = run.end()
+    return frozenset(offsets)
+
+
 def _own_statements(body: str) -> str:
     """Return :func:`_own_lines` text in which the mark of each alert line is a space.
 
@@ -5408,23 +5432,89 @@ def _has_negation(text: str) -> bool:
     return any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)
 
 
-def _ends_inside_an_element(above: str) -> bool:
-    """Whether ``above`` opens an HTML element that it does not close.
+def _unreadable_tag_starts(text: str, elements: list[re.Match[str]]) -> list[int]:
+    """Return the positions where a tag start stays after the well-formed tags are removed."""
+    pieces: list[tuple[int, int, str]] = []
+    parts: list[str] = []
+    position = 0
+    length = 0
+    for tag in elements:
+        kept = text[position : tag.start()]
+        if kept:
+            pieces.append((length, position, kept))
+            parts.append(kept)
+            length += len(kept)
+        position = tag.end()
+    tail = text[position:]
+    if tail:
+        pieces.append((length, position, tail))
+        parts.append(tail)
+    leftover = ''.join(parts)
+    starts: list[int] = []
+    segment = 0
+    for match in _TAG_START_RE.finditer(leftover):
+        while segment + 1 < len(pieces) and pieces[segment][0] + len(pieces[segment][2]) <= match.start():
+            segment += 1
+        segment_start, original_start, _segment_text = pieces[segment]
+        starts.append(original_start + (match.start() - segment_start))
+    return starts
 
-    A comment line inside such an element (``<details>`` without a blank line) parts nothing:
-    Markdown shows the text above and below it as one run. Any name counts, and a closing tag
-    closes only an element that was opened above it, so text that only looks like a tag never
-    closes an element that is open.
+
+def _comment_line_endings(raw: str, words: str, unfenced: str) -> list[int]:
+    """Return the laid-out end offsets of comment-only lines that part two Markdown blocks.
+
+    A comment-only line parts the statement above it only where Markdown shows two blocks:
+    not when it is indented four columns or more, not inside an open HTML element, and not
+    inside an HTML block that a line beginning with an HTML tag opened without a blank line
+    ending it. Every tag above the comment lines is read once, in one pass.
     """
-    if _TAG_START_RE.search(_ELEMENT_TAG_RE.sub('', above)):
-        return True  # a tag that cannot be read to its end may open an element
-    open_elements: dict[str, int] = {}
-    for tag in _ELEMENT_TAG_RE.finditer(above):
-        name = tag.group('name').lower()
-        if name not in _VOID_ELEMENTS:
-            step = -1 if tag.group('closing') else 1
-            open_elements[name] = max(0, open_elements.get(name, 0) + step)
-    return any(open_elements.values())
+    indented = _indented_comment_lines(raw)
+    if indented is None:
+        return []
+    own = _own_block(raw)
+    blank_breaks = sorted(_blank_break_newlines(own))
+    tag_starts = [match.start() for match in _LINE_TAG_START_RE.finditer(unfenced)]
+    elements = list(_ELEMENT_TAG_RE.finditer(unfenced))
+    events = sorted(
+        ((tag.end(), tag.group('name').lower(), bool(tag.group('closing'))) for tag in elements),
+        key=lambda event: event[0],
+    )
+    unreadable = _unreadable_tag_starts(unfenced, elements)
+    open_counts: dict[str, int] = {}
+    ends: list[int] = []
+    event_index = 0
+    started_index = 0
+    tag_index = 0
+    break_index = 0
+    last_started: re.Match[str] | None = None
+    for line in _COMMENT_ONLY_LINE_RE.finditer(words):
+        position = line.start()
+        if position in indented:
+            continue
+        while break_index < len(blank_breaks) and blank_breaks[break_index] < position:
+            break_index += 1
+        block_start = blank_breaks[break_index - 1] + 1 if break_index else 0
+        while tag_index < len(tag_starts) and tag_starts[tag_index] < block_start:
+            tag_index += 1
+        if tag_index < len(tag_starts) and tag_starts[tag_index] < position:
+            continue
+        while started_index < len(elements) and elements[started_index].start() < position:
+            last_started = elements[started_index]
+            started_index += 1
+        if last_started is not None and last_started.end() > position:
+            continue
+        while event_index < len(events) and events[event_index][0] <= position:
+            _end, name, closing = events[event_index]
+            if name not in _VOID_ELEMENTS:
+                step = -1 if closing else 1
+                open_counts[name] = max(0, open_counts.get(name, 0) + step)
+            event_index += 1
+        if any(open_counts.values()):
+            continue
+        if unreadable and unreadable[0] < position:
+            continue
+        ends.append(line.end())
+    return ends
 
 
 def _acknowledgement_end(raw: str) -> int | None:
@@ -5462,14 +5552,16 @@ def _acknowledgement_end(raw: str) -> int | None:
     at a line break, so text on the following line counts as following it.
 
     A line above the acknowledgement that holds closed HTML comments and nothing else
-    starts its statement as a sentence mark does (:data:`_COMMENT_ONLY_LINE_RE`): Markdown
-    shows the text above and below it as two blocks, so a negation above it that no
-    sentence mark ends (a code sample with ``if not ready:``) is not said of an
-    acknowledgement below it. Nothing else of a line does: not its break, not a tag alone
-    on it, not a comment beside other text, not a comment line that is indented by
-    four columns or more (``indented``, :func:`_indented_comment_lines`), which Markdown
-    reads as part of the paragraph above it, and not one inside an HTML element that is
-    still open (:func:`_ends_inside_an_element`).
+    starts its statement as a sentence mark does (:data:`_COMMENT_ONLY_LINE_RE`), but
+    only where Markdown shows the text above and below it as two blocks: a negation
+    above it that no sentence mark ends (a code sample with ``if not ready:``) is not
+    said of an acknowledgement below it. Nothing else of a line does: not its break, not
+    a tag alone on it, not a comment beside other text, not a comment line that is
+    indented by four columns or more (``indented``, :func:`_indented_comment_lines`),
+    not one inside an HTML element that is still open, and not one inside an HTML block
+    that a line beginning with an HTML tag opened without a blank line ending it
+    (:func:`_comment_line_endings`). In doubt it ends nothing, and the tags above the
+    comment lines are read once.
 
     An HTML comment is no part of what the reviewer says, so neither a mark nor a word in
     one counts (:func:`_without_html_comments`). A mark inside a tag ends no sentence and
@@ -5477,22 +5569,18 @@ def _acknowledgement_end(raw: str) -> int | None:
     counts: what looks like a tag may be text.
     """
     end: int | None = None
-    indented = _indented_comment_lines(raw)
     words = _without_html_comments(_own_lines(raw))
     body = words.replace('\n', ' ')
+    if _CONCERN_DISCHARGE_RE.search(body) is None:
+        return None
     lined = _without_tags(words)
     marks = lined.replace('\n', ' ')
-    unfenced = _mask_fenced_code(words, words)
-    comment_lines = [
-        line.end()
-        for line in _COMMENT_ONLY_LINE_RE.finditer(words)
-        if indented is not None
-        and line.start() not in indented
-        and not _ends_inside_an_element(unfenced[: line.start()])
-    ]
+    comment_lines: list[int] | None = None
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
         if marks[match.start() : match.end()] != match.group(0):
             continue
+        if comment_lines is None:
+            comment_lines = _comment_line_endings(raw, words, _mask_fenced_code(words, words))
         boundary = max(marks.rfind(mark, 0, match.start()) for mark in ('.', '!', '?'))
         boundary = max([boundary, *(line_end for line_end in comment_lines if line_end <= match.start())])
         stops = [marks.find(mark, match.end()) for mark in ('.', '!', '?')]
