@@ -367,11 +367,16 @@ def build_record(
     so the row discloses nothing to a reader who cannot already read that log.
     The one asymmetry a future change must respect: the build log ages out under
     the ``build_results_days`` retention target, while the ledger is append-only
-    with no cleanup target, so the excerpt outlives the log it came from. Do NOT
-    widen this record with a field sourced from anywhere other than the wrapper
-    payload or the executor argv layer it already records (``args``,
-    ``command_args``), and do NOT copy this exemption into a store that leaves the
-    machine.
+    with no cleanup target, so the excerpt outlives the log it came from.
+    **The value of ``--env`` is not kept.** The executor masks every value of
+    ``--env`` in ``args`` as ``NAME=***`` before the row is written, because
+    the co-residency argument above does not hold for it: the build wrapper
+    passes the value to the build's process environment, and the value is not
+    in the build log. ``command_args`` stays as it is, since it is the build
+    tool's query layer and not the option's value. Do NOT widen this record with
+    a field sourced from anywhere other than the wrapper payload or the
+    executor argv layer it already records (``args``, ``command_args``), and do
+    NOT copy this exemption into a store that leaves the machine.
     """
     return {
         'kind': KIND_BUILD,

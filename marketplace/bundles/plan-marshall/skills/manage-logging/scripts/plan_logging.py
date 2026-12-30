@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import time
 from datetime import date
 from pathlib import Path
@@ -357,6 +358,77 @@ def log_entry(log_type: str, plan_id: str | None, level: str, message: str, stor
 # =============================================================================
 
 
+_ENV_OPTION = '--env'
+_VALUE_TAKING_FLAGS = frozenset(
+    {
+        '--audit-plan-id',
+        '--canonical',
+        '--command-args',
+        '--format',
+        '--mode',
+        '--plan-id',
+        '--project-dir',
+        '--resolved-project-dir',
+        '--timeout',
+        '--working-dir',
+    }
+)
+
+
+def _mask_env_value(value: str) -> str:
+    """Return the ``--env`` value with every pair's value replaced by ``***``.
+
+    A value that cannot be read as ``NAME=VALUE`` pairs is replaced whole by
+    ``***`` so no part of it is kept. An empty or whitespace-only value holds no
+    pair and is returned unchanged.
+    """
+    try:
+        tokens = shlex.split(value, posix=True)
+    except ValueError:
+        return '***'
+    if not tokens:
+        return value
+    masked: list[str] = []
+    for token in tokens:
+        name, separator, _value = token.partition('=')
+        if not separator or not name:
+            return '***'
+        masked.append(f'{name}=***')
+    return ' '.join(masked)
+
+
+def mask_env_args(args: list) -> list:
+    """Return ``args`` with the value of every ``--env`` option masked.
+
+    Handles both the ``--env VALUE`` and ``--env=VALUE`` spellings and every
+    occurrence. The text of another option's value, ``--command-args`` included,
+    is left as it is.
+    """
+    masked = list(args)
+    index = 0
+    while index < len(masked):
+        token = masked[index]
+        if not isinstance(token, str):
+            index += 1
+            continue
+        if token == _ENV_OPTION:
+            if index + 1 < len(masked):
+                masked[index + 1] = _mask_env_value(str(masked[index + 1]))
+                index += 2
+            else:
+                index += 1
+            continue
+        if token.startswith(f'{_ENV_OPTION}='):
+            masked[index] = f'{_ENV_OPTION}=' + _mask_env_value(token[len(_ENV_OPTION) + 1 :])
+            index += 1
+            continue
+        if token in _VALUE_TAKING_FLAGS:
+            index += 2
+            continue
+        index += 1
+    return masked
+
+
 def log_script_execution(
     notation: str, subcommand: str, args: list, exit_code: int, duration: float, stdout: str = '', stderr: str = ''
 ) -> None:
@@ -389,7 +461,7 @@ def log_script_execution(
                 'ERROR',
                 message,
                 exit_code=exit_code,
-                args=' '.join(args),
+                args=' '.join(mask_env_args(args)),
                 # No ad-hoc newline scrubbing here: format_log_entry sanitizes
                 # every field value centrally, which also covers args, notation
                 # and subcommand.

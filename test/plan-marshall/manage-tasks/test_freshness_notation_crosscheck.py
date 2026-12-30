@@ -1740,3 +1740,32 @@ def test_a_multi_token_env_value_is_stripped_with_its_flag(args, tokens) -> None
     """
     assert crosscheck._payload_without_executor_run_flags(tokens) == ['module-tests']
     assert crosscheck.row_scope_remedy_hint(_build_entry(args=args)) == crosscheck.LEGACY_ROW_SCOPE_REMEDY
+
+
+@pytest.mark.parametrize('with_field', [True, False], ids=['with-command-args', 'without-command-args'])
+@pytest.mark.parametrize(
+    ('plain_value', 'masked_value'),
+    [
+        ('TOKEN=SECRET', 'TOKEN=***'),
+        ('TOKEN=SECRET CI=true', 'TOKEN=*** CI=***'),
+    ],
+    ids=['one-pair', 'two-pairs'],
+)
+def test_a_masked_env_value_reads_like_the_plain_one(with_field, plain_value, masked_value) -> None:
+    """The freshness reader gives the same answer for a masked row and its plain form."""
+    extra = {'command_args': 'verify'} if with_field else {}
+    plain = crosscheck.parse_row_scope(_build_entry(args=f'run --command-args verify --env {plain_value}', **extra))
+    masked = crosscheck.parse_row_scope(_build_entry(args=f'run --command-args verify --env {masked_value}', **extra))
+
+    assert masked == plain
+    if with_field:
+        assert plain is not None
+        assert (plain.canonical, plain.scope_tokens) == ('verify', ())
+
+
+def test_an_old_row_without_the_recorded_payload_still_reads() -> None:
+    """The control: a legacy row carrying no --env option is still read."""
+    parsed = crosscheck.parse_row_scope(_build_entry(args='run --command-args verify'))
+
+    assert parsed is not None
+    assert (parsed.canonical, parsed.scope_tokens) == ('verify', ())
