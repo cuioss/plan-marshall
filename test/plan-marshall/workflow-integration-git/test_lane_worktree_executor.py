@@ -259,7 +259,7 @@ def _seed_logging_module(tree: Path) -> None:
 
     ``generate_executor`` refuses a base whose ``manage-logging/scripts``
     directory is absent (``logging_module_dir_missing``), and the header it
-    emits imports five names from ``plan_logging``. A fixture marketplace
+    emits imports six names from ``plan_logging``. A fixture marketplace
     without that directory — or with a module missing one of the names — can
     never produce a runnable executor, whatever else it holds.
     """
@@ -271,6 +271,7 @@ def _seed_logging_module(tree: Path) -> None:
         'get_log_path',
         'log_entry',
         'log_script_execution',
+        'mask_env_args',
     )
     body = '"""Stand-in for the names the generated executor header imports."""\n\n'
     body += ''.join(f'def {name}(*_args, **_kwargs):\n    return None\n\n' for name in names)
