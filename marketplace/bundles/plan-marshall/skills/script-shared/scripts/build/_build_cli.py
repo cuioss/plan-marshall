@@ -306,6 +306,40 @@ def add_run_subparser(
     return run_parser
 
 
+def add_working_dir_arg(parser) -> None:
+    """Attach the tool-local ``--working-dir`` flag used by npm and Python."""
+    parser.add_argument('--working-dir', dest='working_dir', help='Working directory for command execution')
+
+
+def run_flag_arities(*extra_args_fns: Callable) -> dict[str, int]:
+    """Derive the ``run`` subparser's option-to-arity map from its declarations.
+
+    Every registered option of the shared run subparser is read from a freshly
+    built parser, plus any tool-local extra callback passed in, so a flag added
+    to the shared surface is reflected without a second hand-maintained list.
+
+    Args:
+        *extra_args_fns: Tool-local extra-argument callbacks to include.
+
+    Returns:
+        A mapping from each option spelling (except ``-h`` / ``--help`` and the
+        required ``--command-args``) to its value arity (0 for a switch, 1 for a
+        one-value option).
+    """
+    import argparse as _argparse
+
+    flags: dict[str, int] = {}
+    for extra_args_fn in (None, *extra_args_fns):
+        root = _argparse.ArgumentParser(allow_abbrev=False)
+        run_parser = add_run_subparser(root.add_subparsers(dest='command'), extra_args_fn=extra_args_fn)
+        for action in run_parser._actions:
+            for option in action.option_strings:
+                if option in {'--command-args', '-h', '--help'}:
+                    continue
+                flags[option] = 1 if action.nargs is None else action.nargs
+    return flags
+
+
 def add_coverage_subparser(subparsers, *, help_text: str = 'Parse coverage report', default_threshold: int = 80):
     """Add standard 'coverage-report' subparser with common arguments.
 

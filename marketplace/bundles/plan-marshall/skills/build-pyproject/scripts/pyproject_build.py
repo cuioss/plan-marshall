@@ -52,6 +52,7 @@ from _build_check_warnings import create_check_warnings_handler
 from _build_cli import (
     add_parse_subparser,
     add_project_dir_arg,
+    add_working_dir_arg,
     build_main,
     register_standard_subparsers,
     safe_main,
@@ -87,7 +88,7 @@ cmd_check_warnings = create_check_warnings_handler(
 
 
 def _pyproject_extra_args(run_parser):
-    run_parser.add_argument('--working-dir', dest='working_dir', help='Working directory for command execution')
+    add_working_dir_arg(run_parser)
 
 
 def cmd_parse(args) -> int:
