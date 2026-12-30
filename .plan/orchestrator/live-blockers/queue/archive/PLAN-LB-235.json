@@ -2,10 +2,10 @@
   "id": "PLAN-LB-235",
   "slug": "refusal-way-out-and-handover-leftovers",
   "workstream": "WS-05",
-  "status": "running",
+  "status": "shipped",
   "lane": "runbook",
   "plan_marshall_plan_id": "lb-235-refusal-way-out-and-handover-leftovers",
-  "pr": "",
-  "landing": "",
+  "pr": "2229",
+  "landing": "landings/PLAN-LB-235.md",
   "seq": 235
 }
