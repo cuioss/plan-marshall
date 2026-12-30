@@ -10,7 +10,7 @@ layout test module's fixtures.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from test_runbook_lane_review_gate_layout import (
@@ -500,7 +500,7 @@ def test_many_comment_lines_do_not_multiply_the_text_read(monkeypatch) -> None:
 
     def counted(text: str, base: int = 0) -> tuple[list[tuple[int, int]], list[int | None], list[int]]:
         read.append(len(text))
-        return pairing(text, base=base)
+        return cast(tuple[list[tuple[int, int]], list[int | None], list[int]], pairing(text, base=base))
 
     monkeypatch.setattr(lane, '_backtick_pairing', counted)
     for body in (

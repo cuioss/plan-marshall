@@ -1753,9 +1753,14 @@ def test_a_multi_token_env_value_is_stripped_with_its_flag(args, tokens) -> None
 )
 def test_a_masked_env_value_reads_like_the_plain_one(with_field, plain_value, masked_value) -> None:
     """The freshness reader gives the same answer for a masked row and its plain form."""
-    extra = {'command_args': 'verify'} if with_field else {}
-    plain = crosscheck.parse_row_scope(_build_entry(args=f'run --command-args verify --env {plain_value}', **extra))
-    masked = crosscheck.parse_row_scope(_build_entry(args=f'run --command-args verify --env {masked_value}', **extra))
+    plain_args = f'run --command-args verify --env {plain_value}'
+    masked_args = f'run --command-args verify --env {masked_value}'
+    if with_field:
+        plain = crosscheck.parse_row_scope(_build_entry(args=plain_args, command_args='verify'))
+        masked = crosscheck.parse_row_scope(_build_entry(args=masked_args, command_args='verify'))
+    else:
+        plain = crosscheck.parse_row_scope(_build_entry(args=plain_args))
+        masked = crosscheck.parse_row_scope(_build_entry(args=masked_args))
 
     assert masked == plain
     if with_field:
