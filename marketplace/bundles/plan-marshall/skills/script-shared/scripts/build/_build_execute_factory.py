@@ -1795,9 +1795,6 @@ class ExecuteConfig:
     parser_needs_command: bool = False
     """If True, passes the command string as second arg to parser_fn."""
 
-    supports_env_vars: bool = False
-    """If True, execute_direct() accepts env_vars kwarg and cmd_run() reads args.env."""
-
     supports_working_dir: bool = False
     """If True, execute_direct() accepts working_dir kwarg and cmd_run() reads args.working_dir."""
 
@@ -1955,23 +1952,22 @@ def create_execute_handlers(
 
         plan_id = getattr(args, 'plan_id', None)
 
-        # Optional env_vars support. The value reader is the one the build-identity
+        # Every build tool shares --env. The value reader is the one the build-identity
         # reader uses too; an unreadable value refuses the call before routing or
         # execution, in every execution mode, and its message never echoes a value.
         env_vars = None
-        if config.supports_env_vars:
-            raw_env = getattr(args, 'env', None)
-            if raw_env is not None:
-                try:
-                    env_vars = parse_env_pairs(raw_env if isinstance(raw_env, str) else list(raw_env))
-                except EnvParseError as exc:
-                    return _emit_invalid_env(
-                        config.tool_name,
-                        command_args,
-                        getattr(args, 'format', 'toon'),
-                        f'invalid --env: {exc}',
-                        plan_id,
-                    )
+        raw_env = getattr(args, 'env', None)
+        if raw_env is not None:
+            try:
+                env_vars = parse_env_pairs(raw_env if isinstance(raw_env, str) else list(raw_env))
+            except EnvParseError as exc:
+                return _emit_invalid_env(
+                    config.tool_name,
+                    command_args,
+                    getattr(args, 'format', 'toon'),
+                    f'invalid --env: {exc}',
+                    plan_id,
+                )
 
         # Optional working_dir support
         working_dir = getattr(args, 'working_dir', None) if config.supports_working_dir else None

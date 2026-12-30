@@ -73,9 +73,9 @@ def test_config_capture_strategy():
     assert _CONFIG.capture_strategy == CaptureStrategy.STDOUT_REDIRECT
 
 
-def test_config_supports_env_vars():
-    """Config enables env var support."""
-    assert _CONFIG.supports_env_vars is True
+def test_config_has_no_env_switch():
+    """--env is shared by every build tool, so ExecuteConfig carries no per-tool switch."""
+    assert not hasattr(_CONFIG, 'supports_env_vars')
 
 
 def test_config_supports_working_dir():

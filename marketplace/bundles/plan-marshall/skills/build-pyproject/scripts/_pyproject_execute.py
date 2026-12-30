@@ -88,7 +88,6 @@ _CONFIG = ExecuteConfig(
     command_key_fn=default_command_key_fn,
     default_timeout=DEFAULT_BUILD_TIMEOUT,
     min_timeout=PYTEST_OUTER_FLOOR_SECONDS,
-    supports_env_vars=True,
     supports_working_dir=True,
     extra_result_fn=_python_extra_result_fn,
 )

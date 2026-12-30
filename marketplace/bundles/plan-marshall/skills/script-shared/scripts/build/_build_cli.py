@@ -199,13 +199,25 @@ def add_run_subparser(
             ``None`` sentinel so an explicit ``--timeout`` stays distinguishable
             from an unsupplied one.
         extra_args_fn: Optional callable(run_parser) to add tool-specific args
-            (e.g., --working-dir, --env for npm).
+            (e.g., --working-dir for npm and Python).
 
     Returns:
         The created run subparser (for setting defaults like func=cmd_run).
     """
     run_parser = subparsers.add_parser(
         'run', help='Execute build and auto-parse on failure (primary API)', allow_abbrev=False
+    )
+    run_parser.add_argument(
+        '--env',
+        dest='env',
+        action='append',
+        default=None,
+        metavar='NAME=VALUE',
+        help='Environment variable for the build tool, in addition to the caller environment. '
+        'Give NAME=VALUE, quote a value containing spaces inside the option '
+        '("NAME=\'a value with spaces\'"), and repeat the flag to set more than one. '
+        'A build carrying it is never routed to the build server: auto runs it in process '
+        'with reason env_or_working_dir_set, daemon refuses it.',
     )
     run_parser.add_argument(
         '--command-args',
@@ -552,7 +564,7 @@ def register_standard_subparsers(
     Args:
         run_handler: Handler for 'run' subcommand (cmd_run function).
         run_args_help: Help text for --command-args.
-        run_extra_args_fn: Extra args callback for run subparser (e.g., npm's --env).
+        run_extra_args_fn: Extra args callback for run subparser (e.g., npm's --working-dir).
         parse_handler: Log parser function for 'parse' subcommand.
         parse_help: Help text for parse subparser.
         parse_extra_modes: Additional parse mode choices.
@@ -693,8 +705,8 @@ def build_parser():
 
     * The surface is the SHARED one. A wrapper's tool-specific flags are
       contributed at its own registration site through ``extra_args_fn`` (npm's
-      ``--env``, for example) and are therefore absent here; a namespace that
-      needs one comes from that wrapper's own script instead.
+      ``--working-dir``, for example) and are therefore absent here; a namespace
+      that needs one comes from that wrapper's own script instead.
     * No handler is bound. This builds the argument surface, not a dispatch
       table, so ``args.func`` is whatever registration leaves behind rather than
       a production handler -- absent for ``run`` and ``coverage-report``, whose

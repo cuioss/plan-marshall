@@ -507,9 +507,10 @@ _GOAL_POSITIONAL_NOTATIONS: frozenset[str] = frozenset(
 #: space-separated list takes more (:data:`_MULTI_TOKEN_VALUE_FLAGS`). Copied from the shared
 #: subparser declaration (``_build_cli.add_run_subparser``: ``--timeout``,
 #: ``--mode``, ``--format``, ``--execution-mode``, ``--canonical``, the
-#: ``--no-parallel`` switch, the ``--project-dir`` / ``--plan-id`` pair and the routed
-#: ``--resolved-project-dir`` carry) and the tool-local extras npm and pyproject
-#: declare (``--working-dir``, ``--env``). A switch takes no value, so its arity is 0.
+#: ``--no-parallel`` switch, the repeatable ``--env``, the ``--project-dir`` /
+#: ``--plan-id`` pair and the routed ``--resolved-project-dir`` carry) and the
+#: tool-local extras npm and pyproject declare (``--working-dir``). A switch
+#: takes no value, so its arity is 0.
 #: ``--command-args`` itself is absent on purpose: it is the marker the payload is
 #: read FROM.
 #:
@@ -532,10 +533,10 @@ _EXECUTOR_RUN_FLAGS: dict[str, int] = {
 }
 
 #: The declared flags whose value is a space-separated LIST, so the unquoted join
-#: records more than one token for it: ``--env`` takes shell-style ``KEY=VALUE``
-#: assignments (``--env 'NODE_ENV=test CI=true'``). The stripper consumes the
-#: first value token and then every following ``KEY=VALUE`` token, so the residue
-#: the join creates is not left in the payload to be read as scope.
+#: records more than one token for it: the shared ``--env`` takes shell-style
+#: ``KEY=VALUE`` assignments (``--env 'NODE_ENV=test CI=true'``). The stripper
+#: consumes the first value token and then every following ``KEY=VALUE`` token, so
+#: the residue the join creates is not left in the payload to be read as scope.
 _MULTI_TOKEN_VALUE_FLAGS: frozenset[str] = frozenset({'--env'})
 
 

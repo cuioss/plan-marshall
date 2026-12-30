@@ -1075,8 +1075,8 @@ def test_cmd_run_daemon_fail_loud_on_env_or_working_dir(monkeypatch, capsys):
 
     monkeypatch.setattr(factory, '_route_to_daemon', _must_not_route)
 
-    _, cmd_run = factory.create_execute_handlers(_config(supports_env_vars=True), parse_log_fn=lambda *a: None)
-    rc = cmd_run(_run_args(execution_mode='daemon', env='KEY=VALUE'))
+    _, cmd_run = factory.create_execute_handlers(_config(), parse_log_fn=lambda *a: None)
+    rc = cmd_run(_run_args(execution_mode='daemon', env=['KEY=VALUE']))
 
     assert rc == 1
     out = capsys.readouterr().out

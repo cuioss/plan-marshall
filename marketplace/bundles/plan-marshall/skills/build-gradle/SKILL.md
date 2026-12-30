@@ -37,6 +37,7 @@ See `build-api-reference.md` for the full subcommand API and availability matrix
 ### Gradle-Specific Behavior
 
 - **run**: `--command-args` takes Gradle tasks, e.g., `":module:build"` or `"build"`
+- **--env**: Sets `NAME=VALUE` pairs for Gradle in addition to the caller environment; a value with spaces is quoted inside the option (`--env "GRADLE_OPTS='-Xmx1g -Xss4m' CI=true"`) and the flag may be repeated. Such a build runs in process, never on the build server (`auto` with reason `env_or_working_dir_set`, `daemon` refuses with that reason). For a heavy Gradle build pass `--no-parallel`, pass `--timeout` when the command has no learned duration, and expect `run_alone_wait_expired` after 30 minutes of waiting. See [`build-api-reference.md`](../extension-api/standards/build-api-reference.md) § run.
 - **parse**: Additional `no-openrewrite` mode; includes Kotlin-specific error patterns (Unresolved reference, Type mismatch, etc.)
 - **coverage-report**: Searches `build/reports/jacoco/test/jacocoTestReport.xml`, `build/reports/jacoco/jacocoTestReport.xml`, `build/jacoco/test.xml`
 - **discover**: Reads `settings.gradle(.kts)` `include()` declarations (Groovy + Kotlin DSL); detects quality tasks (`spotlessCheck`, `checkstyleMain`, `pmdMain`, `detekt`, `ktlintCheck`)
@@ -69,7 +70,8 @@ The canonical argparse surface for `gradle.py`. The plugin-doctor `missing-canon
 ```bash
 python3 .plan/execute-script.py plan-marshall:build-gradle:gradle run \
   --command-args COMMAND_ARGS \
-  [--timeout SECONDS] [--mode {actionable,structured,errors}] [--format {toon,json}] [--no-parallel] \
+  [--timeout SECONDS] [--mode {actionable,structured,errors}] [--format {toon,json}] \
+  [--env ENV] [--no-parallel] \
   (--project-dir PROJECT_DIR | --plan-id PLAN_ID)
 ```
 
