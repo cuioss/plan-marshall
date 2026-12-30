@@ -14,6 +14,7 @@ import _build_execute
 import marshalld
 import pytest
 from _build_daemon_fixtures import NOTATION, Server
+from _build_server_protocol import LIVE_STATUSES
 from _poll_until import poll_until
 from _real_server import BUILD, control, gone
 
@@ -62,7 +63,7 @@ async def _replies_once_ended(server: Server, *job_ids: str, bound_seconds: floa
     deadline = time.monotonic() + bound_seconds
     while True:
         replies = [await server.status(job_id) for job_id in job_ids]
-        open_jobs = [reply['status'] for reply in replies if reply['status'] in ('queued', 'running')]
+        open_jobs = [reply['status'] for reply in replies if reply['status'] in LIVE_STATUSES]
         if not open_jobs:
             return replies
         if time.monotonic() >= deadline:

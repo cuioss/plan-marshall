@@ -1428,16 +1428,20 @@ class Daemon:
                     self._scheduler.complete(entry.job_id)
                     self._jobs_changed = True
                     continue
+                fault = ''
                 try:
-                    self._journal.record_status(entry.job_id, STATUS_RUNNING)
+                    if self._journal.record_status(entry.job_id, STATUS_RUNNING) is None:
+                        fault = _NO_RECORD_FAULT  # a journal without the job has stored no start either
                 except Exception as exc:  # the job is admitted, so it starts; the others do too
-                    # The one job that does not: its handover stays, so a later server could
-                    # read the record that still says `queued` as a job nobody built.
                     fault = f'{type(exc).__name__}: {exc}'
+                if fault:
+                    # The one job that does not start: its handover stays, so a later server
+                    # could read a record that does not say `running` as a job nobody built.
                     if self._handover_stays and entry.job_id in self._from_handover:
                         self._end_unstarted_job(entry, fault)
                         continue
-                    write_daemon_log('job_start_not_stored', job_id=entry.job_id, error=fault)
+                    if fault != _NO_RECORD_FAULT:
+                        write_daemon_log('job_start_not_stored', job_id=entry.job_id, error=fault)
                 self._progress[entry.job_id] = JobProgress()
                 self._tasks[entry.job_id] = asyncio.create_task(self._execute(entry.job_id, entry.spec))
             if not admitted:
@@ -1466,6 +1470,8 @@ class Daemon:
             self._store_result(job_id, status_payload(STATUS_KILLED))
         self._audit_job_fate(job_id, STATUS_KILLED, entry.spec)
         self._forget(job_id)
+        # A job has ended, so the results that could not be stored earlier are tried again.
+        self._store_kept_results(but=job_id)
 
     def _exchange(self) -> list[JobEntry]:
         """Admit what may start and publish all jobs, in one mutation of the queue file.

@@ -345,12 +345,13 @@ have run already: it ends as after a crash, and no session builds it again. A jo
 server first marks the handover as void; when that fails as well, the job ends as `killed` without
 a reason, and no session builds it in process. A new server that cannot note which jobs it took,
 or cannot remove the handover for certain, logs `handover_not_removed` and goes on. As long as that
-holds, a job from the handover whose start cannot be stored does not start: its record would say
-`queued` while it builds, and a server that starts after a kill would find the handover and that
+holds, a job from the handover whose start cannot be stored, or of which the journal holds no
+record, does not start: its record would not say `running` while it builds, and a server that starts after a kill would find the handover and that
 record and send the session to build the job again. The job ends under the same rule as `killed`
 with the reason `handover_void`, `daemon.log` has a `handover_void` line with the reason
 `start_not_stored`, the job and the fault, and its slot and its directory are free for the next
-job. After a crash or a kill nothing is handed
+job. Its end makes the server try again to store the results it kept in memory, as the end of a
+built job does. After a crash or a kill nothing is handed
 over, and every open job is `killed`.
 
 **Who builds a job when the time runs out.** A session that has waited its whole time and the

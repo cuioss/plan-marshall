@@ -52,11 +52,13 @@ async def _next_server_with_a_job_of_the_handover(server: Server, monkeypatch, h
     return job
 
 
-def _let_no_start_be_stored(server: Server, monkeypatch, unstorable) -> None:
+def _let_no_start_be_stored(server: Server, monkeypatch, unstorable, *, record_is_missing: bool = False) -> None:
     stored = server.daemon._journal.record_status
 
     def record_status(job_id: str, status: str) -> Any:
         if unstorable(job_id):
+            if record_is_missing:
+                return None
             raise DISK_FULL
         return stored(job_id, status)
 
@@ -108,6 +110,48 @@ def test_only_a_job_of_a_handover_that_stays_does_not_start_when_its_start_canno
         assert (reply['status'], reply.get('reason'), job in server.job_env) == (
             ('running', None, True) if starts else ('killed', 'handover_void', False)
         )
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('handover', [*STAYS, ENDED], ids=['note', 'removal', 'control-the-handover-was-ended'])
+def test_a_job_of_which_the_journal_holds_no_record_does_not_start_below_a_handover_that_stays(
+    server, monkeypatch, handover
+):
+    """A journal that answers with no record has stored no start. The control ends the handover."""
+
+    async def scenario(server):
+        job = await _next_server_with_a_job_of_the_handover(server, monkeypatch, handover)
+        _let_no_start_be_stored(server, monkeypatch, lambda job_id: job_id == job, record_is_missing=True)
+        before = len(_handover_voids(server))
+
+        await _free_the_directory(server)
+
+        reply = await server.status(job)
+        starts = handover == ENDED
+        assert (reply['status'], reply.get('reason'), job in server.job_env) == (
+            ('running', None, True) if starts else ('killed', 'handover_void', False)
+        )
+        assert [event['reason'] for event in _handover_voids(server)[before:]] == (
+            [] if starts else ['start_not_stored']
+        )
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('handover', [*STAYS, ENDED], ids=['note', 'removal', 'control-the-handover-was-ended'])
+def test_the_end_of_a_job_that_did_not_start_stores_the_results_kept_in_memory(server, monkeypatch, handover):
+    """The control ends the handover: the job starts, no job ends, and the kept result stays in memory."""
+
+    async def scenario(server):
+        job = await _next_server_with_a_job_of_the_handover(server, monkeypatch, handover)
+        earlier = await server.submit('b/w1')
+        server.daemon._kept_results[earlier] = {'status': 'success', 'exit_code': 0, 'store_fault': str(DISK_FULL)}
+        _let_no_start_be_stored(server, monkeypatch, lambda job_id: job_id == job)
+
+        await _free_the_directory(server)
+
+        assert (earlier in server.daemon._kept_results) is (handover == ENDED)
 
     server.run(scenario)
 

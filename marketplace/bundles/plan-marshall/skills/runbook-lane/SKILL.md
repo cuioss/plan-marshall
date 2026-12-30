@@ -317,8 +317,8 @@ comment beside other text, a comment line indented by four columns or more and o
 element that is still open (`<details>` with no closing tag between it and the line) end no statement. A
 comment that never closes, one quoted as code, and one that opens inside a line and closes on
 another are read as the bot's own text. A comment in which a bot refuses, in the first person, to
-mark the finding as handled is a remaining concern as well (`thread_concern_remains`) while it is
-the last comment of that bot in the thread, also below a later comment of another bot:
+mark the finding as handled is a remaining concern as well (`thread_concern_remains`) until that
+bot takes it back, also below a later comment of another bot:
 `I am not marking the finding as addressed`, `I cannot mark the finding as addressed yet`. The verb
 may also be `can't`, `won't` or `will not`, the last word `resolved` or `fixed`, and the object
 `it`, `this` or `this finding`. An acknowledgement in the same reply does not discharge it, because
@@ -330,7 +330,9 @@ lane, of a human or of another bot is none, and neither is anything in the openi
 refusing reply, whenever that comment was edited: the provider states only the time of the last edit,
 so an acknowledgement there cannot be placed after the refusal. When the reviewer only edited its
 opening comment, the run answers in the thread (`ci pr thread-reply`), asks the reviewer to confirm
-that the finding is handled, and waits for its reply (`ci pr wait-for-comments`). The gate opens on
+that the finding is handled, and waits (`ci pr wait-for-comments`). That wait reads unresolved
+threads only, so a reply in the resolved thread does not end it: after each wait the run reads
+`ci pr comments` and runs `review-gate` again. The gate opens on
 that reply and on nothing the run writes itself. Any other wording of a disagreement
 (`the thread remains open`) is not recognised: read the bot's last reply in every resolved thread;
 a disposition line names no real evidence

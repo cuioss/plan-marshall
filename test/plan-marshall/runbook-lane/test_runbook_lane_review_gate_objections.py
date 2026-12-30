@@ -317,6 +317,18 @@ def test_a_refusal_in_an_opening_stands_below_a_reply_of_another_bot() -> None:
     assert _reason(opening, _comment('Review thread resolved.')) == 'all_handled'
 
 
+def test_a_refusal_stands_below_a_restated_concern_of_the_same_bot_and_a_reply_of_another() -> None:
+    """The only variable is whether the refusing bot's later reply states a concern or none."""
+    opening = _comment(_DEFECT)
+    of_another_bot = _comment('Review thread resolved.', author='sourcery-ai', updated_at=_AFTER)
+
+    restated = _comment('The defect still applies.', updated_at=_AFTER)
+    taken_back = _comment('Thanks, that settles it.', updated_at=_AFTER)
+
+    assert _reason(opening, _objection(), restated, of_another_bot) == 'thread_concern_remains'
+    assert _reason(opening, _objection(), taken_back, of_another_bot) == 'all_handled'
+
+
 def test_an_objection_in_the_opening_itself_is_placed_against_its_acknowledgement() -> None:
     """The only variable is the order of the two statements in the one comment."""
     acknowledgement = 'Addressed in commit eee04d2.'

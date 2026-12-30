@@ -400,6 +400,20 @@ def test_a_closing_tag_above_an_element_does_not_close_it(opening_tag: str) -> N
     assert _verdict('', _resolved_thread(f'{inside}</details>\n{below}'))['reason'] == 'all_handled'
 
 
+@pytest.mark.parametrize('quote', ['"', "'"], ids=['double-quotes', 'single-quotes'])
+def test_a_closing_tag_in_the_value_of_an_attribute_closes_no_element(quote: str) -> None:
+    """The control writes the same closing tag outside the attribute, where it does close the element."""
+    opened = '<details>\nThe defect still applies and is not\n'
+    below = f'<!-- marker -->\n{_APPENDED}'
+    in_a_value = f'<span title={quote}</details>{quote}></span>\n'
+    outside = f'<span title={quote}x{quote}></span></details>\n'
+
+    assert _verdict('', _resolved_thread(f'{opened}{in_a_value}{below}\n</details>'))['reason'] == (
+        'thread_concern_remains'
+    )
+    assert _verdict('', _resolved_thread(f'{opened}{outside}{below}'))['reason'] == 'all_handled'
+
+
 def test_the_sample_above_a_comment_line_negates_only_through_its_unended_negation() -> None:
     """The control ends the negation of the sample with a full stop, and takes the comment line out."""
     ended = _UNENDED_SAMPLE.replace('if not ready:', 'It is not ready.')

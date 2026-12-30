@@ -3270,7 +3270,9 @@ _INDENT_STAND_IN = '\x01'
 
 #: The opening or closing tag of an HTML element, for :func:`_ends_inside_an_element`. A tag
 #: that ends in ``/>`` opens its element too: HTML closes none but a void element that way.
-_ELEMENT_TAG_RE = re.compile(r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])[^<>]*>')
+_ELEMENT_TAG_RE = re.compile(
+    r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])(?:[^<>"\']|"[^"]*"|\'[^\']*\')*>'
+)
 
 #: The elements that have no closing tag.
 _VOID_ELEMENTS = frozenset(
@@ -5559,6 +5561,14 @@ def _refuses_to_call_it_handled(comment: dict[str, Any], *, opens_the_thread: bo
     return _states_an_objection(_own_lines(raw, _ALERT_MARK_STAND_IN), ack_end, alert_mark=_ALERT_MARK_STAND_IN)
 
 
+def _states_a_concern(comment: dict[str, Any]) -> bool:
+    """Whether a bot's ``comment`` holds a concern marker below its last acknowledgement."""
+    raw = str(comment.get('body') or '')
+    ack_end = _acknowledgement_end(raw) or 0
+    body = ' '.join(_own_statements(raw)[ack_end:].split()).lower()
+    return any(marker in body for marker in _CONCERN_REMAINS_MARKERS)
+
+
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     """Whether a RESOLVED thread's bots say, in their last comments, that the concern remains.
 
@@ -5578,8 +5588,8 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     marker stands.
 
     A refusal to call the finding handled (:func:`_refuses_to_call_it_handled`) is a concern
-    too, and it is the last word of the bot that wrote it: only a later comment of the SAME bot
-    lifts it. A reply of another bot does not, and neither does anything in the opening comment
+    too, and it stands until the bot that wrote it takes it back: only a later comment of the SAME
+    bot with neither a refusal nor a concern marker lifts it. A reply of another bot does not, and neither does anything in the opening comment
     below a refusing reply. The provider states one time of the last edit per comment, so an
     acknowledgement there cannot be placed before or after the refusal, whenever the comment
     was edited.
@@ -5589,23 +5599,20 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     are read with the marks of an alert dropped (:func:`_own_statements`), so one that wraps
     over two lines of an alert is read like one on a single line.
     """
-    last_of: dict[str, dict[str, Any]] = {}
-    for comment in thread:
-        bot = _bot_of(comment)
-        if bot:
-            last_of[bot] = comment
-    if not last_of:
+    of_bots = [comment for comment in thread if _bot_of(comment)]
+    if not of_bots:
         return False
-    last = next(comment for comment in reversed(thread) if _bot_of(comment))
-    raw = str(last.get('body') or '')
-    ack_end = _acknowledgement_end(raw) or 0
-    body = ' '.join(_own_statements(raw)[ack_end:].split()).lower()
-    if any(marker in body for marker in _CONCERN_REMAINS_MARKERS):
+    if _states_a_concern(of_bots[-1]):
         return True
     opening = thread[0]
-    return any(
-        _refuses_to_call_it_handled(comment, opens_the_thread=comment is opening) for comment in last_of.values()
-    )
+    refusing: set[str] = set()
+    for comment in of_bots:
+        if _refuses_to_call_it_handled(comment, opens_the_thread=comment is opening):
+            refusing.add(_bot_of(comment))
+        elif not _states_a_concern(comment):
+            # Only a comment of the same bot with neither a refusal nor a concern lifts it.
+            refusing.discard(_bot_of(comment))
+    return bool(refusing)
 
 
 def _review_thread_rows(threads: dict[str, list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
