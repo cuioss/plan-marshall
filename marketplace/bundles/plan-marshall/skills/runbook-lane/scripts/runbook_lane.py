@@ -5307,6 +5307,27 @@ def _own_statements(body: str) -> str:
     return _own_lines(body, _ALERT_MARK_STAND_IN).replace(_ALERT_MARK_STAND_IN, ' ')
 
 
+def _backtick_pairing(text: str) -> tuple[list[tuple[int, int]], list[int | None], list[int]]:
+    """Return the backtick runs of ``text`` and their pairing tables, read once.
+
+    The pairing of a suffix starting at a run is the one :func:`_code_span_contents` gives:
+    a run opens for the first later run of the same length, and only a run with no later
+    equal-length partner is skipped. ``next_equal`` names that later run, and
+    ``next_paired`` the first run at or after an index that can open a span.
+    """
+    runs = [(match.start(), match.end() - match.start()) for match in _BACKTICK_RUN_RE.finditer(text)]
+    next_equal: list[int | None] = [None] * len(runs)
+    last_by_length: dict[int, int] = {}
+    for index in range(len(runs) - 1, -1, -1):
+        length = runs[index][1]
+        next_equal[index] = last_by_length.get(length)
+        last_by_length[length] = index
+    next_paired = [len(runs)] * (len(runs) + 1)
+    for index in range(len(runs) - 1, -1, -1):
+        next_paired[index] = index if next_equal[index] is not None else next_paired[index + 1]
+    return runs, next_equal, next_paired
+
+
 def _without_html_comments(lined: str) -> str:
     """Return :func:`_own_lines` text with its closed HTML comments blanked, offsets unchanged.
 
@@ -5314,30 +5335,65 @@ def _without_html_comments(lined: str) -> str:
     backticks are paired over the whole text and over the line alone, because a code span may
     wrap and a lone backtick further up must not take the partner of one in this line. A
     comment that opens inside a line must close on that line, because across a paragraph break
-    Markdown shows it as text. A comment that never closes stays the reviewer's own text.
+    Markdown shows it as text. A comment that never closes stays the reviewer's own text. The
+    backtick runs are read once, so the cost does not grow with the number of comment lines.
     """
     unfenced = _mask_fenced_code(lined, lined)
-    blanked = lined
+    runs, next_equal, next_paired = _backtick_pairing(unfenced)
+    newlines = [index for index, character in enumerate(lined) if character == '\n']
+    blanked = list(lined)
+    changed = False
     position = 0
+    newline_index = 0
+    run_index = 0
     while (comment := _HTML_COMMENT_RE.search(lined, position)) is not None:
         start, end = comment.span()
-        line_start = max(position, lined.rfind('\n', 0, start) + 1)
-        line_end = start + len(lined[start:].partition('\n')[0])
-        spans = [
-            (offset + first, offset + last)
-            for offset, text in ((position, unfenced[position:]), (line_start, unfenced[line_start:line_end]))
-            for first, last in _code_span_contents(text)
+        while newline_index < len(newlines) and newlines[newline_index] < start:
+            newline_index += 1
+        previous_newline = newlines[newline_index - 1] if newline_index else -1
+        line_start = max(position, previous_newline + 1)
+        line_end = newlines[newline_index] if newline_index < len(newlines) else len(lined)
+        line_spans = [
+            (line_start + first, line_start + last)
+            for first, last in _code_span_contents(unfenced[line_start:line_end])
         ]
-        quoted_to = next((last for first, last in spans if first <= start < last), None)
+        while run_index < len(runs) and runs[run_index][0] < position:
+            run_index += 1
+        quoted_to: int | None = None
+        candidate = run_index
+        while candidate < len(runs):
+            opener = next_paired[candidate]
+            if opener == len(runs):
+                candidate = len(runs)
+                break
+            closer = next_equal[opener]
+            assert closer is not None
+            content_start = runs[opener][0] + runs[opener][1]
+            content_end = runs[closer][0]
+            if start < content_start:
+                candidate = opener
+                break
+            if start < content_end:
+                quoted_to = content_end
+                candidate = closer + 1
+                break
+            candidate = closer + 1
+        if quoted_to is None:
+            quoted_to = next((last for first, last in line_spans if first <= start < last), None)
+        run_index = candidate
         inside_a_line = start > 0 and lined[start - 1] != '\n'
         if quoted_to is not None:
-            position = quoted_to + len(unfenced[quoted_to:]) - len(unfenced[quoted_to:].lstrip('`'))
+            end_run = quoted_to
+            while end_run < len(unfenced) and unfenced[end_run] == '`':
+                end_run += 1
+            position = end_run
         elif unfenced[start] != '<' or (inside_a_line and '\n' in comment.group(0)):
             position = start + len('<!--')
         else:
-            blanked = blanked[:start] + ' ' * (end - start) + blanked[end:]
+            blanked[start:end] = ' ' * (end - start)
+            changed = True
             position = end
-    return blanked
+    return ''.join(blanked) if changed else lined
 
 
 def _without_tags(text: str) -> str:
