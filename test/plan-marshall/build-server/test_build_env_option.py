@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Any
 
 import _build_execute_factory as factory
 import pytest
@@ -45,7 +46,7 @@ def _args(*env_argv: str, execution_mode: str = 'in_process', command_args: str 
     return args
 
 
-def _capture_env_vars(monkeypatch, *env_argv: str) -> dict[str, str] | None:
+def _capture_env_vars(monkeypatch, *env_argv: str) -> Any:
     seen: dict = {}
 
     def _execute(**kwargs):

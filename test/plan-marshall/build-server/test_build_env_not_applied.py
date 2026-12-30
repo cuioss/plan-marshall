@@ -10,7 +10,6 @@ is empty, and when the build ran in process.
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import os
 
@@ -25,6 +24,9 @@ _GRADLE = load_script_module('plan-marshall', 'build-gradle', '_gradle_execute.p
 _NPM = load_script_module('plan-marshall', 'build-npm', '_npm_execute.py', '_env_na_npm', register=False)
 _PYPROJECT = load_script_module(
     'plan-marshall', 'build-pyproject', '_pyproject_execute.py', '_env_na_pyproject', register=False
+)
+_SUPERVISOR = load_script_module(
+    'plan-marshall', 'manage-build-server', '_marshalld_supervisor.py', '_env_na_supervisor', register=False
 )
 
 _RUN_ARGS = parse_ns(
@@ -47,7 +49,7 @@ _SECRET_GRADLE = 's3cr3t-gradle'
 
 
 def _args(output_format: str) -> argparse.Namespace:
-    args = copy.copy(_RUN_ARGS)
+    args = argparse.Namespace(**vars(_RUN_ARGS))
     args.format = output_format
     return args
 
@@ -213,9 +215,7 @@ def test_build_env_not_applied_is_absent_in_process(monkeypatch, capsys, tmp_pat
 
 def test_the_server_baseline_env_list_is_unchanged():
     """The build server still gives a child only its fixed baseline variables."""
-    from _marshalld_supervisor import BASELINE_ENV_KEYS, build_baseline_env
-
-    assert BASELINE_ENV_KEYS == (
+    assert _SUPERVISOR.BASELINE_ENV_KEYS == (
         'PATH',
         'HOME',
         'LANG',
@@ -227,7 +227,7 @@ def test_the_server_baseline_env_list_is_unchanged():
         'SHELL',
         'PLAN_MARSHALL_HOME',
     )
-    env = build_baseline_env(
+    env = _SUPERVISOR.build_baseline_env(
         {
             'PATH': '/bin',
             'MAVEN_OPTS': _SECRET_OPTS,
