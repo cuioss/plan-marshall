@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""A server that could not end its handover starts no job of it whose start it cannot store.
+
+The record of such a job would say ``queued`` while it builds. A server that starts after a
+kill finds the handover and that record, and sends the session to build the job again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import marshalld
+import pytest
+from _build_daemon_fixtures import Server
+
+DISK_FULL = OSError(28, 'No space left on device')
+
+#: The two ways in which a handover stays, and the control in which it is ended.
+STAYS = ['note', 'removal']
+ENDED = 'ended'
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    return Server(tmp_path, monkeypatch)
+
+
+def _refuse(*_args: Any, **_kwargs: Any) -> None:
+    raise DISK_FULL
+
+
+def _handover_voids(server: Server) -> list[dict[str, Any]]:
+    log = server.home / 'marshalld' / 'daemon.log'
+    lines = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
+    return [event for event in map(json.loads, lines) if event['event'] == 'handover_void']
+
+
+async def _next_server_with_a_job_of_the_handover(server: Server, monkeypatch, handover: str) -> str:
+    """Start the next server over a handover of one job; return the job, which its directory still holds back."""
+    assert server.in_process('a/w1')
+    job = await server.submit('a/w1', waits_through=True)
+    await server.upgrade()
+    server.hand_over()
+    if handover == 'note':
+        monkeypatch.setattr(marshalld, 'note_taken_jobs', _refuse)
+    elif handover == 'removal':
+        monkeypatch.setattr(marshalld, 'clear_handover', lambda: False)
+    assert server.next_server(3) == {job}
+    return job
+
+
+def _let_no_start_be_stored(server: Server, monkeypatch, unstorable) -> None:
+    stored = server.daemon._journal.record_status
+
+    def record_status(job_id: str, status: str) -> Any:
+        if unstorable(job_id):
+            raise DISK_FULL
+        return stored(job_id, status)
+
+    monkeypatch.setattr(server.daemon._journal, 'record_status', record_status)
+
+
+async def _free_the_directory(server: Server) -> None:
+    server.in_process_done('a/w1')
+    server.daemon._admit_ready()
+    await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize(
+    ('handover', 'of_the_handover', 'storable', 'starts'),
+    [
+        ('note', True, False, False),
+        ('removal', True, False, False),
+        (ENDED, True, False, True),
+        ('note', True, True, True),
+        ('removal', True, True, True),
+        ('note', False, False, True),
+        ('removal', False, False, True),
+    ],
+    ids=[
+        'the-note-cannot-be-written',
+        'the-file-cannot-be-removed-for-certain',
+        'control-the-handover-was-ended',
+        'control-the-start-is-stored-below-a-note-that-fails',
+        'control-the-start-is-stored-below-a-file-that-stays',
+        'control-a-normal-submit-below-a-note-that-fails',
+        'control-a-normal-submit-below-a-file-that-stays',
+    ],
+)
+def test_only_a_job_of_a_handover_that_stays_does_not_start_when_its_start_cannot_be_stored(
+    server, monkeypatch, handover, of_the_handover, storable, starts
+):
+    """The controls differ in one variable each: the handover, where the job came from, the store."""
+
+    async def scenario(server):
+        taken = await _next_server_with_a_job_of_the_handover(server, monkeypatch, handover)
+        _let_no_start_be_stored(
+            server, monkeypatch, lambda job_id: not storable and (job_id == taken) is of_the_handover
+        )
+        job = taken if of_the_handover else await server.submit('b/w1')
+        await _free_the_directory(server)
+
+        reply = await server.status(job)
+
+        assert (reply['status'], reply.get('reason'), job in server.job_env) == (
+            ('running', None, True) if starts else ('killed', 'handover_void', False)
+        )
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('handover', STAYS)
+def test_a_job_that_did_not_start_frees_its_directory_and_its_slot(server, monkeypatch, handover):
+    async def scenario(server):
+        job = await _next_server_with_a_job_of_the_handover(server, monkeypatch, handover)
+        _let_no_start_be_stored(server, monkeypatch, lambda job_id: job_id == job)
+        server.configure_slots(1)
+        await _free_the_directory(server)
+
+        later = await server.submit('a/w1')
+
+        assert (await server.status(later))['status'] == 'running'
+        await asyncio.sleep(0.01)
+        assert server.job_env == [later]
+        assert server.daemon._scheduler.entry(job) is None
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('handover', STAYS)
+def test_the_daemon_log_names_the_job_that_did_not_start_and_the_cause(server, monkeypatch, handover):
+    async def scenario(server):
+        job = await _next_server_with_a_job_of_the_handover(server, monkeypatch, handover)
+        before = len(_handover_voids(server))
+        _let_no_start_be_stored(server, monkeypatch, lambda job_id: job_id == job)
+
+        await _free_the_directory(server)
+
+        named = _handover_voids(server)[before:]
+        assert [(event['reason'], event['job_ids']) for event in named] == [('start_not_stored', [job])]
+        assert 'No space left on device' in named[0]['error']
+
+    server.run(scenario)
+
+
+@pytest.mark.parametrize('handover', [*STAYS, ENDED], ids=['note', 'removal', 'control-the-handover-was-ended'])
+def test_a_server_that_starts_after_a_kill_sends_no_session_to_build_a_job_that_was_built(
+    server, monkeypatch, handover
+):
+    """A job is built by a server or, once, by its session, and never by both.
+
+    The control ends the handover: the job then starts without a stored start, and the server
+    after the kill finds no handover that names it.
+    """
+
+    async def scenario(server):
+        job = await _next_server_with_a_job_of_the_handover(server, monkeypatch, handover)
+        _let_no_start_be_stored(server, monkeypatch, lambda job_id: job_id == job)
+        await _free_the_directory(server)
+        killed = server.daemon
+        for task in killed._tasks.values():
+            task.cancel()
+
+        server.next_server(3)
+
+        built_by_a_server = job in server.job_env
+        sent_to_its_session = (await server.status(job)).get('reason') == 'handover_void'
+        assert (built_by_a_server, sent_to_its_session) == ((True, False) if handover == ENDED else (False, True))
+
+    server.run(scenario)

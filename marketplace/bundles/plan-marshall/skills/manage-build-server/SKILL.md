@@ -343,7 +343,14 @@ handover, and that the new server removes before it takes one. A job that this l
 have run already: it ends as after a crash, and no session builds it again. A job gets the reason
 `handover_void` only when no later server can build it too. When its result cannot be stored, the
 server first marks the handover as void; when that fails as well, the job ends as `killed` without
-a reason, and no session builds it in process. After a crash or a kill nothing is handed
+a reason, and no session builds it in process. A new server that cannot note which jobs it took,
+or cannot remove the handover for certain, logs `handover_not_removed` and goes on. As long as that
+holds, a job from the handover whose start cannot be stored does not start: its record would say
+`queued` while it builds, and a server that starts after a kill would find the handover and that
+record and send the session to build the job again. The job ends under the same rule as `killed`
+with the reason `handover_void`, `daemon.log` has a `handover_void` line with the reason
+`start_not_stored`, the job and the fault, and its slot and its directory are free for the next
+job. After a crash or a kill nothing is handed
 over, and every open job is `killed`.
 
 **Who builds a job when the time runs out.** A session that has waited its whole time and the
@@ -435,7 +442,9 @@ holds no readable record of the job has stored nothing either: the result is kep
 in the same way, and the `job_result_not_stored` line carries `reason: no_record`
 where a refused write carries `reason: write_failed`. A job whose
 start could not be stored (`job_start_not_stored`) starts all the same, as do the
-other jobs admitted with it.
+other jobs admitted with it. The one exception is a job that the server took from a
+handover it could not end for certain (`handover_not_removed`): see
+[Upgrading a server that builds](#upgrading-a-server-that-builds).
 
 **Death records.** The double fork sends the daemon's stdio to the null device, so
 the daemon writes its own trace to `daemon.log` — JSON lines
