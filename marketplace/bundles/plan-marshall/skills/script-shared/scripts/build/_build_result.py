@@ -165,6 +165,8 @@ class DirectCommandResult(TypedDict, total=False):
     job_status: str  # Daemon-routed running hand-back: the daemon's own live status ('running' or 'queued')
     queued_seconds: int  # How long the build waited for its directory/slot (routed or in-process)
     no_parallel: bool | str  # Whether the build ran alone; 'unknown' from a daemon that does not report it
+    env_not_applied: list[str]  # Caller variables the server did not apply to a routed build (names only)
+    env_not_applied_hint: str  # Operator-facing text naming --env beside env_not_applied
     # Written BACK by the renderer (cmd_run_common) once it has measured the
     # executed-test count, so the routing seam's ledger row can name the
     # population on the in-process route too. Absent means unmeasured, never zero.

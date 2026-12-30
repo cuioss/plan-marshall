@@ -91,8 +91,10 @@ from _build_server_protocol import (  # noqa: E402
     REFUSAL_FIELD,
     STATUS_SUCCESS,
     UNANSWERED_FIELD,
+    EnvParseError,
     describe_command,
     job_view,
+    parse_env_pairs,
     read_log_verdict,
 )
 from _build_server_protocol import LIVE_STATUSES as WIRE_LIVE_STATUSES  # noqa: E402
@@ -120,10 +122,38 @@ from toon_parser import serialize_toon  # noqa: E402
 # child's own routing returns ``in_daemon_job``, which the fail-loud guard exempts.
 ERROR_DAEMON_REQUIRED = 'daemon_required'
 
+# Error type emitted when a `--env` value cannot be read as NAME=VALUE pairs. The
+# refusal happens before routing or execution, in every execution mode.
+ERROR_INVALID_ENV = 'invalid_env'
+
 # Error type emitted when a build's own directory stays held past its wait bound.
 # The build never runs — the difference between waiting/refusing and running a
 # second build over the first one's `target/`.
 ERROR_DIRECTORY_BUSY = 'directory_busy'
+
+ENV_NOT_APPLIED_HINT = (
+    'Set these variables with --env; the build server does not pass them to the build, '
+    'and a build carrying --env runs in process.'
+)
+"""The text beside ``env_not_applied`` naming ``--env`` as the way to set them."""
+
+
+def _env_not_applied_names(config: ExecuteConfig) -> list[str]:
+    """Return the caller variables this tool steers by that the server did not apply.
+
+    Only names are returned, never a value. A variable set to the empty string
+    counts as not set. The list is sorted so two runs with the same environment
+    state the same names in the same order.
+    """
+    names: set[str] = set()
+    for name in config.env_not_applied_names:
+        if os.environ.get(name):
+            names.add(name)
+    for name, value in os.environ.items():
+        if value and any(name.startswith(prefix) for prefix in config.env_not_applied_prefixes):
+            names.add(name)
+    return sorted(names)
+
 
 # ---------------------------------------------------------------------------
 # marshalld build-execute routing seam
@@ -1647,6 +1677,19 @@ def _emit_build_queue_unavailable(
     return _emit_error_envelope(output_format, output)
 
 
+def _emit_invalid_env(tool_name: str, command_args: str, output_format: str, message: str, plan_id: str | None) -> int:
+    """Refuse a call whose ``--env`` value cannot be read, before any build starts."""
+    output = {
+        'status': 'error',
+        'error': ERROR_INVALID_ENV,
+        'message': message,
+        'tool': tool_name,
+        'command': command_args,
+        'plan_id': plan_id or NO_PLAN_SENTINEL,
+    }
+    return _emit_error_envelope(output_format, output)
+
+
 def _emit_daemon_required(
     tool_name: str,
     command_args: str,
@@ -1776,11 +1819,19 @@ class ExecuteConfig:
     parser_needs_command: bool = False
     """If True, passes the command string as second arg to parser_fn."""
 
-    supports_env_vars: bool = False
-    """If True, execute_direct() accepts env_vars kwarg and cmd_run() reads args.env."""
-
     supports_working_dir: bool = False
     """If True, execute_direct() accepts working_dir kwarg and cmd_run() reads args.working_dir."""
+
+    env_not_applied_names: tuple[str, ...] = ()
+    """Exact caller variable names that steer this build tool.
+
+    When a build is given to the build server, those variables are not passed to
+    the child. The routed result names the ones the caller set to a non-empty
+    value in ``env_not_applied``. npm and Python steer no build by a variable.
+    """
+
+    env_not_applied_prefixes: tuple[str, ...] = ()
+    """Name prefixes of caller variables that steer this build tool (``QUARKUS_``)."""
 
     extra_result_fn: Callable[[str, str], dict] | None = None
     """Dynamic extra result fields: (args, wrapper) -> dict of additional fields.
@@ -1934,23 +1985,28 @@ def create_execute_handlers(
         # ``--timeout`` whenever a learned value existed.
         explicit_timeout = getattr(args, 'timeout', None)
 
-        # Optional env_vars support
+        plan_id = getattr(args, 'plan_id', None)
+
+        # Every build tool shares --env. The value reader is the one the build-identity
+        # reader uses too; an unreadable value refuses the call before routing or
+        # execution, in every execution mode, and its message never echoes a value.
         env_vars = None
-        if config.supports_env_vars:
-            env_str = getattr(args, 'env', None)
-            if env_str:
-                env_vars = {}
-                for env_pair in env_str.split():
-                    if '=' in env_pair:
-                        key, value = env_pair.split('=', 1)
-                        env_vars[key] = value
-                    else:
-                        logger.warning('Skipping malformed env var (missing =): %s', env_pair)
+        raw_env = getattr(args, 'env', None)
+        if raw_env is not None:
+            try:
+                env_vars = parse_env_pairs(raw_env if isinstance(raw_env, str) else list(raw_env))
+            except EnvParseError as exc:
+                return _emit_invalid_env(
+                    config.tool_name,
+                    command_args,
+                    getattr(args, 'format', 'toon'),
+                    f'invalid --env: {exc}',
+                    plan_id,
+                )
 
         # Optional working_dir support
         working_dir = getattr(args, 'working_dir', None) if config.supports_working_dir else None
 
-        plan_id = getattr(args, 'plan_id', None)
         execution_mode = getattr(args, 'execution_mode', 'auto')
         notation = _resolve_notation(config)
 
@@ -2013,6 +2069,10 @@ def create_execute_handlers(
             routed, reason = _route_to_daemon(config, project_dir, plan_id, explicit_timeout, command_key=command_key)
             if routed is not None:
                 _record_resolution(execution_mode, 'routed', None, notation, plan_id)
+                env_not_applied = _env_not_applied_names(config)
+                if env_not_applied:
+                    routed['env_not_applied'] = env_not_applied
+                    routed['env_not_applied_hint'] = ENV_NOT_APPLIED_HINT
                 # A running hand-back is NOT a verdict — the build is still
                 # working on the daemon — so it takes no ledger row. Only a
                 # terminal routed result appends; otherwise the ledger would

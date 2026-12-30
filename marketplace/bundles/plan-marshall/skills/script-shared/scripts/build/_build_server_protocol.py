@@ -53,8 +53,10 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import socket
 import struct
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any
@@ -860,6 +862,62 @@ WORKING_DIR_FLAG = '--working-dir'
 ENV_FLAG = '--env'
 """The ``run`` flag whose value is the ``NAME=VALUE`` pairs the build tool runs under."""
 
+ENV_NOT_APPLIED_FIELDS = ('env_not_applied', 'env_not_applied_hint')
+"""The routed-build result fields that name server-dropped caller variables and their hint."""
+
+_ENV_SYNTAX_HINT = (
+    'Give each variable as NAME=VALUE; quote a value that contains spaces inside the option, '
+    'for example --env "NAME=\'a value with spaces\'".'
+)
+
+
+class EnvParseError(ValueError):
+    """A ``--env`` value that cannot be read as ``NAME=VALUE`` pairs.
+
+    The message names what is wrong and how to quote a value, never a value
+    from the input because an environment value can be a secret.
+    """
+
+
+def parse_env_pairs(values: str | Iterable[str] | None) -> dict[str, str]:
+    """Read every ``--env`` occurrence into its ``NAME=VALUE`` pairs.
+
+    Each occurrence is split like a shell (single and double quotes keep a
+    value whole), every occurrence counts, and a later occurrence of the same
+    name wins. A part that is not ``NAME=VALUE``, an empty name and an unclosed
+    quote raise :class:`EnvParseError` whose message names the defect and the
+    quoting form, and shows no value from the input.
+
+    Args:
+        values: One option value, an iterable of values, or ``None``.
+
+    Returns:
+        The combined pairs, in first-seen key order with later values winning.
+
+    Raises:
+        EnvParseError: when any occurrence cannot be read.
+    """
+    if values is None:
+        return {}
+    raw_values = [values] if isinstance(values, str) else list(values)
+    pairs: dict[str, str] = {}
+    for raw in raw_values:
+        try:
+            tokens = shlex.split(raw, posix=True)
+        except ValueError as exc:
+            raise EnvParseError(
+                f'a quote is not closed or a backslash has no character after it. {_ENV_SYNTAX_HINT}'
+            ) from exc
+        for token in tokens:
+            name, separator, value = token.partition('=')
+            if not separator:
+                raise EnvParseError(f'an entry is not a NAME=VALUE pair. {_ENV_SYNTAX_HINT}')
+            if not name:
+                raise EnvParseError(f'a variable name is empty. {_ENV_SYNTAX_HINT}')
+            pairs[name] = value
+    return pairs
+
+
 _NOT_THE_BUILD_FLAGS = frozenset({'--plan-id', '--project-dir', '--resolved-project-dir', '--timeout'})
 """Flags with a value that say who builds, where and how long, not what is built."""
 
@@ -884,24 +942,37 @@ class CommandDescription:
     variant: str = ''
 
 
+def _legacy_env_pairs(env: list[str]) -> dict[str, str]:
+    """Read an unreadable environment the way the history recorded it before quoting."""
+    pairs: dict[str, str] = {}
+    for pair in ' '.join(env).split():
+        name, separator, value = pair.partition('=')
+        if separator:
+            pairs[name] = value
+    return pairs
+
+
 def _variant(working_dir: str | None, env: list[str]) -> str:
     """Return the working directory and the environment of a build as one text.
 
     The environment enters as a SHA-256 digest, because its values can be secret and
-    the text is stored. The pairs are read as the build wrapper reads them (split at
-    whitespace, a later name wins, a token without ``=`` counts for nothing) and
-    sorted, so the order in which they are named makes no second build. A flag that
-    is absent leaves its part out, and a command with neither flag has no variant.
+    the text is stored. The pairs are read through :func:`parse_env_pairs` — the
+    same reader the build wrapper uses — so a quoted value is the pair the build
+    receives and a later name wins. The reader never raises here because the
+    description also reads commands others submitted: an unreadable environment
+    falls back to the whitespace split the history recorded before quoting. A
+    command whose pairs need no shell quoting or escaping therefore keeps the key
+    its durations are stored under. A flag that is absent leaves its part out, and
+    a command with neither flag has no variant.
     """
     parts: list[str] = []
     if working_dir is not None:
         parts.append(f'working-dir={os.path.normpath(working_dir)}')
     if env:
-        pairs: dict[str, str] = {}
-        for pair in ' '.join(env).split():
-            name, separator, value = pair.partition('=')
-            if separator:
-                pairs[name] = value
+        try:
+            pairs = parse_env_pairs(env)
+        except EnvParseError:
+            pairs = _legacy_env_pairs(env)
         canonical = json.dumps(sorted(pairs.items()), ensure_ascii=False)
         parts.append(f'env=sha256:{sha256(canonical.encode("utf-8")).hexdigest()}')
     return ' '.join(parts)

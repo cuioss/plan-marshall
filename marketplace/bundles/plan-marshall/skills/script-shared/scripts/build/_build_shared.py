@@ -52,7 +52,7 @@ from _build_result import (
     success_result,
     timeout_result,
 )
-from _build_server_protocol import JOB_VIEW_FIELDS, REFUSAL_FIELD, UNANSWERED_FIELD
+from _build_server_protocol import ENV_NOT_APPLIED_FIELDS, JOB_VIEW_FIELDS, REFUSAL_FIELD, UNANSWERED_FIELD
 from marketplace_paths import names_real_plan
 
 # ---------------------------------------------------------------------------
@@ -1087,9 +1087,14 @@ def cmd_run_common(
     queued = result.get('queued_seconds')
     if isinstance(queued, int) and not isinstance(queued, bool) and queued >= 0:
         queue_facts['queued_seconds'] = queued
+    # A routed build names the caller variables its build tool steers by that the
+    # server did not apply. Every status branch rebuilds the payload, so the names
+    # and their hint travel through the same formatter wrapper as the queue facts.
+    result_fields: dict[str, Any] = dict(result)
+    env_facts = {name: result_fields[name] for name in ENV_NOT_APPLIED_FIELDS if result_fields.get(name)}
 
     def formatter(output: dict[str, Any]) -> str:
-        return base_formatter({**output, **queue_facts})
+        return base_formatter({**output, **queue_facts, **env_facts})
 
     log_file = result['log_file']
     command_str = result['command']

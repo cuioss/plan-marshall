@@ -182,8 +182,8 @@ def test_shared_run_surface_is_a_restriction_of_each_wrapper(shared_run_ns, skil
     """Every shared ``run`` attribute is present in each wrapper's own ``run`` namespace, with the same value.
 
     A wrapper may ADD tool-specific flags through ``extra_args_fn`` — npm and
-    pyproject contribute ``--env`` and ``--working-dir`` — but may not drop or
-    redefine a shared one. Asserting the restriction rather than equality is what
+    pyproject contribute ``--working-dir`` — but may not drop or redefine a
+    shared one. Asserting the restriction rather than equality is what
     lets the extra flags exist while still failing on a shared default that drifts.
     """
     wrapper_ns = parse_ns(BUNDLE, skill, script, *RUN_ARGV, register=False)

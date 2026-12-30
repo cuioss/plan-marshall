@@ -110,7 +110,6 @@ _CONFIG = ExecuteConfig(
     min_timeout=NPM_OUTER_FLOOR_SECONDS,
     wrapper_resolve_fn=_npm_wrapper_resolve_fn,
     parser_needs_command=True,
-    supports_env_vars=True,
     supports_working_dir=True,
     extra_result_fn=_npm_extra_result_fn,
 )

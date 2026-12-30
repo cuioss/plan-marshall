@@ -205,6 +205,24 @@ def test_run_help():
     assert '--mode' in result.stdout, 'Should show --mode option'
 
 
+def test_build_env_maven_zero_test_guard_still_sees_the_result(monkeypatch):
+    """A test-phase run with --env that executed no test stays indeterminate."""
+    with mock_maven_project(monkeypatch, 'mvnw-no-tests.sh') as temp_dir:
+        result = run_script(
+            SCRIPT_PATH,
+            'run',
+            '--command-args',
+            'test',
+            '--env',
+            'MAVEN_OPTS=-Xmx1g',
+            cwd=temp_dir,
+        )
+
+        data = result.toon()
+        assert data['status'] == 'indeterminate', data
+        assert 'test_run_executed_nothing' in data.get('message', '')
+
+
 # =============================================================================
 # Main
 # =============================================================================

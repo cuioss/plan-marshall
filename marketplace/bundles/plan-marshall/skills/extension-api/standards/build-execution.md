@@ -173,6 +173,8 @@ Build systems may include additional context for diagnostics.
 | `wrapper` | string | Maven, Python | Wrapper path used (e.g., `./mvnw`, `./pw`); on a wrapper-not-found fault, the wrapper name tried |
 | `command_type` | string | npm | Execution type: `npm` or `npx` |
 | `no_parallel` | bool or string | All | Whether the build ran alone on the machine (`--no-parallel`); `unknown` when the build daemon predates the flag |
+| `env_not_applied` | list of strings | Routed Maven, Gradle | Names — never values — of caller variables that steer the build tool and that the build server did not pass to the build: Maven `MAVEN_OPTS`, `MAVEN_ARGS` and every `QUARKUS_*`; Gradle `GRADLE_OPTS`, `JAVA_OPTS` and every `QUARKUS_*`. Absent when none is set to a non-empty value and on an in-process build |
+| `env_not_applied_hint` | string | Routed Maven, Gradle beside `env_not_applied` | Text naming `--env` as the way to set the variables the server did not apply |
 
 **`timeout_used_seconds` is the applied bound, not the elapsed time.** The two are different measurements: a job that ran 300 s under an 1800 s bound was measured against 1800. `duration_seconds` carries the elapsed time; a producer that does not know the bound omits `timeout_used_seconds` and `timeout_source` rather than substituting the duration.
 

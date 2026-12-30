@@ -500,42 +500,40 @@ _GOAL_POSITIONAL_NOTATIONS: frozenset[str] = frozenset(
     }
 )
 
+
 #: The ``run`` subparser's OWN flags — the ones that sit in a legacy row's joined
 #: ``args`` beside the payload, in the same unquoted token stream, so the reader
 #: cannot tell whether they belonged to the payload or to the executor. The number
 #: is how many recorded tokens the flag's value takes; a flag whose value is itself a
-#: space-separated list takes more (:data:`_MULTI_TOKEN_VALUE_FLAGS`). Copied from the shared
-#: subparser declaration (``_build_cli.add_run_subparser``: ``--timeout``,
-#: ``--mode``, ``--format``, ``--execution-mode``, ``--canonical``, the
-#: ``--no-parallel`` switch, the ``--project-dir`` / ``--plan-id`` pair and the routed
-#: ``--resolved-project-dir`` carry) and the tool-local extras npm and pyproject
-#: declare (``--working-dir``, ``--env``). A switch takes no value, so its arity is 0.
-#: ``--command-args`` itself is absent on purpose: it is the marker the payload is
-#: read FROM.
+#: space-separated list takes more (:data:`_MULTI_TOKEN_VALUE_FLAGS`). The map is
+#: derived from the build CLI's own parser declarations and tool-local extras at
+#: import; a switch takes no value, so its arity is 0. ``--command-args`` itself is
+#: absent on purpose: it is the marker the payload is read FROM.
 #:
 #: A flag outside this set is not the executor's: it either belongs to the build
 #: tool itself (``-k``, ``-Ppre-commit``) or is a scope-bearing one the reader
 #: already knows (``-pl``, ``--workspace``). Only an executor flag can be the one
 #: that made a legacy row unreadable.
-_EXECUTOR_RUN_FLAGS: dict[str, int] = {
-    '--timeout': 1,
-    '--mode': 1,
-    '--format': 1,
-    '--execution-mode': 1,
-    '--canonical': 1,
-    '--no-parallel': 0,
-    '--project-dir': 1,
-    '--plan-id': 1,
-    '--resolved-project-dir': 1,
-    '--working-dir': 1,
-    '--env': 1,
-}
+def _derive_executor_run_flags() -> dict[str, int]:
+    """Read the run flag/arity map from the build parser declarations.
+
+    Imported lazily: this module stays importable when the build bundle is absent,
+    in which case the advisory hint simply has no executor flags to strip.
+    """
+    try:
+        from _build_cli import add_working_dir_arg, run_flag_arities
+    except Exception:  # build bundle absent or unreadable: advisory hint degrades
+        return {}
+    return run_flag_arities(add_working_dir_arg)
+
+
+_EXECUTOR_RUN_FLAGS: dict[str, int] = _derive_executor_run_flags()
 
 #: The declared flags whose value is a space-separated LIST, so the unquoted join
-#: records more than one token for it: ``--env`` takes shell-style ``KEY=VALUE``
-#: assignments (``--env 'NODE_ENV=test CI=true'``). The stripper consumes the
-#: first value token and then every following ``KEY=VALUE`` token, so the residue
-#: the join creates is not left in the payload to be read as scope.
+#: records more than one token for it: the shared ``--env`` takes shell-style
+#: ``KEY=VALUE`` assignments (``--env 'NODE_ENV=test CI=true'``). The stripper
+#: consumes the first value token and then every following ``KEY=VALUE`` token, so
+#: the residue the join creates is not left in the payload to be read as scope.
 _MULTI_TOKEN_VALUE_FLAGS: frozenset[str] = frozenset({'--env'})
 
 

@@ -58,6 +58,7 @@ python3 .plan/execute-script.py {notation} run \
     [--timeout <seconds>] \
     [--mode <mode>] \
     [--format <toon|json>] \
+    [--env <NAME=VALUE>] \
     [--no-parallel] \
     [--plan-id <id>] \
     [--project-dir <path>]
@@ -74,16 +75,16 @@ python3 .plan/execute-script.py {notation} run \
 - `--timeout` — Timeout in seconds for this run, overriding the adaptive value (when omitted: adaptive via run-config, default 300)
 - `--mode` — Output mode: `actionable` (default), `structured`, `errors`
 - `--format` — Output format: `toon` (default), `json`
+- `--env` — Environment variable for the build tool, in addition to the caller environment. Give `NAME=VALUE`; a value containing spaces is quoted inside the option as in a shell, for example `--env "MAVEN_OPTS='-Xmx1g -Xss4m' CI=true"`, and the flag may be repeated (every occurrence counts, the later value of a name wins). A part that is no `NAME=VALUE` pair, an empty name and an unclosed quote refuse the call before any build starts, in every execution mode, with the error `invalid_env`; the message names the defect and how to quote a value without showing a value. A build carrying `--env` is never routed to the build server: under `--execution-mode auto` it runs in process with the reason `env_or_working_dir_set`, and under `--execution-mode daemon` it is refused with that reason. For a heavy build pass `--no-parallel`, pass `--timeout` when the command has no learned duration, and expect `run_alone_wait_expired` after 30 minutes of waiting. Adding `--env` to an executor generated before it needs a regenerated executor — see the `--canonical` note above. A routed Maven or Gradle build whose caller sets a variable that steers the build tool (`MAVEN_OPTS` / `MAVEN_ARGS` / `QUARKUS_*` for Maven, `GRADLE_OPTS` / `JAVA_OPTS` / `QUARKUS_*` for Gradle) reports its name — never its value — in `env_not_applied`, with `env_not_applied_hint` beside it naming `--env`.
 - `--no-parallel` — Run this build **alone on the machine** (see [Running alone](#running-alone---no-parallel)). Pass it for a build that needs most of the memory, a native-image build above all.
 - `--plan-id` — Plan identifier. **Always resolved, never null**: when supplied it auto-resolves the worktree path via `manage-status get-worktree-path`; when omitted it resolves to the `NO_PLAN` sentinel, NOT to "no plan". Omitting the flag is therefore an attribution decision, not an absence — the build's log lands under the sentinel's build-results tree and its `kind=build` ledger row is stamped `NO_PLAN`. Pass the real plan id whenever the build belongs to one. Mutually exclusive with `--project-dir`.
 - `--project-dir` — Project root directory (default: `.`). Escape hatch / explicit override for callers outside a plan-bound context; mutually exclusive with `--plan-id`.
 - `--resolved-project-dir` — **INTERNAL, not part of the caller-facing contract.** The already-resolved working tree a ROUTED dispatch hands its daemon child, so the child never re-resolves `--plan-id` from a tree the plan directory may have left (the finalize move-back window). A routed dispatch appends it **unless the plan record under the tree the child will start in resolves back to that same tree** — in the window the record has moved back to main and the flag is required, a tree carrying no `.plan/local` of its own and a record naming a *different* tree both get it too, because a child resolving to another tree would build there while the caller attributes the result here. It is honoured only inside a marshalld job child and is refused with `carried_tree_outside_daemon_job` anywhere else. It replaces neither routing flag: `--plan-id` and `--project-dir` stay mutually exclusive, and a carry beside an explicit `--project-dir` is refused.
 
-**Additional parameters (npm and Python)**:
+**Additional parameter (npm and Python)**:
 - `--working-dir` — Working directory for command execution (for nested frontend projects)
-- `--env` — Environment variables (e.g., `"NODE_ENV=test CI=true"`)
 
-A build carrying either flag is never daemon-routable: the daemon runs its child under a clean server-side baseline environment that cannot honour a client-supplied env or working-directory override. Such a build falls back in-process under `--execution-mode auto` and fails loud under `--execution-mode daemon`.
+A build carrying `--env` or `--working-dir` is never daemon-routable: the daemon runs its child under a clean server-side baseline environment that cannot honour a client-supplied env or working-directory override. Such a build falls back in-process under `--execution-mode auto` and fails loud under `--execution-mode daemon`.
 
 #### Running alone (`--no-parallel`)
 
