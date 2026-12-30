@@ -3271,8 +3271,15 @@ _INDENT_STAND_IN = '\x01'
 #: The opening or closing tag of an HTML element, for :func:`_ends_inside_an_element`. A tag
 #: that ends in ``/>`` opens its element too: HTML closes none but a void element that way.
 _ELEMENT_TAG_RE = re.compile(
-    r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])(?:[^<>"\']|"[^"]*"|\'[^\']*\')*>'
+    r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])'
+    r'(?:=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'<>][^\s<>]*(?=[\s>]))|"[^"]*"|\'[^\']*\'|[^<>"\'=])*>'
 )
+# An unquoted value is read to its end in one way only (the lookahead), so a tag that has many
+# attributes and no end is given up in one pass over it.
+
+#: The start of a tag. One that :data:`_ELEMENT_TAG_RE` does not read to its end (an attribute
+#: value with a lone quotation mark, a tag that never closes) is left over in the text.
+_TAG_START_RE = re.compile(r'</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])')
 
 #: The elements that have no closing tag.
 _VOID_ELEMENTS = frozenset(
@@ -5409,6 +5416,8 @@ def _ends_inside_an_element(above: str) -> bool:
     closes only an element that was opened above it, so text that only looks like a tag never
     closes an element that is open.
     """
+    if _TAG_START_RE.search(_ELEMENT_TAG_RE.sub('', above)):
+        return True  # a tag that cannot be read to its end may open an element
     open_elements: dict[str, int] = {}
     for tag in _ELEMENT_TAG_RE.finditer(above):
         name = tag.group('name').lower()
@@ -5513,6 +5522,21 @@ def _without_quoted_objections(line: str) -> str:
     return line
 
 
+def _shown_words(lined: str, alert_mark: str = '') -> str:
+    """Return :func:`_own_lines` text with its closed HTML comments and its tags blanked, offsets unchanged.
+
+    With an ``alert_mark`` the text carries that sign for the mark of each alert line. What is a
+    comment or a tag is decided with the mark in place as ``>``, and only then is the mark
+    blanked too.
+    """
+    written = lined.replace(alert_mark, '>') if alert_mark else lined
+    without_markup = _without_tags(_without_html_comments(written))
+    return ''.join(
+        ' ' if kept != sign or (alert_mark and marked == alert_mark) else sign
+        for sign, kept, marked in zip(written, without_markup, lined, strict=True)
+    )
+
+
 def _states_an_objection(lined: str, start: int = 0, *, alert_mark: str = '') -> bool:
     """Whether the reviewer's words refuse, from offset ``start`` on, to call the finding handled.
 
@@ -5527,12 +5551,7 @@ def _states_an_objection(lined: str, start: int = 0, *, alert_mark: str = '') ->
     that is only part of a quotation cannot be told from the reviewer's own and counts. A code
     span that wraps is on one line here (:func:`_with_wrapped_quotes_joined`).
     """
-    written = lined.replace(alert_mark, '>') if alert_mark else lined
-    without_markup = _without_tags(_without_html_comments(written))
-    shown = ''.join(
-        ' ' if kept != sign or (alert_mark and marked == alert_mark) else sign
-        for sign, kept, marked in zip(written, without_markup, lined, strict=True)
-    )[start:]
+    shown = _shown_words(lined, alert_mark)[start:]
     plain = re.sub(r'[*_]', ' ', shown).replace('\u2019', "'").replace('\u2018', "'")
     text = ' '.join(' '.join(_without_quoted_objections(line) for line in plain.split('\n')).split())
     for objection in _OBJECTION_RE.finditer(text):
@@ -5561,11 +5580,19 @@ def _refuses_to_call_it_handled(comment: dict[str, Any], *, opens_the_thread: bo
     return _states_an_objection(_own_lines(raw, _ALERT_MARK_STAND_IN), ack_end, alert_mark=_ALERT_MARK_STAND_IN)
 
 
-def _states_a_concern(comment: dict[str, Any]) -> bool:
-    """Whether a bot's ``comment`` holds a concern marker below its last acknowledgement."""
+def _states_a_concern(comment: dict[str, Any], *, shown_only: bool = False) -> bool:
+    """Whether a bot's ``comment`` holds a concern marker below its last acknowledgement.
+
+    With ``shown_only`` a marker inside a closed HTML comment or a tag is none: nobody reads
+    it. A body that holds the stand-in of the alert mark is read whole all the same.
+    """
     raw = str(comment.get('body') or '')
     ack_end = _acknowledgement_end(raw) or 0
-    body = ' '.join(_own_statements(raw)[ack_end:].split()).lower()
+    if shown_only and _ALERT_MARK_STAND_IN not in raw:
+        words = _shown_words(_own_lines(raw, _ALERT_MARK_STAND_IN), _ALERT_MARK_STAND_IN)
+    else:
+        words = _own_statements(raw)
+    body = ' '.join(words[ack_end:].split()).lower()
     return any(marker in body for marker in _CONCERN_REMAINS_MARKERS)
 
 
@@ -5609,8 +5636,9 @@ def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
     for comment in of_bots:
         if _refuses_to_call_it_handled(comment, opens_the_thread=comment is opening):
             refusing.add(_bot_of(comment))
-        elif not _states_a_concern(comment):
-            # Only a comment of the same bot with neither a refusal nor a concern lifts it.
+        elif not _states_a_concern(comment, shown_only=True):
+            # Only a comment of the same bot with neither a refusal nor a concern that it
+            # shows lifts it. The last comment of all was read whole above.
             refusing.discard(_bot_of(comment))
     return bool(refusing)
 

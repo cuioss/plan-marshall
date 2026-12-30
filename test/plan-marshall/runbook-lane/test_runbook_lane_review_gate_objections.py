@@ -329,6 +329,18 @@ def test_a_refusal_stands_below_a_restated_concern_of_the_same_bot_and_a_reply_o
     assert _reason(opening, _objection(), taken_back, of_another_bot) == 'all_handled'
 
 
+def test_a_concern_phrase_that_a_later_reply_does_not_show_keeps_no_refusal() -> None:
+    """The only variable is whether the phrase stands in an HTML comment or in the text that is shown."""
+    opening = _comment(_DEFECT)
+    of_another_bot = _comment('Review thread resolved.', author='sourcery-ai', updated_at=_AFTER)
+
+    hidden = _comment('Thanks, that settles it. <!-- still applies -->', updated_at=_AFTER)
+    shown = _comment('Thanks, that settles it. still applies', updated_at=_AFTER)
+
+    assert _reason(opening, _objection(), hidden, of_another_bot) == 'all_handled'
+    assert _reason(opening, _objection(), shown, of_another_bot) == 'thread_concern_remains'
+
+
 def test_an_objection_in_the_opening_itself_is_placed_against_its_acknowledgement() -> None:
     """The only variable is the order of the two statements in the one comment."""
     acknowledgement = 'Addressed in commit eee04d2.'

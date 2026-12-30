@@ -414,6 +414,35 @@ def test_a_closing_tag_in_the_value_of_an_attribute_closes_no_element(quote: str
     assert _verdict('', _resolved_thread(f'{opened}{outside}{below}'))['reason'] == 'all_handled'
 
 
+def test_an_opening_tag_with_a_quotation_mark_in_an_unquoted_value_opens_its_element() -> None:
+    """The only variable is whether the element is closed above the comment line."""
+    opened = "<details title=don't>\nThe defect still applies and is not\n"
+    below = f'<!-- marker -->\n{_APPENDED}'
+
+    assert _verdict('', _resolved_thread(f'{opened}{below}\n</details>'))['reason'] == 'thread_concern_remains'
+    assert _verdict('', _resolved_thread(f'{opened}</details>\n{below}'))['reason'] == 'all_handled'
+
+
+def test_a_tag_that_cannot_be_read_to_its_end_may_open_an_element() -> None:
+    """The control ends the value of the attribute, so that the tag and its closing tag are read."""
+    text = 'The defect still applies and is not\n</details>\n'
+    below = f'<!-- marker -->\n{_APPENDED}'
+
+    assert _verdict('', _resolved_thread(f'<details title="x>\n{text}{below}'))['reason'] == 'thread_concern_remains'
+    assert _verdict('', _resolved_thread(f'<details title="x">\n{text}{below}'))['reason'] == 'all_handled'
+
+
+@pytest.mark.timeout(20)
+def test_a_tag_with_many_unquoted_values_and_no_end_is_given_up_at_once() -> None:
+    """The control ends the tag and closes its element, so that both are read."""
+    attributes = 'name=cccccccccccc ' * 60
+    text = 'The defect still applies and is not\n'
+    below = f'<!-- marker -->\n{_APPENDED}'
+
+    assert _verdict('', _resolved_thread(f'<a {attributes}<\n{text}{below}'))['reason'] == 'thread_concern_remains'
+    assert _verdict('', _resolved_thread(f'<a {attributes}>\n{text}</a>\n{below}'))['reason'] == 'all_handled'
+
+
 def test_the_sample_above_a_comment_line_negates_only_through_its_unended_negation() -> None:
     """The control ends the negation of the sample with a full stop, and takes the comment line out."""
     ended = _UNENDED_SAMPLE.replace('if not ready:', 'It is not ready.')
