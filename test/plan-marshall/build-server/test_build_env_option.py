@@ -210,6 +210,16 @@ def test_unreadable_env_is_described_without_an_exception():
     assert isinstance(description.variant, str)
 
 
+@pytest.mark.parametrize(
+    'blank', ['', '   ', '\f', '\v', '\xa0'], ids=['empty', 'spaces', 'form-feed', 'vertical-tab', 'nbsp']
+)
+def test_a_whitespace_only_env_counts_as_not_given(monkeypatch, blank):
+    """Every whitespace-only occurrence is not given rather than an invalid value."""
+    env_vars = _capture_env_vars(monkeypatch, '--env', blank)
+
+    assert env_vars is None
+
+
 def test_an_empty_env_describes_the_same_build():
     """An option holding no pair counts as not given; a pair beside an empty one counts."""
     bare = describe_command(_env_command())

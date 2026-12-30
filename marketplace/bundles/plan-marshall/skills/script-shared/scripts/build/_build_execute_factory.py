@@ -1993,20 +1993,23 @@ def create_execute_handlers(
         env_vars = None
         raw_env = getattr(args, 'env', None)
         if raw_env is not None:
-            try:
-                env_vars = parse_env_pairs(raw_env if isinstance(raw_env, str) else list(raw_env))
-            except EnvParseError as exc:
-                return _emit_invalid_env(
-                    config.tool_name,
-                    command_args,
-                    getattr(args, 'format', 'toon'),
-                    f'invalid --env: {exc}',
-                    plan_id,
-                )
-            if not env_vars:
-                # An empty or whitespace-only option holds no pair and counts as
-                # not given — what a caller gets from an unset shell variable.
-                env_vars = None
+            raw_values = [raw_env] if isinstance(raw_env, str) else list(raw_env)
+            nonblank = [value for value in raw_values if value.strip()]
+            if nonblank:
+                try:
+                    env_vars = parse_env_pairs(nonblank)
+                except EnvParseError as exc:
+                    return _emit_invalid_env(
+                        config.tool_name,
+                        command_args,
+                        getattr(args, 'format', 'toon'),
+                        f'invalid --env: {exc}',
+                        plan_id,
+                    )
+                if not env_vars:
+                    # An empty or whitespace-only option holds no pair and counts as
+                    # not given — what a caller gets from an unset shell variable.
+                    env_vars = None
 
         # Optional working_dir support
         working_dir = getattr(args, 'working_dir', None) if config.supports_working_dir else None
