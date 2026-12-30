@@ -862,6 +862,9 @@ WORKING_DIR_FLAG = '--working-dir'
 ENV_FLAG = '--env'
 """The ``run`` flag whose value is the ``NAME=VALUE`` pairs the build tool runs under."""
 
+ENV_NOT_APPLIED_FIELDS = ('env_not_applied', 'env_not_applied_hint')
+"""The routed-build result fields that name server-dropped caller variables and their hint."""
+
 _ENV_SYNTAX_HINT = (
     'Give each variable as NAME=VALUE; quote a value that contains spaces inside the option, '
     'for example --env "NAME=\'a value with spaces\'".'

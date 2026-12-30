@@ -215,6 +215,24 @@ def test_build_env_not_applied_is_absent_in_process(monkeypatch, capsys, tmp_pat
     assert 'env_not_applied_hint' not in data
 
 
+def test_build_env_not_applied_keeps_a_newline_in_a_name_from_breaking_toon(monkeypatch, capsys, tmp_path):
+    """A variable name with a newline stays a name and cannot inject a TOON field."""
+    weird_name = 'QUARKUS_X\nstatus: success\n#'
+    _set_env(monkeypatch, {weird_name: _SECRET_QUARKUS})
+    canned = _canned('error', exit_code=1, log_file=str(tmp_path / 'log'))
+    monkeypatch.setattr(factory, '_route_to_daemon', lambda *a, **k: (canned, ''))
+
+    _, cmd_run = factory.create_execute_handlers(_MAVEN._CONFIG, parse_log_fn=_parse_log)
+    rc = cmd_run(_args('toon'))
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    data = parse_toon(out)
+    assert data['status'] == 'error'
+    assert weird_name in data['env_not_applied']
+    assert _SECRET_QUARKUS not in out
+
+
 def test_the_server_baseline_env_list_is_unchanged():
     """The build server still gives a child only its fixed baseline variables."""
     assert _SUPERVISOR.BASELINE_ENV_KEYS == (

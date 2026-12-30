@@ -27,7 +27,7 @@ import json
 from collections import OrderedDict
 from typing import Any
 
-from _build_server_protocol import JOB_VIEW_FIELDS, REFUSAL_FIELD, UNANSWERED_FIELD
+from _build_server_protocol import ENV_NOT_APPLIED_FIELDS, JOB_VIEW_FIELDS, REFUSAL_FIELD, UNANSWERED_FIELD
 from toon_parser import serialize_toon
 
 # =============================================================================
@@ -61,8 +61,7 @@ EXTRA_FIELDS = [
     'analyses_examined',
     'qgate_persist_failed',
     'qgate_persist_failure',
-    'env_not_applied',
-    'env_not_applied_hint',
+    *ENV_NOT_APPLIED_FIELDS,
     'job_id',
     'job_status',
     'queued_seconds',
@@ -213,7 +212,13 @@ def format_toon(result: dict) -> str:
     # Extra scalar fields
     for field in EXTRA_FIELDS:
         if field in result:
-            ordered[field] = result[field]
+            value = result[field]
+            if field == 'env_not_applied' and isinstance(value, list):
+                # JSON-encoded list: a variable name may contain a newline (or other
+                # TOON-breaking character), which must not become a document line.
+                # parse_toon restores the embedded JSON array to the exact names.
+                value = json.dumps(value, ensure_ascii=False)
+            ordered[field] = value
 
     # Errors section — normalize Issue objects to dicts with consistent fields
     if 'errors' in result and result['errors']:
