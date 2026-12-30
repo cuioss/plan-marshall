@@ -359,20 +359,6 @@ def log_entry(log_type: str, plan_id: str | None, level: str, message: str, stor
 
 
 _ENV_OPTION = '--env'
-_VALUE_TAKING_FLAGS = frozenset(
-    {
-        '--audit-plan-id',
-        '--canonical',
-        '--command-args',
-        '--format',
-        '--mode',
-        '--plan-id',
-        '--project-dir',
-        '--resolved-project-dir',
-        '--timeout',
-        '--working-dir',
-    }
-)
 
 
 def _mask_env_value(value: str) -> str:
@@ -397,15 +383,75 @@ def _mask_env_value(value: str) -> str:
     return ' '.join(masked)
 
 
+def _env_value_secrets(value: str) -> list[str]:
+    """Return the values that a ``--env`` value would write into records."""
+    try:
+        tokens = shlex.split(value, posix=True)
+    except ValueError:
+        return [value] if value else []
+    if not tokens:
+        return []
+    secrets: list[str] = []
+    for token in tokens:
+        name, separator, secret = token.partition('=')
+        if not separator or not name:
+            return [value] if value else []
+        if secret:
+            secrets.append(secret)
+    return secrets
+
+
+def _env_secret_values(args: list) -> list[str]:
+    """Return every secret value carried by the ``--env`` occurrences in ``args``."""
+    secrets: list[str] = []
+    index = 0
+    pending = False
+    while index < len(args):
+        token = args[index]
+        if not isinstance(token, str):
+            index += 1
+            continue
+        if token == _ENV_OPTION:
+            if index + 1 < len(args):
+                following = str(args[index + 1])
+                if not following.startswith('-'):
+                    secrets.extend(_env_value_secrets(following))
+                    index += 2
+                    pending = False
+                    continue
+                pending = True
+                index += 1
+                continue
+            pending = True
+            index += 1
+            continue
+        if token.startswith(f'{_ENV_OPTION}='):
+            secrets.extend(_env_value_secrets(token[len(_ENV_OPTION) + 1 :]))
+            pending = False
+            index += 1
+            continue
+        if token == '--command-args':
+            index += 2
+            continue
+        if pending and not token.startswith('-') and '=' in token:
+            secrets.extend(_env_value_secrets(token))
+            index += 1
+            continue
+        index += 1
+    return list(dict.fromkeys(secret for secret in secrets if secret))
+
+
 def mask_env_args(args: list) -> list:
     """Return ``args`` with the value of every ``--env`` option masked.
 
     Handles both the ``--env VALUE`` and ``--env=VALUE`` spellings and every
-    occurrence. The text of another option's value, ``--command-args`` included,
-    is left as it is.
+    occurrence, including a malformed occurrence followed by an option-looking
+    token and then a bare ``NAME=VALUE`` word. The text of another option's
+    value, ``--command-args`` included, is left as it is.
     """
     masked = list(args)
     index = 0
+    pending = False
     while index < len(masked):
         token = masked[index]
         if not isinstance(token, str):
@@ -413,20 +459,39 @@ def mask_env_args(args: list) -> list:
             continue
         if token == _ENV_OPTION:
             if index + 1 < len(masked):
-                masked[index + 1] = _mask_env_value(str(masked[index + 1]))
-                index += 2
-            else:
+                following = str(masked[index + 1])
+                if not following.startswith('-'):
+                    masked[index + 1] = _mask_env_value(following)
+                    index += 2
+                    pending = False
+                    continue
+                pending = True
                 index += 1
+                continue
+            pending = True
+            index += 1
             continue
         if token.startswith(f'{_ENV_OPTION}='):
             masked[index] = f'{_ENV_OPTION}=' + _mask_env_value(token[len(_ENV_OPTION) + 1 :])
+            pending = False
             index += 1
             continue
-        if token in _VALUE_TAKING_FLAGS:
+        if token == '--command-args':
             index += 2
+            continue
+        if pending and not token.startswith('-') and '=' in token:
+            masked[index] = _mask_env_value(token)
+            index += 1
             continue
         index += 1
     return masked
+
+
+def mask_env_text(text: str, args: list) -> str:
+    """Return ``text`` with every ``--env`` secret value from ``args`` replaced by ``***``."""
+    for secret in sorted(_env_secret_values(args), key=len, reverse=True):
+        text = text.replace(secret, '***')
+    return text
 
 
 def log_script_execution(
@@ -451,12 +516,14 @@ def log_script_execution(
         plan_id = extract_plan_id(args)
         log_file = get_log_path(plan_id, 'script')
 
-        message = f'{notation} {subcommand} ({duration:.2f}s)'
+        masked_subcommand = mask_env_args([subcommand])[0] if isinstance(subcommand, str) else subcommand
+        message = f'{notation} {masked_subcommand} ({duration:.2f}s)'
 
         if exit_code == 0:
             entry = format_log_entry('INFO', message)
         else:
             max_output = get_max_output()
+            masked_stderr = mask_env_text(stderr, args)
             entry = format_log_entry(
                 'ERROR',
                 message,
@@ -466,7 +533,7 @@ def log_script_execution(
                 # every field value centrally, which also covers args, notation
                 # and subcommand.
                 stdout=stdout[:max_output][:500] if stdout else None,
-                stderr=stderr[:max_output][:500] if stderr else None,
+                stderr=masked_stderr[:max_output][:500] if masked_stderr else None,
             )
 
         log_file.parent.mkdir(parents=True, exist_ok=True)

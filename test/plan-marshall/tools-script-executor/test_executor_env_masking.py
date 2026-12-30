@@ -214,6 +214,46 @@ def test_an_unknown_script_name_in_a_build_class_records_the_masked_ledger_and_l
     assert 'S3CR3T' not in log
 
 
+@pytest.mark.parametrize(
+    'env_argv',
+    [
+        ('--timeout', '--env', 'TOKEN=S3CR3T'),
+        ('--env', '--env', 'TOKEN=S3CR3T'),
+        ('--env', '--timeout', 'TOKEN=S3CR3T'),
+    ],
+    ids=['option-before-env', 'repeated-env', 'option-after-env'],
+)
+def test_malformed_env_shapes_still_mask_the_following_pair(tmp_path: Path, env_argv: tuple[str, ...]) -> None:
+    """A malformed --env occurrence still hides a following bare NAME=VALUE token."""
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text('#!/usr/bin/env python3\nprint("status: error")\nraise SystemExit(1)\n', encoding='utf-8')
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(tmp_path, executor, _BUILD_NOTATION, 'run', '--command-args', 'verify', *env_argv)
+
+    assert result.returncode == 1
+    row = _ledger(tmp_path)[-1]
+    assert 'S3CR3T' not in row['args']
+    assert 'S3CR3T' not in _script_log(tmp_path)
+
+
+def test_a_secret_in_the_subcommand_and_stderr_is_masked(tmp_path: Path) -> None:
+    """The log header and captured stderr keep no --env value."""
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        '#!/usr/bin/env python3\nimport sys\nprint("failed TOKEN=S3CR3T", file=sys.stderr)\nraise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(tmp_path, executor, _BUILD_NOTATION, '--env=TOKEN=S3CR3T')
+
+    assert result.returncode == 1
+    log = _script_log(tmp_path)
+    assert 'S3CR3T' not in log
+    assert '--env=TOKEN=***' in log
+
+
 def test_command_args_containing_the_env_text_is_recorded_as_it_is(tmp_path: Path) -> None:
     """Only the executor's own option is masked; a build flag inside --command-args stays."""
     stub = tmp_path / 'stub_build.py'
