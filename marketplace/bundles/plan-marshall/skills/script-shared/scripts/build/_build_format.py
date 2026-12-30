@@ -61,6 +61,8 @@ EXTRA_FIELDS = [
     'analyses_examined',
     'qgate_persist_failed',
     'qgate_persist_failure',
+    'env_not_applied',
+    'env_not_applied_hint',
     'job_id',
     'job_status',
     'queued_seconds',
@@ -171,7 +173,15 @@ result that carries them is not silently stripped.
 diagnostic a build result carries when its producer-side mismatch finding could
 not be persisted. Dropping them would report a mismatch as recorded when it was
 lost; they are emitted both on the in-process path and (forwarded) from a routed
-child, so both must survive the whitelist."""
+child, so both must survive the whitelist.
+
+``env_not_applied`` names the caller variables that steer the build tool and
+that the build server did not pass to a routed build (names only, never a value),
+with ``env_not_applied_hint`` naming ``--env`` as the way to set them. Both are
+absent when no such non-empty variable is set and on an in-process build, where
+the variables arrive. Like ``queued_seconds`` they are attached to an already
+rendered result, so dropping either from the whitelist would hide them in TOON
+while the JSON path still carried them."""
 
 # =============================================================================
 # TOON Formatting

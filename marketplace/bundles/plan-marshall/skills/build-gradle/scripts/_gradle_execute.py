@@ -70,6 +70,8 @@ _CONFIG = ExecuteConfig(
     command_key_fn=_gradle_command_key_fn,
     default_timeout=DEFAULT_BUILD_TIMEOUT,
     min_timeout=GRADLE_OUTER_FLOOR_SECONDS,
+    env_not_applied_names=('GRADLE_OPTS', 'JAVA_OPTS'),
+    env_not_applied_prefixes=('QUARKUS_',),
 )
 
 execute_direct, cmd_run = create_execute_handlers(_CONFIG, parse_log)

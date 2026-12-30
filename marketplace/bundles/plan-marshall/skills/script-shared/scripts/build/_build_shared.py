@@ -1087,9 +1087,13 @@ def cmd_run_common(
     queued = result.get('queued_seconds')
     if isinstance(queued, int) and not isinstance(queued, bool) and queued >= 0:
         queue_facts['queued_seconds'] = queued
+    # A routed build names the caller variables its build tool steers by that the
+    # server did not apply. Every status branch rebuilds the payload, so the names
+    # and their hint travel through the same formatter wrapper as the queue facts.
+    env_facts = {name: result[name] for name in ('env_not_applied', 'env_not_applied_hint') if result.get(name)}
 
     def formatter(output: dict[str, Any]) -> str:
-        return base_formatter({**output, **queue_facts})
+        return base_formatter({**output, **queue_facts, **env_facts})
 
     log_file = result['log_file']
     command_str = result['command']

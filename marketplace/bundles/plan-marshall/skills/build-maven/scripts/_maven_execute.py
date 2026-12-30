@@ -751,6 +751,8 @@ _CONFIG = ExecuteConfig(
     command_key_fn=default_command_key_fn,
     default_timeout=DEFAULT_BUILD_TIMEOUT,
     min_timeout=MAVEN_OUTER_FLOOR_SECONDS,
+    env_not_applied_names=('MAVEN_OPTS', 'MAVEN_ARGS'),
+    env_not_applied_prefixes=('QUARKUS_',),
 )
 
 execute_direct, cmd_run = create_execute_handlers(_CONFIG, parse_log, wrap_execute_fn=_selector_miss_guard)

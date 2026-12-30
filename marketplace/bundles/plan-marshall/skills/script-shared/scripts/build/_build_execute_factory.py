@@ -131,6 +131,30 @@ ERROR_INVALID_ENV = 'invalid_env'
 # second build over the first one's `target/`.
 ERROR_DIRECTORY_BUSY = 'directory_busy'
 
+ENV_NOT_APPLIED_HINT = (
+    'Set these variables with --env; the build server does not pass them to the build, '
+    'and a build carrying --env runs in process.'
+)
+"""The text beside ``env_not_applied`` naming ``--env`` as the way to set them."""
+
+
+def _env_not_applied_names(config: ExecuteConfig) -> list[str]:
+    """Return the caller variables this tool steers by that the server did not apply.
+
+    Only names are returned, never a value. A variable set to the empty string
+    counts as not set. The list is sorted so two runs with the same environment
+    state the same names in the same order.
+    """
+    names: set[str] = set()
+    for name in config.env_not_applied_names:
+        if os.environ.get(name):
+            names.add(name)
+    for name, value in os.environ.items():
+        if value and any(name.startswith(prefix) for prefix in config.env_not_applied_prefixes):
+            names.add(name)
+    return sorted(names)
+
+
 # ---------------------------------------------------------------------------
 # marshalld build-execute routing seam
 # ---------------------------------------------------------------------------
@@ -1798,6 +1822,17 @@ class ExecuteConfig:
     supports_working_dir: bool = False
     """If True, execute_direct() accepts working_dir kwarg and cmd_run() reads args.working_dir."""
 
+    env_not_applied_names: tuple[str, ...] = ()
+    """Exact caller variable names that steer this build tool.
+
+    When a build is given to the build server, those variables are not passed to
+    the child. The routed result names the ones the caller set to a non-empty
+    value in ``env_not_applied``. npm and Python steer no build by a variable.
+    """
+
+    env_not_applied_prefixes: tuple[str, ...] = ()
+    """Name prefixes of caller variables that steer this build tool (``QUARKUS_``)."""
+
     extra_result_fn: Callable[[str, str], dict] | None = None
     """Dynamic extra result fields: (args, wrapper) -> dict of additional fields.
     Called per invocation, unlike extra_result_fields which is static.
@@ -2034,6 +2069,10 @@ def create_execute_handlers(
             routed, reason = _route_to_daemon(config, project_dir, plan_id, explicit_timeout, command_key=command_key)
             if routed is not None:
                 _record_resolution(execution_mode, 'routed', None, notation, plan_id)
+                env_not_applied = _env_not_applied_names(config)
+                if env_not_applied:
+                    routed['env_not_applied'] = env_not_applied
+                    routed['env_not_applied_hint'] = ENV_NOT_APPLIED_HINT
                 # A running hand-back is NOT a verdict — the build is still
                 # working on the daemon — so it takes no ledger row. Only a
                 # terminal routed result appends; otherwise the ledger would
