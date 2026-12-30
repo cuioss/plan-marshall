@@ -5511,23 +5511,24 @@ def _without_quoted_objections(line: str) -> str:
     return line
 
 
-def _states_an_objection(lined: str, start: int = 0) -> bool:
+def _states_an_objection(lined: str, start: int = 0, *, alert_mark: str = '') -> bool:
     """Whether the reviewer's words refuse, from offset ``start`` on, to call the finding handled.
 
-    ``lined`` is :func:`_own_lines` text with :data:`_ALERT_MARK_STAND_IN` for the mark of each
-    alert line. What is a comment or a tag is decided with that mark in place as ``>``, so a
-    dropped mark never lets a tag reach further than it does in the body as written; only then
-    is the mark dropped, as in :func:`_own_statements`.
+    ``lined`` is :func:`_own_lines` text. With an ``alert_mark`` it carries that sign for the
+    mark of each alert line: what is a comment or a tag is decided with the mark in place as
+    ``>``, so a dropped mark never lets a tag reach further than it does in the body as
+    written; only then is the mark dropped, as in :func:`_own_statements`. Without one the
+    marks stay.
 
     HTML comments, tags and emphasis marks are dropped first. A statement that stands alone
     between quotation marks or in a code span is somebody's words that the reviewer repeats; one
     that is only part of a quotation cannot be told from the reviewer's own and counts. A code
     span that wraps is on one line here (:func:`_with_wrapped_quotes_joined`).
     """
-    written = lined.replace(_ALERT_MARK_STAND_IN, '>')
+    written = lined.replace(alert_mark, '>') if alert_mark else lined
     without_markup = _without_tags(_without_html_comments(written))
     shown = ''.join(
-        ' ' if kept != sign or marked == _ALERT_MARK_STAND_IN else sign
+        ' ' if kept != sign or (alert_mark and marked == alert_mark) else sign
         for sign, kept, marked in zip(written, without_markup, lined, strict=True)
     )[start:]
     plain = re.sub(r'[*_]', ' ', shown).replace('\u2019', "'").replace('\u2018', "'")
@@ -5553,8 +5554,9 @@ def _refuses_to_call_it_handled(comment: dict[str, Any], *, opens_the_thread: bo
     ack_end = (_acknowledgement_end(raw) or 0) if opens_the_thread else 0
     # A body that holds the stand-in itself is read with the marks kept, so that no character of
     # the reviewer's is taken for a mark and closes a tag or a comment.
-    alert_mark = '>' if _ALERT_MARK_STAND_IN in raw else _ALERT_MARK_STAND_IN
-    return _states_an_objection(_own_lines(raw, alert_mark), ack_end)
+    if _ALERT_MARK_STAND_IN in raw:
+        return _states_an_objection(_own_lines(raw), ack_end)
+    return _states_an_objection(_own_lines(raw, _ALERT_MARK_STAND_IN), ack_end, alert_mark=_ALERT_MARK_STAND_IN)
 
 
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:
