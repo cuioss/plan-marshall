@@ -91,8 +91,10 @@ from _build_server_protocol import (  # noqa: E402
     REFUSAL_FIELD,
     STATUS_SUCCESS,
     UNANSWERED_FIELD,
+    EnvParseError,
     describe_command,
     job_view,
+    parse_env_pairs,
     read_log_verdict,
 )
 from _build_server_protocol import LIVE_STATUSES as WIRE_LIVE_STATUSES  # noqa: E402
@@ -119,6 +121,10 @@ from toon_parser import serialize_toon  # noqa: E402
 # failure, NOT a silent in-process fallback. Never reachable from a daemon CHILD: the
 # child's own routing returns ``in_daemon_job``, which the fail-loud guard exempts.
 ERROR_DAEMON_REQUIRED = 'daemon_required'
+
+# Error type emitted when a `--env` value cannot be read as NAME=VALUE pairs. The
+# refusal happens before routing or execution, in every execution mode.
+ERROR_INVALID_ENV = 'invalid_env'
 
 # Error type emitted when a build's own directory stays held past its wait bound.
 # The build never runs — the difference between waiting/refusing and running a
@@ -1647,6 +1653,19 @@ def _emit_build_queue_unavailable(
     return _emit_error_envelope(output_format, output)
 
 
+def _emit_invalid_env(tool_name: str, command_args: str, output_format: str, message: str, plan_id: str | None) -> int:
+    """Refuse a call whose ``--env`` value cannot be read, before any build starts."""
+    output = {
+        'status': 'error',
+        'error': ERROR_INVALID_ENV,
+        'message': message,
+        'tool': tool_name,
+        'command': command_args,
+        'plan_id': plan_id or NO_PLAN_SENTINEL,
+    }
+    return _emit_error_envelope(output_format, output)
+
+
 def _emit_daemon_required(
     tool_name: str,
     command_args: str,
@@ -1934,23 +1953,29 @@ def create_execute_handlers(
         # ``--timeout`` whenever a learned value existed.
         explicit_timeout = getattr(args, 'timeout', None)
 
-        # Optional env_vars support
+        plan_id = getattr(args, 'plan_id', None)
+
+        # Optional env_vars support. The value reader is the one the build-identity
+        # reader uses too; an unreadable value refuses the call before routing or
+        # execution, in every execution mode, and its message never echoes a value.
         env_vars = None
         if config.supports_env_vars:
-            env_str = getattr(args, 'env', None)
-            if env_str:
-                env_vars = {}
-                for env_pair in env_str.split():
-                    if '=' in env_pair:
-                        key, value = env_pair.split('=', 1)
-                        env_vars[key] = value
-                    else:
-                        logger.warning('Skipping malformed env var (missing =): %s', env_pair)
+            raw_env = getattr(args, 'env', None)
+            if raw_env is not None:
+                try:
+                    env_vars = parse_env_pairs(raw_env if isinstance(raw_env, str) else list(raw_env))
+                except EnvParseError as exc:
+                    return _emit_invalid_env(
+                        config.tool_name,
+                        command_args,
+                        getattr(args, 'format', 'toon'),
+                        f'invalid --env: {exc}',
+                        plan_id,
+                    )
 
         # Optional working_dir support
         working_dir = getattr(args, 'working_dir', None) if config.supports_working_dir else None
 
-        plan_id = getattr(args, 'plan_id', None)
         execution_mode = getattr(args, 'execution_mode', 'auto')
         notation = _resolve_notation(config)
 

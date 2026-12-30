@@ -88,7 +88,12 @@ cmd_check_warnings = create_check_warnings_handler(
 
 def _pyproject_extra_args(run_parser):
     run_parser.add_argument('--working-dir', dest='working_dir', help='Working directory for command execution')
-    run_parser.add_argument('--env', help="Environment variables (e.g., 'PYTHONPATH=src CI=true')")
+    run_parser.add_argument(
+        '--env',
+        action='append',
+        default=None,
+        help="Environment variables (e.g., 'PYTHONPATH=src CI=true'); repeat to add more, quote a value with spaces",
+    )
 
 
 def cmd_parse(args) -> int:
