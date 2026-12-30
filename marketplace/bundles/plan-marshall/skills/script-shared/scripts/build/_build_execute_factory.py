@@ -133,7 +133,7 @@ ERROR_DIRECTORY_BUSY = 'directory_busy'
 
 ENV_NOT_APPLIED_HINT = (
     'Set these variables with --env; the build server does not pass them to the build, '
-    'and a build carrying --env runs in process.'
+    'and a build carrying an --env pair runs in process.'
 )
 """The text beside ``env_not_applied`` naming ``--env`` as the way to set them."""
 
@@ -1274,9 +1274,9 @@ path-shaped flags are checked, and none of them can arrive here relative:
   resolutions agree, and when it does not — the finalize move-back window — the tree
   the routing process resolved travels beside it as ``--resolved-project-dir`` (see
   :func:`_carry_resolved_tree`), already absolute.
-* ``--working-dir`` and ``--env`` make a build daemon-incompatible, so such a
-  build never reaches this seam at all — under ``auto`` it falls back in-process
-  before routing, and under ``daemon`` it fails loud (see ``cmd_run``).
+* ``--working-dir`` and a pair-bearing ``--env`` make a build daemon-incompatible,
+  so such a build never reaches this seam at all — under ``auto`` it falls back
+  in-process before routing, and under ``daemon`` it fails loud (see ``cmd_run``).
 * ``--root`` is declared only on the ``discover`` subcommand and on Gradle's
   ``find-project``, so it cannot appear in the routed ``run`` argv.
 """

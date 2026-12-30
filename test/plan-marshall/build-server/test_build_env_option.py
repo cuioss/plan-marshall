@@ -222,8 +222,10 @@ def test_an_empty_env_describes_the_same_build():
 
 def test_describe_command_with_an_invalid_byte_never_raises():
     """A command whose --env value holds a byte that is not UTF-8 is still described."""
+    control = describe_command(_env_command('--env', 'TOKEN=ok'))
     description = describe_command(_env_command('--env', 'TOKEN=\udcff'))
 
+    assert control.variant.startswith('env=sha256:')
     assert isinstance(description.variant, str)
 
 
