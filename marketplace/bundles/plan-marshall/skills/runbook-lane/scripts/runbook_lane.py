@@ -5551,7 +5551,9 @@ def _unreadable_tag_starts(text: str, elements: list[re.Match[str]]) -> list[int
     return starts
 
 
-def _html_block_spans(unfenced: str, tag_lines: list[tuple[int, str]], blank_breaks: list[int]) -> list[tuple[int, int]]:
+def _html_block_spans(
+    unfenced: str, tag_lines: list[tuple[int, str]], blank_breaks: list[int]
+) -> list[tuple[int, int]]:
     """Return merged offset spans where a Markdown HTML block opened by a line-start tag is open.
 
     Type-1 blocks (``pre``, ``script``, ``style``, ``textarea``) end on their closing tag,

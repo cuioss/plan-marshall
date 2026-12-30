@@ -269,7 +269,12 @@ def _seed_logging_module(tree: Path) -> None:
     scripts = tree / 'marketplace' / 'bundles' / 'plan-marshall' / 'skills' / 'manage-logging' / 'scripts'
     scripts.mkdir(parents=True, exist_ok=True)
     template = (
-        MARKETPLACE_ROOT / 'plan-marshall' / 'skills' / 'tools-script-executor' / 'templates' / 'execute-script.py.template'
+        MARKETPLACE_ROOT
+        / 'plan-marshall'
+        / 'skills'
+        / 'tools-script-executor'
+        / 'templates'
+        / 'execute-script.py.template'
     ).read_text(encoding='utf-8')
     block = re.search(r'from plan_logging import \((.*?)\)', template, re.DOTALL)
     names = re.findall(r'^\s*([a-z_][a-z0-9_]*)\s*,', block.group(1), re.MULTILINE) if block is not None else []
