@@ -21,19 +21,16 @@ import pytest
 
 from conftest import PROJECT_ROOT, load_script_module, parse_ns, run_script
 
-_TOOLS = [
-    ('build-maven', 'maven.py', '_maven_execute.py'),
-    ('build-gradle', 'gradle.py', '_gradle_execute.py'),
-    ('build-npm', 'npm.py', '_npm_execute.py'),
-    ('build-pyproject', 'pyproject_build.py', '_pyproject_execute.py'),
+_TOOL_SPECS = [
+    (parts[1], f'{parts[2]}.py') for parts in (notation.split(':') for notation in factory.routable_notations())
 ]
-_TOOL_IDS = [skill for skill, _script, _execute in _TOOLS]
+_TOOL_IDS = [skill for skill, _script in _TOOL_SPECS]
 
 _TOOL_MODULES = {
-    skill: load_script_module('plan-marshall', skill, execute, f'_env_test_{skill.replace("-", "_")}', register=False)
-    for skill, _script, execute in _TOOLS
+    skill: load_script_module('plan-marshall', skill, script, f'_env_test_{skill.replace("-", "_")}', register=False)
+    for skill, script in _TOOL_SPECS
 }
-_TOOL_SCRIPTS = {skill: script for skill, script, _execute in _TOOLS}
+_TOOL_SCRIPTS = dict(_TOOL_SPECS)
 
 
 def _args(skill: str, *extra: str, command_args: str = 'verify'):

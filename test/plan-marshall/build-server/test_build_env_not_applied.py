@@ -28,6 +28,9 @@ _PYPROJECT = load_script_module(
 _SUPERVISOR = load_script_module(
     'plan-marshall', 'manage-build-server', '_marshalld_supervisor.py', '_env_na_supervisor'
 )
+_CONFIGURED = (_MAVEN._CONFIG, _GRADLE._CONFIG, _NPM._CONFIG, _PYPROJECT._CONFIG)
+_CLEANUP_NAMES = frozenset(name for config in _CONFIGURED for name in config.env_not_applied_names)
+_CLEANUP_PREFIXES = tuple(sorted({prefix for config in _CONFIGURED for prefix in config.env_not_applied_prefixes}))
 
 _RUN_ARGS = parse_ns(
     'plan-marshall',
@@ -75,9 +78,8 @@ def _parsed_output(out: str, output_format: str) -> dict:
 
 
 def _set_env(monkeypatch, env: dict[str, str]) -> None:
-    managed = ('MAVEN_OPTS', 'MAVEN_ARGS', 'GRADLE_OPTS', 'JAVA_OPTS')
     for key in list(os.environ):
-        if key in managed or key.startswith('QUARKUS_'):
+        if key in _CLEANUP_NAMES or key.startswith(_CLEANUP_PREFIXES):
             monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
