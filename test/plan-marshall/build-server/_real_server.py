@@ -23,7 +23,7 @@ from typing import Any
 
 import marshalld
 from _build_directory_state import SERVER_JOBS_FIELD
-from _build_server_protocol import FrameError, make_job_spec, recv_frame, send_frame
+from _build_server_protocol import LIVE_STATUSES, FrameError, make_job_spec, recv_frame, send_frame
 from _build_server_registry import register_project
 from _poll_until import poll_until
 
@@ -230,7 +230,7 @@ class Site:
             record = self.record(job_id)
         except FileNotFoundError:
             return False
-        return record.get('status') not in ('queued', 'running') and job_id not in self.queued_jobs()
+        return record.get('status') not in LIVE_STATUSES and job_id not in self.queued_jobs()
 
     def lifecycle(self) -> list[dict[str, Any]]:
         """Return the lines of the lifecycle audit."""
