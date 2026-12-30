@@ -386,6 +386,43 @@ def test_a_comment_line_inside_an_element_that_is_still_open_ends_no_statement()
     assert _verdict('', _resolved_thread(closed_above))['reason'] == 'all_handled'
 
 
+def test_an_indented_tag_line_does_not_open_an_html_block() -> None:
+    """A four-space indented tag line is code, not an HTML block above the comment line."""
+    body = (
+        'The defect still applies.\n'
+        '    <div>not ready</div>\n'
+        '<!-- marker -->\n'
+        'Addressed in commit eee04d2'
+    )
+
+    assert _verdict('', _resolved_thread(body))['reason'] == 'all_handled'
+
+
+def test_a_pre_block_ends_at_its_closing_tag() -> None:
+    """A pre HTML block ends at </pre>, so the comment line below starts a block of its own."""
+    body = (
+        '<pre>\n'
+        'The defect still applies and is not\n'
+        '</pre>\n'
+        '<!-- marker -->\n'
+        'Addressed in commit eee04d2'
+    )
+
+    assert _verdict('', _resolved_thread(body))['reason'] == 'all_handled'
+
+
+def test_an_inline_span_line_does_not_open_an_html_block() -> None:
+    """A span tag beside text is inline markup, not an HTML block over the comment line."""
+    body = (
+        'The defect still applies and is not\n'
+        '<span>ready</span>\n'
+        '<!-- marker -->\n'
+        'Addressed in commit eee04d2'
+    )
+
+    assert _verdict('', _resolved_thread(body))['reason'] == 'all_handled'
+
+
 def test_a_comment_line_under_a_closed_element_needs_a_blank_line_to_part_the_statement() -> None:
     """The only variable is the blank line under the closed element."""
     opened = '<details>\n<summary>x</summary>\nThe defect still applies and is not\n'
