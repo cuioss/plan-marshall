@@ -90,7 +90,7 @@ Additional data is provided as indented key-value pairs:
 | `subcommand` | Yes | Script subcommand |
 | `duration` | Yes | Execution time in seconds |
 | `exit_code` | Error only | Process exit code |
-| `args` | Error only | Full argument list |
+| `args` | Error only | Full argument list, with every `--env` value masked as `NAME=***` |
 | `stdout` | Error only | Truncated stdout (if relevant) |
 | `stderr` | Error only | Truncated stderr |
 
