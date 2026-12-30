@@ -968,13 +968,14 @@ def _variant(working_dir: str | None, env: list[str]) -> str:
     parts: list[str] = []
     if working_dir is not None:
         parts.append(f'working-dir={os.path.normpath(working_dir)}')
+    env = [value for value in env if value.strip()]
     if env:
         try:
             pairs = parse_env_pairs(env)
         except EnvParseError:
             pairs = _legacy_env_pairs(env)
         canonical = json.dumps(sorted(pairs.items()), ensure_ascii=False)
-        parts.append(f'env=sha256:{sha256(canonical.encode("utf-8")).hexdigest()}')
+        parts.append(f'env=sha256:{sha256(canonical.encode("utf-8", errors="surrogatepass")).hexdigest()}')
     return ' '.join(parts)
 
 

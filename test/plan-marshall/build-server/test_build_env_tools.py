@@ -196,6 +196,50 @@ def test_build_env_without_env_flag_still_routes(monkeypatch, skill, tmp_path):
 
 
 @pytest.mark.parametrize('skill', _TOOL_IDS)
+@pytest.mark.parametrize('empty', ['', '   '], ids=['empty', 'spaces'])
+def test_an_env_holding_no_pair_counts_as_not_given(monkeypatch, skill, empty):
+    """An empty or whitespace-only option is not given to the build at all."""
+    seen = _capture(monkeypatch, skill, '--env', empty)
+
+    assert seen['env_vars'] is None
+
+
+@pytest.mark.parametrize('skill', _TOOL_IDS)
+def test_an_empty_env_beside_a_pair_still_counts(monkeypatch, skill):
+    """An option with a pair beside an empty one is still given."""
+    seen = _capture(monkeypatch, skill, '--env', '', '--env', 'A=1')
+
+    assert seen['env_vars'] == {'A': '1'}
+
+
+@pytest.mark.parametrize('skill', _TOOL_IDS)
+@pytest.mark.parametrize('mode', ['auto', 'daemon'])
+@pytest.mark.parametrize('empty', ['', '   '], ids=['empty', 'spaces'])
+def test_a_pairless_env_is_routed_like_no_env(monkeypatch, skill, mode, empty, tmp_path):
+    """The server is given a build with an empty or whitespace-only --env."""
+    canned = {
+        'status': 'success',
+        'exit_code': 0,
+        'duration_seconds': 1,
+        'log_file': str(tmp_path / 'log'),
+        'command': 'c',
+    }
+    routed: list[bool] = []
+
+    def _route(*_a, **_k):
+        routed.append(True)
+        return canned, ''
+
+    monkeypatch.setattr(factory, '_route_to_daemon', _route)
+    monkeypatch.setattr(factory, '_append_gate_build_row', lambda **_kwargs: None)
+    monkeypatch.setattr(factory, 'cmd_run_common', lambda **_kwargs: 0)
+
+    rc = _TOOL_MODULES[skill].cmd_run(_args(skill, '--env', empty, '--execution-mode', mode))
+
+    assert (rc, routed) == (0, [True])
+
+
+@pytest.mark.parametrize('skill', _TOOL_IDS)
 @pytest.mark.parametrize(('flags', 'alone'), [(['--no-parallel'], True), ([], False)], ids=['flagged', 'control'])
 def test_build_env_no_parallel_reaches_the_lock(monkeypatch, skill, flags, alone):
     """--no-parallel with --env still asks the directory lock to run alone."""

@@ -2003,6 +2003,10 @@ def create_execute_handlers(
                     f'invalid --env: {exc}',
                     plan_id,
                 )
+            if not env_vars:
+                # An empty or whitespace-only option holds no pair and counts as
+                # not given — what a caller gets from an unset shell variable.
+                env_vars = None
 
         # Optional working_dir support
         working_dir = getattr(args, 'working_dir', None) if config.supports_working_dir else None
