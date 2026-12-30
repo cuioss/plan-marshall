@@ -373,6 +373,18 @@ def test_a_body_that_holds_the_sign_an_indented_comment_line_is_marked_with_part
     assert _verdict('', _resolved_thread(body.format('')))['reason'] == 'all_handled'
 
 
+def test_a_comment_line_inside_an_element_that_is_still_open_ends_no_statement() -> None:
+    """The only variable is whether the element is closed above the comment line or below the acknowledgement."""
+    opened = '<details>\n<summary>x</summary>\nThe defect still applies and is not\n'
+    comment_line = '<!-- marker -->\n'
+
+    still_open = f'{opened}{comment_line}{_APPENDED}\n</details>'
+    closed_above = f'{opened}</details>\n{comment_line}{_APPENDED}'
+
+    assert _verdict('', _resolved_thread(still_open))['reason'] == 'thread_concern_remains'
+    assert _verdict('', _resolved_thread(closed_above))['reason'] == 'all_handled'
+
+
 def test_the_sample_above_a_comment_line_negates_only_through_its_unended_negation() -> None:
     """The control ends the negation of the sample with a full stop, and takes the comment line out."""
     ended = _UNENDED_SAMPLE.replace('if not ready:', 'It is not ready.')

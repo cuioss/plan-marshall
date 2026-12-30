@@ -3268,6 +3268,14 @@ _INDENTED_COMMENT_RE = re.compile(r'^(?=[ \t]*\t| {4})[ \t]+(?=<!--)', re.MULTIL
 #: whitespace, so the layout keeps it.
 _INDENT_STAND_IN = '\x01'
 
+#: The opening or closing tag of an HTML element, for :func:`_ends_inside_an_element`.
+_ELEMENT_TAG_RE = re.compile(r'<(?P<closing>/)?(?P<name>[A-Za-z][A-Za-z0-9-]*)(?=[\s/>])[^<>]*?(?P<empty>/)?>')
+
+#: The elements that have no closing tag.
+_VOID_ELEMENTS = frozenset(
+    ('area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr')
+)
+
 #: An HTML tag, which is markup around a statement. ``a < b`` and a linked address are none,
 #: and neither are words between angle brackets that are no attributes (``<is it?>``): a mark
 #: may stand in the value of an attribute, not in its name.
@@ -5390,6 +5398,22 @@ def _has_negation(text: str) -> bool:
     return any(token in _ACK_NEGATIONS or token.endswith("n't") for token in tokens)
 
 
+def _ends_inside_an_element(above: str) -> bool:
+    """Whether ``above`` opens an HTML element that it does not close.
+
+    A comment line inside such an element (``<details>`` without a blank line) parts nothing:
+    Markdown shows the text above and below it as one run. A name that is opened more often
+    than closed counts, whatever it is, so text that only looks like a tag errs toward a
+    statement that goes on.
+    """
+    open_elements: dict[str, int] = {}
+    for tag in _ELEMENT_TAG_RE.finditer(above):
+        name = tag.group('name').lower()
+        if name not in _VOID_ELEMENTS and not tag.group('empty'):
+            open_elements[name] = open_elements.get(name, 0) + (-1 if tag.group('closing') else 1)
+    return any(count > 0 for count in open_elements.values())
+
+
 def _acknowledgement_end(raw: str) -> int | None:
     """The end offset, in :func:`_own_lines` text, of a RAW body's last discharge acknowledgement, or ``None``.
 
@@ -5429,9 +5453,10 @@ def _acknowledgement_end(raw: str) -> int | None:
     shows the text above and below it as two blocks, so a negation above it that no
     sentence mark ends (a code sample with ``if not ready:``) is not said of an
     acknowledgement below it. Nothing else of a line does: not its break, not a tag alone
-    on it, not a comment beside other text, and not a comment line that is indented by
+    on it, not a comment beside other text, not a comment line that is indented by
     four columns or more (``indented``, :func:`_indented_comment_lines`), which Markdown
-    reads as part of the paragraph above it.
+    reads as part of the paragraph above it, and not one inside an HTML element that is
+    still open (:func:`_ends_inside_an_element`).
 
     An HTML comment is no part of what the reviewer says, so neither a mark nor a word in
     one counts (:func:`_without_html_comments`). A mark inside a tag ends no sentence and
@@ -5444,10 +5469,13 @@ def _acknowledgement_end(raw: str) -> int | None:
     body = words.replace('\n', ' ')
     lined = _without_tags(words)
     marks = lined.replace('\n', ' ')
+    unfenced = _mask_fenced_code(words, words)
     comment_lines = [
         line.end()
         for line in _COMMENT_ONLY_LINE_RE.finditer(words)
-        if indented is not None and line.start() not in indented
+        if indented is not None
+        and line.start() not in indented
+        and not _ends_inside_an_element(unfenced[: line.start()])
     ]
     for match in _CONCERN_DISCHARGE_RE.finditer(body):
         if marks[match.start() : match.end()] != match.group(0):
@@ -5482,14 +5510,24 @@ def _without_quoted_objections(line: str) -> str:
 
 
 def _states_an_objection(lined: str, start: int = 0) -> bool:
-    """Whether :func:`_own_statements` text refuses, from offset ``start`` on, to call the finding handled.
+    """Whether the reviewer's words refuse, from offset ``start`` on, to call the finding handled.
+
+    ``lined`` is :func:`_own_lines` text with :data:`_ALERT_MARK_STAND_IN` for the mark of each
+    alert line. What is a comment or a tag is decided with that mark in place as ``>``, so a
+    dropped mark never lets a tag reach further than it does in the body as written; only then
+    is the mark dropped, as in :func:`_own_statements`.
 
     HTML comments, tags and emphasis marks are dropped first. A statement that stands alone
     between quotation marks or in a code span is somebody's words that the reviewer repeats; one
     that is only part of a quotation cannot be told from the reviewer's own and counts. A code
     span that wraps is on one line here (:func:`_with_wrapped_quotes_joined`).
     """
-    shown = _without_tags(_without_html_comments(lined))[start:]
+    written = lined.replace(_ALERT_MARK_STAND_IN, '>')
+    without_markup = _without_tags(_without_html_comments(written))
+    shown = ''.join(
+        ' ' if kept != sign or marked == _ALERT_MARK_STAND_IN else sign
+        for sign, kept, marked in zip(written, without_markup, lined, strict=True)
+    )[start:]
     plain = re.sub(r'[*_]', ' ', shown).replace('\u2019', "'").replace('\u2018', "'")
     text = ' '.join(' '.join(_without_quoted_objections(line) for line in plain.split('\n')).split())
     for objection in _OBJECTION_RE.finditer(text):
@@ -5511,7 +5549,7 @@ def _refuses_to_call_it_handled(comment: dict[str, Any], *, opens_the_thread: bo
     """
     raw = str(comment.get('body') or '')
     ack_end = (_acknowledgement_end(raw) or 0) if opens_the_thread else 0
-    return _states_an_objection(_own_statements(raw), ack_end)
+    return _states_an_objection(_own_lines(raw, _ALERT_MARK_STAND_IN), ack_end)
 
 
 def _thread_concern_remains(thread: list[dict[str, Any]]) -> bool:

@@ -150,13 +150,21 @@ def test_text_that_only_looks_quoted_is_the_reviewers_own(own_text: str, looks: 
     ],
 )
 def test_a_statement_that_wraps_inside_an_alert_blocks(alert: str) -> None:
-    """The control takes the line that makes the quote an alert out, which leaves a plain block quote."""
-    first_line, _, rest = alert.partition('\n')
-    plain_quote = '> Earlier text.\n' + rest
+    """The control puts plain words in place of the label that makes the quote an alert, and changes nothing else."""
+    label = alert[alert.index('[') : alert.index(']') + 1]
+    plain_quote = alert.replace(label, 'Earlier text.')
 
-    assert first_line.lstrip('> ').startswith('[!')
+    assert label.startswith('[!') and alert.lstrip('> ').startswith(label)
     _assert_blocks(_verdict(_THANKS + alert))
     _assert_discharged(_verdict(_THANKS + plain_quote))
+
+
+def test_a_tag_that_never_closes_in_an_alert_takes_no_refusal_below_it_out() -> None:
+    """The control says something else on the line of the refusal."""
+    alert = '> [!NOTE]\n> See <a\n> I am not marking the finding as addressed\n> > x\n'
+
+    _assert_blocks(_verdict(_THANKS + alert))
+    _assert_discharged(_verdict(_THANKS + alert.replace('I am not marking the finding as addressed', 'It is fine')))
 
 
 @pytest.mark.parametrize(
