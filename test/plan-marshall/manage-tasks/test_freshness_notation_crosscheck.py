@@ -1761,6 +1761,8 @@ def test_a_masked_env_value_reads_like_the_plain_one(with_field, plain_value, ma
     if with_field:
         assert plain is not None
         assert (plain.canonical, plain.scope_tokens) == ('verify', ())
+    else:
+        assert plain is None and masked is None
 
 
 def test_an_old_row_without_the_recorded_payload_still_reads() -> None:

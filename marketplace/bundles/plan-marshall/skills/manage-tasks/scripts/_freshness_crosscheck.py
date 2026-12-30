@@ -175,9 +175,10 @@ Reading the scope off the row — what is available, and what is not
 
 **The row already carries more than the gate reads — checked, not
 assumed.** ``_ledger_core.build_record`` records ``notation``, ``args`` (the
-executor argv, stamped on every build-class dispatch as
-``' '.join(script_args)``), ``command_args`` (the single ``--command-args``
-element), ``command`` (the line the wrapper reported running) and ``outcome``
+executor argv, stamped on every build-class dispatch as the joined argv with
+every ``--env`` value masked as ``NAME=***``), ``command_args`` (the single
+``--command-args`` element), ``command`` (the line the wrapper reported running)
+and ``outcome``
 (the wrapper's whole stdout TOON). The gate reads ``notation`` for attribution,
 ``command_args`` when present for the payload boundary, ``args`` for coverage, and
 ``notation`` AGAIN to decide what the payload's positionals are — module names for

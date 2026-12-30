@@ -438,7 +438,7 @@ def log_script_execution(
     Args:
         notation: Script notation (bundle:skill:script)
         subcommand: Script subcommand
-        args: Full argument list
+        args: Full argument list, recorded with every ``--env`` value masked
         exit_code: Process exit code
         duration: Execution time in seconds
         stdout: Captured stdout

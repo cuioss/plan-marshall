@@ -189,6 +189,31 @@ def test_an_unknown_script_name_masks_the_env_value_in_the_script_log(tmp_path: 
     assert 'S3CR3T' not in log
 
 
+def test_an_unknown_script_name_in_a_build_class_records_the_masked_ledger_and_log(tmp_path: Path) -> None:
+    """A build-class notation naming no script still records its masked arguments."""
+    executor = _executor(tmp_path, {})
+
+    result = _run(
+        tmp_path,
+        executor,
+        'plan-marshall:build-pyproject:no-such-script',
+        'run',
+        '--command-args',
+        'verify',
+        '--env',
+        'TOKEN=S3CR3T CI=true',
+    )
+
+    assert result.returncode == 1
+    row = _ledger(tmp_path)[-1]
+    assert row['args'] == 'run --command-args verify --env TOKEN=*** CI=***'
+    assert row['status'] == 'error'
+    assert 'S3CR3T' not in row['args']
+    log = _script_log(tmp_path)
+    assert '--env TOKEN=*** CI=***' in log
+    assert 'S3CR3T' not in log
+
+
 def test_command_args_containing_the_env_text_is_recorded_as_it_is(tmp_path: Path) -> None:
     """Only the executor's own option is masked; a build flag inside --command-args stays."""
     stub = tmp_path / 'stub_build.py'

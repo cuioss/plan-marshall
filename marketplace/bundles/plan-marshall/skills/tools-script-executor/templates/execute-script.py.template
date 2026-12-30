@@ -2426,6 +2426,21 @@ def main():
 
     script_path = resolve_notation(notation)
     if not script_path:
+        if _is_build_class_notation(notation, subcommand) and not _mentions_help(script_args):
+            try:
+                _rejected_log_file = str(get_log_path(_active_plan_id, 'script'))
+            except (ValueError, OSError):
+                _rejected_log_file = ''
+            _append_build_ledger_record(
+                notation=notation,
+                plan_id=_ledger_plan_id,
+                script_args=script_args,
+                exit_code=1,
+                stdout='',
+                log_file=_rejected_log_file,
+                tree_plan_id=_wrapper_plan_id,
+                tree_project_dir=_wrapper_project_dir,
+            )
         handle_invalid_notation(notation, remaining_args)
 
     if not Path(script_path).exists():

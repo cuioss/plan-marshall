@@ -163,6 +163,8 @@ def test_the_build_arm_reads_a_masked_env_value_like_the_plain_one(with_field):
     assert _mark_step._build_row_arm(plain) == _mark_step._build_row_arm(masked)
     if with_field:
         assert _mark_step._build_row_arm(plain) == 'quality-gate'
+    else:
+        assert _mark_step._build_row_arm(plain) is None
 
 
 def test_the_build_arm_still_reads_a_legacy_row_without_the_recorded_payload():
