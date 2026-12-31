@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from _executor_template_render import format_script_mappings, render_executor_template
+from test_execute_script import load_executor_module
 
 from conftest import MARKETPLACE_ROOT, parse_ns, run_script
 
@@ -523,3 +524,22 @@ def test_the_real_pyproject_parser_takes_a_dash_word_with_a_space_as_the_env_val
     )
 
     assert parsed.env == ['-T=S3CR3T CI=1']
+
+
+@pytest.mark.parametrize(
+    'following',
+    ['--resolved-project-dir=/tmp/x y', '-h=x y', '--env=x y'],
+    ids=['resolved-project-dir', 'short-help', 'env'],
+)
+def test_a_known_run_option_before_an_equals_sign_is_not_a_command_args_value(following: str) -> None:
+    """The known-option branch: a declared option spelling beats the space-is-a-value rule."""
+    executor = load_executor_module()
+
+    assert executor._command_args_value(['run', '--command-args', following]) is None
+
+
+def test_an_unknown_dash_word_with_a_space_is_a_command_args_value() -> None:
+    """The control differs in the one variable: its pre-= part is not a declared option."""
+    executor = load_executor_module()
+
+    assert executor._command_args_value(['run', '--command-args', '-T=S3CR3T CI=1']) == '-T=S3CR3T CI=1'

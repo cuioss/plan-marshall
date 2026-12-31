@@ -1049,8 +1049,10 @@ _BUILD_RUN_OPTIONS = frozenset([
     '--no-parallel',
     '--project-dir',
     '--plan-id',
+    '--resolved-project-dir',
     '--working-dir',
     '--help',
+    '-h',
 ])
 
 
