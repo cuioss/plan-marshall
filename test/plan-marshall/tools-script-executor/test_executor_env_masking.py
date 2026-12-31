@@ -214,6 +214,28 @@ def test_an_unknown_script_name_in_a_build_class_records_no_ledger_row_and_the_m
     assert 'S3CR3T' not in log
 
 
+def test_an_unknown_script_name_outside_a_build_class_writes_no_ledger_row(tmp_path: Path) -> None:
+    """The control: a non-build unknown notation was already rowless and logs masked."""
+    executor = _executor(tmp_path, {})
+
+    result = _run(
+        tmp_path,
+        executor,
+        'plan-marshall:no-such-skill:no-such-script',
+        'run',
+        '--command-args',
+        'verify',
+        '--env',
+        'TOKEN=S3CR3T',
+    )
+
+    assert result.returncode == 1
+    assert not (tmp_path / '.plan' / 'work' / 'change-ledger.jsonl').exists()
+    log = _script_log(tmp_path)
+    assert '--env TOKEN=***' in log
+    assert 'S3CR3T' not in log
+
+
 @pytest.mark.parametrize(
     'env_argv',
     [
@@ -308,6 +330,23 @@ def test_the_script_error_output_reaches_the_caller_byte_for_byte_and_keeps_the_
     assert 'a.py:11' in log
 
 
+def test_the_script_error_output_control_without_env_keeps_the_same_text(tmp_path: Path) -> None:
+    """The control differs in the one variable: no --env option supplies a secret to mask."""
+    message = 'line 1 of 10, exit 1; a.py:11'
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        f'#!/usr/bin/env python3\nimport sys\nsys.stderr.write({message!r})\nraise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(tmp_path, executor, _BUILD_NOTATION, 'run', '--command-args', 'verify')
+
+    assert result.returncode == 1
+    assert result.stderr == message
+    assert message in _script_log(tmp_path)
+
+
 @pytest.mark.parametrize(
     ('message', 'masked'),
     [('failed TOKEN=S3CR3T', 'failed TOKEN=***'), ('S3CR3T', '***')],
@@ -347,6 +386,36 @@ def test_a_secret_in_the_script_error_output_reaches_the_caller_and_is_masked_in
     assert masked in work_log
     assert 'S3CR3T' not in script_log
     assert 'S3CR3T' not in work_log
+
+
+def test_a_script_error_output_that_does_not_hold_the_secret_is_unchanged(tmp_path: Path) -> None:
+    """The control differs in the one variable: the output carries no --env secret value."""
+    plan_id = 'env-mask-unrelated'
+    plan_dir = _init_plan(tmp_path, plan_id)
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        '#!/usr/bin/env python3\nimport sys\nsys.stderr.write("unrelated message")\nraise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(
+        tmp_path,
+        executor,
+        _BUILD_NOTATION,
+        'run',
+        '--command-args',
+        'verify',
+        '--env',
+        'TOKEN=S3CR3T',
+        '--plan-id',
+        plan_id,
+    )
+
+    assert result.returncode == 1
+    assert result.stderr == 'unrelated message'
+    assert 'unrelated message' in (plan_dir / 'logs' / 'script-execution.log').read_text(encoding='utf-8')
+    assert 'unrelated message' in (plan_dir / 'logs' / 'work.log').read_text(encoding='utf-8')
 
 
 @pytest.mark.parametrize(

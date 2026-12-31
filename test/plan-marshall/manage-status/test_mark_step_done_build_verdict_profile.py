@@ -204,6 +204,17 @@ def _green_ledger_repo(tmp_path, plan_id: str) -> tuple[Any, dict]:
     return repo, green
 
 
+def test_the_build_verdict_control_with_a_green_row_alone_is_ok(plan_context, monkeypatch) -> None:
+    """The control differs in the one variable: no misspelled build script is called."""
+    plan_id = 'green-row-only-control'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+
+    verdict = _mark_step._build_verdict_at_head(plan_id, _GATED_STEP)
+
+    assert verdict['ok'] is True, verdict
+
+
 @pytest.mark.parametrize(
     'command_args', ['quality-gate', 'module-tests plan-marshall'], ids=['quality-gate', 'module-tests']
 )
