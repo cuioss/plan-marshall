@@ -5375,9 +5375,10 @@ def _without_html_comments(lined: str) -> str:
     backticks are paired over the whole text and over the line alone, because a code span may
     wrap and a lone backtick further up must not take the partner of one in this line. A
     comment that opens inside a line must close on that line, because across a paragraph break
-    Markdown shows it as text. A comment that never closes stays the reviewer's own text. The
-    backtick runs of the text and of each line are read once, so the cost does not grow with
-    the number of comment lines.
+    Markdown shows it as text. A comment that never closes stays the reviewer's own text. For
+    each comment the search starts at the last run at or behind the point read up to, so a run
+    passed by an earlier step still quotes the next comment. The backtick runs of the text and
+    of each line are read once, so the cost does not grow with the number of comment lines.
     """
     unfenced = _mask_fenced_code(lined, lined)
     runs, next_equal, next_paired = _backtick_pairing(unfenced)
@@ -5386,11 +5387,11 @@ def _without_html_comments(lined: str) -> str:
     changed = False
     position = 0
     newline_index = 0
-    run_index = 0
+    run_at_or_behind = -1
     line_runs: list[tuple[int, int]] = []
     line_next_equal: list[int | None] = []
     line_next_paired: list[int] = []
-    line_run_index = 0
+    line_run_at_or_behind = -1
     line_cache_key: tuple[int, int] | None = None
     while (comment := _HTML_COMMENT_RE.search(lined, position)) is not None:
         start, end = comment.span()
@@ -5404,15 +5405,19 @@ def _without_html_comments(lined: str) -> str:
             line_runs, line_next_equal, line_next_paired = _backtick_pairing(
                 unfenced[raw_line_start:line_end], base=raw_line_start
             )
-            line_run_index = 0
+            line_run_at_or_behind = -1
             line_cache_key = (raw_line_start, line_end)
-        while line_run_index < len(line_runs) and line_runs[line_run_index][0] < line_start:
-            line_run_index += 1
-        while run_index < len(runs) and runs[run_index][0] < position:
-            run_index += 1
-        quoted_to, run_index = _span_covering(runs, next_equal, next_paired, run_index, start)
-        line_quoted, line_run_index = _span_covering(
-            line_runs, line_next_equal, line_next_paired, line_run_index, start
+        while run_at_or_behind + 1 < len(runs) and runs[run_at_or_behind + 1][0] <= position:
+            run_at_or_behind += 1
+        while line_run_at_or_behind + 1 < len(line_runs) and line_runs[line_run_at_or_behind + 1][0] <= line_start:
+            line_run_at_or_behind += 1
+        quoted_to, _ = _span_covering(runs, next_equal, next_paired, max(run_at_or_behind, 0), start)
+        line_quoted, _ = _span_covering(
+            line_runs,
+            line_next_equal,
+            line_next_paired,
+            max(line_run_at_or_behind, 0),
+            start,
         )
         if quoted_to is None:
             quoted_to = line_quoted
