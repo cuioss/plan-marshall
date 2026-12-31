@@ -189,27 +189,27 @@ def test_an_unknown_script_name_masks_the_env_value_in_the_script_log(tmp_path: 
     assert 'S3CR3T' not in log
 
 
-def test_an_unknown_script_name_in_a_build_class_records_the_masked_ledger_and_log(tmp_path: Path) -> None:
-    """A build-class notation naming no script still records its masked arguments."""
+def test_an_unknown_script_name_in_a_build_class_records_no_ledger_row_and_the_masked_log(tmp_path: Path) -> None:
+    """A build-class notation naming no script is refused without a build row, and logs masked."""
     executor = _executor(tmp_path, {})
 
     result = _run(
         tmp_path,
         executor,
-        'plan-marshall:build-pyproject:no-such-script',
+        'plan-marshall:build-pyproject:pyproject-build',
         'run',
         '--command-args',
-        'verify',
+        'quality-gate',
         '--env',
         'TOKEN=S3CR3T CI=true',
     )
 
     assert result.returncode == 1
-    row = _ledger(tmp_path)[-1]
-    assert row['args'] == 'run --command-args verify --env TOKEN=*** CI=***'
-    assert row['status'] == 'error'
-    assert 'S3CR3T' not in row['args']
+    assert result.stderr.startswith('SCRIPT_ERROR\tplan-marshall:build-pyproject:pyproject-build\t1\tUnknown notation')
+    assert not (tmp_path / '.plan' / 'work' / 'change-ledger.jsonl').exists()
     log = _script_log(tmp_path)
+    assert log.count('[ERROR]') == 1
+    assert 'run --command-args quality-gate' in log
     assert '--env TOKEN=*** CI=***' in log
     assert 'S3CR3T' not in log
 
