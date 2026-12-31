@@ -717,3 +717,66 @@ def test_module_source_uses_canonical_local_plans_path():
 
     legacy = re.findall(r'(?<!local/)\.plan/plans/', source)
     assert legacy == [], f'Legacy .plan/plans/ strings remain: {legacy}'
+
+
+# =============================================================================
+# TESTS: masking --env values in arguments and text
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    ('args', 'masked', 'secrets'),
+    [
+        (['run', '--env', 'TOKEN=S3CR3T CI=true'], ['run', '--env', 'TOKEN=*** CI=***'], ['S3CR3T', 'true']),
+        (['run', '--env=TOKEN=S3CR3T'], ['run', '--env=TOKEN=***'], ['S3CR3T']),
+        (['run', '--env', '-T=S3CR3T'], ['run', '--env', '-T=***'], ['S3CR3T']),
+        (['run', '--env', '-T=S3CR3T CI=1'], ['run', '--env', '-T=*** CI=***'], ['S3CR3T', '1']),
+        (['run', '--command-args', '--env', 'T=S3CR3T'], ['run', '--command-args', '--env', 'T=***'], ['S3CR3T']),
+        (['run', '--command-args', '--env=T=S3CR3T'], ['run', '--command-args', '--env=T=***'], ['S3CR3T']),
+        (['run', '--command-args', '--env A=1 x'], ['run', '--command-args', '--env A=1 x'], []),
+        (['run', '--command-args', 'verify --env A=1'], ['run', '--command-args', 'verify --env A=1'], []),
+        (['--timeout', '--env', 'TOKEN=S3CR3T'], ['--timeout', '--env', 'TOKEN=***'], ['S3CR3T']),
+    ],
+    ids=[
+        'space-separated-pairs',
+        'equals-joined',
+        'dash-word-with-equals',
+        'dash-word-with-space',
+        'command-args-missing-before-space-env',
+        'command-args-missing-before-joined-env',
+        'command-args-is-one-real-text',
+        'command-args-carries-the-env-text',
+        'malformed-env-then-pair',
+    ],
+)
+def test_mask_env_args_and_secret_values_share_one_walk(args, masked, secrets):
+    """The mask and the secret list are derived from the same argument walk."""
+    original = list(args)
+
+    assert module.mask_env_args(args) == masked
+    assert module._env_secret_values(args) == secrets
+    assert args == original
+
+
+@pytest.mark.parametrize(
+    ('text', 'args', 'expected'),
+    [
+        ('line 1 of 10, exit 1; a.py:11', ['--env', 'CI=1'], 'line *** of 10, exit ***; a.py:11'),
+        ('failed TOKEN=S3CR3T', ['--env', 'TOKEN=S3CR3T'], 'failed TOKEN=***'),
+        ('xS3CR3Ty S3CR3T', ['--env', 'TOKEN=S3CR3T'], 'xS3CR3Ty ***'),
+        ('S3CR3T true untrue', ['--env', 'TOKEN=S3CR3T CI=true'], '*** *** untrue'),
+        ('S3CR3T', ['--env', 'TOKEN=S3CR3T'], '***'),
+        ('nothing to mask here', ['--env', 'TOKEN=S3CR3T'], 'nothing to mask here'),
+    ],
+    ids=[
+        'digits-in-longer-numbers-and-path-keep-their-digits',
+        'value-behind-its-name',
+        'value-inside-another-word-kept',
+        'word-of-its-own-and-inside-another-word',
+        'plain-whole-word-control',
+        'no-secret-present',
+    ],
+)
+def test_mask_env_text_replaces_only_a_standalone_value_or_the_value_behind_its_name(text, args, expected):
+    """A value is masked where it stands alone or behind its name, never inside a word or number."""
+    assert module.mask_env_text(text, args) == expected

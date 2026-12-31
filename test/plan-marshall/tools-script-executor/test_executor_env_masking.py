@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from _executor_template_render import format_script_mappings, render_executor_template
 
-from conftest import MARKETPLACE_ROOT, run_script
+from conftest import MARKETPLACE_ROOT, parse_ns, run_script
 
 _BUILD_NOTATION = 'plan-marshall:build-pyproject:pyproject_build'
 _MAVEN_NOTATION = 'plan-marshall:build-maven:maven'
@@ -280,3 +280,177 @@ def test_command_args_containing_the_env_text_is_recorded_as_it_is(tmp_path: Pat
     assert bare_args == f'run --command-args verify --project-dir {tmp_path}'
     assert row['args'] == f'run --command-args verify --env A=1 --project-dir {tmp_path}'
     assert row['command_args'] == 'verify --env A=1'
+
+
+def _init_plan(tmp_path: Path, plan_id: str) -> Path:
+    plan_dir = tmp_path / '.plan' / 'plans' / plan_id
+    plan_dir.mkdir(parents=True, exist_ok=True)
+    (plan_dir / 'status.json').write_text('{}', encoding='utf-8')
+    return plan_dir
+
+
+def test_the_script_error_output_reaches_the_caller_byte_for_byte_and_keeps_the_log_digits(tmp_path: Path) -> None:
+    """Only the records get the word-bounded mask; the caller sees the script's exact words."""
+    message = 'line 1 of 10, exit 1; a.py:11'
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        f'#!/usr/bin/env python3\nimport sys\nsys.stderr.write({message!r})\nraise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(tmp_path, executor, _BUILD_NOTATION, 'run', '--command-args', 'verify', '--env', 'CI=1')
+
+    assert result.returncode == 1
+    assert result.stderr == message
+    log = _script_log(tmp_path)
+    assert 'line *** of 10, exit ***; a.py:11' in log
+    assert 'a.py:11' in log
+
+
+@pytest.mark.parametrize(
+    ('message', 'masked'),
+    [('failed TOKEN=S3CR3T', 'failed TOKEN=***'), ('S3CR3T', '***')],
+    ids=['value-behind-its-name', 'value-alone'],
+)
+def test_a_secret_in_the_script_error_output_reaches_the_caller_and_is_masked_in_both_logs(
+    tmp_path: Path, message: str, masked: str
+) -> None:
+    """The caller keeps the bytes; the script log and the plan work log carry no secret."""
+    plan_id = 'env-mask-log'
+    plan_dir = _init_plan(tmp_path, plan_id)
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        f'#!/usr/bin/env python3\nimport sys\nsys.stderr.write({message!r})\nraise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(
+        tmp_path,
+        executor,
+        _BUILD_NOTATION,
+        'run',
+        '--command-args',
+        'verify',
+        '--env',
+        'TOKEN=S3CR3T',
+        '--plan-id',
+        plan_id,
+    )
+
+    assert result.returncode == 1
+    assert result.stderr == message
+    script_log = (plan_dir / 'logs' / 'script-execution.log').read_text(encoding='utf-8')
+    work_log = (plan_dir / 'logs' / 'work.log').read_text(encoding='utf-8')
+    assert masked in script_log
+    assert masked in work_log
+    assert 'S3CR3T' not in script_log
+    assert 'S3CR3T' not in work_log
+
+
+@pytest.mark.parametrize(
+    ('script_args', 'masked_args'),
+    [
+        (
+            ('run', '--command-args', 'verify', '--env', '-T=S3CR3T'),
+            'run --command-args verify --env -T=***',
+        ),
+        (
+            ('run', '--command-args', 'verify', '--env', '-T=S3CR3T CI=1'),
+            'run --command-args verify --env -T=*** CI=***',
+        ),
+        (
+            ('run', '--command-args', '--env', 'T=S3CR3T'),
+            'run --command-args --env T=***',
+        ),
+        (
+            ('run', '--command-args', '--env=T=S3CR3T'),
+            'run --command-args --env=T=***',
+        ),
+    ],
+    ids=['dash-word-with-equals', 'dash-word-with-space', 'command-args-missing', 'command-args-joined-missing'],
+)
+def test_each_env_spelling_leaves_no_secret_in_the_records_and_reaches_the_script_unchanged(
+    tmp_path: Path, script_args: tuple[str, ...], masked_args: str
+) -> None:
+    """Every spelling masks its value in ledger and log, while the script receives the raw argv."""
+    seen = tmp_path / 'argv.json'
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        '#!/usr/bin/env python3\n'
+        'import json, sys\n'
+        f'open({str(seen)!r}, "w", encoding="utf-8").write(json.dumps(sys.argv[1:]))\n'
+        'raise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(tmp_path, executor, _BUILD_NOTATION, *script_args)
+
+    assert result.returncode == 1
+    assert json.loads(seen.read_text(encoding='utf-8')) == list(script_args)
+    row = _ledger(tmp_path)[-1]
+    ledger_text = (tmp_path / '.plan' / 'work' / 'change-ledger.jsonl').read_text(encoding='utf-8')
+    script_log = _script_log(tmp_path)
+    assert row['args'] == masked_args
+    assert 'S3CR3T' not in ledger_text
+    assert masked_args in script_log
+    assert 'S3CR3T' not in script_log
+
+
+def test_a_real_command_args_text_that_starts_with_the_env_word_is_recorded_as_it_is(tmp_path: Path) -> None:
+    """A one-argument --command-args text beginning with ``--env `` is not the executor's option."""
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text('#!/usr/bin/env python3\nprint("status: success")\n', encoding='utf-8')
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(
+        tmp_path,
+        executor,
+        _BUILD_NOTATION,
+        'run',
+        '--command-args',
+        '--env A=1 x',
+        '--project-dir',
+        str(tmp_path),
+    )
+
+    assert result.returncode == 0, result.stderr
+    row = _ledger(tmp_path)[-1]
+    assert row['args'] == f'run --command-args --env A=1 x --project-dir {tmp_path}'
+    assert row['command_args'] == '--env A=1 x'
+
+
+@pytest.mark.parametrize(
+    'argv',
+    [
+        ('run', '--command-args', '--env', 'T=S3CR3T'),
+        ('run', '--command-args', '--env=T=S3CR3T'),
+        ('run', '--command-args', 'verify', '--env', '-T=S3CR3T'),
+    ],
+    ids=['missing-before-space-env', 'missing-before-joined-env', 'dash-word-with-equals'],
+)
+def test_the_real_pyproject_parser_refuses_those_spellings(argv: tuple[str, ...]) -> None:
+    """The parser confirms the missing --command-args text and the dash-word refusal."""
+    with pytest.raises(SystemExit) as exc:
+        parse_ns('plan-marshall', 'build-pyproject', 'pyproject_build.py', *argv, register=False)
+
+    assert exc.value.code == 2
+
+
+def test_the_real_pyproject_parser_takes_a_dash_word_with_a_space_as_the_env_value() -> None:
+    """The control: the same word shape holding a space is accepted as the option value."""
+    parsed = parse_ns(
+        'plan-marshall',
+        'build-pyproject',
+        'pyproject_build.py',
+        'run',
+        '--command-args',
+        'verify',
+        '--env',
+        '-T=S3CR3T CI=1',
+        register=False,
+    )
+
+    assert parsed.env == ['-T=S3CR3T CI=1']

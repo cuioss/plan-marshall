@@ -1036,6 +1036,39 @@ def _derive_build_status(exit_code: int, payload: dict | None) -> str:
     return 'unknown'
 
 
+#: Long options declared by the shared ``run`` subparser (plus tool-local ones an
+#: argparse value word may not shadow when it begins with a dash and holds a space).
+_BUILD_RUN_OPTIONS = frozenset([
+    '--env',
+    '--command-args',
+    '--timeout',
+    '--mode',
+    '--format',
+    '--execution-mode',
+    '--canonical',
+    '--no-parallel',
+    '--project-dir',
+    '--plan-id',
+    '--working-dir',
+    '--help',
+])
+
+
+def _following_is_command_args_value(following: str) -> bool:
+    """Whether argparse reads ``following`` as the value of ``--command-args``.
+
+    A word that does not begin with a dash is a value. So is a dash word holding
+    a space, unless the part before its ``=`` is a known run option: argparse
+    checks the option spelling before the space rule.
+    """
+    if not following.startswith('-'):
+        return True
+    if ' ' not in following:
+        return False
+    option, separator, _ = following.partition('=')
+    return not separator or option not in _BUILD_RUN_OPTIONS
+
+
 def _command_args_value(script_args: list[str]) -> str | None:
     """Return the value ``--command-args`` received in ``script_args``, or ``None``.
 
@@ -1056,7 +1089,7 @@ def _command_args_value(script_args: list[str]) -> str | None:
     for position, token in enumerate(script_args):
         if token == '--command-args':
             following = script_args[position + 1] if position + 1 < len(script_args) else None
-            if following is None or following.startswith('-'):
+            if following is None or not _following_is_command_args_value(following):
                 return None
             return following
         if token.startswith('--command-args='):
@@ -1432,6 +1465,8 @@ def emit_dispatch_failure_work_log(
         if not plan_id:
             return
 
+        stdout = mask_env_text(stdout, script_args)
+        stderr = mask_env_text(stderr, script_args)
         failure_kind = _classify_dispatch_failure(exit_code)
         detail = _derive_failure_detail(stdout, stderr)
 
@@ -2528,13 +2563,13 @@ def main():
         )
         exit_code = result.returncode
         stdout_capture = result.stdout
-        stderr_capture = mask_env_text(result.stderr, script_args)
+        stderr_capture = result.stderr
 
-        # Stream output to console
+        # Stream output to console byte for byte; only the records are masked.
         if result.stdout:
             print(result.stdout, end='')
-        if stderr_capture:
-            print(stderr_capture, end='', file=sys.stderr)
+        if result.stderr:
+            print(result.stderr, end='', file=sys.stderr)
 
     except Exception as e:
         print(f"SCRIPT_ERROR\t{notation}\t1\t{str(e)}", file=sys.stderr)
