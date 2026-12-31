@@ -1341,6 +1341,29 @@ def _classify_dispatch_failure(exit_code: int) -> str:
     return 'script_internal_failure'
 
 
+def _select_failure_detail(stdout: str, stderr: str) -> str:
+    """Return the raw diagnostic a failed dispatch reported, before masking or trimming.
+
+    Precedence: a ``status: error`` TOON payload's non-empty ``message`` on
+    stdout, else non-empty raw stdout, else non-empty raw stderr.
+    """
+    stdout_clean = (stdout or '').strip()
+    stderr_clean = (stderr or '').strip()
+    detail = ''
+    if stdout_clean:
+        try:
+            parsed = parse_toon(stdout_clean)
+            if parsed.get('status') == 'error' and parsed.get('message'):
+                detail = str(parsed['message']).strip()
+        except Exception:
+            detail = ''
+        if not detail:
+            detail = stdout_clean
+    elif stderr_clean:
+        detail = stderr_clean
+    return detail
+
+
 def _derive_failure_detail(stdout: str, stderr: str) -> str:
     """
     Derive the single-line diagnostic detail for a failed dispatch.
@@ -1370,30 +1393,7 @@ def _derive_failure_detail(stdout: str, stderr: str) -> str:
         The single-line, truncated diagnostic detail. Empty string only when
         both stdout and stderr are empty.
     """
-    stdout_clean = (stdout or '').strip()
-    stderr_clean = (stderr or '').strip()
-
-    detail = ''
-    if stdout_clean:
-        # Precedence (1): try to parse stdout as a status: error TOON payload
-        # and surface its message field. Guarded so non-TOON stdout falls
-        # through to precedence (2).
-        try:
-            parsed = parse_toon(stdout_clean)
-            if (
-                parsed.get('status') == 'error'
-                and parsed.get('message')
-            ):
-                detail = str(parsed['message']).strip()
-        except Exception:
-            detail = ''
-        # Precedence (2): non-empty unstructured stdout.
-        if not detail:
-            detail = stdout_clean
-    elif stderr_clean:
-        # Precedence (3): stderr last resort.
-        detail = stderr_clean
-
+    detail = _select_failure_detail(stdout, stderr)
     if len(detail) > _DISPATCH_FAILURE_DETAIL_LIMIT:
         detail = detail[:_DISPATCH_FAILURE_DETAIL_LIMIT] + '...[truncated]'
     # Collapse newlines so the work.log entry stays single-line.
@@ -1467,10 +1467,11 @@ def emit_dispatch_failure_work_log(
         if not plan_id:
             return
 
-        stdout = mask_env_text(stdout, script_args)
-        stderr = mask_env_text(stderr, script_args)
         failure_kind = _classify_dispatch_failure(exit_code)
-        detail = _derive_failure_detail(stdout, stderr)
+        detail = mask_env_text(_select_failure_detail(stdout, stderr), script_args)
+        if len(detail) > _DISPATCH_FAILURE_DETAIL_LIMIT:
+            detail = detail[:_DISPATCH_FAILURE_DETAIL_LIMIT] + '...[truncated]'
+        detail = detail.replace('\n', ' \\n ').replace('\r', '')
 
         message = (
             f'[ERROR] (plan-marshall:execute-script:{exit_code}) script_failure '

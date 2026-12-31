@@ -435,7 +435,7 @@ def _walk_env_arguments(args: list) -> tuple[list, list[str]]:
                     masked[index + 1] = _mask_env_value(following)
                     secrets.extend(_env_value_secrets(following))
                     index += 2
-                    pending = False
+                    pending = following.startswith('-')
                     continue
                 pending = True
                 index += 1

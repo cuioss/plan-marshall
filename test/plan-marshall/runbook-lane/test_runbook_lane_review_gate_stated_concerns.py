@@ -558,6 +558,13 @@ def test_two_equal_length_code_spans_on_one_line_keep_their_pairing() -> None:
     assert lane._without_html_comments(text) == '`a<!--x-->` ' + (' ' * len('<!--y-->')) + ' `b<!--z-->`'
 
 
+def test_a_backtick_inside_a_blanked_html_comment_does_not_pair_with_visible_code() -> None:
+    """Removing an HTML comment removes its backtick from both pairings."""
+    body = 'Still applies.\nAddressed in commit abcdef1.\n<!-- ` --> `<!-- that is not correct -->`'
+
+    assert lane._acknowledgement_end(body) is None
+
+
 class _CountingRuns(list):
     """A list of backtick runs that counts every run looked at."""
 

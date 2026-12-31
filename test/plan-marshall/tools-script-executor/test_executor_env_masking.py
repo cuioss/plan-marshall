@@ -419,6 +419,57 @@ def test_a_script_error_output_that_does_not_hold_the_secret_is_unchanged(tmp_pa
     assert 'unrelated message' in (plan_dir / 'logs' / 'work.log').read_text(encoding='utf-8')
 
 
+def test_the_work_log_selects_the_structured_diagnostic_before_masking(tmp_path: Path) -> None:
+    """Masking a status word in stdout must not hide the structured message field."""
+    plan_id = 'env-mask-diagnostic'
+    plan_dir = _init_plan(tmp_path, plan_id)
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        '#!/usr/bin/env python3\nprint("status: error\\nmessage: boom")\nraise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(
+        tmp_path,
+        executor,
+        _BUILD_NOTATION,
+        'run',
+        '--command-args',
+        'verify',
+        '--env',
+        'MODE=error',
+        '--plan-id',
+        plan_id,
+    )
+
+    assert result.returncode == 1
+    work_log = (plan_dir / 'logs' / 'work.log').read_text(encoding='utf-8')
+    assert 'detail=boom' in work_log
+    assert 'detail=status' not in work_log
+
+
+def test_the_work_log_masks_the_selected_detail_before_truncating(monkeypatch) -> None:
+    """A secret crossing the truncation boundary is masked in full, not cut to a prefix."""
+    executor = load_executor_module()
+    calls: list[tuple] = []
+    monkeypatch.setattr(executor, 'log_entry', lambda *args: calls.append(args))
+    stdout = 'a' * 490 + 'TOKEN=S3CR3T ' + 'z' * 20
+
+    executor.emit_dispatch_failure_work_log(
+        notation='plan-marshall:manage-files:manage-files',
+        exit_code=1,
+        stdout=stdout,
+        stderr='',
+        script_args=['read', '--plan-id', 'p', '--env', 'TOKEN=S3CR3T'],
+        audit_plan_id=None,
+    )
+
+    message = calls[0][3]
+    assert 'S3CR' not in message
+    assert 'TOKEN=***' in message
+
+
 @pytest.mark.parametrize(
     ('script_args', 'masked_args'),
     [
@@ -431,6 +482,10 @@ def test_a_script_error_output_that_does_not_hold_the_secret_is_unchanged(tmp_pa
             'run --command-args verify --env -T=*** CI=***',
         ),
         (
+            ('run', '--command-args', 'verify', '--env', '--timeout=30', 'TOKEN=S3CR3T'),
+            'run --command-args verify --env --timeout=*** TOKEN=***',
+        ),
+        (
             ('run', '--command-args', '--env', 'T=S3CR3T'),
             'run --command-args --env T=***',
         ),
@@ -439,7 +494,13 @@ def test_a_script_error_output_that_does_not_hold_the_secret_is_unchanged(tmp_pa
             'run --command-args --env=T=***',
         ),
     ],
-    ids=['dash-word-with-equals', 'dash-word-with-space', 'command-args-missing', 'command-args-joined-missing'],
+    ids=[
+        'dash-word-with-equals',
+        'dash-word-with-space',
+        'option-after-env-keeps-pending',
+        'command-args-missing',
+        'command-args-joined-missing',
+    ],
 )
 def test_each_env_spelling_leaves_no_secret_in_the_records_and_reaches_the_script_unchanged(
     tmp_path: Path, script_args: tuple[str, ...], masked_args: str

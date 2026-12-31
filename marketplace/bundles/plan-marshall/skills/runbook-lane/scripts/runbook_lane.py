@@ -5344,45 +5344,28 @@ def _backtick_pairing(text: str, base: int = 0) -> tuple[list[tuple[int, int]], 
     return runs, next_equal, next_paired
 
 
-def _ordered_spans(
+def _span_covering(
     runs: list[tuple[int, int]],
     next_equal: list[int | None],
     next_paired: list[int],
-) -> list[tuple[int, int, int]]:
-    """Return the sequential code spans of ``runs`` as ``(content_start, content_end, close_end)``.
-
-    Runs are paired in reading order: a run opens a span for the first later equal-length
-    run, and every run between them belongs to that span, including runs of another length
-    and an unmatched run that no later equal-length run pairs with.
-    """
-    spans: list[tuple[int, int, int]] = []
-    index = 0
-    while index < len(runs):
-        opener = next_paired[index]
+    candidate: int,
+    start: int,
+) -> tuple[int | None, int]:
+    """Return the content end of the paired span covering ``start``, and the next run index."""
+    while candidate < len(runs):
+        opener = next_paired[candidate]
         if opener == len(runs):
-            break
+            return None, len(runs)
         closer = next_equal[opener]
         assert closer is not None
-        spans.append(
-            (
-                runs[opener][0] + runs[opener][1],
-                runs[closer][0],
-                runs[closer][0] + runs[closer][1],
-            )
-        )
-        index = closer + 1
-    return spans
-
-
-def _covering_span_end(spans: list[tuple[int, int, int]], index: int, start: int) -> tuple[int | None, int]:
-    """Return the covering span's closing run end and the span index to resume at."""
-    while index < len(spans) and spans[index][1] <= start:
-        index += 1
-    if index < len(spans):
-        content_start, content_end, close_end = spans[index]
-        if content_start <= start < content_end:
-            return close_end, index
-    return None, index
+        content_start = runs[opener][0] + runs[opener][1]
+        content_end = runs[closer][0]
+        if start < content_start:
+            return None, opener
+        if start < content_end:
+            return content_end, closer + 1
+        candidate = closer + 1
+    return None, candidate
 
 
 def _without_html_comments(lined: str) -> str:
@@ -5392,21 +5375,23 @@ def _without_html_comments(lined: str) -> str:
     backticks are paired over the whole text and over the line alone, because a code span may
     wrap and a lone backtick further up must not take the partner of one in this line. A
     comment that opens inside a line must close on that line, because across a paragraph break
-    Markdown shows it as text. A comment that never closes stays the reviewer's own text. The
-    spans of the whole text and of each line are read once and queried in order, so the cost
-    does not grow with the number of comments times the number of backtick runs.
+    Markdown shows it as text. A comment that never closes stays the reviewer's own text. Runs
+    inside a blanked comment are dropped from both pairings, so a backtick the reader removes
+    cannot pair with visible code. Each pointer only moves forward, so the cost stays linear in
+    the runs and comments.
     """
     unfenced = _mask_fenced_code(lined, lined)
     runs, next_equal, next_paired = _backtick_pairing(unfenced)
-    spans = _ordered_spans(runs, next_equal, next_paired)
     newlines = [index for index, character in enumerate(lined) if character == '\n']
     blanked = list(lined)
     changed = False
     position = 0
     newline_index = 0
-    span_index = 0
-    line_spans: list[tuple[int, int, int]] = []
-    line_span_index = 0
+    run_index = 0
+    line_runs: list[tuple[int, int]] = []
+    line_next_equal: list[int | None] = []
+    line_next_paired: list[int] = []
+    line_run_index = 0
     line_cache_key: tuple[int, int] | None = None
     while (comment := _HTML_COMMENT_RE.search(lined, position)) is not None:
         start, end = comment.span()
@@ -5419,22 +5404,30 @@ def _without_html_comments(lined: str) -> str:
             line_runs, line_next_equal, line_next_paired = _backtick_pairing(
                 unfenced[raw_line_start:line_end], base=raw_line_start
             )
-            line_spans = _ordered_spans(line_runs, line_next_equal, line_next_paired)
-            line_span_index = 0
+            line_run_index = 0
             line_cache_key = (raw_line_start, line_end)
-        quoted_end, span_index = _covering_span_end(spans, span_index, start)
-        line_quoted_end, line_span_index = _covering_span_end(line_spans, line_span_index, start)
-        if quoted_end is None:
-            quoted_end = line_quoted_end
+        quoted_to, run_index = _span_covering(runs, next_equal, next_paired, run_index, start)
+        line_quoted, line_run_index = _span_covering(
+            line_runs, line_next_equal, line_next_paired, line_run_index, start
+        )
+        if quoted_to is None:
+            quoted_to = line_quoted
         inside_a_line = start > 0 and lined[start - 1] != '\n'
-        if quoted_end is not None:
-            position = quoted_end
+        if quoted_to is not None:
+            end_run = quoted_to
+            while end_run < len(unfenced) and unfenced[end_run] == '`':
+                end_run += 1
+            position = end_run
         elif unfenced[start] != '<' or (inside_a_line and '\n' in comment.group(0)):
             position = start + len('<!--')
         else:
             blanked[start:end] = ' ' * (end - start)
             changed = True
             position = end
+            while run_index < len(runs) and runs[run_index][0] < end:
+                run_index += 1
+            while line_run_index < len(line_runs) and line_runs[line_run_index][0] < end:
+                line_run_index += 1
     return ''.join(blanked) if changed else lined
 
 
