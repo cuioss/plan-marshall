@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -329,6 +332,33 @@ def test_the_script_error_output_reaches_the_caller_byte_for_byte_and_keeps_the_
     log = _script_log(tmp_path)
     assert 'line *** of 10, exit ***; a.py:11' in log
     assert 'a.py:11' in log
+
+
+def test_the_script_error_output_reaches_the_caller_as_exact_bytes(tmp_path: Path) -> None:
+    """The caller gets the child's original stderr bytes, including CR/LF and CR."""
+    payload = b'first\r\nsecond\rthird\n'
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        '#!/usr/bin/env python3\n'
+        'import sys\n'
+        'sys.stderr.buffer.write(b"first\\r\\nsecond\\rthird\\n")\n'
+        'raise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+    env = os.environ.copy()
+    env.update({'PLAN_BASE_DIR': str(tmp_path / '.plan'), 'HOME': str(tmp_path)})
+
+    result = subprocess.run(
+        [sys.executable, str(executor), _BUILD_NOTATION, 'run', '--command-args', 'verify'],
+        cwd=tmp_path,
+        capture_output=True,
+        env=env,
+        timeout=60,
+    )
+
+    assert result.returncode == 1
+    assert result.stderr == payload
 
 
 def test_the_script_error_output_control_without_env_keeps_the_same_text(tmp_path: Path) -> None:

@@ -2408,6 +2408,20 @@ def _drop_stray_empty_args(args: list[str]) -> list[str]:
     return kept
 
 
+def _write_raw_stream(stream, data: bytes | str) -> None:
+    """Write ``data`` to ``stream`` without newline translation."""
+    if isinstance(data, str):
+        stream.write(data)
+        stream.flush()
+        return
+    buffer = getattr(stream, 'buffer', None)
+    if buffer is not None:
+        buffer.write(data)
+        buffer.flush()
+    else:
+        stream.write(data.decode('utf-8', errors='replace'))
+
+
 def main():
     if len(sys.argv) < 2:
         print("Usage: execute-script.py <notation> [subcommand] [args...]", file=sys.stderr)
@@ -2557,22 +2571,24 @@ def main():
     env['PY_COLORS'] = '0'
 
     try:
-        # Capture output for logging (but still stream to console)
+        # Capture bytes so the caller gets the child's output byte for byte; decode
+        # a separate copy for the masked records.
         result = subprocess.run(
             ['python3', script_path] + script_args,
             capture_output=True,
-            text=True,
             env=env
         )
         exit_code = result.returncode
-        stdout_capture = result.stdout
-        stderr_capture = result.stderr
+        stdout_raw = result.stdout or b''
+        stderr_raw = result.stderr or b''
+        stdout_capture = stdout_raw.decode('utf-8', errors='replace') if isinstance(stdout_raw, bytes) else str(stdout_raw)
+        stderr_capture = stderr_raw.decode('utf-8', errors='replace') if isinstance(stderr_raw, bytes) else str(stderr_raw)
 
         # Stream output to console byte for byte; only the records are masked.
         if result.stdout:
-            print(result.stdout, end='')
+            _write_raw_stream(sys.stdout, result.stdout)
         if result.stderr:
-            print(result.stderr, end='', file=sys.stderr)
+            _write_raw_stream(sys.stderr, result.stderr)
 
     except Exception as e:
         print(f"SCRIPT_ERROR\t{notation}\t1\t{str(e)}", file=sys.stderr)

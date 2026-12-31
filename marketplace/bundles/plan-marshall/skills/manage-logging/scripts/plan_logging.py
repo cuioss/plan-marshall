@@ -487,15 +487,55 @@ def mask_env_args(args: list) -> list:
     return _walk_env_arguments(args)[0]
 
 
+_ESCAPE_SUFFIX_PATTERNS = (
+    re.compile(r'\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|[abfnrtv\\"\'])$'),
+    re.compile(r'(?:\\x1b|\\033|\\u001b|\\e)\[[0-9;]*[A-Za-z]$'),
+    re.compile(r'\x1b\[[0-9;]*[A-Za-z]$'),
+)
+
+
+def _is_word_character(character: str) -> bool:
+    """Whether ``character`` is a word character in the ``\\w`` sense."""
+    return character.isalnum() or character == '_'
+
+
+def _follows_an_escape(text: str, start: int) -> bool:
+    """Whether ``text[:start]`` ends with an escape or ANSI sequence."""
+    prefix = text[max(0, start - 32) : start]
+    return any(pattern.search(prefix) is not None for pattern in _ESCAPE_SUFFIX_PATTERNS)
+
+
+def _replace_standalone(text: str, secret: str) -> str:
+    """Replace every standalone occurrence of ``secret`` with ``***``."""
+    pieces: list[str] = []
+    cursor = 0
+    search_from = 0
+    while (index := text.find(secret, search_from)) != -1:
+        end = index + len(secret)
+        before_ok = index == 0 or not _is_word_character(text[index - 1]) or _follows_an_escape(text, index)
+        after_ok = end == len(text) or not _is_word_character(text[end])
+        if before_ok and after_ok:
+            pieces.append(text[cursor:index])
+            pieces.append('***')
+            cursor = end
+        search_from = end
+    if not pieces:
+        return text
+    pieces.append(text[cursor:])
+    return ''.join(pieces)
+
+
 def mask_env_text(text: str, args: list) -> str:
     """Return ``text`` with every ``--env`` secret value from ``args`` replaced by ``***``.
 
     A value is replaced where it stands as a word of its own or behind its
     name, never inside another word or number, so ``CI=1`` leaves ``10`` and
-    ``a.py:11`` with their digits.
+    ``a.py:11`` with their digits. An escape or ANSI sequence before the value
+    does not join it to the preceding word.
     """
     for secret in sorted(_env_secret_values(args), key=len, reverse=True):
-        text = re.sub(rf'(?<!\w){re.escape(secret)}(?!\w)', '***', text)
+        if secret:
+            text = _replace_standalone(text, secret)
     return text
 
 
