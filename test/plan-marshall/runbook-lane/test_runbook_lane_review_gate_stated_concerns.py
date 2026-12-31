@@ -551,6 +551,13 @@ def test_a_backtick_run_the_point_has_passed_still_quotes_the_next_comment() -> 
     )
 
 
+def test_two_equal_length_code_spans_on_one_line_keep_their_pairing() -> None:
+    """A consumed closing run does not open the next span; only the truly quoted comments stay."""
+    text = '`a<!--x-->` <!--y--> `b<!--z-->`'
+
+    assert lane._without_html_comments(text) == '`a<!--x-->` ' + (' ' * len('<!--y-->')) + ' `b<!--z-->`'
+
+
 class _CountingRuns(list):
     """A list of backtick runs that counts every run looked at."""
 
