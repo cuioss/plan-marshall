@@ -16,7 +16,7 @@ import pytest
 from _executor_template_render import format_script_mappings, render_executor_template
 from test_execute_script import load_executor_module
 
-from conftest import MARKETPLACE_ROOT, parse_ns, run_script
+from conftest import _MARKETPLACE_SCRIPT_DIRS, MARKETPLACE_ROOT, parse_ns, run_script
 
 _BUILD_NOTATION = 'plan-marshall:build-pyproject:pyproject_build'
 _MAVEN_NOTATION = 'plan-marshall:build-maven:maven'
@@ -348,6 +348,11 @@ def test_the_script_error_output_reaches_the_caller_as_exact_bytes(tmp_path: Pat
     executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
     env = os.environ.copy()
     env.update({'PLAN_BASE_DIR': str(tmp_path / '.plan'), 'HOME': str(tmp_path)})
+
+    pythonpath = os.pathsep.join(_MARKETPLACE_SCRIPT_DIRS)
+    if env.get('PYTHONPATH'):
+        pythonpath += os.pathsep + env['PYTHONPATH']
+    env['PYTHONPATH'] = pythonpath
 
     result = subprocess.run(
         [sys.executable, str(executor), _BUILD_NOTATION, 'run', '--command-args', 'verify'],
