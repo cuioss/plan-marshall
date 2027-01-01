@@ -148,6 +148,25 @@ def test_one_call_alone_succeeds_and_counts_the_pulled_commits(checkout):
 # ---------------------------------------------------------------------------
 
 
+_GIT_OPTION_WITH_VALUE = frozenset(['-C', '-c', '--git-dir', '--work-tree'])
+
+
+def _git_verb(argv: list[str]) -> str:
+    """The git subcommand of ``argv``, skipping global options and their values."""
+    skip = False
+    for token in argv:
+        if skip:
+            skip = False
+            continue
+        if token in _GIT_OPTION_WITH_VALUE:
+            skip = True
+            continue
+        if token.startswith('-'):
+            continue
+        return token
+    return ''
+
+
 class _GitSpy:
     """Stand-in for ``run_git``: answers ``checkout`` and ``pull`` from scripts, counts both."""
 
@@ -157,13 +176,16 @@ class _GitSpy:
         #: Whether the tree holds uncommitted changes when the call starts.
         self.tree_changed = False
         #: Branch answers given to successive ``symbolic-ref`` reads; the last repeats.
-        self.branches: list[str | None] = ['feature/spy']
+        self.branches: list[str | None] = ['refs/heads/feature/spy']
+        #: How many times the current branch was read.
+        self.branch_reads = 0
 
     def __call__(self, argv: list[str]) -> tuple[int, str, str]:
-        verb = argv[2]
+        verb = _git_verb(argv)
         if verb in {'diff', 'diff-index'}:
             return (1 if self.tree_changed else 0), '', ''
         if verb == 'symbolic-ref':
+            self.branch_reads += 1
             branch = self.branches.pop(0) if len(self.branches) > 1 else self.branches[0]
             if branch is None:
                 return 1, '', ''
@@ -259,9 +281,9 @@ def test_a_failed_pull_that_leaves_files_changed_is_reported_once_not_as_a_rollb
     state = {'pulls': 0}
 
     def _run_git(argv: list[str]) -> tuple[int, str, str]:
-        verb = argv[2]
+        verb = _git_verb(argv)
         if verb == 'symbolic-ref':
-            return 0, 'main\n', ''
+            return 0, 'refs/heads/main\n', ''
         if verb == 'ls-remote':
             return 0, 'abc\trefs/heads/main\n', ''
         if verb == 'rev-parse':
@@ -379,7 +401,7 @@ def test_uncommitted_changes_that_stop_the_pull_are_reported_after_one_attempt_a
     verbs: list[str] = []
 
     def _counting(argv: list[str]) -> tuple[int, str, str]:
-        verbs.append(argv[2])
+        verbs.append(_git_verb(argv))
         answer: tuple[int, str, str] = real_run_git(argv)
         return answer
 
@@ -429,7 +451,7 @@ def _counted(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[int]]:
     verbs: list[str] = []
 
     def _counting(argv: list[str]) -> tuple[int, str, str]:
-        verbs.append(argv[2])
+        verbs.append(_git_verb(argv))
         answer: tuple[int, str, str] = real_run_git(argv)
         return answer
 
@@ -566,7 +588,7 @@ def test_from_a_detached_head_one_checkout_switches_to_the_base_branch(checkout,
 def test_the_branch_is_read_again_before_each_attempt(monkeypatch, no_pause):
     """Another call may switch the branch between attempts, so it is read each time."""
     spy = _GitSpy([_OK], [(1, '', _LOCK_MESSAGE), _OK])
-    spy.branches = ['feature/y', 'main']
+    spy.branches = ['refs/heads/feature/y', 'refs/heads/main']
     monkeypatch.setattr(_mod, 'run_git', spy)
     monkeypatch.setattr(_mod, '_verify_git_repo', lambda _path: None)
 
@@ -574,6 +596,21 @@ def test_the_branch_is_read_again_before_each_attempt(monkeypatch, no_pause):
 
     assert result['status'] == 'success', result
     assert spy.counts == {'checkout': 1, 'pull': 2}
+    assert spy.branch_reads == 2
+
+
+def test_a_full_branch_ref_still_matches_the_base_branch(monkeypatch, no_pause):
+    """A full refs/heads/base ref is the base branch, not another branch."""
+    spy = _GitSpy([_OK], [_OK])
+    spy.branches = ['refs/heads/main']
+    monkeypatch.setattr(_mod, 'run_git', spy)
+    monkeypatch.setattr(_mod, '_verify_git_repo', lambda _path: None)
+
+    result = _call(Path('/repo'))
+
+    assert result['status'] == 'success', result
+    assert spy.counts == {'checkout': 0, 'pull': 1}
+    assert spy.branch_reads == 1
 
 
 def _give_files_new_time_stamps(work: Path) -> None:
@@ -598,6 +635,83 @@ def test_tree_changed_compares_by_content_not_time_stamp(checkout, change, expec
         (work / 'file-0.txt').write_text('changed content\n', encoding='utf-8')
 
     assert _mod._tree_changed(work) is expected_changed
+
+
+def test_tree_changed_disables_index_refresh(monkeypatch):
+    """The content comparison must not refresh the index or take its lock."""
+    seen: list[list[str]] = []
+
+    def _run_git(argv: list[str]) -> tuple[int, str, str]:
+        seen.append(list(argv))
+        return 0, '', ''
+
+    monkeypatch.setattr(_mod, 'run_git', _run_git)
+
+    assert _mod._tree_changed(Path('/repo')) is False
+    assert any('diff.autoRefreshIndex=false' in argv for argv in seen), seen
+
+
+def test_a_git_diff_error_is_reported_rather_than_read_as_a_change(monkeypatch, no_pause):
+    """A diff error at the initial check is an error, not a caller-held change."""
+    state = {'pulls': 0}
+
+    def _run_git(argv: list[str]) -> tuple[int, str, str]:
+        verb = _git_verb(argv)
+        if verb == 'symbolic-ref':
+            return 0, 'refs/heads/main\n', ''
+        if verb == 'ls-remote':
+            return 0, 'abc\trefs/heads/main\n', ''
+        if verb == 'rev-parse':
+            return 0, 'a' * 40 + '\n', ''
+        if verb == 'diff':
+            return 2, '', 'fatal: bad revision HEAD'
+        if verb == 'pull':
+            state['pulls'] += 1
+            return 0, '', ''
+        return 0, '', ''
+
+    monkeypatch.setattr(_mod, 'run_git', _run_git)
+
+    result = _call(Path('/repo'))
+
+    assert result['status'] == 'error', result
+    assert result['error_type'] == 'pull_failed', result
+    assert 'diff' in result['message'].lower(), result['message']
+    assert state['pulls'] == 0
+    assert no_pause == []
+
+
+def test_a_confirmed_mismatch_is_retained_when_a_later_pull_fails(monkeypatch, no_pause):
+    """A later failed retry keeps the confirmed head/files mismatch as the diagnosis."""
+    state = {'pulls': 0}
+
+    def _run_git(argv: list[str]) -> tuple[int, str, str]:
+        verb = _git_verb(argv)
+        if verb == 'symbolic-ref':
+            return 0, 'refs/heads/main\n', ''
+        if verb == 'ls-remote':
+            return 0, 'abc\trefs/heads/main\n', ''
+        if verb == 'rev-parse':
+            return 0, 'a' * 40 + '\n', ''
+        if verb == 'diff':
+            return (1 if state['pulls'] else 0), '', ''
+        if verb == 'pull':
+            state['pulls'] += 1
+            if state['pulls'] == 1:
+                return 0, '', ''
+            return 1, '', 'error: cannot pull with rebase: Your index contains uncommitted changes.'
+        return 0, '', ''
+
+    monkeypatch.setattr(_mod, 'run_git', _run_git)
+
+    result = _call(Path('/repo'))
+
+    assert result['status'] == 'error', result
+    assert result['error_type'] == 'pull_failed', result
+    assert result['attempts'] == _mod.MAX_ATTEMPTS, result
+    assert 'moved the head' in result['message'], result['message']
+    assert 'tracked files' in result['message'], result['message']
+    assert len(no_pause) == _mod.MAX_ATTEMPTS - 1
 
 
 def test_a_tree_with_only_new_time_stamps_is_pulled_as_clean(checkout, monkeypatch):
@@ -633,12 +747,12 @@ def _attach_rollback_stand_in(
     state = {'pull_successes': 0, 'pull_attempts': 0}
 
     def _stand_in(argv: list[str]) -> tuple[int, str, str]:
-        if argv[2] == 'pull':
+        if _git_verb(argv) == 'pull':
             state['pull_attempts'] += 1
             if restore_at_pull is not None and state['pull_attempts'] >= restore_at_pull:
                 _git(work, 'checkout', 'HEAD', '--', '.')
         answer: tuple[int, str, str] = real_run_git(argv)
-        if argv[2] == 'pull' and answer[0] == 0:
+        if _git_verb(argv) == 'pull' and answer[0] == 0:
             state['pull_successes'] += 1
             if restore_at_pull is None or state['pull_attempts'] < restore_at_pull:
                 _git(work, 'checkout', old_head, '--', '.')

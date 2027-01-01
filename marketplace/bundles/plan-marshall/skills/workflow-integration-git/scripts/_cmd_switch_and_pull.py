@@ -201,9 +201,10 @@ def _head(project_path: Path) -> str:
 
 def _current_branch(project_path: Path) -> str | None:
     """Return the checked-out branch name, or ``None`` when HEAD is detached."""
-    rc, out, _err = run_git(['-C', str(project_path), 'symbolic-ref', '--short', '-q', 'HEAD'])
-    branch = out.strip() if rc == 0 else ''
-    return branch or None
+    rc, out, _err = run_git(['-C', str(project_path), 'symbolic-ref', '-q', 'HEAD'])
+    ref = out.strip() if rc == 0 else ''
+    prefix = 'refs/heads/'
+    return ref[len(prefix) :] if ref.startswith(prefix) else None
 
 
 def _tree_mismatch_failure(base_branch: str) -> dict:
@@ -212,17 +213,26 @@ def _tree_mismatch_failure(base_branch: str) -> dict:
         'error_type': 'pull_failed',
         'message': f'git pull origin {base_branch} moved the head but the tracked files are not at the new head',
         'other_git_process': True,
+        'tree_mismatch': True,
     }
 
 
-def _tree_changed(project_path: Path) -> bool:
+def _tree_changed(project_path: Path) -> bool | None:
     """Whether a tracked file differs from HEAD, compared by content.
 
-    ``git diff --quiet HEAD --`` compares by content: a file whose time stamp alone
-    changed is no difference. It takes no lock on the index and ignores untracked files.
+    ``git -c diff.autoRefreshIndex=false diff --quiet HEAD --`` compares by content
+    without refreshing the index (so it takes no lock on it) and ignores untracked
+    files. Exit status 0 is unchanged, 1 is changed, and any other status is an
+    error, answered as ``None`` rather than as a difference.
     """
-    rc, _out, _err = run_git(['-C', str(project_path), 'diff', '--quiet', 'HEAD', '--'])
-    return rc != 0
+    rc, _out, _err = run_git(
+        ['-C', str(project_path), '-c', 'diff.autoRefreshIndex=false', 'diff', '--quiet', 'HEAD', '--']
+    )
+    if rc == 0:
+        return False
+    if rc == 1:
+        return True
+    return None
 
 
 def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: bool) -> dict:
@@ -289,8 +299,16 @@ def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: b
             'message': f'git pull origin {base_branch} failed: {pull_err.strip() or "non-zero exit"}',
             'other_git_process': other_git_process,
         }
-    if not changed_at_start and _tree_changed(project_path):
-        return _tree_mismatch_failure(base_branch)
+    if not changed_at_start:
+        tree_changed = _tree_changed(project_path)
+        if tree_changed is None:
+            return {
+                'error_type': 'pull_failed',
+                'message': f'git diff HEAD failed after pulling origin {base_branch}',
+                'other_git_process': False,
+            }
+        if tree_changed:
+            return _tree_mismatch_failure(base_branch)
     return {}
 
 
@@ -369,13 +387,25 @@ def cmd_switch_and_pull(args) -> dict:
     # holds now are the caller's own, and changes a later pull leaves in a clean tree are
     # not.
     changed_at_start = _tree_changed(project_path)
+    if changed_at_start is None:
+        return {
+            **envelope,
+            'status': 'error',
+            'error_type': 'pull_failed',
+            'message': 'git diff HEAD failed while checking the working tree',
+        }
     failure: dict = {}
+    confirmed_mismatch_message: str | None = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
         failure = _checkout_and_pull(project_path, base_branch, changed_at_start)
         if not failure:
             break
+        if failure.pop('tree_mismatch', False):
+            confirmed_mismatch_message = failure.get('message')
         if not failure.pop('other_git_process') or attempt == MAX_ATTEMPTS:
             failure.setdefault('attempts', attempt)
+            if confirmed_mismatch_message and failure.get('error_type') == 'pull_failed':
+                failure['message'] = confirmed_mismatch_message
             break
         _pause(attempt)
     if failure:

@@ -842,6 +842,16 @@ _RED_BUILD_PAYLOAD = 'status: error\ncommand: ./pw red\nduration_seconds: 2\n'
 _BUILD_STDERR = 'stub-stderr-marker\n'
 
 
+def test_mask_payload_value_masks_env_value_in_outcome_keys_and_text():
+    """An --env value is masked in outcome keys as well as free-text values."""
+    executor = load_executor_module()
+    args = ['--env', 'TOKEN=S3CR3T']
+
+    masked = executor._mask_payload_value({'S3CR3T': 'prefix S3CR3T', 'status': 'success'}, args)
+
+    assert masked == {'***': 'prefix ***', 'status': 'success'}
+
+
 @contextlib.contextmanager
 def _unwritable_output_fd():
     """An open write-only descriptor whose every write fails with ENOSPC."""
@@ -940,10 +950,13 @@ def test_unwritable_output_records_the_build_as_the_script_ended(
     if stub_exit_code != 0:
         assert f'exit_code: {stub_exit_code}' in log_text, log_text
         assert 'stub-stderr-marker' in log_text, log_text
+        assert 'status: error' in log_text, log_text
+        assert './pw red' in log_text, log_text
     if broken_stream == 'stdout':
         stderr_text = stderr.decode('utf-8', errors='replace')
         assert 'could not write output' in stderr_text, stderr_text
         assert 'stdout' in stderr_text, stderr_text
+        assert 'Errno 28' in stderr_text, stderr_text
 
 
 @pytest.mark.parametrize(
