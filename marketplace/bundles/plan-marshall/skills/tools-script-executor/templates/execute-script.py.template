@@ -943,15 +943,28 @@ def _parse_build_payload(stdout: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+#: Typed outcome fields a gate compares; they stay verbatim while free-text fields are masked.
+_UNMASKED_OUTCOME_KEYS = frozenset([
+    'status',
+    'exit_code',
+    'duration_seconds',
+    'tests_run',
+    'tests_population',
+    'queued_seconds',
+    'no_parallel',
+    'analyses_examined',
+])
+
+
 def _mask_payload_value(value, script_args: list[str]):
-    """Return ``value`` with every environment secret masked in its strings and keys."""
+    """Return ``value`` with environment secrets masked in free-text fields only."""
     if isinstance(value, str):
         return mask_env_text(value, script_args)
     if isinstance(value, list):
         return [_mask_payload_value(item, script_args) for item in value]
     if isinstance(value, dict):
         return {
-            mask_env_text(str(key), script_args): _mask_payload_value(item, script_args)
+            key: item if key in _UNMASKED_OUTCOME_KEYS else _mask_payload_value(item, script_args)
             for key, item in value.items()
         }
     return value

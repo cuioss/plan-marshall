@@ -351,6 +351,26 @@ def test_the_ledger_outcome_masks_env_values(tmp_path: Path) -> None:
     assert _ledger(tmp_path)[-1]['outcome']['message'] == 'failed TOKEN=***'
 
 
+def test_the_ledger_outcome_keeps_typed_gate_fields_while_masking_text(tmp_path: Path) -> None:
+    """Masking the outcome leaves typed enum/numeric fields intact for the gate."""
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        '#!/usr/bin/env python3\n'
+        'print("status: error\\ntests_population: measured\\ntests_run: 0\\nmessage: failed MODE=measured")\n'
+        'raise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(tmp_path, executor, _BUILD_NOTATION, 'run', '--command-args', 'verify', '--env', 'MODE=measured')
+
+    assert result.returncode == 1
+    outcome = _ledger(tmp_path)[-1]['outcome']
+    assert outcome['tests_population'] == 'measured'
+    assert outcome['tests_run'] == 0
+    assert outcome['message'] == 'failed MODE=***'
+
+
 def test_the_script_error_output_reaches_the_caller_as_exact_bytes(tmp_path: Path) -> None:
     """The caller gets the child's original stderr bytes, including CR/LF and CR."""
     payload = b'first\r\nsecond\rthird\n'
