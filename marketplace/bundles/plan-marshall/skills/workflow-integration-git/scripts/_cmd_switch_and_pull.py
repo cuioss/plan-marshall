@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """switch-and-pull verb for git-workflow.py.
 
-Checks out ``--base`` on the supplied project directory and then pulls
-from ``origin`` using the explicit form ``git pull origin {base_branch}``
-(never the implicit plain ``git pull`` — Drift 1 resolution in design.md §4).
+Checks out ``--base`` only when another branch or no branch is checked out on
+the supplied project directory, then pulls from ``origin`` using the explicit
+form ``git pull origin {base_branch}`` (never the implicit plain ``git pull`` —
+Drift 1 resolution in design.md §4). After a successful pull the tracked files
+are compared with the new head by content; a clean tree that no longer matches
+its head is another git process's rollback and is repeated or reported as
+``pull_failed``.
 
 Design contract: §3.2 and §5.2 of design.md.
 
@@ -195,21 +199,51 @@ def _head(project_path: Path) -> str:
     return out.strip() if rc == 0 else ''
 
 
+def _current_branch(project_path: Path) -> str | None:
+    """Return the checked-out branch name, or ``None`` when HEAD is detached."""
+    rc, out, _err = run_git(['-C', str(project_path), 'symbolic-ref', '--short', '-q', 'HEAD'])
+    branch = out.strip() if rc == 0 else ''
+    return branch or None
+
+
+def _tree_mismatch_failure(base_branch: str) -> dict:
+    """The failure for a head that is new while the tracked files are not."""
+    return {
+        'error_type': 'pull_failed',
+        'message': f'git pull origin {base_branch} moved the head but the tracked files are not at the new head',
+        'other_git_process': True,
+    }
+
+
 def _tree_changed(project_path: Path) -> bool:
-    """Whether a tracked file differs from HEAD. A read that takes no lock on the index."""
-    rc, _out, _err = run_git(['-C', str(project_path), 'diff-index', '--quiet', 'HEAD', '--'])
+    """Whether a tracked file differs from HEAD, compared by content.
+
+    ``git diff --quiet HEAD --`` compares by content: a file whose time stamp alone
+    changed is no difference. It takes no lock on the index and ignores untracked files.
+    """
+    rc, _out, _err = run_git(['-C', str(project_path), 'diff', '--quiet', 'HEAD', '--'])
     return rc != 0
 
 
 def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: bool) -> dict:
-    """Run one checkout and one pull; return ``{}`` on success, else the failure fields.
+    """Run one checkout when needed and one pull; return ``{}`` on success, else the failure fields.
+
+    ``git checkout {base_branch}`` runs only when another branch, or none, is checked
+    out. The current branch is read again before each attempt, because the other call may
+    have switched it in the meantime.
+
+    After a successful pull the tracked files are compared with the new head by content.
+    When the tree did not differ before the first attempt (``changed_at_start`` false) and
+    they differ now, the other call's checkout has written the old tree back beside this
+    pull's fast-forward: that is another git process in the way, with a message that says
+    the head is new and the files are not. The verb changes nothing to put it right.
 
     The failure carries ``other_git_process``: true when the message names a lock or a
-    ref another git process changed, when HEAD moved under a failing pull, or when the
-    pull names uncommitted changes in a tree that was clean before the first attempt
-    (``changed_at_start`` false) — those are the files of the other process's own pull.
-    Only that case is worth another attempt. Changes the tree held at the start and every
-    other failure are final.
+    ref another git process changed, when HEAD moved under a failing pull, when the pull
+    names uncommitted changes in a tree that was clean before the first attempt, or when
+    a successful pull leaves tracked files differing from the new head — those are the
+    files of the other process's own pull. Only that case is worth another attempt.
+    Changes the tree held at the start and every other failure are final.
 
     A message that names uncommitted changes is read as that before it is searched for
     the marks of another git process: it lists the changed files, and a file name such
@@ -217,30 +251,33 @@ def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: b
     is read first, because that sentence holds the path of the checkout, which can hold
     any word.
     """
-    rc, _out, err = run_git(['-C', str(project_path), 'checkout', base_branch])
-    if rc != 0:
-        err_lower = err.lower()
-        if _LOCK_FILE_MESSAGE.search(err_lower):
+    if _current_branch(project_path) != base_branch:
+        rc, _out, err = run_git(['-C', str(project_path), 'checkout', base_branch])
+        if rc != 0:
+            err_lower = err.lower()
+            if _LOCK_FILE_MESSAGE.search(err_lower):
+                return {
+                    'error_type': 'pull_failed',
+                    'message': f'git checkout {base_branch} failed: {err.strip()}',
+                    'other_git_process': True,
+                }
+            if 'conflict' in err_lower or 'overwrit' in err_lower or 'uncommitted' in err_lower:
+                return {
+                    'error_type': 'merge_conflict',
+                    'message': f'checkout failed due to uncommitted changes: {err.strip()}',
+                    'other_git_process': False,
+                }
             return {
                 'error_type': 'pull_failed',
                 'message': f'git checkout {base_branch} failed: {err.strip()}',
-                'other_git_process': True,
+                'other_git_process': _met_other_git_process(err),
             }
-        if 'conflict' in err_lower or 'overwrit' in err_lower or 'uncommitted' in err_lower:
-            return {
-                'error_type': 'merge_conflict',
-                'message': f'checkout failed due to uncommitted changes: {err.strip()}',
-                'other_git_process': False,
-            }
-        return {
-            'error_type': 'pull_failed',
-            'message': f'git checkout {base_branch} failed: {err.strip()}',
-            'other_git_process': _met_other_git_process(err),
-        }
 
     # Invariant §5.2.3 — explicit pull origin {base_branch}.
     head_before = _head(project_path)
     rc, _pull_out, pull_err = run_git(['-C', str(project_path), 'pull', 'origin', base_branch])
+    if not changed_at_start and _tree_changed(project_path):
+        return _tree_mismatch_failure(base_branch)
     if rc != 0:
         head_moved = _head(project_path) != head_before
         if _LOCK_FILE_MESSAGE.search(pull_err.lower()):
@@ -267,14 +304,16 @@ def cmd_switch_and_pull(args) -> dict:
 
     1. Verify the base branch exists on the remote (ls-remote guard).
     2. Capture ``pre_sha`` (HEAD before checkout).
-    3. ``git checkout {base_branch}``.
+    3. ``git checkout {base_branch}`` only when another branch, or none, is checked out.
     4. ``git pull origin {base_branch}`` (explicit form — Drift 1 resolution).
     5. Capture ``post_sha`` and compute ``commits_pulled``.
 
     Steps 3 and 4 run as a pair up to ``MAX_ATTEMPTS`` times when another git process
-    on the same checkout was in the way; the error then carries ``attempts``.
-    Uncommitted changes the tree held before the first attempt and a missing base
-    branch are reported at once.
+    on the same checkout was in the way — including a successful pull after which the
+    tracked files no longer match the new head in a tree that was clean before the first
+    attempt; the error then carries ``attempts`` and a message that says the head is new
+    and the files are not. Uncommitted changes the tree held before the first attempt and
+    a missing base branch are reported at once.
     """
     plan_id: str | None = getattr(args, 'plan_id', None)
     project_dir_arg: str | None = getattr(args, 'project_dir', None)
@@ -326,8 +365,9 @@ def cmd_switch_and_pull(args) -> dict:
     pre_sha = pre_sha_out.strip()
 
     # Checkout and pull, repeated as a pair while another git process is in the way. The
-    # state of the tree is read once, before the first attempt: changes it holds now are
-    # the caller's own, and changes a later pull reports in a clean tree are not.
+    # state of the tree is read once, before the first attempt, by content: changes it
+    # holds now are the caller's own, and changes a later pull leaves in a clean tree are
+    # not.
     changed_at_start = _tree_changed(project_path)
     failure: dict = {}
     for attempt in range(1, MAX_ATTEMPTS + 1):

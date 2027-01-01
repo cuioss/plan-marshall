@@ -156,11 +156,18 @@ class _GitSpy:
         self.counts = {'checkout': 0, 'pull': 0}
         #: Whether the tree holds uncommitted changes when the call starts.
         self.tree_changed = False
+        #: Branch answers given to successive ``symbolic-ref`` reads; the last repeats.
+        self.branches: list[str | None] = ['feature/spy']
 
     def __call__(self, argv: list[str]) -> tuple[int, str, str]:
         verb = argv[2]
-        if verb == 'diff-index':
+        if verb in {'diff', 'diff-index'}:
             return (1 if self.tree_changed else 0), '', ''
+        if verb == 'symbolic-ref':
+            branch = self.branches.pop(0) if len(self.branches) > 1 else self.branches[0]
+            if branch is None:
+                return 1, '', ''
+            return 0, branch + '\n', ''
         if verb in self._answers:
             self.counts[verb] += 1
             answers = self._answers[verb]
@@ -350,7 +357,7 @@ def test_uncommitted_changes_that_stop_the_pull_are_reported_after_one_attempt_a
     result = _call(work)
 
     assert result['status'] == status, result
-    assert (verbs.count('checkout'), verbs.count('pull')) == (1, 1), verbs
+    assert (verbs.count('checkout'), verbs.count('pull')) == (0, 1), verbs
     assert waited == []
     assert 'attempts' not in result
     if uncommitted is not None:
@@ -412,7 +419,7 @@ def test_a_changed_lock_named_file_that_stops_the_pull_is_reported_after_one_att
     assert result['status'] == 'error', result
     assert result['error_type'] == 'pull_failed', result
     assert _LOCK_NAMED_FILE in result['message'], result
-    assert (verbs.count('checkout'), verbs.count('pull')) == (1, 1), verbs
+    assert (verbs.count('checkout'), verbs.count('pull')) == (0, 1), verbs
     assert waited == []
     assert 'attempts' not in result
     assert (work / _LOCK_NAMED_FILE).read_text(encoding='utf-8') == 'not committed\n'
@@ -458,7 +465,7 @@ def test_a_real_index_lock_on_the_checkout_is_repeated_to_the_limit(checkout, mo
     assert result['error_type'] == 'pull_failed', result
     assert 'index.lock' in result['message'], result
     assert result['attempts'] == _mod.MAX_ATTEMPTS
-    assert (verbs.count('checkout'), verbs.count('pull')) == (_mod.MAX_ATTEMPTS, 0), verbs
+    assert (verbs.count('checkout'), verbs.count('pull')) == (0, _mod.MAX_ATTEMPTS), verbs
     assert len(waited) == _mod.MAX_ATTEMPTS - 1
     assert head != old_head
     assert _git(work, 'rev-parse', 'HEAD') == head
@@ -476,3 +483,236 @@ def test_a_missing_base_branch_is_reported_at_once_and_nothing_is_checked_out(ch
     assert result['error_type'] == 'branch_not_found'
     assert waited == []
     assert _git(work, 'rev-parse', 'HEAD') == old_head
+
+
+# ---------------------------------------------------------------------------
+# No checkout on the base branch, and the pull is verified against the head
+# ---------------------------------------------------------------------------
+
+
+def test_on_the_base_branch_no_checkout_runs(checkout, monkeypatch):
+    """The base branch is already checked out, so the call only pulls."""
+    work, _old_head, remote_head = checkout
+    verbs, _waited = _counted(monkeypatch)
+
+    result = _call(work)
+
+    assert result['status'] == 'success', result
+    assert verbs.count('checkout') == 0, verbs
+    assert verbs.count('pull') == 1, verbs
+    assert _git(work, 'rev-parse', 'HEAD') == remote_head
+
+
+def test_from_another_branch_one_checkout_switches_to_the_base_branch(checkout, monkeypatch):
+    """Matched control: another branch checked out needs the one checkout."""
+    work, _old_head, remote_head = checkout
+    _git(work, 'checkout', '-q', '-b', 'feature/x')
+    verbs, _waited = _counted(monkeypatch)
+
+    result = _call(work)
+
+    assert result['status'] == 'success', result
+    assert verbs.count('checkout') == 1, verbs
+    assert verbs.count('pull') == 1, verbs
+    assert _git(work, 'rev-parse', '--abbrev-ref', 'HEAD') == 'main'
+    assert _git(work, 'rev-parse', 'HEAD') == remote_head
+
+
+def test_from_a_detached_head_one_checkout_switches_to_the_base_branch(checkout, monkeypatch):
+    """No branch checked out also needs the one checkout."""
+    work, old_head, remote_head = checkout
+    _git(work, 'checkout', '-q', '--detach', old_head)
+    verbs, _waited = _counted(monkeypatch)
+
+    result = _call(work)
+
+    assert result['status'] == 'success', result
+    assert verbs.count('checkout') == 1, verbs
+    assert _git(work, 'rev-parse', '--abbrev-ref', 'HEAD') == 'main'
+    assert _git(work, 'rev-parse', 'HEAD') == remote_head
+
+
+def test_the_branch_is_read_again_before_each_attempt(monkeypatch, no_pause):
+    """Another call may switch the branch between attempts, so it is read each time."""
+    spy = _GitSpy([_OK], [(1, '', _LOCK_MESSAGE), _OK])
+    spy.branches = ['feature/y', 'main']
+    monkeypatch.setattr(_mod, 'run_git', spy)
+    monkeypatch.setattr(_mod, '_verify_git_repo', lambda _path: None)
+
+    result = _call(Path('/repo'))
+
+    assert result['status'] == 'success', result
+    assert spy.counts == {'checkout': 1, 'pull': 2}
+
+
+def _give_files_new_time_stamps(work: Path) -> None:
+    """Give every file in ``work`` a newer time stamp without changing its content."""
+    for path in sorted(work.iterdir()):
+        if path.is_file():
+            newer = path.stat().st_mtime + 60
+            os.utime(path, (newer, newer))
+
+
+@pytest.mark.parametrize(
+    ('change', 'expected_changed'),
+    [('time-stamp', False), ('content', True)],
+    ids=['time-stamp-only', 'content-differs'],
+)
+def test_tree_changed_compares_by_content_not_time_stamp(checkout, change, expected_changed):
+    """A file whose time stamp alone changed is no difference; a content change is."""
+    work, _old_head, _remote_head = checkout
+    if change == 'time-stamp':
+        _give_files_new_time_stamps(work)
+    else:
+        (work / 'file-0.txt').write_text('changed content\n', encoding='utf-8')
+
+    assert _mod._tree_changed(work) is expected_changed
+
+
+def test_a_tree_with_only_new_time_stamps_is_pulled_as_clean(checkout, monkeypatch):
+    """New time stamps with unchanged content do not make the tree dirty."""
+    work, _old_head, remote_head = checkout
+    _give_files_new_time_stamps(work)
+    verbs, waited = _counted(monkeypatch)
+
+    result = _call(work)
+
+    assert result['status'] == 'success', result
+    assert verbs.count('checkout') == 0, verbs
+    assert verbs.count('pull') == 1, verbs
+    assert _git(work, 'rev-parse', 'HEAD') == remote_head
+    assert waited == []
+
+
+def _attach_rollback_stand_in(
+    monkeypatch: pytest.MonkeyPatch,
+    work: Path,
+    old_head: str,
+    *,
+    restore_at_pull: int | None = None,
+) -> dict:
+    """Put the old content back and stage it after each successful pull.
+
+    A stand-in for the second call: after a successful ``pull`` the old tree is
+    checked out and staged, the state two simultaneous calls leave behind. With
+    ``restore_at_pull`` the tree is put back to the head from that pull onward,
+    as when the other call has settled again.
+    """
+    real_run_git = _mod.run_git
+    state = {'pull_successes': 0, 'pull_attempts': 0}
+
+    def _stand_in(argv: list[str]) -> tuple[int, str, str]:
+        if argv[2] == 'pull':
+            state['pull_attempts'] += 1
+            if restore_at_pull is not None and state['pull_attempts'] >= restore_at_pull:
+                _git(work, 'checkout', 'HEAD', '--', '.')
+        answer = real_run_git(argv)
+        if argv[2] == 'pull' and answer[0] == 0:
+            state['pull_successes'] += 1
+            if restore_at_pull is None or state['pull_attempts'] < restore_at_pull:
+                _git(work, 'checkout', old_head, '--', '.')
+        return answer
+
+    monkeypatch.setattr(_mod, 'run_git', _stand_in)
+    return state
+
+
+def test_old_content_put_back_and_staged_after_each_pull_fails_and_leaves_it(checkout, monkeypatch, no_pause):
+    """The forced rollback ends in pull_failed after the limit and the staged files stay."""
+    work, old_head, _remote_head = checkout
+    _git(work, 'config', 'pull.rebase', 'false')
+    state = _attach_rollback_stand_in(monkeypatch, work, old_head)
+
+    result = _call(work)
+
+    assert result['status'] == 'error', result
+    assert result['error_type'] == 'pull_failed', result
+    assert result['attempts'] == _mod.MAX_ATTEMPTS, result
+    assert 'head' in result['message'].lower() and 'file' in result['message'].lower(), result['message']
+    assert state['pull_successes'] == _mod.MAX_ATTEMPTS
+    assert len(no_pause) == _mod.MAX_ATTEMPTS - 1
+    assert _git(work, 'diff', '--cached', '--name-only') != ''
+    old_content = subprocess.run(
+        ['git', '-C', str(work), 'show', f'{old_head}:file-0.txt'], capture_output=True, text=True, check=True
+    ).stdout
+    assert (work / 'file-0.txt').read_text(encoding='utf-8') == old_content
+
+
+def test_a_rollback_after_the_first_pull_that_is_right_again_at_the_next_attempt_succeeds(
+    checkout, monkeypatch, no_pause
+):
+    """One rollback that the next attempt finds repaired does not fail the call."""
+    work, old_head, remote_head = checkout
+    _git(work, 'config', 'pull.rebase', 'false')
+    state = _attach_rollback_stand_in(monkeypatch, work, old_head, restore_at_pull=2)
+
+    result = _call(work)
+
+    assert result['status'] == 'success', result
+    assert result['post_sha'] == remote_head
+    assert state['pull_successes'] == 2
+    assert len(no_pause) == 1
+    assert _git(work, 'status', '--porcelain') == ''
+
+
+def test_a_rollback_in_a_tree_with_only_new_time_stamps_is_reported(checkout, monkeypatch, no_pause):
+    """Time stamps alone are clean, yet the same rollback in that tree is still reported."""
+    work, old_head, _remote_head = checkout
+    _git(work, 'config', 'pull.rebase', 'false')
+    _give_files_new_time_stamps(work)
+    state = _attach_rollback_stand_in(monkeypatch, work, old_head)
+
+    result = _call(work)
+
+    assert result['status'] == 'error', result
+    assert result['error_type'] == 'pull_failed', result
+    assert result['attempts'] == _mod.MAX_ATTEMPTS, result
+    assert state['pull_successes'] == _mod.MAX_ATTEMPTS
+    assert len(no_pause) == _mod.MAX_ATTEMPTS - 1
+
+
+def _small_checkout_behind_remote(tmp_path: Path) -> tuple[Path, str, str]:
+    """A checkout on ``main`` with one untouched tracked file and one remote-ahead file."""
+    origin = tmp_path / 'origin.git'
+    _git(tmp_path, 'init', '-q', '--bare', '-b', 'main', str(origin))
+    seed = tmp_path / 'seed'
+    _git(tmp_path, 'clone', '-q', str(origin), str(seed))
+    for key, value in (('user.email', 't@t.test'), ('user.name', 'Test'), ('commit.gpgsign', 'false')):
+        _git(seed, 'config', key, value)
+    _git(seed, 'checkout', '-q', '-b', 'main')
+    (seed / 'keep.txt').write_text('base keep\n', encoding='utf-8')
+    (seed / 'moving.txt').write_text('base moving\n', encoding='utf-8')
+    _git(seed, 'add', '.')
+    _git(seed, 'commit', '-q', '-m', 'base')
+    old_head = _git(seed, 'rev-parse', 'HEAD')
+    _git(seed, 'push', '-q', 'origin', 'main')
+    work = tmp_path / 'work'
+    _git(tmp_path, 'clone', '-q', str(origin), str(work))
+    _git(work, 'config', 'pull.rebase', 'false')
+    (seed / 'moving.txt').write_text('ahead moving\n', encoding='utf-8')
+    _git(seed, 'commit', '-q', '-am', 'ahead')
+    remote_head = _git(seed, 'rev-parse', 'HEAD')
+    _git(seed, 'push', '-q', 'origin', 'main')
+    return work, old_head, remote_head
+
+
+@pytest.mark.parametrize('local_change', [True, False], ids=['local-change-kept', 'clean-tree'])
+def test_a_tree_that_held_changes_before_the_call_is_pulled_without_touching_them(tmp_path, monkeypatch, local_change):
+    """Changes the tree held at the start stay, and a pull that does not touch them succeeds."""
+    work, _old_head, remote_head = _small_checkout_behind_remote(tmp_path)
+    if local_change:
+        (work / 'keep.txt').write_text('local change\n', encoding='utf-8')
+    verbs, waited = _counted(monkeypatch)
+
+    result = _call(work)
+
+    assert result['status'] == 'success', result
+    assert verbs.count('checkout') == 0, verbs
+    assert verbs.count('pull') == 1, verbs
+    assert _git(work, 'rev-parse', 'HEAD') == remote_head
+    assert waited == []
+    if local_change:
+        assert (work / 'keep.txt').read_text(encoding='utf-8') == 'local change\n'
+        assert (work / 'moving.txt').read_text(encoding='utf-8') == 'ahead moving\n'
+    else:
+        assert _git(work, 'status', '--porcelain') == ''
