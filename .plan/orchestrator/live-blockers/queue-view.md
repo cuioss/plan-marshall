@@ -4,11 +4,9 @@
 
 ## START HERE
 
-**Resume anchor**: R=1 of N=4. PLAN-LB-238 (WS-02, runbook lane, 3 deliverables: no build row for a misspelled build script name, --env masked in the records only and there completely, the gap of the review reader) is RUNNING, confirmed by the operator on 2026-12-31. NEXT: wait for its landing message, then analyze. Nothing else is staged. Five Open Defects, none waits for a decision; one of them closes with PLAN-LB-238. /apply-changes ran on 2026-12-31 (0.1.2371, registry in parity); the build server accepted the upgrade and changes over when its builds have ended. OWED by the operator: after PLAN-LB-238 has landed, /apply-changes again and a restart of the sessions. The ledger commits after #2233 are local and go along with the next land. Nothing further is staged without the operator word.
+**Resume anchor**: R=0 of N=4. Nothing is running and nothing is staged. PLAN-LB-238 landed on 2027-01-01 (#2234, landings/PLAN-LB-238.md). NEXT: on the operator's word stage ONE small leftover plan: the rollback of the main checkout by two calls of switch-and-pull (Open Defect, decided: fix), with L3-1 and L3-2, then L2-1 and L3-4 of landings/PLAN-LB-238.md. Both inboxes were empty at the last read. Five Open Defects, none waits for a decision. OWED by the operator: /apply-changes (until then the executor of this checkout still writes a red row for a misspelled build script name), then a restart of the sessions. Nothing further is staged without the operator word.
 **Phase**: orchestrating
-**Archived**: 237 rows in queue/archive/, 237 files in plans/archive/ and 5 charters in workstreams/archive/
-**Running**:
-- PLAN-LB-238 (WS-02)
+**Archived**: 238 rows in queue/archive/, 238 files in plans/archive/ and 6 charters in workstreams/archive/
 **Queue** (staged, in order):
 - (empty)
 
@@ -16,4 +14,4 @@
 
 | # | Plan | Workstream | Status | Surface (expected) | Lane |
 |---|------|------------|--------|--------------------|------|
-| 1 | PLAN-LB-238 | WS-02 | running | marketplace/bundles/plan-marshall/skills/manage-logging/scripts/plan_logging.py; marketplace/bundles/plan-marshall/skills/manage-logging/standards/log-format.md; marketplace/bundles/plan-marshall/skills/runbook-lane/scripts/runbook_lane.py; marketplace/bundles/plan-marshall/skills/tools-script-executor/templates/execute-script.py.template; test/plan-marshall/manage-logging/test_logging.py; test/plan-marshall/manage-status/test_mark_step_done_build_verdict_profile.py; test/plan-marshall/runbook-lane/test_runbook_lane_review_gate_stated_concerns.py; test/plan-marshall/tools-script-executor/test_executor_env_masking.py | runbook |
+| — | (empty) | — | — | — | — |

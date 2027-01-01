@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-238",
+  "slug": "no-build-row-without-a-build",
+  "workstream": "WS-02",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-238-no-build-row-without-a-build",
+  "pr": "2234",
+  "landing": "landings/PLAN-LB-238.md",
+  "seq": 238
+}
