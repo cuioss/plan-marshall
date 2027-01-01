@@ -47,6 +47,8 @@ Read on three layers by one read-only leaf (level 5) for this landing alone. No 
 
 **Not shown:** the other build wrappers behind the new executor; real bodies of a review bot.
 
+**L3-1 closed without a fix (2027-01-01, when PLAN-LB-239 was grounded).** Judged against what Markdown shows, over 47 816 generated texts with one stray backtick: where the merged reader passes what the parent refused, it is right in 63 and the parent in 27 cases, 6 unclear; where it refuses what the parent passed, the parent is right in 16, 3 unclear. In the example of the table Markdown shows the quoted mark, and the merged reader is the right one. The texts end in a plain acknowledgement, so no real refusal was seen to pass. Three other forms of the step each brought differences of their own. The step dropped by the merge is no defect worth a plan.
+
 ### The Test That Failed by Chance
 
 The run saw `test_two_calls_started_together_on_one_checkout_both_succeed[not-configured]` fail once and calls it flaky and unrelated. Unrelated is right; **the failure is a real defect of `switch-and-pull`, not new (the checkout step is from #489, the repeat around it from #2218)**. In the log both calls report success, the head is new, and 150 files are staged.
@@ -85,5 +87,5 @@ The run saw `test_two_calls_started_together_on_one_checkout_both_succeed[not-co
 
 ## Follow-Ups
 
-- Routing: profile `default`. The `switch-and-pull` defect is an Open Defect and is to be fixed; no plan is staged without the operator's word. When one is opened, L3-1 and L3-2 go with it, then L2-1 and L3-4. The rest stays here.
+- Routing: profile `default`. The `switch-and-pull` defect is an Open Defect and is to be fixed; no plan is staged without the operator's word. Staged on that word as PLAN-LB-239 with L3-2, then L2-1 and L3-4; L3-1 is closed above. The rest stays here.
 - Owed by the operator: `/apply-changes`, then a restart of the sessions. Until the first is done the executor of this checkout still writes the row for a misspelled name, and the test of L2-2 fails here.
