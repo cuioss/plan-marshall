@@ -391,7 +391,8 @@ def test_verify_script_help():
 # fallback) lives in test_dispatch_boundary_error.py and is not duplicated here.
 def _derived_detail(executor, stdout: str, stderr: str) -> str:
     """The detail the dispatch boundary selects and shortens for the work.log entry."""
-    return executor._format_failure_detail(executor._select_failure_detail(stdout, stderr))
+    detail: str = executor._format_failure_detail(executor._select_failure_detail(stdout, stderr))
+    return detail
 
 
 @pytest.mark.parametrize(

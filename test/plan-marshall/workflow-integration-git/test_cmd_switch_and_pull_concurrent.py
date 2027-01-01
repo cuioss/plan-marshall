@@ -606,7 +606,7 @@ def _attach_rollback_stand_in(
             state['pull_attempts'] += 1
             if restore_at_pull is not None and state['pull_attempts'] >= restore_at_pull:
                 _git(work, 'checkout', 'HEAD', '--', '.')
-        answer = real_run_git(argv)
+        answer: tuple[int, str, str] = real_run_git(argv)
         if argv[2] == 'pull' and answer[0] == 0:
             state['pull_successes'] += 1
             if restore_at_pull is None or state['pull_attempts'] < restore_at_pull:
