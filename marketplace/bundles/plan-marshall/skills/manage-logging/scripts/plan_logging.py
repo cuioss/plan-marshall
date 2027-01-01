@@ -388,68 +388,47 @@ def _env_value_secrets(value: str) -> list[str]:
     try:
         tokens = shlex.split(value, posix=True)
     except ValueError:
-        return [value] if value else []
+        fallback_secrets = [value] if value else []
+        for match in re.finditer(r'(?:^|\s)[A-Za-z_][A-Za-z0-9_]*=([^\s]+)', value):
+            candidate = match.group(1).strip('"\'')
+            if candidate:
+                fallback_secrets.append(candidate)
+        return fallback_secrets
     if not tokens:
         return []
     secrets: list[str] = []
+    malformed = False
     for token in tokens:
         name, separator, secret = token.partition('=')
         if not separator or not name:
-            return [value] if value else []
-        if secret:
+            malformed = True
+        if separator and secret:
             secrets.append(secret)
+    if malformed and value:
+        secrets.append(value)
     return secrets
 
 
-def _env_secret_values(args: list) -> list[str]:
-    """Return every secret value carried by the ``--env`` occurrences in ``args``."""
-    secrets: list[str] = []
-    index = 0
-    pending = False
-    while index < len(args):
-        token = args[index]
-        if not isinstance(token, str):
-            index += 1
-            continue
-        if token == _ENV_OPTION:
-            if index + 1 < len(args):
-                following = str(args[index + 1])
-                if not following.startswith('-'):
-                    secrets.extend(_env_value_secrets(following))
-                    index += 2
-                    pending = False
-                    continue
-                pending = True
-                index += 1
-                continue
-            pending = True
-            index += 1
-            continue
-        if token.startswith(f'{_ENV_OPTION}='):
-            secrets.extend(_env_value_secrets(token[len(_ENV_OPTION) + 1 :]))
-            pending = False
-            index += 1
-            continue
-        if token == '--command-args':
-            index += 2
-            continue
-        if pending and not token.startswith('-') and '=' in token:
-            secrets.extend(_env_value_secrets(token))
-            index += 1
-            continue
-        index += 1
-    return list(dict.fromkeys(secret for secret in secrets if secret))
+def _is_env_value(following: str) -> bool:
+    """Whether a token after ``--env`` is its value rather than another option.
+
+    A token beginning with a dash is in doubt: one holding an ``=`` or a space
+    may be the value the parser accepts or refuses, so it is masked. A plain
+    option-looking token leaves the pending state for a later bare pair.
+    """
+    if not following.startswith('-'):
+        return True
+    return '=' in following or ' ' in following
 
 
-def mask_env_args(args: list) -> list:
-    """Return ``args`` with the value of every ``--env`` option masked.
+def _walk_env_arguments(args: list) -> tuple[list, list[str]]:
+    """Return the masked arguments and the secret values from ONE walk over ``args``.
 
-    Handles both the ``--env VALUE`` and ``--env=VALUE`` spellings and every
-    occurrence, including a malformed occurrence followed by an option-looking
-    token and then a bare ``NAME=VALUE`` word. The text of another option's
-    value, ``--command-args`` included, is left as it is.
+    The single walk is the one reader of every ``--env`` spelling, so the mask
+    and the secret list cannot disagree about which token carries a value.
     """
     masked = list(args)
+    secrets: list[str] = []
     index = 0
     pending = False
     while index < len(masked):
@@ -460,10 +439,11 @@ def mask_env_args(args: list) -> list:
         if token == _ENV_OPTION:
             if index + 1 < len(masked):
                 following = str(masked[index + 1])
-                if not following.startswith('-'):
+                if _is_env_value(following):
                     masked[index + 1] = _mask_env_value(following)
+                    secrets.extend(_env_value_secrets(following))
                     index += 2
-                    pending = False
+                    pending = following.startswith('-') and ' ' not in following
                     continue
                 pending = True
                 index += 1
@@ -472,25 +452,117 @@ def mask_env_args(args: list) -> list:
             index += 1
             continue
         if token.startswith(f'{_ENV_OPTION}='):
-            masked[index] = f'{_ENV_OPTION}=' + _mask_env_value(token[len(_ENV_OPTION) + 1 :])
+            value = token[len(_ENV_OPTION) + 1 :]
+            masked[index] = f'{_ENV_OPTION}=' + _mask_env_value(value)
+            secrets.extend(_env_value_secrets(value))
             pending = False
             index += 1
             continue
         if token == '--command-args':
+            after_command_args = masked[index + 1] if index + 1 < len(masked) else None
+            if isinstance(after_command_args, str) and (
+                after_command_args == _ENV_OPTION or after_command_args.startswith(f'{_ENV_OPTION}=')
+            ):
+                # The option's text is missing; leave the --env token for the
+                # next step so the spelling is masked like any other occurrence.
+                index += 1
+                continue
             index += 2
             continue
         if pending and not token.startswith('-') and '=' in token:
             masked[index] = _mask_env_value(token)
+            secrets.extend(_env_value_secrets(token))
             index += 1
             continue
         index += 1
-    return masked
+    return masked, list(dict.fromkeys(secret for secret in secrets if secret))
+
+
+def _env_secret_values(args: list) -> list[str]:
+    """Return every secret value carried by the ``--env`` occurrences in ``args``."""
+    return _walk_env_arguments(args)[1]
+
+
+def mask_env_args(args: list) -> list:
+    """Return ``args`` with the value of every ``--env`` option masked.
+
+    Handles both the ``--env VALUE`` and ``--env=VALUE`` spellings and every
+    occurrence, including a malformed occurrence followed by an option-looking
+    token and then a bare ``NAME=VALUE`` word. The text of another option's
+    value, ``--command-args`` included, is left as it is, also when it begins
+    with ``--env `` as one argument.
+    """
+    return _walk_env_arguments(args)[0]
+
+
+_FIXED_ESCAPE_SUFFIX_RE = re.compile(
+    r'\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|[abfnrtv\\"\'])$'
+)
+_CSI_INTRODUCERS = ('\\e', '\\033', '\\x1b', '\\u001b')
+
+
+def _is_word_character(character: str) -> bool:
+    """Whether ``character`` is a word character in the ``\\w`` sense."""
+    return character.isalnum() or character == '_'
+
+
+def _follows_an_escape(text: str, start: int) -> bool:
+    """Whether ``text[:start]`` ends with an escape or ANSI CSI sequence.
+
+    Only a short fixed-length window is inspected for backslash escapes, and an
+    ANSI CSI sequence is read by walking back over its parameter/intermediate
+    bytes to ``[`` and its introducer, so no full-prefix copy or scan happens.
+    """
+    if start == 0:
+        return False
+    if _FIXED_ESCAPE_SUFFIX_RE.search(text[max(0, start - 10) : start]) is not None:
+        return True
+    final = text[start - 1]
+    if not ('@' <= final <= '~'):
+        return False
+    index = start - 2
+    while index >= 0 and ('0' <= text[index] <= '?' or ' ' <= text[index] <= '/'):
+        index -= 1
+    if index < 0 or text[index] != '[':
+        return False
+    if index >= 1 and text[index - 1] == '\x1b':
+        return True
+    return any(text[max(0, index - 6) : index].endswith(intro) for intro in _CSI_INTRODUCERS)
+
+
+def _replace_standalone(text: str, secret: str) -> str:
+    """Replace every standalone occurrence of ``secret`` with ``***``."""
+    pieces: list[str] = []
+    cursor = 0
+    search_from = 0
+    while (index := text.find(secret, search_from)) != -1:
+        end = index + len(secret)
+        before_ok = index == 0 or not _is_word_character(text[index - 1]) or _follows_an_escape(text, index)
+        after_ok = end == len(text) or not _is_word_character(text[end])
+        if before_ok and after_ok:
+            pieces.append(text[cursor:index])
+            pieces.append('***')
+            cursor = end
+            search_from = end
+        else:
+            search_from = index + 1
+    if not pieces:
+        return text
+    pieces.append(text[cursor:])
+    return ''.join(pieces)
 
 
 def mask_env_text(text: str, args: list) -> str:
-    """Return ``text`` with every ``--env`` secret value from ``args`` replaced by ``***``."""
+    """Return ``text`` with every ``--env`` secret value from ``args`` replaced by ``***``.
+
+    A value is replaced where it stands as a word of its own or behind its
+    name, never inside another word or number, so ``CI=1`` leaves ``10`` and
+    ``a.py:11`` with their digits. An escape or ANSI sequence before the value
+    does not join it to the preceding word.
+    """
     for secret in sorted(_env_secret_values(args), key=len, reverse=True):
-        text = text.replace(secret, '***')
+        if secret:
+            text = _replace_standalone(text, secret)
     return text
 
 
@@ -523,6 +595,7 @@ def log_script_execution(
             entry = format_log_entry('INFO', message)
         else:
             max_output = get_max_output()
+            masked_stdout = mask_env_text(stdout, args)
             masked_stderr = mask_env_text(stderr, args)
             entry = format_log_entry(
                 'ERROR',
@@ -532,7 +605,7 @@ def log_script_execution(
                 # No ad-hoc newline scrubbing here: format_log_entry sanitizes
                 # every field value centrally, which also covers args, notation
                 # and subcommand.
-                stdout=stdout[:max_output][:500] if stdout else None,
+                stdout=masked_stdout[:max_output][:500] if masked_stdout else None,
                 stderr=masked_stderr[:max_output][:500] if masked_stderr else None,
             )
 

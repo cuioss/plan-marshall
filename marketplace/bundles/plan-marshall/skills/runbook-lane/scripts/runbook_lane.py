@@ -5375,9 +5375,10 @@ def _without_html_comments(lined: str) -> str:
     backticks are paired over the whole text and over the line alone, because a code span may
     wrap and a lone backtick further up must not take the partner of one in this line. A
     comment that opens inside a line must close on that line, because across a paragraph break
-    Markdown shows it as text. A comment that never closes stays the reviewer's own text. The
-    backtick runs of the text and of each line are read once, so the cost does not grow with
-    the number of comment lines.
+    Markdown shows it as text. A comment that never closes stays the reviewer's own text. Runs
+    inside a blanked comment are dropped from both pairings, so a backtick the reader removes
+    cannot pair with visible code. Each pointer only moves forward, so the cost stays linear in
+    the runs and comments.
     """
     unfenced = _mask_fenced_code(lined, lined)
     runs, next_equal, next_paired = _backtick_pairing(unfenced)
@@ -5398,7 +5399,6 @@ def _without_html_comments(lined: str) -> str:
             newline_index += 1
         previous_newline = newlines[newline_index - 1] if newline_index else -1
         raw_line_start = previous_newline + 1
-        line_start = max(position, raw_line_start)
         line_end = newlines[newline_index] if newline_index < len(newlines) else len(lined)
         if line_cache_key != (raw_line_start, line_end):
             line_runs, line_next_equal, line_next_paired = _backtick_pairing(
@@ -5406,10 +5406,6 @@ def _without_html_comments(lined: str) -> str:
             )
             line_run_index = 0
             line_cache_key = (raw_line_start, line_end)
-        while line_run_index < len(line_runs) and line_runs[line_run_index][0] < line_start:
-            line_run_index += 1
-        while run_index < len(runs) and runs[run_index][0] < position:
-            run_index += 1
         quoted_to, run_index = _span_covering(runs, next_equal, next_paired, run_index, start)
         line_quoted, line_run_index = _span_covering(
             line_runs, line_next_equal, line_next_paired, line_run_index, start
@@ -5428,6 +5424,10 @@ def _without_html_comments(lined: str) -> str:
             blanked[start:end] = ' ' * (end - start)
             changed = True
             position = end
+            while run_index < len(runs) and runs[run_index][0] < end:
+                run_index += 1
+            while line_run_index < len(line_runs) and line_runs[line_run_index][0] < end:
+                line_run_index += 1
     return ''.join(blanked) if changed else lined
 
 

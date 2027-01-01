@@ -7,6 +7,8 @@ the completion, red refuses with the red verdict, and only a later run of the
 same arm — the same profiles included — clears it.
 """
 
+import json
+import subprocess
 from typing import Any
 
 import pytest
@@ -20,6 +22,8 @@ from _mark_step_done_fixtures import (
     cmd_mark_step_done,
     read_status,
 )
+
+from conftest import PROJECT_ROOT, run_script
 
 _GATED_STEP = 'pre-push-quality-gate'
 _OTHER_TREE_SHA = 'd' * 64
@@ -173,3 +177,86 @@ def test_the_build_arm_still_reads_a_legacy_row_without_the_recorded_payload():
     row.pop('command_args', None)
 
     assert _mark_step._build_row_arm(row) == 'quality-gate'
+
+
+def _git(repo, *argv: str) -> None:
+    proc = subprocess.run(['git', *argv], cwd=repo, capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+
+
+def _green_ledger_repo(tmp_path, plan_id: str) -> tuple[Any, dict]:
+    """A throwaway repository holding one green gate row for its own clean tree."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.gitignore').write_text('.plan/\n', encoding='utf-8')
+    _git(repo, 'init')
+    _git(repo, 'config', 'user.email', 'fixture@example.test')
+    _git(repo, 'config', 'user.name', 'fixture')
+    _git(repo, 'config', 'commit.gpgsign', 'false')
+    _git(repo, 'add', '.gitignore')
+    _git(repo, 'commit', '-m', 'fixture')
+    sha = _mark_step.compute_worktree_sha(repo)
+    assert sha
+    green = _build_row(plan_id, worktree_sha=sha, command_args='quality-gate', status='success')
+    ledger = repo / '.plan' / 'work' / 'change-ledger.jsonl'
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text(json.dumps(green) + '\n', encoding='utf-8')
+    return repo, green
+
+
+def test_the_build_verdict_control_with_a_green_row_alone_is_ok(plan_context, monkeypatch) -> None:
+    """The control differs in the one variable: no misspelled build script is called."""
+    plan_id = 'green-row-only-control'
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [_build_row(plan_id)])
+
+    verdict = _mark_step._build_verdict_at_head(plan_id, _GATED_STEP)
+
+    assert verdict['ok'] is True, verdict
+
+
+@pytest.mark.parametrize(
+    'command_args', ['quality-gate', 'module-tests plan-marshall'], ids=['quality-gate', 'module-tests']
+)
+def test_a_misspelled_build_script_leaves_the_build_verdict_as_it_was(
+    plan_context, monkeypatch, tmp_path, command_args: str
+) -> None:
+    """The only variable is the misspelled command the unknown script name was called with."""
+    plan_id = 'misspelled-build-script'
+    repo, green = _green_ledger_repo(tmp_path, plan_id)
+    sha = green['worktree_sha']
+
+    result = run_script(
+        PROJECT_ROOT / '.plan' / 'execute-script.py',
+        'plan-marshall:build-pyproject:pyproject-build',
+        'run',
+        '--command-args',
+        command_args,
+        cwd=repo,
+        env_overrides={'PLAN_BASE_DIR': str(repo / '.plan'), 'HOME': str(tmp_path)},
+        timeout=60,
+    )
+
+    assert result.returncode == 1, result.stderr
+    ledger = repo / '.plan' / 'work' / 'change-ledger.jsonl'
+    rows = [json.loads(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()]
+    _make_plan(plan_id)
+    _seed_build_rows(monkeypatch, [green], current_sha=sha)
+    before = _mark_step._build_verdict_at_head(plan_id, _GATED_STEP)
+    _seed_build_rows(monkeypatch, rows, current_sha=sha)
+    after = _mark_step._build_verdict_at_head(plan_id, _GATED_STEP)
+
+    assert after == before, after
+    assert before['ok'], before
+    marked = cmd_mark_step_done(
+        _args(
+            plan_id,
+            '6-finalize',
+            _GATED_STEP,
+            'done',
+            display_detail='gate green',
+            head_at_completion=_real_head(),
+        )
+    )
+    assert marked['status'] == 'success', marked
+    assert _persisted_step(plan_id)['outcome'] == 'done'

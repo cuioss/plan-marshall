@@ -28,6 +28,13 @@ from test_runbook_lane_review_gate_layout import (
 
 _SHA = '`abc1234def`'
 
+_CRAFTED_QUOTE = (
+    'Still applies.\nAddressed in commit abcdef1.\n'
+    '-->``\n````<!---->x``b`-->````py`<!---->` x <!-- that is not correct --> `'
+)
+_CONTROL_REFUSED = 'Still applies.\nAddressed in commit abcdef1.\n x `<!-- that is not correct -->` x'
+_CONTROL_READ = 'Addressed in commit abcdef1.'
+
 
 def _resolved_thread(body: str) -> dict[str, Any]:
     return {**_thread(_ID_A), 'body': body}
@@ -532,6 +539,74 @@ def test_many_comment_lines_do_not_multiply_the_text_read(monkeypatch) -> None:
         lane._acknowledgement_end(body)
         assert read
         assert sum(read) <= 10 * len(body)
+
+
+def test_a_backtick_run_the_point_has_passed_still_quotes_the_next_comment() -> None:
+    """The crafted text keeps its visible sentence; the two controls keep their answers."""
+    assert lane._acknowledgement_end(_CRAFTED_QUOTE) is None
+    assert lane._acknowledgement_end(_CONTROL_REFUSED) is None
+    assert lane._acknowledgement_end(_CONTROL_READ) is not None
+    assert _verdict('', _resolved_thread(f'The guard still applies.\n\n{_CRAFTED_QUOTE}'))['reason'] == (
+        'thread_concern_remains'
+    )
+
+
+def test_two_equal_length_code_spans_on_one_line_keep_their_pairing() -> None:
+    """A consumed closing run does not open the next span; only the truly quoted comments stay."""
+    text = '`a<!--x-->` <!--y--> `b<!--z-->`'
+
+    assert lane._without_html_comments(text) == '`a<!--x-->` ' + (' ' * len('<!--y-->')) + ' `b<!--z-->`'
+
+
+def test_a_backtick_inside_a_blanked_html_comment_does_not_pair_with_visible_code() -> None:
+    """Removing an HTML comment removes its backtick from both pairings."""
+    body = 'Still applies.\nAddressed in commit abcdef1.\n<!-- ` --> `<!-- that is not correct -->`'
+
+    assert lane._acknowledgement_end(body) is None
+
+
+class _CountingRuns(list):
+    """A list of backtick runs that counts every run looked at."""
+
+    def __init__(self, runs: list[tuple[int, int]], counter: list[int]) -> None:
+        super().__init__(runs)
+        self._counter = counter
+
+    def __getitem__(self, index: Any) -> Any:
+        self._counter[0] += 1
+        return super().__getitem__(index)
+
+    def __iter__(self) -> Any:
+        for run in super().__iter__():
+            self._counter[0] += 1
+            yield run
+
+
+def test_the_backtick_runs_looked_at_grow_no_faster_than_the_length_of_the_text(monkeypatch) -> None:
+    """Counted, not timed: many comments over many lines and many in one line both stay linear."""
+    pairing = lane._backtick_pairing
+
+    def measure(text: str) -> int:
+        counter = [0]
+
+        def counted(text_part: str, base: int = 0) -> tuple[list[tuple[int, int]], list[int | None], list[int]]:
+            runs, next_equal, next_paired = pairing(text_part, base=base)
+            return cast(list[tuple[int, int]], _CountingRuns(runs, counter)), next_equal, next_paired
+
+        with monkeypatch.context() as context:
+            context.setattr(lane, '_backtick_pairing', counted)
+            lane._without_html_comments(text)
+        return counter[0]
+
+    shapes = (
+        lambda count: '\n'.join(f'<!-- marker {index} --> `x` y `z`' for index in range(count)),
+        lambda count: ''.join(f'<!-- marker {index} --> `x` y `z` ' for index in range(count)),
+    )
+    for shape in shapes:
+        small = measure(shape(25))
+        large = measure(shape(100))
+        assert small > 0
+        assert large <= 5 * small
 
 
 def test_the_sample_above_a_comment_line_negates_only_through_its_unended_negation() -> None:

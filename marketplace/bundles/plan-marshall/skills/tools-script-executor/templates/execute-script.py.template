@@ -943,6 +943,33 @@ def _parse_build_payload(stdout: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+#: Typed outcome fields a gate compares; they stay verbatim while free-text fields are masked.
+_UNMASKED_OUTCOME_KEYS = frozenset([
+    'status',
+    'exit_code',
+    'duration_seconds',
+    'tests_run',
+    'tests_population',
+    'queued_seconds',
+    'no_parallel',
+    'analyses_examined',
+])
+
+
+def _mask_payload_value(value, script_args: list[str]):
+    """Return ``value`` with environment secrets masked in free-text fields only."""
+    if isinstance(value, str):
+        return mask_env_text(value, script_args)
+    if isinstance(value, list):
+        return [_mask_payload_value(item, script_args) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: item if key in _UNMASKED_OUTCOME_KEYS else _mask_payload_value(item, script_args)
+            for key, item in value.items()
+        }
+    return value
+
+
 def _payload_str(payload: dict | None, key: str) -> str | None:
     """Return ``payload[key]`` when it is a non-empty string, else ``None``.
 
@@ -1036,6 +1063,41 @@ def _derive_build_status(exit_code: int, payload: dict | None) -> str:
     return 'unknown'
 
 
+#: Long options declared by the shared ``run`` subparser (plus tool-local ones an
+#: argparse value word may not shadow when it begins with a dash and holds a space).
+_BUILD_RUN_OPTIONS = frozenset([
+    '--env',
+    '--command-args',
+    '--timeout',
+    '--mode',
+    '--format',
+    '--execution-mode',
+    '--canonical',
+    '--no-parallel',
+    '--project-dir',
+    '--plan-id',
+    '--resolved-project-dir',
+    '--working-dir',
+    '--help',
+    '-h',
+])
+
+
+def _following_is_command_args_value(following: str) -> bool:
+    """Whether argparse reads ``following`` as the value of ``--command-args``.
+
+    A word that does not begin with a dash is a value. So is a dash word holding
+    a space, unless the part before its ``=`` is a known run option: argparse
+    checks the option spelling before the space rule.
+    """
+    if not following.startswith('-'):
+        return True
+    if ' ' not in following:
+        return False
+    option, separator, _ = following.partition('=')
+    return not separator or option not in _BUILD_RUN_OPTIONS
+
+
 def _command_args_value(script_args: list[str]) -> str | None:
     """Return the value ``--command-args`` received in ``script_args``, or ``None``.
 
@@ -1056,7 +1118,7 @@ def _command_args_value(script_args: list[str]) -> str | None:
     for position, token in enumerate(script_args):
         if token == '--command-args':
             following = script_args[position + 1] if position + 1 < len(script_args) else None
-            if following is None or following.startswith('-'):
+            if following is None or not _following_is_command_args_value(following):
                 return None
             return following
         if token.startswith('--command-args='):
@@ -1263,14 +1325,15 @@ def _append_build_ledger_record(
             if dispatch_root is not None
             else _ledger_tree_root(tree_plan_id, tree_project_dir)
         )
+        command_text = _payload_str(payload, 'command')
         record = build_record(
             notation=notation,
             plan_id=plan_id,
             args=' '.join(mask_env_args(script_args)) if script_args else None,
             command_args=_command_args_value(script_args),
-            command=_payload_str(payload, 'command'),
+            command=mask_env_text(command_text, script_args) if command_text is not None else None,
             duration_seconds=_payload_number(payload, 'duration_seconds'),
-            outcome=payload,
+            outcome=_mask_payload_value(payload, script_args),
             exit_code=exit_code,
             status=status,
             worktree_sha=worktree_sha,
@@ -1306,6 +1369,29 @@ def _classify_dispatch_failure(exit_code: int) -> str:
     return 'script_internal_failure'
 
 
+def _select_failure_detail(stdout: str, stderr: str) -> str:
+    """Return the raw diagnostic a failed dispatch reported, before masking or trimming.
+
+    Precedence: a ``status: error`` TOON payload's non-empty ``message`` on
+    stdout, else non-empty raw stdout, else non-empty raw stderr.
+    """
+    stdout_clean = (stdout or '').strip()
+    stderr_clean = (stderr or '').strip()
+    detail = ''
+    if stdout_clean:
+        try:
+            parsed = parse_toon(stdout_clean)
+            if parsed.get('status') == 'error' and parsed.get('message'):
+                detail = str(parsed['message']).strip()
+        except Exception:
+            detail = ''
+        if not detail:
+            detail = stdout_clean
+    elif stderr_clean:
+        detail = stderr_clean
+    return detail
+
+
 def _derive_failure_detail(stdout: str, stderr: str) -> str:
     """
     Derive the single-line diagnostic detail for a failed dispatch.
@@ -1335,30 +1421,7 @@ def _derive_failure_detail(stdout: str, stderr: str) -> str:
         The single-line, truncated diagnostic detail. Empty string only when
         both stdout and stderr are empty.
     """
-    stdout_clean = (stdout or '').strip()
-    stderr_clean = (stderr or '').strip()
-
-    detail = ''
-    if stdout_clean:
-        # Precedence (1): try to parse stdout as a status: error TOON payload
-        # and surface its message field. Guarded so non-TOON stdout falls
-        # through to precedence (2).
-        try:
-            parsed = parse_toon(stdout_clean)
-            if (
-                parsed.get('status') == 'error'
-                and parsed.get('message')
-            ):
-                detail = str(parsed['message']).strip()
-        except Exception:
-            detail = ''
-        # Precedence (2): non-empty unstructured stdout.
-        if not detail:
-            detail = stdout_clean
-    elif stderr_clean:
-        # Precedence (3): stderr last resort.
-        detail = stderr_clean
-
+    detail = _select_failure_detail(stdout, stderr)
     if len(detail) > _DISPATCH_FAILURE_DETAIL_LIMIT:
         detail = detail[:_DISPATCH_FAILURE_DETAIL_LIMIT] + '...[truncated]'
     # Collapse newlines so the work.log entry stays single-line.
@@ -1433,7 +1496,10 @@ def emit_dispatch_failure_work_log(
             return
 
         failure_kind = _classify_dispatch_failure(exit_code)
-        detail = _derive_failure_detail(stdout, stderr)
+        detail = mask_env_text(_select_failure_detail(stdout, stderr), script_args)
+        if len(detail) > _DISPATCH_FAILURE_DETAIL_LIMIT:
+            detail = detail[:_DISPATCH_FAILURE_DETAIL_LIMIT] + '...[truncated]'
+        detail = detail.replace('\n', ' \\n ').replace('\r', '')
 
         message = (
             f'[ERROR] (plan-marshall:execute-script:{exit_code}) script_failure '
@@ -2370,6 +2436,20 @@ def _drop_stray_empty_args(args: list[str]) -> list[str]:
     return kept
 
 
+def _write_raw_stream(stream, data: bytes | str) -> None:
+    """Write ``data`` to ``stream`` without newline translation."""
+    if isinstance(data, str):
+        stream.write(data)
+        stream.flush()
+        return
+    buffer = getattr(stream, 'buffer', None)
+    if buffer is not None:
+        buffer.write(data)
+        buffer.flush()
+    else:
+        stream.write(data.decode('utf-8', errors='replace'))
+
+
 def main():
     if len(sys.argv) < 2:
         print("Usage: execute-script.py <notation> [subcommand] [args...]", file=sys.stderr)
@@ -2427,21 +2507,9 @@ def main():
 
     script_path = resolve_notation(notation)
     if not script_path:
-        if _is_build_class_notation(notation, subcommand) and not _mentions_help(script_args):
-            try:
-                _rejected_log_file = str(get_log_path(_active_plan_id, 'script'))
-            except (ValueError, OSError):
-                _rejected_log_file = ''
-            _append_build_ledger_record(
-                notation=notation,
-                plan_id=_ledger_plan_id,
-                script_args=script_args,
-                exit_code=1,
-                stdout='',
-                log_file=_rejected_log_file,
-                tree_plan_id=_wrapper_plan_id,
-                tree_project_dir=_wrapper_project_dir,
-            )
+        # An unresolved script name never ran a build: the refusal is recorded in
+        # the script log by handle_invalid_notation, and no kind=build row is
+        # written because nothing observed the tree.
         handle_invalid_notation(notation, remaining_args)
 
     if not Path(script_path).exists():
@@ -2531,22 +2599,24 @@ def main():
     env['PY_COLORS'] = '0'
 
     try:
-        # Capture output for logging (but still stream to console)
+        # Capture bytes so the caller gets the child's output byte for byte; decode
+        # a separate copy for the masked records.
         result = subprocess.run(
             ['python3', script_path] + script_args,
             capture_output=True,
-            text=True,
             env=env
         )
         exit_code = result.returncode
-        stdout_capture = result.stdout
-        stderr_capture = mask_env_text(result.stderr, script_args)
+        stdout_raw = result.stdout or b''
+        stderr_raw = result.stderr or b''
+        stdout_capture = stdout_raw.decode('utf-8', errors='replace') if isinstance(stdout_raw, bytes) else str(stdout_raw)
+        stderr_capture = stderr_raw.decode('utf-8', errors='replace') if isinstance(stderr_raw, bytes) else str(stderr_raw)
 
-        # Stream output to console
+        # Stream output to console byte for byte; only the records are masked.
         if result.stdout:
-            print(result.stdout, end='')
-        if stderr_capture:
-            print(stderr_capture, end='', file=sys.stderr)
+            _write_raw_stream(sys.stdout, result.stdout)
+        if result.stderr:
+            _write_raw_stream(sys.stderr, result.stderr)
 
     except Exception as e:
         print(f"SCRIPT_ERROR\t{notation}\t1\t{str(e)}", file=sys.stderr)
