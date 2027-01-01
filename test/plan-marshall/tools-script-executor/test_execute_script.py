@@ -821,7 +821,8 @@ def test_build_class_dispatch_records_the_wrapper_command_not_the_executor_argv(
     )
     # The wrapper's measured duration, coerced to a float.
     assert entry['duration_seconds'] == 42.0
-    # The whole payload is retained verbatim as the outcome dict.
+    # The whole payload is retained as the outcome dict, with free-text fields carrying
+    # --env values masked.
     assert entry['outcome']['status'] == 'success'
     assert entry['outcome']['command'] == './pw verify plan-marshall'
     assert entry['outcome']['log_file'] == '/tmp/python-build.log'

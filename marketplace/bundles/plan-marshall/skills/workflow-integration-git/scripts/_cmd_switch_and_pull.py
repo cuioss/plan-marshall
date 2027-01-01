@@ -276,8 +276,6 @@ def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: b
     # Invariant §5.2.3 — explicit pull origin {base_branch}.
     head_before = _head(project_path)
     rc, _pull_out, pull_err = run_git(['-C', str(project_path), 'pull', 'origin', base_branch])
-    if not changed_at_start and _tree_changed(project_path):
-        return _tree_mismatch_failure(base_branch)
     if rc != 0:
         head_moved = _head(project_path) != head_before
         if _LOCK_FILE_MESSAGE.search(pull_err.lower()):
@@ -291,6 +289,8 @@ def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: b
             'message': f'git pull origin {base_branch} failed: {pull_err.strip() or "non-zero exit"}',
             'other_git_process': other_git_process,
         }
+    if not changed_at_start and _tree_changed(project_path):
+        return _tree_mismatch_failure(base_branch)
     return {}
 
 

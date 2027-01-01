@@ -254,6 +254,37 @@ def test_a_pull_whose_fetched_ref_another_git_process_replaced_is_repeated(monke
     assert spy.counts == {'checkout': 2, 'pull': 2}
 
 
+def test_a_failed_pull_that_leaves_files_changed_is_reported_once_not_as_a_rollback(monkeypatch, no_pause):
+    """A failed pull is git's failure; only a successful pull is checked for a rollback."""
+    state = {'pulls': 0}
+
+    def _run_git(argv: list[str]) -> tuple[int, str, str]:
+        verb = argv[2]
+        if verb == 'symbolic-ref':
+            return 0, 'main\n', ''
+        if verb == 'ls-remote':
+            return 0, 'abc\trefs/heads/main\n', ''
+        if verb == 'rev-parse':
+            return 0, 'a' * 40 + '\n', ''
+        if verb == 'diff':
+            return (1 if state['pulls'] else 0), '', ''
+        if verb == 'pull':
+            state['pulls'] += 1
+            return 1, '', 'fatal: Not possible to fast-forward, aborting.'
+        return 0, '', ''
+
+    monkeypatch.setattr(_mod, 'run_git', _run_git)
+
+    result = _call(Path('/repo'))
+
+    assert result['status'] == 'error'
+    assert result['error_type'] == 'pull_failed'
+    assert 'Not possible to fast-forward' in result['message']
+    assert 'attempts' not in result
+    assert state['pulls'] == 1
+    assert no_pause == []
+
+
 def test_the_repeat_ends_at_its_limit_and_reports_the_last_message(monkeypatch, no_pause):
     """A lock that never goes away is reported after the bounded number of attempts."""
     spy = _spied(monkeypatch, [(128, '', _LOCK_MESSAGE)], [_OK])
@@ -335,7 +366,7 @@ def test_uncommitted_changes_on_a_real_checkout_are_reported_at_once_and_kept(ch
 def test_uncommitted_changes_that_stop_the_pull_are_reported_after_one_attempt_and_kept(
     checkout, monkeypatch, uncommitted, status
 ):
-    """On the base branch the checkout passes, so a changed file stops the pull: one attempt, file kept.
+    """On the base branch no checkout runs, so a changed file stops the pull: one attempt, file kept.
 
     The only variable is the uncommitted change to a file the pull would overwrite.
     """
