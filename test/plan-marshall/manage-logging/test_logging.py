@@ -732,6 +732,11 @@ def test_module_source_uses_canonical_local_plans_path():
         (['run', '--env', '-T=S3CR3T'], ['run', '--env', '-T=***'], ['S3CR3T']),
         (['run', '--env', '-T=S3CR3T CI=1'], ['run', '--env', '-T=*** CI=***'], ['S3CR3T', '1']),
         (
+            ['run', '--env', '-T=S3CR3T CI=1', 'foo=bar'],
+            ['run', '--env', '-T=*** CI=***', 'foo=bar'],
+            ['S3CR3T', '1'],
+        ),
+        (
             ['run', '--command-args', 'verify', '--env', '--timeout=30', 'TOKEN=S3CR3T'],
             ['run', '--command-args', 'verify', '--env', '--timeout=***', 'TOKEN=***'],
             ['30', 'S3CR3T'],
@@ -747,6 +752,7 @@ def test_module_source_uses_canonical_local_plans_path():
         'equals-joined',
         'dash-word-with-equals',
         'dash-word-with-space',
+        'dash-word-with-space-leaves-later-bare-word-alone',
         'option-after-env-keeps-pending',
         'command-args-missing-before-space-env',
         'command-args-missing-before-joined-env',
@@ -779,6 +785,7 @@ def test_mask_env_args_and_secret_values_share_one_walk(args, masked, secrets):
             ['--env', 'TOKEN=S3CR3T'],
             '\x1b[38;2;255;255;255;48;2;255;255;255m***',
         ),
+        ('\x1b[?25hS3CR3T', ['--env', 'TOKEN=S3CR3T'], '\x1b[?25h***'),
         ('xa-a-a', ['--env', 'TOKEN=a-a'], 'xa-***'),
         ('S3CR3T', ['--env', 'TOKEN=S3CR3T'], '***'),
         ('nothing to mask here', ['--env', 'TOKEN=S3CR3T'], 'nothing to mask here'),
@@ -792,6 +799,7 @@ def test_mask_env_args_and_secret_values_share_one_walk(args, masked, secrets):
         'after-literal-ansi-sequence',
         'after-ansi-sequence',
         'after-long-ansi-sequence',
+        'after-private-csi-sequence',
         'self-overlapping-secret-rejected-then-standalone',
         'plain-whole-word-control',
         'no-secret-present',
@@ -800,3 +808,11 @@ def test_mask_env_args_and_secret_values_share_one_walk(args, masked, secrets):
 def test_mask_env_text_replaces_only_a_standalone_value_or_the_value_behind_its_name(text, args, expected):
     """A value is masked where it stands alone or behind its name, never inside a word or number."""
     assert module.mask_env_text(text, args) == expected
+
+
+def test_a_malformed_env_value_keeps_its_extracted_secret_values():
+    """The raw fallback does not discard a secret an assignment already yielded."""
+    args = ['--env', 'TOKEN=S3CR3T not-a-pair']
+    assert module._env_secret_values(args) == ['S3CR3T', 'TOKEN=S3CR3T not-a-pair']
+    assert module.mask_env_text('echo TOKEN=S3CR3T and S3CR3T', args) == 'echo TOKEN=*** and ***'
+    assert module.mask_env_text('S3CR3T', ['--env', 'TOKEN="S3CR3T']) == '***'

@@ -943,6 +943,20 @@ def _parse_build_payload(stdout: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _mask_payload_value(value, script_args: list[str]):
+    """Return ``value`` with every environment secret masked in its strings and keys."""
+    if isinstance(value, str):
+        return mask_env_text(value, script_args)
+    if isinstance(value, list):
+        return [_mask_payload_value(item, script_args) for item in value]
+    if isinstance(value, dict):
+        return {
+            mask_env_text(str(key), script_args): _mask_payload_value(item, script_args)
+            for key, item in value.items()
+        }
+    return value
+
+
 def _payload_str(payload: dict | None, key: str) -> str | None:
     """Return ``payload[key]`` when it is a non-empty string, else ``None``.
 
@@ -1298,14 +1312,15 @@ def _append_build_ledger_record(
             if dispatch_root is not None
             else _ledger_tree_root(tree_plan_id, tree_project_dir)
         )
+        command_text = _payload_str(payload, 'command')
         record = build_record(
             notation=notation,
             plan_id=plan_id,
             args=' '.join(mask_env_args(script_args)) if script_args else None,
             command_args=_command_args_value(script_args),
-            command=_payload_str(payload, 'command'),
+            command=mask_env_text(command_text, script_args) if command_text is not None else None,
             duration_seconds=_payload_number(payload, 'duration_seconds'),
-            outcome=payload,
+            outcome=_mask_payload_value(payload, script_args),
             exit_code=exit_code,
             status=status,
             worktree_sha=worktree_sha,

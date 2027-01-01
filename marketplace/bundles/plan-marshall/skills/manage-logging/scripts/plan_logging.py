@@ -388,16 +388,24 @@ def _env_value_secrets(value: str) -> list[str]:
     try:
         tokens = shlex.split(value, posix=True)
     except ValueError:
-        return [value] if value else []
+        fallback_secrets = [value] if value else []
+        for match in re.finditer(r'(?:^|\s)[A-Za-z_][A-Za-z0-9_]*=([^\s]+)', value):
+            candidate = match.group(1).strip('"\'')
+            if candidate:
+                fallback_secrets.append(candidate)
+        return fallback_secrets
     if not tokens:
         return []
     secrets: list[str] = []
+    malformed = False
     for token in tokens:
         name, separator, secret = token.partition('=')
         if not separator or not name:
-            return [value] if value else []
-        if secret:
+            malformed = True
+        if separator and secret:
             secrets.append(secret)
+    if malformed and value:
+        secrets.append(value)
     return secrets
 
 
@@ -435,7 +443,7 @@ def _walk_env_arguments(args: list) -> tuple[list, list[str]]:
                     masked[index + 1] = _mask_env_value(following)
                     secrets.extend(_env_value_secrets(following))
                     index += 2
-                    pending = following.startswith('-')
+                    pending = following.startswith('-') and ' ' not in following
                     continue
                 pending = True
                 index += 1
@@ -487,11 +495,10 @@ def mask_env_args(args: list) -> list:
     return _walk_env_arguments(args)[0]
 
 
-_ESCAPE_SUFFIX_PATTERNS = (
-    re.compile(r'\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|[abfnrtv\\"\'])$'),
-    re.compile(r'(?:\\x1b|\\033|\\u001b|\\e)\[[0-9;]*[A-Za-z]$'),
-    re.compile(r'\x1b\[[0-9;]*[A-Za-z]$'),
+_FIXED_ESCAPE_SUFFIX_RE = re.compile(
+    r'\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|[abfnrtv\\"\'])$'
 )
+_CSI_INTRODUCERS = ('\\e', '\\033', '\\x1b', '\\u001b')
 
 
 def _is_word_character(character: str) -> bool:
@@ -500,9 +507,27 @@ def _is_word_character(character: str) -> bool:
 
 
 def _follows_an_escape(text: str, start: int) -> bool:
-    """Whether ``text[:start]`` ends with an escape or ANSI sequence."""
-    prefix = text[:start]
-    return any(pattern.search(prefix) is not None for pattern in _ESCAPE_SUFFIX_PATTERNS)
+    """Whether ``text[:start]`` ends with an escape or ANSI CSI sequence.
+
+    Only a short fixed-length window is inspected for backslash escapes, and an
+    ANSI CSI sequence is read by walking back over its parameter/intermediate
+    bytes to ``[`` and its introducer, so no full-prefix copy or scan happens.
+    """
+    if start == 0:
+        return False
+    if _FIXED_ESCAPE_SUFFIX_RE.search(text[max(0, start - 10) : start]) is not None:
+        return True
+    final = text[start - 1]
+    if not ('@' <= final <= '~'):
+        return False
+    index = start - 2
+    while index >= 0 and ('0' <= text[index] <= '?' or ' ' <= text[index] <= '/'):
+        index -= 1
+    if index < 0 or text[index] != '[':
+        return False
+    if index >= 1 and text[index - 1] == '\x1b':
+        return True
+    return any(text[max(0, index - 6) : index].endswith(intro) for intro in _CSI_INTRODUCERS)
 
 
 def _replace_standalone(text: str, secret: str) -> str:

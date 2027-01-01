@@ -334,6 +334,23 @@ def test_the_script_error_output_reaches_the_caller_byte_for_byte_and_keeps_the_
     assert 'a.py:11' in log
 
 
+def test_the_ledger_outcome_masks_env_values(tmp_path: Path) -> None:
+    """A wrapper payload recorded as outcome carries no environment secret."""
+    stub = tmp_path / 'stub_build.py'
+    stub.write_text(
+        '#!/usr/bin/env python3\nprint("status: error\\nmessage: failed TOKEN=S3CR3T")\nraise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    executor = _executor(tmp_path, {_BUILD_NOTATION: stub})
+
+    result = _run(tmp_path, executor, _BUILD_NOTATION, 'run', '--command-args', 'verify', '--env', 'TOKEN=S3CR3T')
+
+    assert result.returncode == 1
+    ledger_text = (tmp_path / '.plan' / 'work' / 'change-ledger.jsonl').read_text(encoding='utf-8')
+    assert 'S3CR3T' not in ledger_text
+    assert _ledger(tmp_path)[-1]['outcome']['message'] == 'failed TOKEN=***'
+
+
 def test_the_script_error_output_reaches_the_caller_as_exact_bytes(tmp_path: Path) -> None:
     """The caller gets the child's original stderr bytes, including CR/LF and CR."""
     payload = b'first\r\nsecond\rthird\n'
