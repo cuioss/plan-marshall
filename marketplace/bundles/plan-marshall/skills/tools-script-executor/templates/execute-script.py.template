@@ -821,7 +821,8 @@ SILENT_ON_SUCCESS = frozenset([
 
 # Dispatch-boundary work.log emission: cap on the diagnostic detail tail
 # captured in the [ERROR] line. The detail is derived from stdout or stderr
-# (see _derive_failure_detail). Keep the entry compact so work.log readers do
+# (see _select_failure_detail) and shortened for the entry (see
+# _format_failure_detail). Keep the entry compact so work.log readers do
 # not have to scroll through hundreds of lines per failed dispatch — the full
 # stdout/stderr is still in script-execution.log for forensic detail.
 _DISPATCH_FAILURE_DETAIL_LIMIT = 500
@@ -1392,42 +1393,28 @@ def _select_failure_detail(stdout: str, stderr: str) -> str:
     return detail
 
 
-def _derive_failure_detail(stdout: str, stderr: str) -> str:
-    """
-    Derive the single-line diagnostic detail for a failed dispatch.
+def _format_failure_detail(detail: str) -> str:
+    """Shorten a diagnostic detail and put it on one line for work.log.
 
     plan-marshall scripts report structured errors on **stdout** as a
     ``status: error`` TOON payload while exiting non-zero with empty stderr, so
     surfacing only stderr leaves the work.log entry blank and undiagnosable.
-    This helper implements option-A precedence — always prefer the reason the
-    script itself reported on stdout, falling back to stderr only as a last
-    resort:
-
-    1. ``stdout`` parses as a ``status: error`` TOON payload carrying a
-       non-empty ``message`` field → return that ``message``.
-    2. else ``stdout`` is non-empty → return the raw ``stdout``.
-    3. else ``stderr`` is non-empty → return the raw ``stderr`` (last resort,
-       covers genuine stderr-only crashes).
-
-    The chosen text is truncated to :data:`_DISPATCH_FAILURE_DETAIL_LIMIT`
-    characters and has its newlines collapsed so the work.log entry stays
-    single-line.
+    :func:`_select_failure_detail` implements option-A precedence — always
+    prefer the reason the script itself reported on stdout, falling back to
+    stderr only as a last resort. This helper truncates the selected text to
+    :data:`_DISPATCH_FAILURE_DETAIL_LIMIT` characters and collapses its
+    newlines so the work.log entry stays single-line.
 
     Args:
-        stdout: Captured stdout from the failed dispatch.
-        stderr: Captured stderr from the failed dispatch.
+        detail: The selected diagnostic detail.
 
     Returns:
-        The single-line, truncated diagnostic detail. Empty string only when
-        both stdout and stderr are empty.
+        The single-line, truncated diagnostic detail.
     """
-    detail = _select_failure_detail(stdout, stderr)
     if len(detail) > _DISPATCH_FAILURE_DETAIL_LIMIT:
         detail = detail[:_DISPATCH_FAILURE_DETAIL_LIMIT] + '...[truncated]'
     # Collapse newlines so the work.log entry stays single-line.
-    detail = detail.replace('\n', ' \\n ').replace('\r', '')
-
-    return detail
+    return detail.replace('\n', ' \\n ').replace('\r', '')
 
 
 def emit_dispatch_failure_work_log(
@@ -1461,17 +1448,19 @@ def emit_dispatch_failure_work_log(
     the user-visible contract, work.log is best-effort observability.
 
     The emitted ``detail=`` field carries the reason the script itself
-    reported, derived via :func:`_derive_failure_detail` with option-A
-    precedence: a ``status: error`` TOON ``message`` on stdout, else non-empty
-    raw stdout, else stderr as a last resort. This ensures a non-zero exit that
-    reports its error on stdout (the common plan-marshall case) is never again
-    surfaced as a blank diagnostic.
+    reported, selected via :func:`_select_failure_detail` with option-A
+    precedence and shortened via :func:`_format_failure_detail` to one line:
+    a ``status: error`` TOON ``message`` on stdout, else non-empty raw stdout,
+    else stderr as a last resort. This ensures a non-zero exit that reports its
+    error on stdout (the common plan-marshall case) is never again surfaced as a
+    blank diagnostic.
 
     Args:
         notation: Failing script notation (``bundle:skill:script``).
         exit_code: Non-zero exit code observed at the subprocess boundary.
         stdout: Captured stdout from the failed dispatch. Preferred source of
-            the ``detail`` field (see :func:`_derive_failure_detail`).
+            the ``detail`` field (see :func:`_select_failure_detail` and
+            :func:`_format_failure_detail`).
         stderr: Captured stderr from the failed dispatch. Last-resort source of
             the ``detail`` field. The chosen text is truncated to
             :data:`_DISPATCH_FAILURE_DETAIL_LIMIT` characters before emission.
@@ -1496,10 +1485,7 @@ def emit_dispatch_failure_work_log(
             return
 
         failure_kind = _classify_dispatch_failure(exit_code)
-        detail = mask_env_text(_select_failure_detail(stdout, stderr), script_args)
-        if len(detail) > _DISPATCH_FAILURE_DETAIL_LIMIT:
-            detail = detail[:_DISPATCH_FAILURE_DETAIL_LIMIT] + '...[truncated]'
-        detail = detail.replace('\n', ' \\n ').replace('\r', '')
+        detail = _format_failure_detail(mask_env_text(_select_failure_detail(stdout, stderr), script_args))
 
         message = (
             f'[ERROR] (plan-marshall:execute-script:{exit_code}) script_failure '

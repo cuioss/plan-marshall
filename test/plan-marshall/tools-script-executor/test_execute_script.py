@@ -379,8 +379,9 @@ def test_verify_script_help():
 # describing why a dispatched script exited non-zero. plan-marshall scripts
 # report structured errors on STDOUT as a ``status: error`` TOON payload while
 # exiting non-zero with EMPTY stderr — so a stderr-only diagnostic would render
-# the work.log entry blank and undiagnosable. ``_derive_failure_detail``
-# implements option-A precedence:
+# the work.log entry blank and undiagnosable. ``_select_failure_detail``
+# implements option-A precedence and ``_format_failure_detail`` shortens the
+# chosen text:
 #   1. stdout parses as a ``status: error`` TOON with a ``message`` → that message
 #   2. else stdout non-empty → raw stdout
 #   3. else stderr non-empty → raw stderr (last resort, real stderr-only crashes)
@@ -388,6 +389,11 @@ def test_verify_script_help():
 # newlines collapsed so the entry stays single-line. These tests pin each
 # precedence rung; the boundary-level behaviour (recursion guard, plan-id
 # fallback) lives in test_dispatch_boundary_error.py and is not duplicated here.
+def _derived_detail(executor, stdout: str, stderr: str) -> str:
+    """The detail the dispatch boundary selects and shortens for the work.log entry."""
+    return executor._format_failure_detail(executor._select_failure_detail(stdout, stderr))
+
+
 @pytest.mark.parametrize(
     ('stdout', 'stderr', 'expected_detail'),
     [
@@ -413,7 +419,7 @@ def test_verify_script_help():
         'whitespace-only-streams-collapse-to-empty',
     ],
 )
-def test_derive_failure_detail_precedence(stdout, stderr, expected_detail):
+def test_failure_detail_precedence(stdout, stderr, expected_detail):
     """The detail is the reason the script itself reported, wherever it reported it.
 
     Precedence (1) is the core regression: a script reporting ``status: error`` +
@@ -426,7 +432,7 @@ def test_derive_failure_detail_precedence(stdout, stderr, expected_detail):
     """
     executor = load_executor_module()
 
-    assert executor._derive_failure_detail(stdout, stderr) == expected_detail
+    assert _derived_detail(executor, stdout, stderr) == expected_detail
 
 
 def test_derive_detail_precedence2_raw_stdout_when_not_structured():
@@ -436,7 +442,7 @@ def test_derive_detail_precedence2_raw_stdout_when_not_structured():
 
     # A plain non-TOON traceback / free-text blob on stdout.
     stdout = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: boom'
-    detail = executor._derive_failure_detail(stdout, '')
+    detail = _derived_detail(executor, stdout, '')
 
     assert 'ValueError: boom' in detail, f'Raw stdout text missing from detail: {detail!r}'
     assert 'Traceback (most recent call last):' in detail, f'Raw stdout head missing: {detail!r}'
@@ -451,7 +457,7 @@ def test_derive_detail_precedence2_status_ok_toon_is_raw_stdout():
     executor = load_executor_module()
 
     stdout = 'status: success\nmessage: this should not be treated as an error reason'
-    detail = executor._derive_failure_detail(stdout, '')
+    detail = _derived_detail(executor, stdout, '')
 
     # The whole raw stdout is surfaced (precedence 2), not just the message field.
     assert 'status: success' in detail, f'Expected raw stdout for non-error TOON, got {detail!r}'
@@ -467,7 +473,7 @@ def test_derive_detail_truncates_oversized_chosen_stream():
     limit = executor._DISPATCH_FAILURE_DETAIL_LIMIT
     oversized = 'B' * (limit + 200)
 
-    detail = executor._derive_failure_detail(oversized, '')
+    detail = _derived_detail(executor, oversized, '')
 
     assert detail.endswith('...[truncated]'), f'Truncation sentinel missing: {detail[-40:]!r}'
     # Exactly ``limit`` retained characters precede the sentinel.
@@ -484,7 +490,7 @@ def test_derive_detail_truncated_toon_message_is_capped():
     long_message = 'C' * (limit + 50)
     stdout = f'status: error\nmessage: {long_message}'
 
-    detail = executor._derive_failure_detail(stdout, '')
+    detail = _derived_detail(executor, stdout, '')
 
     assert detail.endswith('...[truncated]'), f'Truncation sentinel missing from long TOON message: {detail[-40:]!r}'
     assert detail == ('C' * limit) + '...[truncated]', f'Expected the TOON message truncated to exactly {limit} chars'

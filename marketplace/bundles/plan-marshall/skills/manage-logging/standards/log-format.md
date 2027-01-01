@@ -91,8 +91,8 @@ Additional data is provided as indented key-value pairs:
 | `duration` | Yes | Execution time in seconds |
 | `exit_code` | Error only | Process exit code |
 | `args` | Error only | Full argument list, with every `--env` value masked as `NAME=***` |
-| `stdout` | Error only | Truncated stdout (if relevant) |
-| `stderr` | Error only | Truncated stderr |
+| `stdout` | Error only | Truncated stdout (if relevant), with every `--env` value masked as `NAME=***` |
+| `stderr` | Error only | Truncated stderr, with every `--env` value masked as `NAME=***` |
 
 ---
 
