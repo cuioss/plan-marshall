@@ -501,7 +501,7 @@ def _is_word_character(character: str) -> bool:
 
 def _follows_an_escape(text: str, start: int) -> bool:
     """Whether ``text[:start]`` ends with an escape or ANSI sequence."""
-    prefix = text[max(0, start - 32) : start]
+    prefix = text[:start]
     return any(pattern.search(prefix) is not None for pattern in _ESCAPE_SUFFIX_PATTERNS)
 
 
@@ -518,7 +518,9 @@ def _replace_standalone(text: str, secret: str) -> str:
             pieces.append(text[cursor:index])
             pieces.append('***')
             cursor = end
-        search_from = end
+            search_from = end
+        else:
+            search_from = index + 1
     if not pieces:
         return text
     pieces.append(text[cursor:])
