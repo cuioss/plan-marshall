@@ -2598,6 +2598,7 @@ def main():
     env['CLICOLOR_FORCE'] = '0'
     env['PY_COLORS'] = '0'
 
+    stream_write_failures: list[tuple[str, Exception]] = []
     try:
         # Capture bytes so the caller gets the child's output byte for byte; decode
         # a separate copy for the masked records.
@@ -2611,17 +2612,30 @@ def main():
         stderr_raw = result.stderr or b''
         stdout_capture = stdout_raw.decode('utf-8', errors='replace') if isinstance(stdout_raw, bytes) else str(stdout_raw)
         stderr_capture = stderr_raw.decode('utf-8', errors='replace') if isinstance(stderr_raw, bytes) else str(stderr_raw)
-
-        # Stream output to console byte for byte; only the records are masked.
-        if result.stdout:
-            _write_raw_stream(sys.stdout, result.stdout)
-        if result.stderr:
-            _write_raw_stream(sys.stderr, result.stderr)
-
     except Exception as e:
-        print(f"SCRIPT_ERROR\t{notation}\t1\t{str(e)}", file=sys.stderr)
+        # A script that cannot be started is recorded as today.
+        try:
+            print(f"SCRIPT_ERROR\t{notation}\t1\t{str(e)}", file=sys.stderr)
+        except Exception:
+            pass
         stderr_capture = str(e)
         exit_code = 1
+    else:
+        # Stream output to console byte for byte; only the records are masked. A
+        # failure to write the caller's stream is kept OUTSIDE the script's
+        # result: the script's exit code, captured output and build row stay as
+        # the script ended. The caller still learns of it through the exit code
+        # below and, when stderr can be written, a notice naming the failure.
+        for stream_name, stream, payload in (
+            ('stdout', sys.stdout, result.stdout),
+            ('stderr', sys.stderr, result.stderr),
+        ):
+            if not payload:
+                continue
+            try:
+                _write_raw_stream(stream, payload)
+            except Exception as write_error:
+                stream_write_failures.append((stream_name, write_error))
 
     duration = time.time() - start
 
@@ -2732,6 +2746,17 @@ def main():
             tree_plan_id=_wrapper_plan_id,
             tree_project_dir=_wrapper_project_dir,
         )
+
+    if stream_write_failures:
+        for stream_name, write_error in stream_write_failures:
+            try:
+                print(
+                    f'execute-script: could not write output to {stream_name}: {write_error}',
+                    file=sys.stderr,
+                )
+            except Exception:
+                pass
+        sys.exit(exit_code if exit_code != 0 else 1)
 
     sys.exit(exit_code)
 

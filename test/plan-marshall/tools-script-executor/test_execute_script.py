@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """Unit tests for execute-script.py executor (template)."""
 
+import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -816,6 +818,156 @@ def test_build_class_dispatch_records_the_wrapper_command_not_the_executor_argv(
     assert entry['outcome']['status'] == 'success'
     assert entry['outcome']['command'] == './pw verify plan-marshall'
     assert entry['outcome']['log_file'] == '/tmp/python-build.log'
+
+
+# =============================================================================
+# Build-class dispatch boundary — unwritable caller output
+# =============================================================================
+#
+# The script's exit code, its captured output and its kind=build row come from
+# the script alone. A caller-facing output stream that cannot be written (a full
+# disk, a closed receiver) must not turn a green build red, drop its row or lose
+# its script-log entry; the caller still learns of it through a non-zero exit.
+
+_GREEN_BUILD_PAYLOAD = 'status: success\ncommand: ./pw green\nduration_seconds: 1\n'
+_RED_BUILD_PAYLOAD = 'status: error\ncommand: ./pw red\nduration_seconds: 2\n'
+_BUILD_STDERR = 'stub-stderr-marker\n'
+
+
+@contextlib.contextmanager
+def _unwritable_output_fd():
+    """An open write-only descriptor whose every write fails with ENOSPC."""
+    full_path = Path('/dev/full')
+    if not full_path.exists():
+        pytest.skip('/dev/full is required to make a caller output stream unwritable')
+    fd = os.open(full_path, os.O_WRONLY)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _dispatch_build_with_output_targets(
+    tmp_path: Path,
+    *,
+    stub_stdout: str,
+    stub_stderr: str,
+    stub_exit_code: int,
+    stdout_target,
+    stderr_target,
+) -> tuple[int, bytes, bytes, list[dict], str]:
+    """Dispatch the build-class stub with the given caller stream targets."""
+    stub_script = tmp_path / 'stub_build.py'
+    stub_script.write_text(
+        '#!/usr/bin/env python3\n'
+        'import sys\n'
+        f'sys.stdout.write({stub_stdout!r})\n'
+        f'sys.stderr.write({stub_stderr!r})\n'
+        f'sys.exit({stub_exit_code})\n',
+        encoding='utf-8',
+    )
+    executor_path = tmp_path / 'execute-script.py'
+    _materialize_executor(executor_path, _BUILD_CLASS_NOTATION, stub_script)
+
+    fixture = tmp_path / 'plan-base'
+    fixture.mkdir()
+    env = _subprocess_env()
+    env['PLAN_BASE_DIR'] = str(fixture)
+    result = subprocess.run(
+        ['python3', str(executor_path), _BUILD_CLASS_NOTATION, 'run'],
+        stdout=stdout_target,
+        stderr=stderr_target,
+        env=env,
+        cwd=str(PROJECT_ROOT),
+    )
+    ledger = fixture / 'work' / 'change-ledger.jsonl'
+    entries = (
+        [json.loads(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()]
+        if ledger.is_file()
+        else []
+    )
+    log_text = ''
+    if entries:
+        log_file = Path(entries[0]['log_file'])
+        if log_file.is_file():
+            log_text = log_file.read_text(encoding='utf-8')
+    return result.returncode, result.stdout or b'', result.stderr or b'', entries, log_text
+
+
+@pytest.mark.parametrize(
+    ('stub_exit_code', 'stdout_payload', 'expected_status', 'expected_command'),
+    [
+        (0, _GREEN_BUILD_PAYLOAD, 'success', './pw green'),
+        (3, _RED_BUILD_PAYLOAD, 'error', './pw red'),
+    ],
+    ids=['green-build', 'red-build'],
+)
+@pytest.mark.parametrize('broken_stream', ['stdout', 'stderr', 'both'])
+def test_unwritable_output_records_the_build_as_the_script_ended(
+    tmp_path, stub_exit_code, stdout_payload, expected_status, expected_command, broken_stream
+):
+    """An unwritable caller stream leaves the script's result, row and log entry alone."""
+    with contextlib.ExitStack() as stack:
+        full_fd = stack.enter_context(_unwritable_output_fd())
+        stdout_target = full_fd if broken_stream in ('stdout', 'both') else subprocess.PIPE
+        stderr_target = full_fd if broken_stream in ('stderr', 'both') else subprocess.PIPE
+        returncode, _stdout, stderr, entries, log_text = _dispatch_build_with_output_targets(
+            tmp_path,
+            stub_stdout=stdout_payload,
+            stub_stderr=_BUILD_STDERR,
+            stub_exit_code=stub_exit_code,
+            stdout_target=stdout_target,
+            stderr_target=stderr_target,
+        )
+
+    assert returncode != 0, 'an unwritable output stream must still make the call end non-zero'
+    assert len(entries) == 1, entries
+    row = entries[0]
+    assert row['kind'] == 'build'
+    assert row['exit_code'] == stub_exit_code, row
+    assert row['status'] == expected_status, row
+    assert row['command'] == expected_command, row
+    assert row['outcome']['status'] == expected_status, row
+    assert log_text.count(_BUILD_CLASS_NOTATION) == 1, log_text
+    if stub_exit_code != 0:
+        assert f'exit_code: {stub_exit_code}' in log_text, log_text
+        assert 'stub-stderr-marker' in log_text, log_text
+    if broken_stream == 'stdout':
+        stderr_text = stderr.decode('utf-8', errors='replace')
+        assert 'could not write output' in stderr_text, stderr_text
+        assert 'stdout' in stderr_text, stderr_text
+
+
+@pytest.mark.parametrize(
+    ('stub_exit_code', 'stdout_payload', 'expected_status', 'expected_command'),
+    [
+        (0, _GREEN_BUILD_PAYLOAD, 'success', './pw green'),
+        (3, _RED_BUILD_PAYLOAD, 'error', './pw red'),
+    ],
+    ids=['green-build', 'red-build'],
+)
+def test_readable_output_records_the_build_as_today(
+    tmp_path, stub_exit_code, stdout_payload, expected_status, expected_command
+):
+    """Matched control: the same calls with readable streams behave as before."""
+    returncode, stdout, stderr, entries, log_text = _dispatch_build_with_output_targets(
+        tmp_path,
+        stub_stdout=stdout_payload,
+        stub_stderr=_BUILD_STDERR,
+        stub_exit_code=stub_exit_code,
+        stdout_target=subprocess.PIPE,
+        stderr_target=subprocess.PIPE,
+    )
+
+    assert returncode == stub_exit_code
+    assert stdout.decode('utf-8') == stdout_payload
+    assert stderr.decode('utf-8') == _BUILD_STDERR
+    assert len(entries) == 1, entries
+    row = entries[0]
+    assert row['exit_code'] == stub_exit_code
+    assert row['status'] == expected_status
+    assert row['command'] == expected_command
+    assert log_text.count(_BUILD_CLASS_NOTATION) == 1, log_text
 
 
 # =============================================================================
