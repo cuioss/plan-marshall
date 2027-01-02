@@ -971,6 +971,11 @@ def _mask_payload_value(value, script_args: list[str]):
             else:
                 masked_key = _mask_payload_value(key, script_args) if isinstance(key, str) else key
                 masked_item = _mask_payload_value(item, script_args)
+            if masked_key in masked:
+                suffix = 2
+                while f'{masked_key}#{suffix}' in masked:
+                    suffix += 1
+                masked_key = f'{masked_key}#{suffix}'
             masked[masked_key] = masked_item
         return masked
     return value

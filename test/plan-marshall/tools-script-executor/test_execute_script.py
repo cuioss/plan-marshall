@@ -845,13 +845,36 @@ _BUILD_STDERR = 'stub-stderr-marker\n'
 def test_mask_payload_value_masks_env_value_in_outcome_keys_and_text():
     """An --env value is masked in free-text keys/values but typed outcome keys stay."""
     executor = load_executor_module()
-    args = ['--env', 'TOKEN=S3CR3T', '--env', 'COUNT=tests_run']
+    args = [
+        '--env',
+        'TOKEN=S3CR3T',
+        '--env',
+        'COUNT=tests_run',
+        '--env',
+        'A=command',
+        '--env',
+        'B=log_file',
+    ]
 
     masked = executor._mask_payload_value(
-        {'S3CR3T': 'prefix S3CR3T', 'tests_run': 0, 'tests_population': 'measured', 'status': 'success'}, args
+        {
+            'S3CR3T': 'prefix S3CR3T',
+            'tests_run': 0,
+            'tests_population': 'measured',
+            'status': 'success',
+            'command': './pw build',
+            'log_file': '/tmp/build.log',
+        },
+        args,
     )
 
-    assert masked == {'***': 'prefix ***', 'tests_run': 0, 'tests_population': 'measured', 'status': 'success'}
+    assert masked['tests_run'] == 0
+    assert masked['tests_population'] == 'measured'
+    assert masked['status'] == 'success'
+    masked_free_text_keys = [key for key in masked if key.startswith('***')]
+    assert len(masked_free_text_keys) == 3, masked
+    assert masked['***'] == 'prefix ***', masked
+    assert '/tmp/build.log' in masked.values() or './pw build' in masked.values(), masked
 
 
 @contextlib.contextmanager
