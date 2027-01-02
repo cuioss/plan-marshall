@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-LB-239",
+  "slug": "main-checkout-stays-at-its-head",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "lb-239-main-checkout-stays-at-its-head",
+  "pr": "2236",
+  "landing": "landings/PLAN-LB-239.md",
+  "seq": 239
+}
