@@ -333,8 +333,10 @@ def build_record(
     hand-appended row for any of them. ``command_args`` is sourced from the
     executor argv layer, not the wrapper payload, which is why it is the one
     field here that no wrapper can supply. ``outcome`` is the wrapper's whole
-    stdout TOON as a dict, retained verbatim so a reader gets the wrapper's own
-    report (log file path, per-error rows) without re-reading the build log.
+    stdout TOON as a dict, so a reader gets the wrapper's own report (log file
+    path, per-error rows) without re-reading the build log. In ``outcome`` and
+    ``command`` the value of every ``--env`` option is masked as ``NAME=***``,
+    and everything else is as the wrapper reported it.
 
     **The tree the hash describes is recorded with it, and omission is a
     statement.** ``worktree_root`` is the root ``worktree_sha`` was computed
@@ -355,10 +357,12 @@ def build_record(
     log, not an oversight.** ``build_server._audit_log`` refuses to record the
     resolved ``command``, ``exec_path``, ``project_path`` or any spec field on
     the ground that they may carry secrets; this record deliberately keeps
-    ``command`` and the verbatim ``outcome``, both of which can. A resolved
-    build command line can carry a registry credential or a ``-D`` token, and
-    ``outcome``'s ``errors[]`` rows are lifted from the build log, which can
-    echo anything the build printed. Three properties make that acceptable HERE
+    ``command`` and ``outcome`` (with the value of every ``--env`` option masked
+    as ``NAME=***``, and everything else as the wrapper reported it), both of
+    which can. A resolved build command line can carry a registry credential or
+    a ``-D`` token, and ``outcome``'s ``errors[]`` rows are lifted from the
+    build log, which can echo anything the build printed. Three properties make
+    that acceptable HERE
     and not there: the ledger is written to ``.plan/work/`` — inside the
     blanket ``.plan/*`` gitignore, so no row can reach a commit or a PR; the
     audit log's own consumers are cross-session and operator-facing whereas the
@@ -369,7 +373,9 @@ def build_record(
     the ``build_results_days`` retention target, while the ledger is append-only
     with no cleanup target, so the excerpt outlives the log it came from.
     **The value of ``--env`` is not kept.** The executor masks every value of
-    ``--env`` in ``args`` as ``NAME=***`` before the row is written, because
+    ``--env`` in ``args`` as ``NAME=***`` before the row is written, and masks
+    every value of ``--env`` as ``NAME=***`` in ``command`` and ``outcome`` too,
+    leaving everything else in those two as the wrapper reported it, because
     the co-residency argument above does not hold for it: the build wrapper
     passes the value to the build's process environment, and the value is not
     in the build log. ``command_args`` stays as it is, since it is the build

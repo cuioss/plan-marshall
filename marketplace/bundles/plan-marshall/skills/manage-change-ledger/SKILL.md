@@ -201,14 +201,16 @@ asking *"what actually ran?"* reads `command`. Recording only one of the two
 makes the other unrecoverable.
 
 `command`, `duration_seconds` (the wrapper's measured build duration) and
-`outcome` (the wrapper's whole stdout TOON, retained verbatim as a dict, so a
-reader gets the log path and per-error rows without re-opening the build log)
-are all sourced from that **single stdout parse** at the dispatch boundary.
-All three are therefore **optional** and are `null` when the payload was absent
-or unparseable — a killed or crashed build still writes its row, with the
-exit-code-derived `status` and these three absent. A row appended manually
-through the `append` verb likewise carries none of the three: the CLI is the
-second writer and has no wrapper payload to report.
+`outcome` (the wrapper's whole stdout TOON as a dict, so a reader gets the log
+path and per-error rows without re-opening the build log) are all sourced from
+that **single stdout parse** at the dispatch boundary. In `outcome` and
+`command` the value of every `--env` option is masked as `NAME=***`, and
+everything else is as the wrapper reported it. All three are therefore
+**optional** and are `null` when the payload was absent or unparseable — a
+killed or crashed build still writes its row, with the exit-code-derived
+`status` and these three absent. A row appended manually through the `append`
+verb likewise carries none of the three: the CLI is the second writer and has
+no wrapper payload to report.
 
 ## Canonical invocations
 

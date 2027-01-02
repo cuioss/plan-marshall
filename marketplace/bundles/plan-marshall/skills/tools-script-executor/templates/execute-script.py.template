@@ -821,7 +821,8 @@ SILENT_ON_SUCCESS = frozenset([
 
 # Dispatch-boundary work.log emission: cap on the diagnostic detail tail
 # captured in the [ERROR] line. The detail is derived from stdout or stderr
-# (see _derive_failure_detail). Keep the entry compact so work.log readers do
+# (see _select_failure_detail) and shortened for the entry (see
+# _format_failure_detail). Keep the entry compact so work.log readers do
 # not have to scroll through hundreds of lines per failed dispatch — the full
 # stdout/stderr is still in script-execution.log for forensic detail.
 _DISPATCH_FAILURE_DETAIL_LIMIT = 500
@@ -963,10 +964,20 @@ def _mask_payload_value(value, script_args: list[str]):
     if isinstance(value, list):
         return [_mask_payload_value(item, script_args) for item in value]
     if isinstance(value, dict):
-        return {
-            key: item if key in _UNMASKED_OUTCOME_KEYS else _mask_payload_value(item, script_args)
-            for key, item in value.items()
-        }
+        masked: dict = {}
+        for key, item in value.items():
+            if key in _UNMASKED_OUTCOME_KEYS:
+                masked_key, masked_item = key, item
+            else:
+                masked_key = _mask_payload_value(key, script_args) if isinstance(key, str) else key
+                masked_item = _mask_payload_value(item, script_args)
+            if masked_key in masked:
+                suffix = 2
+                while f'{masked_key}#{suffix}' in masked:
+                    suffix += 1
+                masked_key = f'{masked_key}#{suffix}'
+            masked[masked_key] = masked_item
+        return masked
     return value
 
 
@@ -1392,42 +1403,28 @@ def _select_failure_detail(stdout: str, stderr: str) -> str:
     return detail
 
 
-def _derive_failure_detail(stdout: str, stderr: str) -> str:
-    """
-    Derive the single-line diagnostic detail for a failed dispatch.
+def _format_failure_detail(detail: str) -> str:
+    """Shorten a diagnostic detail and put it on one line for work.log.
 
     plan-marshall scripts report structured errors on **stdout** as a
     ``status: error`` TOON payload while exiting non-zero with empty stderr, so
     surfacing only stderr leaves the work.log entry blank and undiagnosable.
-    This helper implements option-A precedence — always prefer the reason the
-    script itself reported on stdout, falling back to stderr only as a last
-    resort:
-
-    1. ``stdout`` parses as a ``status: error`` TOON payload carrying a
-       non-empty ``message`` field → return that ``message``.
-    2. else ``stdout`` is non-empty → return the raw ``stdout``.
-    3. else ``stderr`` is non-empty → return the raw ``stderr`` (last resort,
-       covers genuine stderr-only crashes).
-
-    The chosen text is truncated to :data:`_DISPATCH_FAILURE_DETAIL_LIMIT`
-    characters and has its newlines collapsed so the work.log entry stays
-    single-line.
+    :func:`_select_failure_detail` implements option-A precedence — always
+    prefer the reason the script itself reported on stdout, falling back to
+    stderr only as a last resort. This helper truncates the selected text to
+    :data:`_DISPATCH_FAILURE_DETAIL_LIMIT` characters and collapses its
+    newlines so the work.log entry stays single-line.
 
     Args:
-        stdout: Captured stdout from the failed dispatch.
-        stderr: Captured stderr from the failed dispatch.
+        detail: The selected diagnostic detail.
 
     Returns:
-        The single-line, truncated diagnostic detail. Empty string only when
-        both stdout and stderr are empty.
+        The single-line, truncated diagnostic detail.
     """
-    detail = _select_failure_detail(stdout, stderr)
     if len(detail) > _DISPATCH_FAILURE_DETAIL_LIMIT:
         detail = detail[:_DISPATCH_FAILURE_DETAIL_LIMIT] + '...[truncated]'
     # Collapse newlines so the work.log entry stays single-line.
-    detail = detail.replace('\n', ' \\n ').replace('\r', '')
-
-    return detail
+    return detail.replace('\n', ' \\n ').replace('\r', '')
 
 
 def emit_dispatch_failure_work_log(
@@ -1461,17 +1458,19 @@ def emit_dispatch_failure_work_log(
     the user-visible contract, work.log is best-effort observability.
 
     The emitted ``detail=`` field carries the reason the script itself
-    reported, derived via :func:`_derive_failure_detail` with option-A
-    precedence: a ``status: error`` TOON ``message`` on stdout, else non-empty
-    raw stdout, else stderr as a last resort. This ensures a non-zero exit that
-    reports its error on stdout (the common plan-marshall case) is never again
-    surfaced as a blank diagnostic.
+    reported, selected via :func:`_select_failure_detail` with option-A
+    precedence and shortened via :func:`_format_failure_detail` to one line:
+    a ``status: error`` TOON ``message`` on stdout, else non-empty raw stdout,
+    else stderr as a last resort. This ensures a non-zero exit that reports its
+    error on stdout (the common plan-marshall case) is never again surfaced as a
+    blank diagnostic.
 
     Args:
         notation: Failing script notation (``bundle:skill:script``).
         exit_code: Non-zero exit code observed at the subprocess boundary.
         stdout: Captured stdout from the failed dispatch. Preferred source of
-            the ``detail`` field (see :func:`_derive_failure_detail`).
+            the ``detail`` field (see :func:`_select_failure_detail` and
+            :func:`_format_failure_detail`).
         stderr: Captured stderr from the failed dispatch. Last-resort source of
             the ``detail`` field. The chosen text is truncated to
             :data:`_DISPATCH_FAILURE_DETAIL_LIMIT` characters before emission.
@@ -1496,10 +1495,7 @@ def emit_dispatch_failure_work_log(
             return
 
         failure_kind = _classify_dispatch_failure(exit_code)
-        detail = mask_env_text(_select_failure_detail(stdout, stderr), script_args)
-        if len(detail) > _DISPATCH_FAILURE_DETAIL_LIMIT:
-            detail = detail[:_DISPATCH_FAILURE_DETAIL_LIMIT] + '...[truncated]'
-        detail = detail.replace('\n', ' \\n ').replace('\r', '')
+        detail = _format_failure_detail(mask_env_text(_select_failure_detail(stdout, stderr), script_args))
 
         message = (
             f'[ERROR] (plan-marshall:execute-script:{exit_code}) script_failure '
@@ -2598,6 +2594,7 @@ def main():
     env['CLICOLOR_FORCE'] = '0'
     env['PY_COLORS'] = '0'
 
+    stream_write_failures: list[tuple[str, Exception]] = []
     try:
         # Capture bytes so the caller gets the child's output byte for byte; decode
         # a separate copy for the masked records.
@@ -2611,17 +2608,30 @@ def main():
         stderr_raw = result.stderr or b''
         stdout_capture = stdout_raw.decode('utf-8', errors='replace') if isinstance(stdout_raw, bytes) else str(stdout_raw)
         stderr_capture = stderr_raw.decode('utf-8', errors='replace') if isinstance(stderr_raw, bytes) else str(stderr_raw)
-
-        # Stream output to console byte for byte; only the records are masked.
-        if result.stdout:
-            _write_raw_stream(sys.stdout, result.stdout)
-        if result.stderr:
-            _write_raw_stream(sys.stderr, result.stderr)
-
     except Exception as e:
-        print(f"SCRIPT_ERROR\t{notation}\t1\t{str(e)}", file=sys.stderr)
+        # A script that cannot be started is recorded as today.
+        try:
+            print(f"SCRIPT_ERROR\t{notation}\t1\t{str(e)}", file=sys.stderr)
+        except Exception:
+            pass
         stderr_capture = str(e)
         exit_code = 1
+    else:
+        # Stream output to console byte for byte; only the records are masked. A
+        # failure to write the caller's stream is kept OUTSIDE the script's
+        # result: the script's exit code, captured output and build row stay as
+        # the script ended. The caller still learns of it through the exit code
+        # below and, when stderr can be written, a notice naming the failure.
+        for stream_name, stream, payload in (
+            ('stdout', sys.stdout, result.stdout),
+            ('stderr', sys.stderr, result.stderr),
+        ):
+            if not payload:
+                continue
+            try:
+                _write_raw_stream(stream, payload)
+            except Exception as write_error:
+                stream_write_failures.append((stream_name, write_error))
 
     duration = time.time() - start
 
@@ -2732,6 +2742,17 @@ def main():
             tree_plan_id=_wrapper_plan_id,
             tree_project_dir=_wrapper_project_dir,
         )
+
+    if stream_write_failures:
+        for stream_name, write_error in stream_write_failures:
+            try:
+                print(
+                    f'execute-script: could not write output to {stream_name}: {write_error}',
+                    file=sys.stderr,
+                )
+            except Exception:
+                pass
+        sys.exit(exit_code if exit_code != 0 else 1)
 
     sys.exit(exit_code)
 
