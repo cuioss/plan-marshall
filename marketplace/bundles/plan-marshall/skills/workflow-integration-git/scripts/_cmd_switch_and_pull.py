@@ -220,19 +220,23 @@ def _tree_mismatch_failure(base_branch: str) -> dict:
 def _tree_changed(project_path: Path) -> bool | None:
     """Whether a tracked file differs from HEAD, compared by content.
 
-    ``git -c diff.autoRefreshIndex=false diff --quiet HEAD --`` compares by content
-    without refreshing the index (so it takes no lock on it) and ignores untracked
-    files. Exit status 0 is unchanged, 1 is changed, and any other status is an
-    error, answered as ``None`` rather than as a difference.
+    Checks both the working tree and the index against HEAD with
+    ``git -c diff.autoRefreshIndex=false diff --quiet HEAD --`` and its
+    ``--cached`` form, so a staged-only edit counts and a file whose time stamp
+    alone changed does not. Neither read refreshes the index (so neither takes
+    its lock) and untracked files are ignored. Exit status 0 is unchanged, 1 is
+    changed, and any other status is an error, answered as ``None`` rather than
+    as a difference.
     """
-    rc, _out, _err = run_git(
-        ['-C', str(project_path), '-c', 'diff.autoRefreshIndex=false', 'diff', '--quiet', 'HEAD', '--']
-    )
-    if rc == 0:
-        return False
-    if rc == 1:
-        return True
-    return None
+    for scope in (('HEAD', '--'), ('--cached', 'HEAD', '--')):
+        rc, _out, _err = run_git(
+            ['-C', str(project_path), '-c', 'diff.autoRefreshIndex=false', 'diff', '--quiet', *scope]
+        )
+        if rc not in (0, 1):
+            return None
+        if rc == 1:
+            return True
+    return False
 
 
 def _checkout_and_pull(project_path: Path, base_branch: str, changed_at_start: bool) -> dict:

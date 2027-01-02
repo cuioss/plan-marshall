@@ -637,6 +637,17 @@ def test_tree_changed_compares_by_content_not_time_stamp(checkout, change, expec
     assert _mod._tree_changed(work) is expected_changed
 
 
+def test_tree_changed_detects_a_staged_change_with_a_clean_work_tree(checkout):
+    """A staged edit whose working file was restored still differs from HEAD."""
+    work, _old_head, _remote_head = checkout
+    original = (work / 'file-0.txt').read_text(encoding='utf-8')
+    (work / 'file-0.txt').write_text('staged only\n', encoding='utf-8')
+    _git(work, 'add', 'file-0.txt')
+    (work / 'file-0.txt').write_text(original, encoding='utf-8')
+
+    assert _mod._tree_changed(work) is True
+
+
 def test_tree_changed_disables_index_refresh(monkeypatch):
     """The content comparison must not refresh the index or take its lock."""
     seen: list[list[str]] = []

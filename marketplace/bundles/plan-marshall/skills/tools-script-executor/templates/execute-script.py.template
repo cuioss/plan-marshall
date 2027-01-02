@@ -964,12 +964,15 @@ def _mask_payload_value(value, script_args: list[str]):
     if isinstance(value, list):
         return [_mask_payload_value(item, script_args) for item in value]
     if isinstance(value, dict):
-        return {
-            (_mask_payload_value(key, script_args) if isinstance(key, str) else key): (
-                item if key in _UNMASKED_OUTCOME_KEYS else _mask_payload_value(item, script_args)
-            )
-            for key, item in value.items()
-        }
+        masked: dict = {}
+        for key, item in value.items():
+            if key in _UNMASKED_OUTCOME_KEYS:
+                masked_key, masked_item = key, item
+            else:
+                masked_key = _mask_payload_value(key, script_args) if isinstance(key, str) else key
+                masked_item = _mask_payload_value(item, script_args)
+            masked[masked_key] = masked_item
+        return masked
     return value
 
 
